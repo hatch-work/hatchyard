@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,8 @@ type fakeForge struct {
 	built   bool
 	// listFails makes the list tools fail, as Gitea or ArgoCD down does.
 	listFails bool
+	// api is the fake ArgoCD REST API behind the http-kind tools.
+	api *httptest.Server
 }
 
 // argoApp is an ArgoCD application as argocd.app_get answers it.
@@ -57,9 +60,63 @@ func (f *fakeForge) tool(name string, do func(args map[string]any) (any, error))
 		}}
 }
 
+// httpTool is an http-kind tool against the fake ArgoCD API (argoAPI),
+// run by the gateway's real HTTP executor.
+func (f *fakeForge) httpTool(t *testing.T, name, path string) Tool {
+	if f.api == nil {
+		f.api = httptest.NewServer(http.HandlerFunc(f.argoAPI))
+		t.Cleanup(f.api.Close)
+	}
+	up, _ := json.Marshal(map[string]any{"kind": "http", "method": "GET", "url": f.api.URL + path, "body": "none"})
+	return Tool{Name: name, Description: name, InputSchema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"}}}`), Upstream: up}
+}
+
+// argoAPI answers GET /api/v1/applications and /api/v1/applications/<name>
+// as ArgoCD's REST API does.
+func (f *fakeForge) argoAPI(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	name, one := strings.CutPrefix(r.URL.Path, "/api/v1/applications/")
+	switch {
+	case r.Method != http.MethodGet:
+		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+	case one:
+		app, ok := f.argo[name]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprintf(w, `{"error":"applications.argoproj.io \"%s\" not found","code":5}`, name)
+			return
+		}
+		if f.built {
+			// The pipeline deployed the build.
+			app["metadata"].(map[string]any)["annotations"].(map[string]any)["hatchyard.dev/deployed-sha"] = strings.Repeat("2", 40)
+			app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}}
+		}
+		_ = json.NewEncoder(w).Encode(app)
+	case r.URL.Path == "/api/v1/applications":
+		if f.listFails {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"error":"unavailable"}`)
+			return
+		}
+		// As the real tool asks ArgoCD: the name, the repository and the
+		// destination only (bundles/argocd/tools.yaml).
+		out := []any{}
+		for name, app := range f.argo {
+			spec := app["spec"].(map[string]any)
+			out = append(out, map[string]any{"metadata": map[string]any{"name": name},
+				"spec": map[string]any{"source": spec["source"], "destination": spec["destination"]}})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": out})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
 func str(m map[string]any, k string) string { s, _ := m[k].(string); return s }
 
-func (f *fakeForge) bundles() []Bundle {
+func (f *fakeForge) bundles(t *testing.T) []Bundle {
 	gitea := []Tool{
 		f.tool("gitea.org_list_repos", func(a map[string]any) (any, error) {
 			if f.listFails {
@@ -133,32 +190,11 @@ func (f *fakeForge) bundles() []Bundle {
 			f.argo[str(a, "name")] = argoApp(str(a, "name"), str(a, "project"), str(a, "namespace"), str(a, "repo_url"), str(a, "source_repo"))
 			return f.argo[str(a, "name")], nil
 		}),
-		f.tool("argocd.app_get", func(a map[string]any) (any, error) {
-			app, ok := f.argo[str(a, "name")]
-			if !ok {
-				return nil, &UpstreamError{Status: 404, Body: "not found"}
-			}
-			if f.built {
-				// The pipeline deployed the build.
-				app["metadata"].(map[string]any)["annotations"].(map[string]any)["hatchyard.dev/deployed-sha"] = strings.Repeat("2", 40)
-				app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}}
-			}
-			return app, nil
-		}),
-		f.tool("argocd.app_list", func(a map[string]any) (any, error) {
-			if f.listFails {
-				return nil, &UpstreamError{Status: 503, Body: "unavailable"}
-			}
-			// As the real tool asks ArgoCD: the name, the repository and the
-			// destination only (bundles/argocd/tools.yaml).
-			out := []any{}
-			for name, app := range f.argo {
-				spec := app["spec"].(map[string]any)
-				out = append(out, map[string]any{"metadata": map[string]any{"name": name},
-					"spec": map[string]any{"source": spec["source"], "destination": spec["destination"]}})
-			}
-			return map[string]any{"items": out}, nil
-		}),
+		// app_get and app_list are http-kind tools, as in
+		// bundles/argocd/tools.yaml: the gateway's own HTTP executor calls
+		// the fake ArgoCD API and wraps its answer as the real one does.
+		f.httpTool(t, "argocd.app_get", "/api/v1/applications/{name}"),
+		f.httpTool(t, "argocd.app_list", "/api/v1/applications"),
 		f.tool("argocd.app_delete", func(a map[string]any) (any, error) {
 			if a["cascade"] != true {
 				return nil, fmt.Errorf("not a cascade delete")
@@ -197,7 +233,7 @@ func templateHarness(t *testing.T) (appsHarness, *fakeForge) {
 		t.Fatal(err)
 	}
 	f := newFakeForge()
-	for _, b := range f.bundles() {
+	for _, b := range f.bundles(t) {
 		if err := h.g.RegisterBundle(ctx, b); err != nil {
 			t.Fatalf("register %s: %v", b.Name, err)
 		}
@@ -424,11 +460,17 @@ func TestTemplatesRemoveLeavesOtherArgoAppsAlone(t *testing.T) {
 	f.argo["intruder"] = argoApp("intruder", "default", "app-acme", "https://git.example.com/x.git", "")
 	f.mu.Unlock()
 
+	before, _ := h.g.Calls(ctx, CallFilter{Tool: "argocd.app_get", Limit: 100})
 	if text, isErr := callText(t, ai, "apps.remove", map[string]any{"name": "acme", "purge": true}); isErr {
 		t.Fatalf("remove: %s", text)
 	}
 	for range 3 {
 		h.g.TemplateTick(ctx)
+	}
+	// The remove read ArgoCD's list and looked at yard-site itself before
+	// leaving it alone.
+	if after, _ := h.g.Calls(ctx, CallFilter{Tool: "argocd.app_get", Limit: 100}); len(after) <= len(before) {
+		t.Fatalf("the remove never read yard-site: %d app_get calls before, %d after", len(before), len(after))
 	}
 	f.mu.Lock()
 	deleted := strings.Join(f.deleted, ",")
@@ -482,5 +524,80 @@ func TestTemplatesRemoveRefusesAConsoleInstall(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.deleted) > 0 {
 		t.Fatalf("ArgoCD deletes: %v", f.deleted)
+	}
+}
+
+// The install reads ArgoCD's applications through the http-kind
+// argocd.app_list: a name ArgoCD already gives to something else is not
+// planned again.
+func TestTemplatesInstallAvoidsTakenArgoNames(t *testing.T) {
+	h, f := templateHarness(t)
+	ctx := context.Background()
+	f.mu.Lock()
+	f.argo["yard-site"] = argoApp("yard-site", "app-other", "app-other", "https://git.example.com/other.git", "other/site")
+	f.mu.Unlock()
+	ai := appsSession(t, h, "templates:deploy", "apps:read")
+	if text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme"}); isErr {
+		t.Fatalf("install: %s", text)
+	}
+	a, _ := h.g.AppByName(ctx, "acme")
+	h.g.TemplateTick(ctx)
+	h.agentRuns(t, "add", "running", map[string]any{"placed": true})
+	h.ticksUntil(t, a.ID, runDone)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p := argoProject(f.argo["yard-site"]); p != "app-other" {
+		t.Fatalf("the other application was taken over: project %q", p)
+	}
+	ours := 0
+	for _, app := range f.argo {
+		if argoProject(app) == "app-acme" {
+			ours++
+		}
+	}
+	if ours != 1 {
+		t.Fatalf("the install's ArgoCD applications: %d of %d", ours, len(f.argo))
+	}
+}
+
+// runTool hands back the body of an http-kind tool's answer, a 404 as
+// "not there", and another status as a plain error.
+func TestRunToolReadsHTTPAnswers(t *testing.T) {
+	h, f := templateHarness(t)
+	ctx := context.Background()
+	f.mu.Lock()
+	f.argo["one"] = argoApp("one", "app-x", "app-x", "https://git.example.com/x.git", "yard/x")
+	f.mu.Unlock()
+	out, err := h.g.runTool(ctx, "test", "argocd.app_get", map[string]any{"name": "one"})
+	if err != nil || argoProject(out) != "app-x" {
+		t.Fatalf("app_get: %v %v", out, err)
+	}
+	out, err = h.g.runTool(ctx, "test", "argocd.app_list", map[string]any{})
+	if items, _ := out["items"].([]any); err != nil || len(items) != 1 {
+		t.Fatalf("app_list: %v %v", out, err)
+	}
+	if _, err := h.g.runTool(ctx, "test", "argocd.app_get", map[string]any{"name": "none"}); !isNotThere(err) {
+		t.Fatalf("a missing application: %v", err)
+	}
+	f.mu.Lock()
+	f.listFails = true
+	f.mu.Unlock()
+	if _, err := h.g.runTool(ctx, "test", "argocd.app_list", map[string]any{}); err == nil || isNotThere(err) {
+		t.Fatalf("ArgoCD down: %v", err)
+	}
+	for _, c := range []struct {
+		raw     string
+		ok      bool
+		notThis bool
+	}{
+		{`{"status":200,"body":{"a":1}}`, true, false},
+		{`{"status":404,"body":"x"}`, false, true},
+		{`{"status":500,"body":"x"}`, false, false},
+		{`{"a":1}`, false, false},
+	} {
+		body, err := httpToolBody("argocd.app_get", json.RawMessage(c.raw))
+		if (err == nil) != c.ok || isNotThere(err) != c.notThis || (c.ok && string(body) != `{"a":1}`) {
+			t.Fatalf("%s: %s %v", c.raw, body, err)
+		}
 	}
 }

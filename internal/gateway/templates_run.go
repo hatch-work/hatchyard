@@ -330,8 +330,55 @@ func (g *Gateway) retryRun(run *templateRun) error {
 	return g.saveRun(run)
 }
 
+// notThereError is a tool's answer that what it was asked about does not
+// exist: the HTTP API behind it answered 404 (argocd.app_get of an
+// application ArgoCD does not have).
+type notThereError struct{ msg string }
+
+func (e *notThereError) Error() string { return e.msg }
+
+// isNotThere reports whether err is runTool's answer that the thing asked
+// about does not exist.
+func isNotThere(err error) bool {
+	var nt *notThereError
+	return errors.As(err, &nt)
+}
+
+// httpKind reports whether t passes an HTTP API's answer on as it is
+// (upstream kind http): its answer is {"status": <code>, "body": ...}.
+func httpKind(t Tool) bool {
+	if t.Handler != nil {
+		return false
+	}
+	var head upstreamHead
+	return json.Unmarshal(t.Upstream, &head) == nil && head.Kind == "http"
+}
+
+// httpToolBody is the body of an http-kind tool's answer (upstream.go
+// wraps it as {"status": <code>, "body": <the answer>}). A status outside
+// 2xx is an error, a 404 a notThereError.
+func httpToolBody(name string, out json.RawMessage) (json.RawMessage, error) {
+	var w struct {
+		Status *int            `json:"status"`
+		Body   json.RawMessage `json:"body"`
+	}
+	if err := json.Unmarshal(out, &w); err != nil || w.Status == nil {
+		return nil, fmt.Errorf("the tool %s answered without the status of its request; this is a bug in hatchyard", name)
+	}
+	switch {
+	case *w.Status == http.StatusNotFound:
+		return nil, &notThereError{msg: fmt.Sprintf("the tool %s found nothing by that name (HTTP 404)", name)}
+	case *w.Status < 200 || *w.Status > 299:
+		return nil, fmt.Errorf("the tool %s was refused (HTTP %d)", name, *w.Status)
+	}
+	return w.Body, nil
+}
+
 // runTool runs a registered tool in-process as the key named keyName,
-// audited as its call, and returns its answer as an object.
+// audited as its call, and returns its answer as an object: a list comes
+// as {"items": [...]}, and an http-kind tool's answer is its body, as the
+// console reads it (console/templates_ops.go toolAnswer). A 404 from the
+// API behind the tool is a notThereError (isNotThere).
 func (g *Gateway) runTool(ctx context.Context, keyName, name string, args map[string]any) (map[string]any, error) {
 	t, ok := g.Tool(name)
 	if !ok {
@@ -353,6 +400,9 @@ func (g *Gateway) runTool(ctx context.Context, keyName, name string, args map[st
 		switch {
 		case errors.As(err, &ue):
 			g.finish(ctx, id, StatusUpstreamError, ue.Error(), time.Since(start), ue.Status, len(ue.Body))
+			if ue.Status == http.StatusNotFound {
+				return nil, &notThereError{msg: scrubError(err.Error())}
+			}
 		default:
 			g.finish(ctx, id, StatusHandlerError, err.Error(), time.Since(start), 0, 0)
 		}
@@ -361,6 +411,11 @@ func (g *Gateway) runTool(ctx context.Context, keyName, name string, args map[st
 	g.finish(ctx, id, StatusOK, "", time.Since(start), 0, len(out))
 	if g.toolDone != nil {
 		g.toolDone(name)
+	}
+	if httpKind(t) {
+		if out, err = httpToolBody(name, out); err != nil {
+			return nil, err
+		}
 	}
 	m := map[string]any{}
 	if len(out) > 0 {
@@ -677,6 +732,9 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 		return runResult{state: runRunning, ref: sp.Ref, detail: "Waiting for the build to start."}
 	case strings.HasPrefix(sp.Ref, "built:"):
 		out, err := g.runTool(ctx, run.Key, "argocd.app_get", map[string]any{"name": d.App})
+		if isNotThere(err) {
+			return runResult{state: runRunning, ref: sp.Ref, detail: "ArgoCD has no application " + d.App + "; waiting. If it was deleted, remove the install and install it again."}
+		}
 		if err != nil {
 			return runResult{state: runRunning, ref: sp.Ref, detail: "ArgoCD could not be read just now; trying again."}
 		}
@@ -741,6 +799,9 @@ func (g *Gateway) stepUndeployArgo(ctx context.Context, run *templateRun, sp *te
 		// The list leaves out the project and the annotations: the
 		// application itself is read to tell whose it is.
 		cur, err := g.runTool(ctx, run.Key, "argocd.app_get", map[string]any{"name": name})
+		if isNotThere(err) {
+			continue // deleted since the list was read
+		}
 		if err != nil {
 			return runResult{state: runRunning, ref: sp.Ref, detail: "ArgoCD could not be read just now; trying again."}
 		}
