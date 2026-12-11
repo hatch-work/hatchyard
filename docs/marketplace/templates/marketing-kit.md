@@ -46,7 +46,7 @@ Worked out from the template, not taken from the publisher's word.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
 - **Resources**: small: 0.25 CPU, 256 MB memory, 2 GB disk; medium: 0.5 CPU, 512 MB memory, 10 GB disk; large: 1 CPU, 1 GB memory, 30 GB disk. Hard limits: it cannot use more than the size you pick.
 - **Data it keeps**: listmonk: `/listmonk/uploads`, 2 GB on small, 10 GB on medium, 30 GB on large; Umami: nothing between restarts (makes its own app secret, kept in the secret store); Ghost: `/var/lib/ghost/content`, 2 GB on small, 10 GB on medium, 30 GB on large.
-- **AI tools**: 7 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+- **AI tools**: 8 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
 
 ## Security
 
@@ -59,7 +59,7 @@ Not verified. It has not been through the verified review yet. Hatchyard's valid
 
 ## Tools your AI gets
 
-7 tools: 2 read, 5 write.
+8 tools: 2 read, 6 write.
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
@@ -109,17 +109,18 @@ Example call:
 
 ### Apps deploy (write)
 
-Needs the right `apps:deploy`. 4 tools.
+Needs the right `apps:deploy`. 5 tools.
 
 #### `apps.install`
 
-Install an app from a recipe, or install again an app that was removed. Credentials are never passed here: a recipe that needs one installs only after a person binds it in the console.
+Install an app from a recipe, or install again an app that was removed. Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
 | `name` | string | required | The app's name: lower-case letters, digits and dashes |
 | `recipe` | string | required | The recipe to install, such as uptime-kuma |
-| `config` | object | optional | The recipe's settings, by name |
+| `config` | object | optional | The recipe's plain settings, by name |
+| `secrets` | object | optional | The recipe's secret settings, by name, such as admin\_password. Write-only: never shown or logged. |
 | `size` | one of small, medium, large | optional | How much CPU, memory and disk it gets; small when left out |
 
 Example call:
@@ -133,7 +134,34 @@ Example call:
       "name": "<name>",
       "recipe": "<recipe>",
       "config": {},
+      "secrets": {},
       "size": "small"
+    }
+  }
+}
+```
+
+#### `apps.set_secret`
+
+Set one secret setting of an app, such as admin\_password: the value is stored sealed and never shown or logged. An app that is installed is deployed again to take it.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `app` | string | required | The app's name |
+| `name` | string | required | The secret setting's name, such as admin\_password |
+| `value` | string | required | Its value. Write-only: never shown or logged. |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.set_secret",
+    "arguments": {
+      "app": "<app>",
+      "name": "<name>",
+      "value": "<value>"
     }
   }
 }

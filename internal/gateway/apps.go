@@ -827,7 +827,7 @@ func (g *Gateway) queueRecipe(keyName string, in InstallInput, to *AppRevision, 
 			return err
 		}
 		if len(missing) > 0 {
-			return refuse(http.StatusBadRequest, "app %s needs a value for %s; bind the credential in the console first", a.Name, strings.Join(missing, ", "))
+			return missingValues(a.Name, missing)
 		}
 	}
 	r.Kind, r.App, r.Recipe = "recipe", a.ID, a.Recipe+"@"+a.RecipeVersion
@@ -850,3 +850,26 @@ func sentenceOf(err error) string {
 
 // RecipeFS is the recipe catalog this gateway reads (for tests).
 func (g *Gateway) RecipeFS() fs.FS { return g.recipeFS }
+
+// missingValues refuses a deploy of app that lacks values: a secret
+// setting (settings.<name>) is set with apps.set_secret or the secrets of
+// apps.install, or in the console; a credential is bound from the team's
+// vault in the console.
+func missingValues(app string, missing []string) error {
+	var settings, creds []string
+	for _, m := range missing {
+		if strings.HasPrefix(m, recipes.SettingsNeed+".") {
+			settings = append(settings, m)
+		} else {
+			creds = append(creds, m)
+		}
+	}
+	var parts []string
+	if len(settings) > 0 {
+		parts = append(parts, fmt.Sprintf("its secret setting %s (set it in the console, with apps.set_secret, or in the secrets of apps.install)", strings.Join(settings, ", ")))
+	}
+	if len(creds) > 0 {
+		parts = append(parts, fmt.Sprintf("a value for %s (bind the credential in the console first)", strings.Join(creds, ", ")))
+	}
+	return refuse(http.StatusBadRequest, "app %s needs %s", app, strings.Join(parts, ", and "))
+}

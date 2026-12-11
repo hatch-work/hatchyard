@@ -37,7 +37,7 @@ func CheckInputs(r *Recipe, size string, config map[string]string) error {
 			return fmt.Errorf("%s has no setting %q; its settings: %s", r.Name, k, known)
 		}
 		if c.Secret {
-			return fmt.Errorf("setting %s is secret; send it with the app's secret settings (%s.%s), never in its settings", k, SettingsNeed, k)
+			return fmt.Errorf("setting %s is secret, so it is never sent with the plain settings: send it as the secret setting %s.%s (in the secrets of apps.install, or with apps.set_secret)", k, SettingsNeed, k)
 		}
 		v := config[k]
 		if len(v) > MaxConfigValue {

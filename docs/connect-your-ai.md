@@ -100,8 +100,17 @@ to see the building blocks on this gateway and the tools its own key can call.
   `apps.install` an app, and `apps.restart`, `apps.stop` and `apps.start` one by
   its name (`{"name": "crm"}`): a restart replaces its pods and it keeps running;
   a stopped app uses no CPU or memory and stays stopped until it is started; a
-  stop is refused while other running apps use the app, and names them.
-  `apps:admin` adds `apps.remove`. The AI never sees or sets a credential.
+  stop is refused while other running apps use the app, and names them. An app
+  that waits for its setup may be stopped too; its start brings it back to its
+  setup. A recipe's secret settings (such as an admin password) go in the
+  `secrets` of `apps.install`, or one at a time with `apps.set_secret`
+  (`{"app": "news", "name": "admin_password", "value": "..."}`): they are
+  stored sealed, never shown again and never written to the audit log, and an
+  installed app is deployed again to take the new value. `apps.list` leaves
+  out an app removed with its data, and shows the day a kept app's data is
+  deleted. `apps:admin` adds `apps.remove`. The AI never sees a credential's
+  value, and never binds one from the team's vault: a person does that in the
+  console.
 - **Scans:** read the newest scan of a repository and its findings.
 - **Gateway:** `hatchyard.installed` lists the installed building blocks and your tools.
 - **Templates, read** (`templates:read`): `templates.find` helps the AI pick a stack

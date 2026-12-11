@@ -22,7 +22,7 @@ const (
 
 var (
 	// secretKeyWords are the words in a key name that mark its value secret.
-	secretKeyWords     = map[string]bool{"token": true, "secret": true, "password": true, "passwd": true, "authorization": true, "cookie": true, "key": true, "apikey": true, "auth": true, "credential": true, "credentials": true}
+	secretKeyWords     = map[string]bool{"token": true, "secret": true, "password": true, "passwd": true, "authorization": true, "cookie": true, "key": true, "apikey": true, "auth": true, "credential": true, "credentials": true, "secrets": true}
 	secretValuePattern = regexp.MustCompile(`^(hy_|ghp_|github_pat_|sk-|sk_live_|sk_test_|rk_live_|xox[abps]-|eyJ[A-Za-z0-9_-]{10,}\.)`)
 	// urlUserinfo is the user name and password a URL may carry, as in
 	// https://ana:secret@git.example.com/: everything from the scheme's
@@ -39,12 +39,45 @@ var (
 // (by key name or by value shape) replaced with "[redacted]", and the whole
 // thing capped at 4 KiB. Nil gives "".
 func Summarize(args json.RawMessage) string {
+	return summarize(args, nil)
+}
+
+// toolSecretArgs names, per built-in tool, the arguments that carry
+// values to keep (a secret setting, a template's inputs): the audit log
+// keeps their names, never their values, whatever they are called.
+var toolSecretArgs = map[string][]string{
+	"apps.install":      {"secrets"},
+	"apps.set_secret":   {"value"},
+	"templates.install": {"inputs"},
+}
+
+// SummarizeCall is Summarize for a call of tool: its secret arguments
+// (toolSecretArgs) are redacted too. Every audit row of a tool call is
+// made with it, also for a call that is refused before the tool runs.
+func SummarizeCall(tool string, args json.RawMessage) string {
+	return summarize(args, toolSecretArgs[tool])
+}
+
+func summarize(args json.RawMessage, secret []string) string {
 	if len(bytes.TrimSpace(args)) == 0 {
 		return ""
 	}
 	var v any
 	if err := json.Unmarshal(args, &v); err != nil {
 		return "[invalid json]"
+	}
+	if m, ok := v.(map[string]any); ok {
+		for _, k := range secret {
+			switch x := m[k].(type) {
+			case nil:
+			case map[string]any:
+				for n := range x {
+					x[n] = "[redacted]"
+				}
+			default:
+				m[k] = "[redacted]"
+			}
+		}
 	}
 	out, err := json.Marshal(redact(v, ""))
 	if err != nil {
@@ -102,6 +135,12 @@ func redact(v any, key string) any {
 	case map[string]any:
 		m := make(map[string]any, len(x))
 		for k, val := range x {
+			// Under a secret key ("secrets": {...}) every value is
+			// secret, whatever its own key says.
+			if secretKey(key) {
+				m[k] = redact(val, key)
+				continue
+			}
 			m[k] = redact(val, k)
 		}
 		return m

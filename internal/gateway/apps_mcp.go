@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
 // AppsBundle is the built-in bundle that lets an AI see and install apps:
@@ -32,12 +34,18 @@ func AppsBundle(g *Gateway) Bundle {
 		`"recipe":{"type":"string","description":"The recipe to install, such as uptime-kuma"},` +
 		`"name":{"type":"string","description":"The app's name: lower-case letters, digits and dashes"},` +
 		sizeProp +
-		`"config":{"type":"object","additionalProperties":{"type":"string"},"description":"The recipe's settings, by name"}` +
+		`"config":{"type":"object","additionalProperties":{"type":"string"},"description":"The recipe's plain settings, by name"},` +
+		`"secrets":{"type":"object","additionalProperties":{"type":"string"},"description":"The recipe's secret settings, by name, such as admin_password. Write-only: never shown or logged."}` +
 		`},"required":["recipe","name"],"additionalProperties":false}`)
+	setSecretSchema := json.RawMessage(`{"type":"object","properties":{` +
+		`"app":{"type":"string","description":"The app's name"},` +
+		`"name":{"type":"string","description":"The secret setting's name, such as admin_password"},` +
+		`"value":{"type":"string","description":"Its value. Write-only: never shown or logged."}` +
+		`},"required":["app","name","value"],"additionalProperties":false}`)
 	controlSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"}},"required":["name"],"additionalProperties":false}`)
 	removeSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"},"purge":{"type":"boolean","description":"Delete the app's data at once instead of keeping it 7 days"}},"required":["name"],"additionalProperties":false}`)
 	read := []string{"apps.list", "apps.get"}
-	deploy := append(append([]string{}, read...), "apps.install", "apps.restart", "apps.stop", "apps.start")
+	deploy := append(append([]string{}, read...), "apps.install", "apps.set_secret", "apps.restart", "apps.stop", "apps.start")
 	admin := append(append([]string{}, deploy...), "apps.remove")
 	return Bundle{
 		Name: "apps",
@@ -74,18 +82,33 @@ func AppsBundle(g *Gateway) Bundle {
 					}
 					return json.Marshal(g.viewOf(a))
 				}},
-			{Name: "apps.install", Description: "Install an app from a recipe, or install again an app that was removed. Credentials are never passed here: a recipe that needs one installs only after a person binds it in the console.", InputSchema: installSchema,
+			{Name: "apps.install", Description: "Install an app from a recipe, or install again an app that was removed. Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.", InputSchema: installSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
-						Recipe string            `json:"recipe"`
-						Name   string            `json:"name"`
-						Size   string            `json:"size"`
-						Config map[string]string `json:"config"`
+						Recipe  string            `json:"recipe"`
+						Name    string            `json:"name"`
+						Size    string            `json:"size"`
+						Config  map[string]string `json:"config"`
+						Secrets map[string]string `json:"secrets"`
 					}
 					if err := strictJSON(args, &in); err != nil {
-						return nil, errors.New("the arguments must be recipe, name, size and config (an object of strings)")
+						return nil, errors.New("the arguments must be recipe, name, size, config and secrets (objects of strings)")
 					}
-					return g.mcpInstall(ctxOf(ctx), in.Recipe, in.Name, in.Size, in.Config)
+					defer clear(in.Secrets)
+					return g.mcpInstall(ctxOf(ctx), in.Recipe, in.Name, in.Size, in.Config, in.Secrets)
+				}},
+			{Name: "apps.set_secret", Description: "Set one secret setting of an app, such as admin_password: the value is stored sealed and never shown or logged. An app that is installed is deployed again to take it.", InputSchema: setSecretSchema,
+				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+					var in struct {
+						App   string `json:"app"`
+						Name  string `json:"name"`
+						Value string `json:"value"`
+					}
+					if err := strictJSON(args, &in); err != nil {
+						return nil, errors.New("the arguments must be app, name and value")
+					}
+					defer func() { in.Value = "" }()
+					return g.mcpSetSecret(ctxOf(ctx), in.App, in.Name, in.Value)
 				}},
 			{Name: "apps.restart", Description: "Restart a running app: its pods are replaced and it keeps running.", InputSchema: controlSchema,
 				Handler: g.mcpAppControl("restart", g.RestartApp, "The restart has started; the app keeps running.")},
@@ -259,12 +282,24 @@ func sizeEnum(g *Gateway) string {
 
 // mcpInstall records the app (or takes the one a person recorded in the
 // console with its credentials) and queues its install.
-func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, config map[string]string) (json.RawMessage, error) {
+func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, config, secrets map[string]string) (json.RawMessage, error) {
 	keyName := mcpKeyName(ctx)
 	// Refused before an app is recorded: while the workspace is held
 	// (hold.go) nothing is installed.
 	if err := g.refuseHeld(); err != nil {
 		return nil, err
+	}
+	// Every secret is checked before anything is recorded.
+	if len(secrets) > 0 {
+		r, err := g.recipe(recipe)
+		if err != nil {
+			return nil, err
+		}
+		for n, v := range secrets {
+			if err := checkSecretSetting(r, n, v); err != nil {
+				return nil, err
+			}
+		}
 	}
 	a, err := g.AppByName(ctx, name)
 	switch {
@@ -286,6 +321,11 @@ func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, con
 	default:
 		return nil, err
 	}
+	for _, n := range sortedKeys(secrets) {
+		if err := g.PutAppCredential(ctx, keyName, a.ID, recipes.SettingsNeed+"."+settingName(n), []byte(secrets[n])); err != nil {
+			return nil, err
+		}
+	}
 	req, err := g.QueueInstall(ctx, keyName, InstallInput{Kind: "recipe", Action: "add", App: a.ID, RequestedBy: "mcp:" + keyName})
 	if err != nil {
 		return nil, err
@@ -296,4 +336,80 @@ func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, con
 func isNotFound(err error) bool {
 	var qe *queueError
 	return errors.As(err, &qe) && qe.status == 404
+}
+
+// settingName is a secret setting's name without the "settings." an AI
+// may put before it (the name it is kept under).
+func settingName(n string) string { return strings.TrimPrefix(n, recipes.SettingsNeed+".") }
+
+// checkSecretSetting checks one secret setting an AI sends. Its error
+// never quotes the value.
+func checkSecretSetting(r *recipes.Recipe, name, value string) error {
+	n := settingName(name)
+	if c, ok := r.Config[n]; ok && !c.Secret {
+		return fmt.Errorf("setting %s of %s is not secret; give it in config", n, r.Name)
+	}
+	if err := recipes.CheckSetting(r, n, value); err != nil {
+		secret := r.SecretSettings()
+		if len(secret) == 0 {
+			return fmt.Errorf("%s has no secret settings", r.Name)
+		}
+		return fmt.Errorf("%v; the secret settings of %s are %s", err, r.Name, strings.Join(secret, ", "))
+	}
+	return nil
+}
+
+func sortedKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// mcpSetSecret stores one secret setting of an app. An app that is
+// installed is deployed again as it is, so it takes the value; a stopped
+// one is deployed when it starts.
+func (g *Gateway) mcpSetSecret(ctx context.Context, appName, name, value string) (json.RawMessage, error) {
+	keyName := mcpKeyName(ctx)
+	a, err := g.AppByName(ctx, appName)
+	if err != nil {
+		return nil, err
+	}
+	if a.Template != "" {
+		return nil, fmt.Errorf("%s is a template install; its inputs are given when it is installed", a.Name)
+	}
+	if a.State == "removing" || gone(a) {
+		return nil, fmt.Errorf("app %s is %s, so there is nothing to set", a.Name, a.State)
+	}
+	r, err := g.appRecipe(a)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkSecretSetting(r, name, value); err != nil {
+		return nil, err
+	}
+	n := settingName(name)
+	if err := g.PutAppCredential(ctx, keyName, a.ID, recipes.SettingsNeed+"."+n, []byte(value)); err != nil {
+		return nil, err
+	}
+	msg := "Saved. It is used when the app is installed."
+	switch a.State {
+	case "running", "needs-setup", "sleeping", "starting", "stopped":
+		_, err := g.QueueInstall(ctx, keyName, InstallInput{Kind: "recipe", Action: "upgrade", App: a.ID, RequestedBy: "mcp:" + keyName + ", for its secret setting " + n})
+		switch {
+		case err == nil:
+			msg = "Saved. The app is being deployed again to take it; check on it with apps.get. An app that made its admin on its first start keeps that admin's password: change it in the app."
+		case RefusalReason(err) == ReasonAppStopped:
+			msg = "Saved. The app is stopped; it takes the value when it is started."
+		default:
+			msg = "Saved, but the app could not be deployed again yet (" + strings.TrimSuffix(sentenceOf(err), ".") + "). It takes the value on its next deploy."
+		}
+	}
+	a, err = g.GetApp(ctx, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"app": g.viewOf(a), "secret": n, "message": msg})
 }

@@ -270,7 +270,7 @@ func (g *Gateway) filterToolList(key Key) mcp.Middleware {
 			if method == "tools/call" {
 				if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
 					if _, found := g.Tool(params.Name); !found {
-						_ = g.Record(ctx, Call{KeyName: key.Name, Tool: params.Name, ArgsSummary: Summarize(params.Arguments), Status: StatusNotFound, Error: "no such tool", RequestBytes: int64(len(params.Arguments))})
+						_ = g.Record(ctx, Call{KeyName: key.Name, Tool: params.Name, ArgsSummary: SummarizeCall(params.Name, params.Arguments), Status: StatusNotFound, Error: "no such tool", RequestBytes: int64(len(params.Arguments))})
 						return toolError(noGrant(key, params.Name)), nil
 					}
 				}
@@ -309,14 +309,14 @@ func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 			if !found {
 				status = StatusNotFound
 			}
-			_ = g.Record(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: Summarize(args), Status: status, Error: noGrant(key, name), RequestBytes: int64(len(args))})
+			_ = g.Record(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: SummarizeCall(name, args), Status: status, Error: noGrant(key, name), RequestBytes: int64(len(args))})
 			return toolError(noGrant(key, name)), nil
 		}
 		if err := g.guardTool(ctx, key, tool, args); err != nil {
-			_ = g.Record(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: Summarize(args), Status: StatusRefused, Error: err.Error(), RequestBytes: int64(len(args))})
+			_ = g.Record(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: SummarizeCall(name, args), Status: StatusRefused, Error: err.Error(), RequestBytes: int64(len(args))})
 			return toolError(scrubError(err.Error())), nil
 		}
-		id, err := g.begin(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: Summarize(args), RequestBytes: int64(len(args))})
+		id, err := g.begin(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: SummarizeCall(name, args), RequestBytes: int64(len(args))})
 		if err != nil {
 			return toolError(err.Error()), nil
 		}

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -79,5 +80,88 @@ func TestSecretSettingsAreWriteOnly(t *testing.T) {
 	s, err := h.g.AppSecretsFor(context.Background(), "agent", id)
 	if err != nil || s.Creds["settings"]["admin_password"] != pw {
 		t.Fatalf("agent read: %+v %v", s.Creds, err)
+	}
+}
+
+// An AI sets secret settings over MCP: in the secrets of apps.install, or
+// with apps.set_secret (apps:deploy). The value is never echoed and never
+// in the audit log, also for a call refused before the tool runs.
+func TestSecretSettingsOverMCP(t *testing.T) {
+	h := newAppsHarness(t)
+	h.g.opts.RecipeFS = fstest.MapFS{"wiki/recipe.yaml": {Data: []byte(wikiRecipe)}}
+	if err := h.g.initRecipes(); err != nil {
+		t.Fatal(err)
+	}
+	const pw, pw2 = "the-wiki-admin-password", "another-wiki-admin-password"
+	ctx := context.Background()
+	read, deploy := appsSession(t, h, "apps:read"), appsSession(t, h, "apps:deploy")
+	if text, isErr := callText(t, read, "apps.set_secret", map[string]any{"app": "wiki", "name": "admin_password", "value": pw}); !isErr || !strings.Contains(text, "no grant") {
+		t.Fatalf("read sets a secret: %s", text)
+	}
+	// Without the secret the install is refused, and says how to give it.
+	text, isErr := callText(t, deploy, "apps.install", map[string]any{"recipe": "wiki", "name": "wiki"})
+	if !isErr || !strings.Contains(text, "apps.set_secret") {
+		t.Fatalf("install without the secret: %s", text)
+	}
+	// A secret in config, a plain setting in secrets, an unknown one: refused.
+	for _, args := range []map[string]any{
+		{"recipe": "wiki", "name": "wiki2", "config": map[string]any{"admin_password": pw}},
+		{"recipe": "wiki", "name": "wiki2", "secrets": map[string]any{"site_name": pw}},
+		{"recipe": "wiki", "name": "wiki2", "secrets": map[string]any{"nope": pw}},
+	} {
+		if text, isErr := callText(t, deploy, "apps.install", args); !isErr || strings.Contains(text, pw) {
+			t.Fatalf("install %v: %s", args, text)
+		}
+	}
+	if _, err := h.g.AppByName(ctx, "wiki2"); err == nil {
+		t.Fatal("a refused install recorded its app")
+	}
+	text, isErr = callText(t, deploy, "apps.install", map[string]any{"recipe": "wiki", "name": "wiki", "secrets": map[string]any{"admin_password": pw}})
+	if isErr || !strings.Contains(text, "queued") {
+		t.Fatalf("install with the secret: %s", text)
+	}
+	noValue(t, "apps.install", text, pw)
+	a, err := h.g.AppByName(ctx, "wiki")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := h.g.AppSecretsFor(ctx, "agent", a.ID)
+	if err != nil || s.Creds["settings"]["admin_password"] != pw {
+		t.Fatalf("agent read: %v", err)
+	}
+	// apps.set_secret, with or without "settings.".
+	text, isErr = callText(t, deploy, "apps.set_secret", map[string]any{"app": "wiki", "name": "settings.admin_password", "value": pw2})
+	if isErr || !strings.Contains(text, "Saved") {
+		t.Fatalf("set_secret: %s", text)
+	}
+	noValue(t, "apps.set_secret", text, pw2)
+	if s, _ := h.g.AppSecretsFor(ctx, "agent", a.ID); s.Creds["settings"]["admin_password"] != pw2 {
+		t.Fatal("set_secret did not store the value")
+	}
+	if text, isErr := callText(t, deploy, "apps.set_secret", map[string]any{"app": "wiki", "name": "site_name", "value": "x"}); !isErr || !strings.Contains(text, "not secret") {
+		t.Fatalf("set_secret of a plain setting: %s", text)
+	}
+	calls, _ := h.g.Calls(ctx, CallFilter{Limit: 1000})
+	for _, c := range calls {
+		noValue(t, "audit row "+c.Tool, c.ArgsSummary+c.Error, pw)
+		noValue(t, "audit row "+c.Tool, c.ArgsSummary+c.Error, pw2)
+	}
+}
+
+// The audit summary of a tool with secret arguments keeps their names,
+// never their values, whatever the values look like.
+func TestSummarizeCallRedactsSecretArguments(t *testing.T) {
+	got := SummarizeCall("apps.install", json.RawMessage(`{"name":"wiki","secrets":{"site_title":"plain words","x":"y"}}`))
+	if strings.Contains(got, "plain words") || !strings.Contains(got, `"site_title":"[redacted]"`) || !strings.Contains(got, `"name":"wiki"`) {
+		t.Fatalf("apps.install: %s", got)
+	}
+	got = SummarizeCall("apps.set_secret", json.RawMessage(`{"app":"wiki","name":"site_title","value":"plain words"}`))
+	if strings.Contains(got, "plain words") || !strings.Contains(got, `"name":"site_title"`) {
+		t.Fatalf("apps.set_secret: %s", got)
+	}
+	// Any tool: everything under a secret key.
+	got = Summarize(json.RawMessage(`{"credentials":{"user":"ana","note":"plain words"}}`))
+	if strings.Contains(got, "plain words") || strings.Contains(got, "ana") {
+		t.Fatalf("under a secret key: %s", got)
 	}
 }

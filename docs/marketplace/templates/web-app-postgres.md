@@ -50,7 +50,7 @@ Worked out from the template, not taken from the publisher's word.
 - **Internet-facing**: your code: built and deployed only into this workspace's own space, at the address the template names; PostgreSQL: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
 - **Data it keeps**: your code: in its own repository in your Gitea; PostgreSQL: `/var/lib/postgresql/data`, 2 GB on small, 10 GB on medium, 50 GB on large (makes its own password, kept in the secret store).
-- **AI tools**: 62 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+- **AI tools**: 63 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
 
 ## Security
 
@@ -62,7 +62,7 @@ Verified: reviewed by Hatch Work and shipped inside this Hatchyard release. It r
 
 ## Tools your AI gets
 
-62 tools: 27 read, 35 write.
+63 tools: 27 read, 36 write.
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
@@ -1997,17 +1997,18 @@ Example call:
 
 ### Apps deploy (write)
 
-Needs the right `apps:deploy`. 4 tools. The template's own key does not hold this right.
+Needs the right `apps:deploy`. 5 tools. The template's own key does not hold this right.
 
 #### `apps.install`
 
-Install an app from a recipe, or install again an app that was removed. Credentials are never passed here: a recipe that needs one installs only after a person binds it in the console.
+Install an app from a recipe, or install again an app that was removed. Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
 | `name` | string | required | The app's name: lower-case letters, digits and dashes |
 | `recipe` | string | required | The recipe to install, such as uptime-kuma |
-| `config` | object | optional | The recipe's settings, by name |
+| `config` | object | optional | The recipe's plain settings, by name |
+| `secrets` | object | optional | The recipe's secret settings, by name, such as admin\_password. Write-only: never shown or logged. |
 | `size` | one of small, medium, large | optional | How much CPU, memory and disk it gets; small when left out |
 
 Example call:
@@ -2021,7 +2022,34 @@ Example call:
       "name": "<name>",
       "recipe": "<recipe>",
       "config": {},
+      "secrets": {},
       "size": "small"
+    }
+  }
+}
+```
+
+#### `apps.set_secret`
+
+Set one secret setting of an app, such as admin\_password: the value is stored sealed and never shown or logged. An app that is installed is deployed again to take it.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `app` | string | required | The app's name |
+| `name` | string | required | The secret setting's name, such as admin\_password |
+| `value` | string | required | Its value. Write-only: never shown or logged. |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.set_secret",
+    "arguments": {
+      "app": "<app>",
+      "name": "<name>",
+      "value": "<value>"
     }
   }
 }
