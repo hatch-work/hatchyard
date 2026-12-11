@@ -110,9 +110,9 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 				return nil, fmt.Errorf("argument %q is not a valid path segment", p.Name)
 			}
 			esc := url.PathEscape(v)
-			if strings.HasSuffix(up.Path, "{"+p.Name+"}") {
-				// The last parameter, with nothing after it, may be a path of
-				// several parts, such as a file in a repository.
+			if keepsSlashes(up.Path, p.Name) {
+				// A file path, such as Gitea's {filepath}, may have several
+				// parts; each part is escaped on its own.
 				var err error
 				if esc, err = escapePathParts(v); err != nil {
 					return nil, fmt.Errorf("argument %q %v", p.Name, err)
@@ -241,6 +241,20 @@ func (e Executor) Invoke(ctx context.Context, upstream json.RawMessage, secret s
 	}
 	out, _ := json.Marshal(string(data))
 	return out, nil
+}
+
+// slashParams are the path parameter names that may hold a "/": they name
+// a file or folder, such as Gitea's {filepath}. Every other path parameter
+// is one segment, with "/" escaped, so that an argument like repo
+// "r/keys/5" cannot turn DELETE /repos/{owner}/{repo} into a call on
+// another endpoint.
+var slashParams = map[string]bool{"filepath": true, "path": true}
+
+// keepsSlashes reports whether the parameter name may hold several parts:
+// it must be one of slashParams and fill the last segment of the template
+// on its own ("/contents/{filepath}", not "/{path}.json" or "/{path}/x").
+func keepsSlashes(template, name string) bool {
+	return slashParams[name] && strings.HasSuffix(template, "/{"+name+"}")
 }
 
 // escapePathParts escapes each "/"-separated part of v on its own and joins
