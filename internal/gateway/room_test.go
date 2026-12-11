@@ -40,7 +40,7 @@ func TestRoomDoesNotFit(t *testing.T) {
 	// 70 MB left, and uptime-kuma small asks for its 160 MB reserve.
 	h.g.SetRoomCluster(roomOf(4000, 1024, 100, 800))
 	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "status", "recipe": "uptime-kuma", "size": "small"})
-	want := "This server doesn't have room for status (it needs about 0.03 CPU and 160 MB of memory; 70 MB of memory is free). Remove an app you no longer use, or move to a bigger server."
+	want := "This server doesn't have room for status: it needs about 160 MB of memory reserved, and 70 MB is still unreserved on this server. Apps keep their reserved room even while they use less of it. Remove an app you no longer use, or move to a bigger server."
 	if code != http.StatusConflict || !strings.Contains(raw, want) {
 		t.Fatalf("no room: %d %s\nwant %s", code, raw, want)
 	}
@@ -50,7 +50,7 @@ func TestRoomDoesNotFit(t *testing.T) {
 	// Short of CPU instead.
 	h.g.SetRoomCluster(roomOf(1000, 8192, 960, 0))
 	code, _, raw = h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "status", "recipe": "uptime-kuma", "size": "small"})
-	if code != http.StatusConflict || !strings.Contains(raw, "; 0 CPU is free)") {
+	if code != http.StatusConflict || !strings.Contains(raw, "it needs about 0.03 CPU reserved, and 0 CPU is still unreserved") {
 		t.Fatalf("no CPU: %d %s", code, raw)
 	}
 }
@@ -95,7 +95,7 @@ func TestRoomCountsSharedInstanceOnce(t *testing.T) {
 	f := roomOf(4000, 1024, 0, 400)
 	h.g.SetRoomCluster(f)
 	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "news", "recipe": "listmonk", "size": "small"})
-	if code != http.StatusConflict || !strings.Contains(raw, "it needs about 0.1 CPU and 576 MB of memory") {
+	if code != http.StatusConflict || !strings.Contains(raw, "it needs about 576 MB of memory reserved") {
 		t.Fatalf("listmonk with a new shared instance: %d %s", code, raw)
 	}
 	f.room.Shared["postgres"] = true
@@ -117,7 +117,7 @@ func TestRoomCheckForAStack(t *testing.T) {
 		t.Fatalf("two fit: %d %s", code, raw)
 	}
 	code, raw := stack(4)
-	if code != http.StatusConflict || !strings.Contains(raw, noRoomStart+"Status kit (it needs about 0.1 CPU and 640 MB of memory;") {
+	if code != http.StatusConflict || !strings.Contains(raw, noRoomStart+"Status kit: it needs about 640 MB of memory reserved, and 370 MB is still unreserved") {
 		t.Fatalf("four do not: %d %s", code, raw)
 	}
 	// The ceiling counts the stack's apps with the ones there.
@@ -186,7 +186,7 @@ func TestRoomCountsTheBuildingBlockFirst(t *testing.T) {
 	f.room.Shared["postgres"] = true
 	h.g.SetRoomCluster(f)
 	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "stats", "recipe": "umami", "size": "small"})
-	if code != http.StatusConflict || !strings.Contains(raw, "it needs about 0.04 CPU and 256 MB of memory") {
+	if code != http.StatusConflict || !strings.Contains(raw, "it needs about 256 MB of memory reserved") {
 		t.Fatalf("umami with Rollouts first: %d %s", code, raw)
 	}
 }
@@ -202,5 +202,28 @@ func TestBlockRequestsMatchTheBundles(t *testing.T) {
 	want := fmt.Sprintf(`requests: { cpu: "%dm", memory: "%dMi" }`, n.cpuM, n.memB/mi)
 	if !strings.Contains(string(data), want) || strings.Count(string(data), "requests:") != 1 {
 		t.Fatalf("bundles/rollouts/values.yaml no longer asks for %s alone; update blockRequests", want)
+	}
+}
+
+// Over MCP on a server whose sizes are hidden (a hosted standard plan),
+// the AI reads the calm sentence, never the server's capacity; where the
+// team runs the server it reads the figures.
+func TestRoomRefusalOverMCP(t *testing.T) {
+	h := newAppsHarness(t)
+	h.g.SetRoomCluster(roomOf(4000, 1024, 100, 800))
+	deploy := appsSession(t, h, "apps:deploy")
+	text, isErr := callText(t, deploy, "apps.install", map[string]any{"recipe": "uptime-kuma", "name": "status"})
+	if !isErr || !strings.Contains(text, "still unreserved on this server") {
+		t.Fatalf("self-run server: %s", text)
+	}
+	h.g.opts.MaxSize = "small"
+	text, isErr = callText(t, deploy, "apps.install", map[string]any{"recipe": "uptime-kuma", "name": "status"})
+	if !isErr || text != hostedRoomText("status") {
+		t.Fatalf("hosted server: %s", text)
+	}
+	for _, w := range []string{"MB", "CPU", "memory", "bigger server"} {
+		if strings.Contains(text, w) {
+			t.Fatalf("hosted refusal names %q: %s", w, text)
+		}
 	}
 }

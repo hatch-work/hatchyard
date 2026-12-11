@@ -287,17 +287,22 @@ func (g *Gateway) checkRoom(room *ServerRoom, what string, parts []roomPart, app
 	if !shortCPU && !shortMem {
 		return nil
 	}
-	var free string
+	// The figures are reservations (requests), not use: an app reserves
+	// a tenth of its CPU limit and its measured memory (generate.Requests),
+	// and the server keeps that room for it even while it uses less. So
+	// a server can have memory unused and still no room to reserve.
+	var needs, left string
 	switch {
 	case shortCPU && shortMem:
-		free = fmt.Sprintf("%s CPU and %s of memory are free", cpuWords(freeCPU), memWords(freeMem))
+		needs = fmt.Sprintf("%s CPU and %s of memory", cpuWords(need.cpuM), memWords(need.memB))
+		left = fmt.Sprintf("%s CPU and %s are", cpuWords(freeCPU), memWords(freeMem))
 	case shortCPU:
-		free = cpuWords(freeCPU) + " CPU is free"
+		needs, left = cpuWords(need.cpuM)+" CPU", cpuWords(freeCPU)+" CPU is"
 	default:
-		free = memWords(freeMem) + " of memory is free"
+		needs, left = memWords(need.memB)+" of memory", memWords(freeMem)+" is"
 	}
-	return refuseFor(ReasonNoRoom, http.StatusConflict, "%s%s (it needs about %s CPU and %s of memory; %s). Remove an app you no longer use, or move to a bigger server.",
-		noRoomStart, what, cpuWords(need.cpuM), memWords(need.memB), free)
+	return refuseFor(ReasonNoRoom, http.StatusConflict, "%s%s: it needs about %s reserved, and %s still unreserved on this server. Apps keep their reserved room even while they use less of it. Remove an app you no longer use, or move to a bigger server.",
+		noRoomStart, what, needs, left)
 }
 
 // cpuWords is millicores as cores in plain words: 0.05, 0.3, 1.5.
@@ -391,4 +396,27 @@ func (g *Gateway) apiCheckRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"fits": true})
+}
+
+// hostedRoomText is what an AI reads of a capacity refusal on a server
+// whose sizes are hidden (a hosted standard plan, sizesHidden): capacity
+// there is the operator's to handle, and the customer never reads about
+// CPU, memory or a bigger server, as in the console (console/capacity.go).
+func hostedRoomText(what string) string {
+	return "There isn't room for " + what + " on this workspace yet. The people who run it have been told and are making room; try again a little later."
+}
+
+// toolCapacity words a capacity refusal for an AI's tool call: on a server
+// whose sizes are hidden the calm sentence, with the operator's own
+// sentence logged at Error so it reaches the alerts; elsewhere, where the
+// team runs the server, the refusal as it is. Any other error is returned
+// unchanged.
+func (g *Gateway) toolCapacity(ctx context.Context, keyName, what string, err error) error {
+	reason := RefusalReason(err)
+	if (reason != ReasonNoRoom && reason != ReasonAppLimit) || !g.sizesHidden() {
+		return err
+	}
+	slog.ErrorContext(ctx, "a hosted workspace has no room for an app an AI asked for", "kind", reason, "install", g.installID,
+		"what", what, "caller", keyName, "gateway_says", err.Error())
+	return refuseFor(reason, http.StatusConflict, "%s", hostedRoomText(what))
 }

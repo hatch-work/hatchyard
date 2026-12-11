@@ -281,7 +281,7 @@ func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, con
 	case isNotFound(err):
 		a, err = g.CreateApp(ctx, keyName, AppInput{Name: name, Recipe: recipe, Size: size, Config: config, CreatedBy: "mcp:" + keyName})
 		if err != nil {
-			return nil, err
+			return nil, g.toolCapacity(ctx, keyName, name, err)
 		}
 	default:
 		return nil, err
