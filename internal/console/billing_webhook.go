@@ -24,6 +24,11 @@ const (
 	evCheckoutAsyncPaid  = "checkout.session.async_payment_succeeded"
 	evCheckoutExpired    = "checkout.session.expired"
 	evCheckoutAsyncFail  = "checkout.session.async_payment_failed"
+	evSubCreated         = "customer.subscription.created"
+	evSubUpdated         = "customer.subscription.updated"
+	evSubDeleted         = "customer.subscription.deleted"
+	evInvoicePaid        = "invoice.paid"
+	evInvoiceFailed      = "invoice.payment_failed"
 	stripeVersionProblem = "stripe-version"
 )
 
@@ -33,6 +38,11 @@ var handledEvents = map[string]bool{
 	evCheckoutAsyncPaid: true,
 	evCheckoutExpired:   true,
 	evCheckoutAsyncFail: true,
+	evSubCreated:        true,
+	evSubUpdated:        true,
+	evSubDeleted:        true,
+	evInvoicePaid:       true,
+	evInvoiceFailed:     true,
 }
 
 // stripeWebhook is POST /api/stripe/webhook, in §5.4's order: the
@@ -118,6 +128,31 @@ func (s *Server) handleEvent(ctx context.Context, ev *stripe.Event) error {
 			return nil
 		}
 		return s.store.ExpireCheckout(cs.ID)
+	case evSubCreated, evSubUpdated, evSubDeleted:
+		var obj struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(ev.Data.Object, &obj); err != nil || obj.ID == "" {
+			s.log.ErrorContext(ctx, "billing: a webhook event's subscription could not be read, so it was dropped", "event_id", ev.ID, "type", ev.Type)
+			return nil
+		}
+		return s.syncSubscription(ctx, obj.ID, ev.Created)
+	case evInvoicePaid, evInvoiceFailed:
+		var in stripe.Invoice
+		if err := json.Unmarshal(ev.Data.Object, &in); err != nil || in.ID == "" {
+			s.log.ErrorContext(ctx, "billing: a webhook event's invoice could not be read, so it was dropped", "event_id", ev.ID, "type", ev.Type)
+			return nil
+		}
+		subID := in.SubscriptionID()
+		if subID == "" {
+			return nil // not a plan's invoice
+		}
+		if err := s.syncSubscription(ctx, subID, ev.Created); err != nil {
+			return err
+		}
+		if ev.Type == evInvoiceFailed {
+			return s.mailPlanDeclined(ctx, ev.ID, subID)
+		}
 	}
 	return nil
 }
@@ -203,6 +238,7 @@ func (s *Server) applyCheckout(ctx context.Context, cs *stripe.CheckoutSession, 
 	if err != nil || !applied {
 		return err
 	}
+	s.afterSync(ctx, paid)
 	s.audit(row.AccountID, "billing_paid", "checkout "+row.ID+" plan "+row.Plan+" "+row.Interval)
 	needs, err := s.teamNeedsServer(row.TeamID)
 	if err != nil {
@@ -219,6 +255,167 @@ func (s *Server) applyCheckout(ctx context.Context, cs *stripe.CheckoutSession, 
 	}
 	if err != nil {
 		s.log.ErrorContext(ctx, "billing: the paid server could not be ordered yet; the sweep tries again", "team_id", row.TeamID, "checkout_id", row.ID, "err", err)
+	}
+	return nil
+}
+
+// Console problem keys of subscription sync.
+func subPlanUnknownKey(subID string) string { return "plan-unknown-sub:" + subID }
+func planUnpaidKey(teamID int64) string     { return "plan-unpaid:" + strconv.FormatInt(teamID, 10) }
+func planEndedKey(teamID int64) string      { return "plan-ended:" + strconv.FormatInt(teamID, 10) }
+
+// syncSubscription brings the console's copy of the Stripe subscription
+// subID up to date: it reads the subscription again (an event's object may
+// be older than Stripe's present state), maps its status (R12: only active
+// and trialing count as paid; a status Stripe adds later is past_due), takes
+// plan and interval from items[0]'s lookup key, and writes it with
+// UpdateSubscription, which keeps a newer stamp and never lowers Enterprise.
+// stamp is the event's created time (R7), never the console's clock. A
+// lookup key the catalogue does not know keeps the stored plan and opens
+// problemPlanUnknown; the status is still written. A subscription the
+// console does not hold (another team's old one, one made outside the
+// console, or one whose checkout is not applied yet) is logged and does
+// nothing. An error means "try again".
+func (s *Server) syncSubscription(ctx context.Context, subID string, stamp int64) error {
+	row, err := s.store.SubscriptionByStripeID(subID)
+	if errors.Is(err, ErrNotFound) {
+		s.log.InfoContext(ctx, "billing: an event for a subscription the console does not hold was ignored", "subscription", subID)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	sub, err := s.billing.Stripe.GetSubscription(ctx, subID)
+	var se *stripe.Error
+	if errors.As(err, &se) && se.Code == "resource_missing" {
+		s.log.WarnContext(ctx, "billing: Stripe no longer has a subscription the console holds; nothing was changed", "subscription", subID, "team_id", row.TeamID)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	next := row
+	next.Status = stripeStatus(sub.Status)
+	next.CancelAtPeriodEnd = sub.CancelAtPeriodEnd
+	next.StripeUpdated = stamp
+	got := "none"
+	if len(sub.Items.Data) > 0 {
+		item := sub.Items.Data[0]
+		got = capLen(item.Price.LookupKey, 80)
+		if item.CurrentPeriodEnd > 0 {
+			next.PeriodEnd = time.Unix(item.CurrentPeriodEnd, 0).UTC()
+		}
+	}
+	planID, interval, known := "", "", false
+	if len(sub.Items.Data) > 0 {
+		planID, interval, known = parseLookupKey(sub.Items.Data[0].Price.LookupKey)
+	}
+	if known {
+		next.Plan, next.Interval = planID, interval
+	}
+	var tier string
+	if plan, ok := planByID(next.Plan); ok {
+		tier = plan.Tier
+	} else if tier, err = s.store.TeamPlan(row.TeamID); err != nil {
+		return err
+	}
+	written, err := s.store.UpdateSubscription(next, tier, s.now())
+	if err != nil {
+		return err
+	}
+	if !written {
+		s.log.InfoContext(ctx, "billing: an older or out-of-order subscription event was not written", "subscription", subID, "team_id", row.TeamID, "stamp", stamp)
+		return nil
+	}
+	if known {
+		s.clearProblem(ctx, subPlanUnknownKey(subID))
+	} else {
+		s.raiseProblem(ctx, subPlanUnknownKey(subID), problemPlanUnknown, row.TeamID,
+			fmt.Sprintf("Subscription %s is on price %q, which is not one of this console's plans, so the team's plan was left at %s %s. Its status is still kept up to date. Put it back on a Hatchyard price in the Stripe dashboard.",
+				subID, got, row.Plan, row.Interval))
+	}
+	if next.Status != row.Status {
+		s.audit(0, "billing_status", fmt.Sprintf("team %d subscription %s %s -> %s", row.TeamID, subID, row.Status, next.Status))
+	}
+	if stored, err := s.store.Subscription(row.TeamID); err == nil {
+		next = stored
+	}
+	s.afterSync(ctx, next)
+	return nil
+}
+
+// afterSync runs after the team's subscription row is written, by the
+// webhook or a paid checkout. Stopping an unpaid workspace and ending a
+// canceled one are not built yet (Tasks 9 and 10, after launch): until they
+// are, nothing is stopped or deleted, and a console problem tells the owner
+// a team is unpaid or its plan has ended while its workspace keeps running.
+// Task 9 holds and releases the workspace here (holdReasonFor); Task 10
+// deletes from the billing sweep.
+func (s *Server) afterSync(ctx context.Context, sub billingSub) {
+	if sub.Status == subUnpaid {
+		s.raiseProblem(ctx, planUnpaidKey(sub.TeamID), problemPlanUnpaid, sub.TeamID,
+			fmt.Sprintf("Stripe marks the plan unpaid: every retry of its payment was declined (subscription %s). The workspace keeps running, because stopping unpaid workspaces is not built yet. Stop its apps by hand if it should not run, or wait for a team admin to update the card.", sub.SubscriptionID))
+	} else {
+		s.clearProblem(ctx, planUnpaidKey(sub.TeamID))
+	}
+	if sub.Status == subCanceled {
+		ended := sub.PeriodEnd
+		if sub.EndedAt != nil {
+			ended = *sub.EndedAt
+		}
+		s.raiseProblem(ctx, planEndedKey(sub.TeamID), problemPlanEnded, sub.TeamID,
+			fmt.Sprintf("The plan ended on %s (subscription %s). The workspace keeps running and its data is kept, because ending plans is not built yet. Stop or remove it by hand when it should go.",
+				ended.UTC().Format("2 January 2006"), sub.SubscriptionID))
+	} else {
+		s.clearProblem(ctx, planEndedKey(sub.TeamID))
+	}
+}
+
+// Plan payment declined (§7.3): the email to each team admin when a plan's
+// payment is declined.
+const (
+	planDeclinedSubject = "Your Hatchyard payment didn't go through"
+	planDeclinedBody    = "We couldn't take %s payment for your hosting plan. Your workspace keeps running for now. Update your card: %s/billing"
+)
+
+// planDeclinedKey is the outbox key of one declined attempt's email to one
+// admin: a replayed event queues nothing more.
+func planDeclinedKey(eventID string, accountID int64) string {
+	return "plan-declined:" + eventID + ":" + strconv.FormatInt(accountID, 10)
+}
+
+// mailPlanDeclined queues the Plan payment declined email for the failed
+// invoice event eventID to every admin of the team holding subscription
+// subID. A subscription the console does not hold mails no one.
+func (s *Server) mailPlanDeclined(ctx context.Context, eventID, subID string) error {
+	sub, err := s.store.SubscriptionByStripeID(subID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	members, err := s.store.TeamMembers(sub.TeamID)
+	if err != nil {
+		return err
+	}
+	period := "this month's"
+	if sub.Interval == intervalYear {
+		period = "this year's"
+	}
+	body := fmt.Sprintf(planDeclinedBody, period, s.publicURL)
+	now, sent := s.now(), 0
+	for _, m := range members {
+		if m.Role != RoleAdmin || m.Expired(now) {
+			continue
+		}
+		if err := s.enqueueMail(planDeclinedKey(eventID, m.AccountID), m.Email, planDeclinedSubject, body); err != nil {
+			return err
+		}
+		sent++
+	}
+	if sent == 0 {
+		s.log.WarnContext(ctx, "billing: a plan's payment was declined but its team has no admin to tell", "team_id", sub.TeamID, "subscription", subID)
 	}
 	return nil
 }

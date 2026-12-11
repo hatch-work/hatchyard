@@ -38,6 +38,8 @@ const (
 	problemDomainOvercharged    = "domain_overcharged"
 	problemDomainPointStuck     = "domain_point_stuck"
 	problemDomainRenewalDue     = "domain_renewal_due"
+	problemPlanUnpaid           = "plan_unpaid"
+	problemPlanEnded            = "plan_ended"
 )
 
 // consoleProblem is one open problem the console raised. TeamID is 0 when

@@ -251,6 +251,93 @@ func (s *Server) SetPaymentStatus(sessionID, status string) error {
 	return nil
 }
 
+// SetSubscription changes the subscription id in place, as Stripe would
+// (a renewal that fails, a plan changed in the portal, a cancel), by calling
+// f with it under the fake's lock. Its items are under
+// sub["items"].(map[string]any)["data"].([]map[string]any). It panics when
+// the fake has no such subscription.
+func (s *Server) SetSubscription(id string, f func(sub map[string]any)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sub, ok := s.subscriptions[id]
+	if !ok {
+		panic("stripetest: no subscription " + id)
+	}
+	f(sub)
+}
+
+// SubscriptionJSON is the subscription id as it stands, ready to be a
+// customer.subscription.* event's object. It panics when the fake has no
+// such subscription.
+func (s *Server) SubscriptionJSON(id string) json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sub, ok := s.subscriptions[id]
+	if !ok {
+		panic("stripetest: no subscription " + id)
+	}
+	return mustJSON(sub)
+}
+
+// InvoiceJSON is an invoice invoiceID billing the subscription subID, ready
+// to be an invoice.paid or invoice.payment_failed event's object: paid when
+// the subscription is active, open otherwise. Under the pinned API version
+// the subscription is at parent.subscription_details.subscription. It panics
+// when the fake has no such subscription.
+func (s *Server) InvoiceJSON(subID, invoiceID string) json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sub, ok := s.subscriptions[subID]
+	if !ok {
+		panic("stripetest: no subscription " + subID)
+	}
+	var amount int64
+	currency := ""
+	if items, _ := sub["items"].(map[string]any)["data"].([]map[string]any); len(items) > 0 {
+		if p, ok := items[0]["price"].(map[string]any); ok {
+			amount, _ = p["unit_amount"].(int64)
+			currency, _ = p["currency"].(string)
+		}
+	}
+	status, paid := "open", int64(0)
+	if sub["status"] == "active" {
+		status, paid = "paid", amount
+	}
+	return mustJSON(map[string]any{
+		"id": invoiceID, "object": "invoice", "status": status, "customer": sub["customer"],
+		"amount_due": amount, "amount_paid": paid, "currency": currency,
+		"billing_reason": "subscription_cycle", "created": s.now().Unix(), "livemode": false,
+		"parent": map[string]any{
+			"type":                 "subscription_details",
+			"subscription_details": map[string]any{"subscription": subID},
+		},
+	})
+}
+
+// ExpireCheckout marks an open session expired, as Stripe does when nobody
+// pays in time, and returns it, ready to be a checkout.session.expired
+// event's object. It panics when the fake has no such session.
+func (s *Server) ExpireCheckout(sessionID string) json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cs, ok := s.sessions[sessionID]
+	if !ok {
+		panic("stripetest: no session " + sessionID)
+	}
+	if cs["status"] == "open" {
+		cs["status"] = "expired"
+	}
+	return mustJSON(public(cs))
+}
+
+func mustJSON(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
 // Event describes a webhook event for SignedEvent.
 type Event struct {
 	ID                 string
