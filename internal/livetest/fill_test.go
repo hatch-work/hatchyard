@@ -115,6 +115,7 @@ const (
 	stopRoom      = "room"       // a pod could not be placed: the node is full
 	stopNoRoom    = "no-room"    // the gateway refused the next app: no room on the server
 	stopSlow      = "slow"       // an app was not running within fillAppLimit
+	stopCrash     = "crash"      // an app kept crashing past fillAppLimit; the job fails
 	stopCap       = "cap"        // fillHardCap apps installed
 	stopTime      = "time"       // the phase's or the test's time is short
 	stopNoAddress = "no-address" // no recipe left whose address is free
@@ -190,8 +191,12 @@ type tmplFillApp struct {
 	State   string `json:"state"`
 	Up      bool   `json:"up"`
 	Seconds int    `json:"seconds"`
-	// Restarts counts its containers' restarts by the time it ran.
+	// Restarts counts its containers' restarts by the time it ran, or by
+	// the time the fill gave up on it.
 	Restarts int `json:"restarts,omitempty"`
+	// LastExit is how its container last ended (exit code and reason,
+	// such as "137 OOMKilled"), for an app that kept crashing.
+	LastExit string `json:"last_exit,omitempty"`
 	// What the whole app asks for and uses: every pod of its namespace,
 	// the data instances it started for itself included, as they take
 	// room on the server with it.
@@ -311,6 +316,11 @@ func (r *tmplRun) fill(wakeApp gateway.App) {
 	}
 	t.Logf("The fill stopped after %d apps: %s", len(f.Apps), f.StopWhy)
 	r.measureFill(f)
+	if f.Stop == stopCrash {
+		// Measured, but never green: a fill app that cannot run is a
+		// fault in its recipe or its size.
+		t.Errorf("%s", f.StopWhy)
+	}
 }
 
 // fillCandidates are the recipes of list this checkout can install alone
@@ -482,9 +492,12 @@ func (r *tmplRun) fillOne(name, recipe string) (tmplFillApp, *fillStop) {
 		}
 		if time.Since(start) > fillAppLimit {
 			if lastCrash != "" {
-				// The failure report shows the shared PostgreSQL's
-				// connections again.
-				t.Fatalf("The fill app %s was not running %s after its request, and not for room on the node: its container kept crashing. Last seen: %s", name, fillAppLimit, lastCrash)
+				// The fill stops here and still measures the apps that
+				// ran; fill fails the job once they are measured.
+				fa.State, fa.Restarts, fa.LastExit = "crashed", r.restarts(a.Namespace), r.lastExit(a.Namespace)
+				why := fmt.Sprintf("The fill app %s was not running %s after its request, and not for room on the node: its container kept crashing (%d restarts, last exit %s). Last seen: %s", name, fillAppLimit, fa.Restarts, fa.LastExit, lastCrash)
+				t.Log(why)
+				return done(), &fillStop{kind: stopCrash, why: why}
 			}
 			why := fmt.Sprintf("%s was not running %s after its request (it is %s: %s), though every pod found room.", name, fillAppLimit, a.State, redact(a.Message))
 			t.Log(why)
@@ -572,6 +585,32 @@ func (r *tmplRun) crashing(ns string) string {
 		}
 	}
 	return ""
+}
+
+// lastExit says how the most restarted container in the namespace last
+// ended, as "<exit code> <reason>", or "" when none has ended.
+func (r *tmplRun) lastExit(ns string) string {
+	if ns == "" {
+		return ""
+	}
+	pods, err := r.kube.CoreV1().Pods(ns).List(r.ctx, metav1.ListOptions{})
+	if err != nil {
+		return ""
+	}
+	return podsLastExit(pods.Items)
+}
+
+// podsLastExit is lastExit's choice among pods.
+func podsLastExit(pods []corev1.Pod) string {
+	out, most := "", int32(-1)
+	for _, p := range pods {
+		for _, cs := range append(append([]corev1.ContainerStatus(nil), p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...) {
+			if term := cs.LastTerminationState.Terminated; term != nil && cs.RestartCount > most {
+				out, most = strings.TrimSpace(fmt.Sprintf("%d %s", term.ExitCode, term.Reason)), cs.RestartCount
+			}
+		}
+	}
+	return out
 }
 
 // restarts counts the restarts of every container in the namespace.
@@ -974,6 +1013,8 @@ func stopWords(kind string) string {
 		return "the node had no room for the next app"
 	case stopSlow:
 		return fmt.Sprintf("an app was not running within %s", fillAppLimit)
+	case stopCrash:
+		return fmt.Sprintf("an app kept crashing for %s", fillAppLimit)
 	case stopNoRoom:
 		return "the gateway refused: no room"
 	case stopCap:
@@ -1217,5 +1258,24 @@ func TestFillCandidatesFakeCredentials(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(f.Notes, "\n"), "open-webui: runs on made-up values for openai.api_key") {
 		t.Fatalf("notes: %q", f.Notes)
+	}
+}
+
+func TestFillPodsLastExit(t *testing.T) {
+	pod := func(restarts int32, code int32, reason string) corev1.Pod {
+		cs := corev1.ContainerStatus{Name: "app", RestartCount: restarts}
+		if reason != "" || code != 0 {
+			cs.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{ExitCode: code, Reason: reason}
+		}
+		return corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{cs}}}
+	}
+	if got := podsLastExit([]corev1.Pod{pod(0, 0, "")}); got != "" {
+		t.Fatalf("no exit: %q", got)
+	}
+	if got := podsLastExit([]corev1.Pod{pod(1, 1, "Error"), pod(4, 137, "OOMKilled")}); got != "137 OOMKilled" {
+		t.Fatalf("most restarted: %q", got)
+	}
+	if stopWords(stopCrash) == stopWords("") {
+		t.Fatal("stopCrash has no words")
 	}
 }
