@@ -42,6 +42,7 @@ const (
 	problemPlanEnded            = "plan_ended"
 	problemDomainPaidWhileOff   = "domain_paid_while_off"
 	problemDomainSweep          = "domain_sweep_failed"
+	problemDomainOffRegistering = "domain_registering_while_off"
 )
 
 // consoleProblem is one open problem the console raised. TeamID is 0 when

@@ -691,3 +691,97 @@ func TestDomainPaidWhileDomainsOffRefunds(t *testing.T) {
 		t.Error("a paid domain session with no order raised nothing")
 	}
 }
+
+// offPaidOrder stores a paid order of team for name on a console with
+// domain buying off, paid through a real session at the fake Stripe.
+func offPaidOrder(t *testing.T, e *billingEnv, team int64, id, name string) domainOrder {
+	t.Helper()
+	ctx := context.Background()
+	now := e.clock.Now()
+	o := domainOrder{ID: id, TeamID: team, Kind: domainKindBuy, Domain: name, Years: 1, CostCents: 1099, PriceCents: 1599,
+		State: domainPendingPayment, CreatedAt: now, UpdatedAt: now}
+	if err := e.store.CreateDomainOrder(o); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := e.srv.billing.Stripe.CreateCheckoutSession(ctx, stripe.CheckoutSessionParams{Mode: "payment", ClientReferenceID: id,
+		SuccessURL: testPublicURL + "/domains/return?o=" + id, CancelURL: testPublicURL + "/domains?cancelled=1",
+		LineItems: []stripe.LineItem{{Quantity: 1, PriceData: &stripe.PriceData{Currency: "usd", UnitAmount: 1599, ProductName: name + " (1 year)"}}},
+		Metadata:  map[string]string{"team_id": strconv.FormatInt(team, 10), "domain_order_id": id}}, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.SetDomainOrderSession(id, cs.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := e.store.MarkDomainPaid(id, sessionPI(t, e.completed(cs.ID)), now); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	o, err = e.store.DomainOrder(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func TestDomainSweepWithDomainsOff(t *testing.T) {
+	e := newBillingEnv(t)
+	_, team := e.adminTeam()
+	now := e.clock.Now()
+	paid := offPaidOrder(t, e, team, "dom-off-paid", "example.org")
+	reg := offPaidOrder(t, e, team, "dom-off-registering", "example.net")
+	if ok, err := e.store.ClaimDomainRegister(reg.ID, 0, now); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	refunding := offPaidOrder(t, e, team, "dom-off-refunding", "example.test")
+	if err := e.store.StartDomainRefund(refunding.ID, "price_changed", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.NoteRefundTry(refunding.ID, now.Add(domainRetryWait), "price_changed", now); err != nil {
+		t.Fatal(err)
+	}
+	if e.srv.domainsOn() {
+		t.Fatal("domain buying is on")
+	}
+
+	e.srv.SweepDomains(context.Background())
+	// Paid: refunded in full, with a problem.
+	if got, _ := e.store.DomainOrder(paid.ID); got.State != domainRefunded || got.LastError != refundDomainsOff {
+		t.Errorf("paid order: %q (%q)", got.State, got.LastError)
+	}
+	if !e.problemOpen(domainOffKey(paid.ID)) {
+		t.Error("no paid-while-off problem")
+	}
+	// Registering: left alone, raised for a check by hand.
+	if got, _ := e.store.DomainOrder(reg.ID); got.State != domainRegistering {
+		t.Errorf("registering order: %q", got.State)
+	}
+	if !e.problemOpen(domainOffRegisteringKey(reg.ID)) {
+		t.Error("no check-by-hand problem for the registering order")
+	}
+	// Refunding: not due yet, then retried with the next try's key.
+	if got, _ := e.store.DomainOrder(refunding.ID); got.State != domainRefunding {
+		t.Errorf("refunding order before its next try: %q", got.State)
+	}
+	e.clock.Advance(domainRetryWait)
+	e.srv.SweepDomains(context.Background())
+	if got, _ := e.store.DomainOrder(refunding.ID); got.State != domainRefunded {
+		t.Errorf("refunding order: %q (%q)", got.State, got.LastError)
+	}
+	var keys []string
+	for _, r := range e.stripeCalls("POST", "/v1/refunds") {
+		keys = append(keys, r.IdempotencyKey)
+	}
+	if strings.Join(keys, " ") != "refund:"+paid.ID+":1 refund:"+refunding.ID+":2" {
+		t.Errorf("refund keys %v", keys)
+	}
+	for _, id := range []string{reg.ID} {
+		for _, k := range keys {
+			if strings.Contains(k, id) {
+				t.Error("the registering order was refunded")
+			}
+		}
+	}
+	if e.problemOpen(domainSweepKey) {
+		t.Error("the sweep raised its own problem")
+	}
+}

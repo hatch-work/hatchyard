@@ -67,11 +67,14 @@ const (
 // Console problem keys of domain buying.
 const domainSweepKey = "domain:sweep"
 
-func domainNotOursKey(orderID string) string     { return "domain:" + orderID }
-func domainAmountKey(orderID string) string      { return "domain:amount:" + orderID }
-func domainGaveUpKey(orderID string) string      { return "domain:gaveup:" + orderID }
-func domainOverKey(orderID string) string        { return "domain:over:" + orderID }
-func domainOffKey(orderID string) string         { return "domain:off:" + orderID }
+func domainNotOursKey(orderID string) string { return "domain:" + orderID }
+func domainAmountKey(orderID string) string  { return "domain:amount:" + orderID }
+func domainGaveUpKey(orderID string) string  { return "domain:gaveup:" + orderID }
+func domainOverKey(orderID string) string    { return "domain:over:" + orderID }
+func domainOffKey(orderID string) string     { return "domain:off:" + orderID }
+func domainOffRegisteringKey(orderID string) string {
+	return "domain:offregistering:" + orderID
+}
 func domainRefundStuckKey(orderID string) string { return "domain:refundstuck:" + orderID }
 func domainByHandKey(orderID string) string      { return "domain:refund:" + orderID }
 func domainRenewKey(name string) string          { return "domain:renew:" + name }
@@ -425,9 +428,13 @@ func (s *Server) domainChargeRefunded(ctx context.Context, ev *stripe.Event) err
 //   - f. bought domains expiring within domainRenewalNotice raise
 //     problemDomainRenewalDue, until renewals are built
 //
+// With domain buying off it still runs while billing is on: a pending
+// order's payment and a paid order are refunded, refunds are retried, and
+// an order left registering is raised for a check by hand.
+//
 // It never panics: an error is logged and raises problemDomainSweep.
 func (s *Server) SweepDomains(ctx context.Context) {
-	if !s.domainsOn() {
+	if s.billing == nil {
 		return
 	}
 	var failed []string
@@ -453,6 +460,20 @@ func (s *Server) SweepDomains(ctx context.Context) {
 		{"refunds", s.sweepDomainRefunds},
 		{"domains near their expiry", s.sweepDomainRenewals},
 	}
+	if !s.domainsOn() {
+		// Domain buying was turned off with orders under way: payments
+		// still come in and refunds need only Stripe, but nothing can be
+		// registered or looked up at the registrar.
+		steps = []struct {
+			name string
+			run  func(context.Context, time.Time) error
+		}{
+			{"orders waiting for payment", s.sweepPendingDomains},
+			{"paid orders", s.sweepPaidWhileOff},
+			{"orders being registered", s.sweepRegisteringWhileOff},
+			{"refunds", s.sweepDomainRefunds},
+		}
+	}
 	for _, st := range steps {
 		if ctx.Err() != nil {
 			return
@@ -462,6 +483,44 @@ func (s *Server) SweepDomains(ctx context.Context) {
 			failed = append(failed, st.name)
 		}
 	}
+}
+
+// sweepPaidWhileOff refunds, with domain buying off, each paid order: it
+// can never be registered. Each raises problemDomainPaidWhileOff.
+func (s *Server) sweepPaidWhileOff(ctx context.Context, now time.Time) error {
+	orders, err := s.store.DomainOrdersIn(domainPaid, domainSweepBatch)
+	if err != nil {
+		return err
+	}
+	for _, o := range orders {
+		if ctx.Err() != nil {
+			return nil
+		}
+		s.raiseProblem(ctx, domainOffKey(o.ID), problemDomainPaidWhileOff, o.TeamID,
+			fmt.Sprintf("Domain order %s for %s was paid but domain buying is off (no registrar settings), so it was not registered and the payment is refunded in full.", o.ID, o.Domain))
+		func() {
+			sctx, cancel := context.WithTimeout(ctx, domainSweepBound)
+			defer cancel()
+			s.refundFor(sctx, o, refundDomainsOff)
+		}()
+	}
+	return nil
+}
+
+// sweepRegisteringWhileOff raises, with domain buying off, each order that
+// was being registered: the registrar may have bought the name, and with no
+// registrar settings the console cannot look, so it is neither refunded nor
+// recorded. The owner checks it by hand.
+func (s *Server) sweepRegisteringWhileOff(ctx context.Context, now time.Time) error {
+	orders, err := s.store.DomainOrdersIn(domainRegistering, domainSweepBatch)
+	if err != nil {
+		return err
+	}
+	for _, o := range orders {
+		s.raiseProblem(ctx, domainOffRegisteringKey(o.ID), problemDomainOffRegistering, o.TeamID,
+			fmt.Sprintf("Domain order %s for %s was being registered when domain buying was turned off. The registrar may have bought it, so it was not refunded. Check the registrar account: turn domain buying back on to finish it, or refund it in the Stripe dashboard.", o.ID, o.Domain))
+	}
+	return nil
 }
 
 // sweepPendingDomains is step a.

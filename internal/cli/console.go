@@ -531,7 +531,9 @@ their owner (chmod 600); a variable below overrides its default file.
 	// The email outbox is swept whatever else is set up: every email the
 	// console sends goes through it.
 	go sweepMail(ctx, srv)
-	if domains != nil {
+	// The domain sweep runs whenever billing is on: with domain buying
+	// turned off, orders already paid are still refunded.
+	if billing != nil {
 		go sweepDomains(ctx, srv)
 	}
 	// The Health sweep runs every console.HealthEvery; its alerts go to

@@ -192,6 +192,7 @@ var problemLabels = map[string]string{
 	problemDomainRenewalDue:     "Bought domain expires soon and renewals are not built yet",
 	problemDomainPaidWhileOff:   "Domain paid for while domain buying is off, refunded",
 	problemDomainSweep:          "Domain sweep could not finish",
+	problemDomainOffRegistering: "Domain order needs a check by hand: domain buying was turned off mid-registration",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this
