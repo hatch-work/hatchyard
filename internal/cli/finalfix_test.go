@@ -78,7 +78,7 @@ func TestUpgradeUsesSavedSet(t *testing.T) {
 	if !maps.Equal(f.ops.target.Set, set) {
 		t.Fatalf("target set %v, want %v", f.ops.target.Set, set)
 	}
-	if got := loadBundles(t, dir)["gitea"]; got.Revision != 5 || !maps.Equal(got.Set, set) {
+	if got := loadBundles(t, dir)["gitea"]; got.Revision != 6 || !maps.Equal(got.Set, set) {
 		t.Fatalf("record %+v", got)
 	}
 }
@@ -156,7 +156,7 @@ func TestAddHintNamesRealScopes(t *testing.T) {
 	installFakes(t)
 	dir := t.TempDir()
 	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 1}})
-	for name, grant := range map[string]string{"gitea": "gitea:read,write", "argocd": "argocd:deploy,read"} {
+	for name, grant := range map[string]string{"gitea": "gitea:merge,propose,read,write", "argocd": "argocd:deploy,read"} {
 		code, out, errOut := run(t, "add", name, "--config-dir", dir)
 		if code != 0 {
 			t.Fatalf("%s: exit %d stderr %q", name, code, errOut)

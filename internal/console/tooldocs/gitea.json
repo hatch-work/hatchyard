@@ -2024,6 +2024,153 @@
   }
  },
  {
+  "name": "repo_delete_branch",
+  "description": "Delete a specific branch from a repository",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "branch": {
+     "description": "branch to delete",
+     "type": "string"
+    },
+    "owner": {
+     "description": "owner of the repo",
+     "type": "string"
+    },
+    "repo": {
+     "description": "name of the repo",
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "repo",
+    "branch"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "repo_migrate",
+  "description": "Migrate a remote git repository",
+  "input_schema": {
+   "$defs": {
+    "MigrateRepoOptions": {
+     "description": "MigrateRepoOptions options for migrating repository's\nthis is used to interact with api v1",
+     "properties": {
+      "auth_password": {
+       "type": "string",
+       "x-go-name": "AuthPassword"
+      },
+      "auth_token": {
+       "type": "string",
+       "x-go-name": "AuthToken"
+      },
+      "auth_username": {
+       "type": "string",
+       "x-go-name": "AuthUsername"
+      },
+      "clone_addr": {
+       "type": "string",
+       "x-go-name": "CloneAddr"
+      },
+      "description": {
+       "type": "string",
+       "x-go-name": "Description"
+      },
+      "issues": {
+       "type": "boolean",
+       "x-go-name": "Issues"
+      },
+      "labels": {
+       "type": "boolean",
+       "x-go-name": "Labels"
+      },
+      "lfs": {
+       "type": "boolean",
+       "x-go-name": "LFS"
+      },
+      "lfs_endpoint": {
+       "type": "string",
+       "x-go-name": "LFSEndpoint"
+      },
+      "milestones": {
+       "type": "boolean",
+       "x-go-name": "Milestones"
+      },
+      "mirror": {
+       "type": "boolean",
+       "x-go-name": "Mirror"
+      },
+      "mirror_interval": {
+       "type": "string",
+       "x-go-name": "MirrorInterval"
+      },
+      "private": {
+       "type": "boolean",
+       "x-go-name": "Private"
+      },
+      "pull_requests": {
+       "type": "boolean",
+       "x-go-name": "PullRequests"
+      },
+      "releases": {
+       "type": "boolean",
+       "x-go-name": "Releases"
+      },
+      "repo_name": {
+       "type": "string",
+       "x-go-name": "RepoName"
+      },
+      "repo_owner": {
+       "description": "Name of User or Organisation who will own Repo after migration",
+       "type": "string",
+       "x-go-name": "RepoOwner"
+      },
+      "service": {
+       "enum": [
+        "git",
+        "github",
+        "gitea",
+        "gitlab",
+        "gogs",
+        "onedev",
+        "gitbucket",
+        "codebase"
+       ],
+       "type": "string",
+       "x-go-name": "Service"
+      },
+      "uid": {
+       "description": "deprecated (only for backwards compatibility)",
+       "format": "int64",
+       "type": "integer",
+       "x-go-name": "RepoOwnerID"
+      },
+      "wiki": {
+       "type": "boolean",
+       "x-go-name": "Wiki"
+      }
+     },
+     "required": [
+      "clone_addr",
+      "repo_name"
+     ],
+     "type": "object",
+     "x-go-package": "code.gitea.io/gitea/modules/structs"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "$ref": "#/$defs/MigrateRepoOptions"
+    }
+   },
+   "required": [],
+   "type": "object"
+  }
+ },
+ {
   "name": "org_create",
   "description": "Create an organization",
   "input_schema": {

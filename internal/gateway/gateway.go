@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"sync"
@@ -126,6 +127,11 @@ type Gateway struct {
 	issuer    atomic.Pointer[TrustedIssuer]
 	jwks      jwksCache
 	tokenHTTP *http.Client
+	// giteaDefaults caches repositories' default branches for the
+	// gitea:propose guard (gitea_guard.go); lookupIP resolves a migration's
+	// host (nil means the system resolver; tests set their own).
+	giteaDefaults defaultBranches
+	lookupIP      func(ctx context.Context, host string) ([]netip.Addr, error)
 
 	// The recipes apps may use (apps.go).
 	recipeFS fs.FS

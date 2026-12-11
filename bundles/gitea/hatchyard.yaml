@@ -1,6 +1,6 @@
 name: gitea
 version: 1.22.6
-revision: 5
+revision: 6
 summary: Git hosting with pull requests, issues and a package registry.
 use_when: Your team needs a private place on its own server to keep code, review changes and track issues.
 tags: [git, code-hosting, code-review, issues]
@@ -86,6 +86,8 @@ tools:
       - createFork
       - repoCreatePullReview
       - repoEditPullRequest
+      - repoDeleteBranch
+      - repoMigrate
       # admin
       - orgCreate
       - adminCreateUser
@@ -126,6 +128,24 @@ scopes:
     - repo_delete_file
     - create_fork
     - repo_create_pull_review
+    - repo_edit_pull_request
+    - repo_delete_branch
+    - repo_migrate
+  # propose: change a repository away from its default branch only, and
+  # open pull requests. The gateway refuses a caller that holds propose but
+  # not write, merge or admin any write to the default branch.
+  propose:
+    - repo_create_branch
+    - repo_change_files
+    - repo_create_file
+    - repo_update_file
+    - repo_create_pull_request
+    - issue_create_comment
+    - repo_delete_branch
+  # merge: merge and edit pull requests, so a person can land what was
+  # proposed.
+  merge:
+    - repo_merge_pull_request
     - repo_edit_pull_request
   admin:
     - org_create

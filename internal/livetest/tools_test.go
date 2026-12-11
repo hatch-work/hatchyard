@@ -41,7 +41,7 @@ const (
 )
 
 // toolsGrants is every group of every bundle that has tools.
-var toolsGrants = []string{"gitea:read,write,admin", "argocd:read,deploy,admin", "jenkins:read,build", "builds:read,build"}
+var toolsGrants = []string{"gitea:read,propose,merge,write,admin", "argocd:read,deploy,admin", "jenkins:read,build", "builds:read,build"}
 
 // sweep calls tools and remembers which answered, for the audit check.
 type sweep struct {
@@ -375,6 +375,11 @@ func (s *sweep) gitea(ctx context.Context) {
 	s.mustCall(ctx, "gitea.create_org_repo", map[string]any{"org": siteOrg,
 		"body": map[string]any{"name": toolsName, "private": true, "auto_init": true, "default_branch": "main", "description": "Made and deleted by Hatchyard's live test"}})
 	s.mustCall(ctx, "gitea.repo_create_branch", with(tools, "body", map[string]any{"new_branch_name": "change", "old_branch_name": "main"}))
+	s.mustCall(ctx, "gitea.repo_create_branch", with(tools, "body", map[string]any{"new_branch_name": "gone", "old_branch_name": "main"}))
+	s.mustCall(ctx, "gitea.repo_delete_branch", with(tools, "branch", "gone"))
+	if _, _, err := s.ai.call(ctx, "gitea.repo_get_branch", with(tools, "branch", "gone")); err == nil {
+		t.Fatalf("gitea.repo_get_branch still finds the branch gone after gitea.repo_delete_branch")
+	}
 	created := s.mustCall(ctx, "gitea.repo_create_file", with(tools, "filepath", "notes.md",
 		"body", map[string]any{"content": b64("first notes\n"), "message": "Add notes", "branch": "change"}))
 	notesSHA := contentSHA(t, "gitea.repo_create_file", created)
@@ -442,7 +447,12 @@ func (s *sweep) gitea(ctx context.Context) {
 	s.mustCall(ctx, "gitea.org_create", map[string]any{"body": map[string]any{"username": toolsName + "-org-" + stamp, "visibility": "private"}})
 	s.mustCall(ctx, "gitea.admin_create_user", map[string]any{"body": map[string]any{"username": toolsName + "-user-" + stamp,
 		"email": toolsName + "-user-" + stamp + "@example.com", "password": randomHex(t, 16), "must_change_password": true, "send_notify": false}})
-	for _, r := range [][2]string{{forkOwner, toolsName + "-fork"}, {owner, toolsName + "-own"}, {siteOrg, toolsName}} {
+	// A migration from a small public repository on the internet: the
+	// gateway lets only https addresses that resolve to public addresses
+	// through.
+	s.mustCall(ctx, "gitea.repo_migrate", map[string]any{"body": map[string]any{"clone_addr": "https://github.com/octocat/Hello-World.git",
+		"repo_owner": siteOrg, "repo_name": toolsName + "-migrated", "private": true, "service": "git"}})
+	for _, r := range [][2]string{{forkOwner, toolsName + "-fork"}, {owner, toolsName + "-own"}, {siteOrg, toolsName + "-migrated"}, {siteOrg, toolsName}} {
 		s.mustCall(ctx, "gitea.repo_delete", map[string]any{"owner": r[0], "repo": r[1]})
 	}
 	if _, _, err := s.ai.call(ctx, "gitea.repo_get", tools); err == nil {

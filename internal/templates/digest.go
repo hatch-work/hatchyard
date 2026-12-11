@@ -99,6 +99,11 @@ func SplitImage(image string) (host, repo, tag string) {
 	return host, ref, tag
 }
 
+// IsPublicAddr reports whether ip is a public unicast address: not on the
+// box, its network, a private or reserved range, or the cloud's metadata
+// address.
+func IsPublicAddr(ip netip.Addr) bool { return isPublicAddr(ip) }
+
 // isPublicAddr reports whether ip is a public unicast address.
 func isPublicAddr(ip netip.Addr) bool {
 	ip = ip.Unmap()

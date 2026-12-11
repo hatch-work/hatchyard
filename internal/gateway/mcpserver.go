@@ -312,6 +312,10 @@ func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 			_ = g.Record(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: Summarize(args), Status: status, Error: noGrant(key, name), RequestBytes: int64(len(args))})
 			return toolError(noGrant(key, name)), nil
 		}
+		if err := g.guardTool(ctx, key, tool, args); err != nil {
+			_ = g.Record(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: Summarize(args), Status: StatusRefused, Error: err.Error(), RequestBytes: int64(len(args))})
+			return toolError(scrubError(err.Error())), nil
+		}
 		id, err := g.begin(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: Summarize(args), RequestBytes: int64(len(args))})
 		if err != nil {
 			return toolError(err.Error()), nil

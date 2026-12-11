@@ -16,7 +16,7 @@ import (
 func TestUpgradeNoop(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 5, Rendered: fakeRender(bundles.Target{})}})
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 6, Rendered: fakeRender(bundles.Target{})}})
 	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
 	if code != 0 || !strings.Contains(out, "gitea is already up to date") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
@@ -31,13 +31,13 @@ func TestUpgradeNewerRevision(t *testing.T) {
 	dir := t.TempDir()
 	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.21.0", Revision: 0}})
 	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
-	if code != 0 || !strings.Contains(out, "gitea upgraded to 1.22.6 (revision 5)") {
+	if code != 0 || !strings.Contains(out, "gitea upgraded to 1.22.6 (revision 6)") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
 	}
 	if strings.Join(f.ops.calls, ",") != "add gitea" {
 		t.Fatalf("calls %v", f.ops.calls)
 	}
-	if got := loadBundles(t, dir)["gitea"]; got.Version != "1.22.6" || got.Revision != 5 {
+	if got := loadBundles(t, dir)["gitea"]; got.Version != "1.22.6" || got.Revision != 6 {
 		t.Fatalf("record %+v", got)
 	}
 }
@@ -196,7 +196,7 @@ func TestUpgradeGatewayTraefikFailureStops(t *testing.T) {
 // installedAll is gitea, argocd and jenkins at the catalog's revisions.
 func installedAll() map[string]config.Installed {
 	return map[string]config.Installed{
-		"gitea":   {Version: "1.22.6", Revision: 5},
+		"gitea":   {Version: "1.22.6", Revision: 6},
 		"argocd":  {Version: "3.1.0", Revision: 3},
 		"jenkins": {Version: "2.580.3", Revision: 3, Set: map[string]string{"x": "y"}},
 	}
@@ -231,7 +231,7 @@ func TestUpgradeRotateRefreshesConsumers(t *testing.T) {
 	// Only installed consumers are refreshed.
 	f = installFakes(t)
 	dir = t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 5}, "argocd": {Version: "3.1.0", Revision: 3}})
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 6}, "argocd": {Version: "3.1.0", Revision: 3}})
 	code, out, errOut = run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
 	if code != 0 || strings.Join(f.ops.calls, ",") != "add gitea,add argocd,restart argocd" || !strings.Contains(out, "Refreshed: argocd (restarted)\n") {
 		t.Fatalf("exit %d calls %v stdout %q stderr %q", code, f.ops.calls, out, errOut)
@@ -385,7 +385,7 @@ func TestUpgradeRotateNeedsToolName(t *testing.T) {
 func TestUpgradeSaysPlainlyWhenTheCheckFails(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 5, Rendered: "x"}})
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 6, Rendered: "x"}})
 	f.ops.renderErr = errors.New("could not read gitea/admin-password from the gateway")
 	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
 	if code != 1 || strings.Contains(out, "settings changed") || len(f.ops.calls) != 0 ||

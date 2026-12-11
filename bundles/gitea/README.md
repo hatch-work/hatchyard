@@ -45,7 +45,9 @@ scopes it is granted:
 | Scope | What it lets an AI do |
 |---|---|
 | read | find and read repositories, branches, files, pull requests and issues |
-| write | create repositories, files and branches, open and merge pull requests, open and comment on issues |
+| propose | make and delete branches, change files on a branch, open pull requests and comment, but never write to a repository's default branch |
+| merge | merge and edit pull requests |
+| write | everything propose and merge do, and create repositories, write to any branch, open issues and migrate a repository from another https server |
 | admin | create organisations and users, and delete repositories |
 
 | Tool | Scope |
@@ -58,10 +60,23 @@ scopes it is granted:
 | `gitea.repo_create_file`, `gitea.repo_update_file`, `gitea.repo_create_branch` | write |
 | `gitea.repo_create_pull_request`, `gitea.repo_merge_pull_request` | write |
 | `gitea.issue_create_issue`, `gitea.issue_create_comment` | write |
+| `gitea.repo_delete_branch`, `gitea.repo_migrate` | write |
 | `gitea.org_create`, `gitea.admin_create_user`, `gitea.repo_delete` | admin |
 
 Grant example: `hatchyard keys create --name claude --grant gitea:read,write`.
 Give `admin` only to a key you trust to delete repositories.
+
+`propose` is for an AI that should suggest changes a person reviews: grant
+`gitea:read,propose`, and a person with `merge` or `write` lands its pull
+requests. While a caller holds `propose` without `write`, `merge` or `admin`,
+the gateway refuses any write to the repository's default branch: a file
+change with no branch (Gitea would write to the default branch), one on the
+default branch or making it, a branch with its name, and deleting it.
+
+`gitea.repo_migrate` copies a repository from another server. The gateway lets
+it read only https addresses whose names resolve to public addresses, never a
+service on this server or its network; credentials go in `auth_username` and
+`auth_token`, not in the address.
 
 The full list of tools is the `openapi` include list in `hatchyard.yaml`, and
 each tool's group is in its `scopes`.

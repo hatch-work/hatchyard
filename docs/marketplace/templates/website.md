@@ -47,7 +47,7 @@ Worked out from the template, not taken from the publisher's word.
 - **Internet-facing**: your code: built and deployed only into this workspace's own space, at the address the template names.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
 - **Data it keeps**: your code: in its own repository in your Gitea.
-- **AI tools**: 60 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+- **AI tools**: 62 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
 
 ## Security
 
@@ -58,7 +58,7 @@ Verified: reviewed by Hatch Work and shipped inside this Hatchyard release. It r
 
 ## Tools your AI gets
 
-60 tools: 27 read, 33 write.
+62 tools: 27 read, 35 write.
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
@@ -672,7 +672,7 @@ Example call:
 
 ### Gitea write (write)
 
-Needs the right `gitea:write`. 14 tools. The template's own key holds this right.
+Needs the right `gitea:write`. 16 tools. The template's own key holds this right.
 
 #### `gitea.create_org_repo`
 
@@ -1300,6 +1300,95 @@ Example call:
         "state": "<state>",
         "title": "<title>",
         "unset_due_date": false
+      }
+    }
+  }
+}
+```
+
+#### `gitea.repo_delete_branch`
+
+Delete a specific branch from a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branch` | string | required | branch to delete |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_delete_branch",
+    "arguments": {
+      "branch": "<branch>",
+      "owner": "<owner>",
+      "repo": "<repo>"
+    }
+  }
+}
+```
+
+#### `gitea.repo_migrate`
+
+Migrate a remote git repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `body` | object | optional | MigrateRepoOptions options for migrating repository's this is used to interact with api v1 |
+| `body.clone_addr` | string | required |  |
+| `body.repo_name` | string | required |  |
+| `body.auth_password` | string | optional |  |
+| `body.auth_token` | string | optional |  |
+| `body.auth_username` | string | optional |  |
+| `body.description` | string | optional |  |
+| `body.issues` | boolean | optional |  |
+| `body.labels` | boolean | optional |  |
+| `body.lfs` | boolean | optional |  |
+| `body.lfs_endpoint` | string | optional |  |
+| `body.milestones` | boolean | optional |  |
+| `body.mirror` | boolean | optional |  |
+| `body.mirror_interval` | string | optional |  |
+| `body.private` | boolean | optional |  |
+| `body.pull_requests` | boolean | optional |  |
+| `body.releases` | boolean | optional |  |
+| `body.repo_owner` | string | optional | Name of User or Organisation who will own Repo after migration |
+| `body.service` | one of git, github, gitea, gitlab, gogs, onedev, gitbucket, codebase | optional |  |
+| `body.uid` | integer (int64) | optional | deprecated (only for backwards compatibility) |
+| `body.wiki` | boolean | optional |  |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_migrate",
+    "arguments": {
+      "body": {
+        "clone_addr": "<clone_addr>",
+        "repo_name": "<repo_name>",
+        "auth_password": "<auth_password>",
+        "auth_token": "<auth_token>",
+        "auth_username": "<auth_username>",
+        "description": "<description>",
+        "issues": false,
+        "labels": false,
+        "lfs": false,
+        "lfs_endpoint": "<lfs_endpoint>",
+        "milestones": false,
+        "mirror": false,
+        "mirror_interval": "<mirror_interval>",
+        "private": false,
+        "pull_requests": false,
+        "releases": false,
+        "repo_owner": "<repo_owner>",
+        "service": "git",
+        "uid": 1,
+        "wiki": false
       }
     }
   }
