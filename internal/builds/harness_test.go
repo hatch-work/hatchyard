@@ -41,6 +41,9 @@ type fakeGateway struct {
 	bundles map[string]bool
 	minted  []string
 	calls   []gateway.Call
+	// real is a gateway on the harness's store: scan results go through
+	// its RecordScan, into the store the console's scans page reads.
+	real *gateway.Gateway
 }
 
 func newFakeGateway() *fakeGateway {
@@ -79,6 +82,10 @@ func (f *fakeGateway) HasBundle(n string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.bundles[n]
+}
+
+func (f *fakeGateway) RecordScan(ctx context.Context, sc gateway.Scan) (gateway.Scan, error) {
+	return f.real.RecordScan(ctx, sc)
 }
 
 func (f *fakeGateway) Record(_ context.Context, c gateway.Call) error {
@@ -315,6 +322,9 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { st.Close() })
 	h.st = st
+	if h.gw.real, err = gateway.New(st, gateway.Options{}); err != nil {
+		t.Fatal(err)
+	}
 	h.srv = httptest.NewServer(h.api.handler(t)) // 127.0.0.1
 	t.Cleanup(h.srv.Close)
 	h.svc = h.newService()

@@ -187,6 +187,8 @@ type runner struct {
 	planned bool
 	// phase is the phase this run is in, for the failure's log line.
 	phase string
+	// jobLog is the log of the last Job that ended, scrubbed.
+	jobLog string
 }
 
 func (r *runner) do(ctx context.Context) error {
@@ -461,6 +463,7 @@ func (r *runner) jobPhase(ctx context.Context, phase string, timeout time.Durati
 				text = build.PodLogs(ctx, r.s.kube, pod, containers...)
 			}
 			r.storeLog(text)
+			r.jobLog = r.scrub(text)
 			r.prefix = r.scrub(r.prefix + text)
 			r.deleteJob(context.WithoutCancel(ctx), name)
 			r.job = ""
@@ -576,6 +579,9 @@ func (r *runner) scanPhase(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	_, block := build.Severities(r.s.cfg.BlockOn)
+	r.recordScan(ctx, ref, scanOutcome{failed: jobFailed, block: block, cutShort: jobFailed && (reason == "DeadlineExceeded" || evicted(pod)),
+		counts: countTrivy(r.jobLog)})
 	if jobFailed {
 		if reason == "DeadlineExceeded" {
 			return &stop{state: model.BuildFailed, message: fmt.Sprintf("the scan ran longer than %s", timeout), status: "error"}
@@ -583,7 +589,7 @@ func (r *runner) scanPhase(ctx context.Context) error {
 		if evicted(pod) {
 			return &stop{state: model.BuildFailed, message: "the scan's pod was evicted: the server ran short of memory or disk; start the build again", status: "error"}
 		}
-		if _, block := build.Severities(r.s.cfg.BlockOn); block {
+		if block {
 			return failed("not deployed: the image scan found what the policy blocks (scans.block_on: %s), or the scan could not run; read the log with builds.log", r.s.cfg.BlockOn)
 		}
 		return failed("the scan failed (%s); read the log with builds.log", reason)

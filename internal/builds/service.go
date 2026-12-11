@@ -35,6 +35,9 @@ type Gateway interface {
 	MintRegistryToken(ctx context.Context, repository string, actions []string, ttl time.Duration) (string, error)
 	HasBundle(name string) bool
 	Record(ctx context.Context, c gateway.Call) error
+	// RecordScan stores a scan result where scans.latest and the console
+	// read it (Gateway.RecordScan).
+	RecordScan(ctx context.Context, sc gateway.Scan) (gateway.Scan, error)
 }
 
 const (
