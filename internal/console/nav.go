@@ -73,6 +73,7 @@ var pageSections = map[string]string{
 	"overview":          "overview",
 	"install":           "overview",
 	"install_new":       "",
+	"billing_plans":     "",
 	"install_edit":      "",
 	"install_remove":    "",
 	"market":            "marketplace",

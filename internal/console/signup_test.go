@@ -453,21 +453,33 @@ func TestInviteLinkOpenedDirectlyShowsOpenHatch(t *testing.T) {
 	}
 }
 
+// With billing on, a sign-up from Hatch that makes a new team goes to
+// Choose a plan, and the session keeps Hatch to go back to once paid.
 func TestSignUpPlanGateHook(t *testing.T) {
-	e := newOIDCEnv(t)
-	var seen *reqState
-	e.srv.planGateFor = func(st *reqState) string { seen = st; return "/billing/plans" }
+	e := newBillingEnv(t).oidc()
 	b := e.browser("192.0.2.158")
 	tok := b.csrf("/signup?client_id=hatch")
 	rec := b.do("POST", "/signup", signUpForm(tok, e.siteInvite(""), nil))
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/billing/plans" {
 		t.Fatalf("%d %q", rec.Code, rec.Header().Get("Location"))
 	}
-	if seen == nil || seen.account == nil || seen.account.Email != "baker@example.test" || seen.member == nil || seen.member.Role != RoleAdmin {
-		t.Errorf("planGate saw %+v", seen)
-	}
 	if got := e.returnClientOf(b); got != "hatch" {
 		t.Errorf("return_client = %q, want hatch", got)
+	}
+	a, err := e.store.AccountByEmail("baker@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := e.store.MembershipOf(a.ID)
+	if err != nil || m.Role != RoleAdmin {
+		t.Fatalf("membership %+v, %v", m, err)
+	}
+	if unplaced, err := e.srv.teamUnplaced(m.TeamID); err != nil || !unplaced {
+		t.Errorf("teamUnplaced = %v, %v; want true for a new team", unplaced, err)
+	}
+	// Choose a plan opens for the new admin.
+	if rec := b.do("GET", "/billing/plans", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), plansTitle) {
+		t.Errorf("Choose a plan: %d", rec.Code)
 	}
 }
 

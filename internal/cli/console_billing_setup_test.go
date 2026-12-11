@@ -5,9 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/hatch-work/hatchyard/internal/console"
 	"github.com/hatch-work/hatchyard/internal/stripe"
 	"github.com/hatch-work/hatchyard/internal/stripe/stripetest"
 )
@@ -88,7 +90,7 @@ func TestBillingSetupCreatesThenKeeps(t *testing.T) {
 	if len(hooks) != 1 {
 		t.Fatalf("%d webhook endpoints created", len(hooks))
 	}
-	if f := hooks[0].Form; f.Get("api_version") != stripe.APIVersion || f.Get("url") != billingSetupHookURL || len(f["enabled_events[]"]) != 7 {
+	if f := hooks[0].Form; f.Get("api_version") != stripe.APIVersion || f.Get("url") != billingSetupHookURL || !slices.Equal(f["enabled_events[]"], console.StripeWebhookEvents()) {
 		t.Fatalf("webhook form = %v", f)
 	}
 	for _, want := range []string{"$19.00 a month", "$190.00 a year", "$49.00 a month", "$490.00 a year", "created", "mark the subscription as unpaid"} {

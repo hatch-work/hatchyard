@@ -97,9 +97,20 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	s.renderTeamOverview(w, r, ins)
 }
 
-// teamOverview is GET /workspaces: the team's overview, always.
+// teamOverview is GET /workspaces: the team's overview, except that a team
+// admin of an unplaced team (billing on, teamUnplaced) goes to Choose a plan.
 func (s *Server) teamOverview(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
+	if s.billingOn() && st.member.Role == RoleAdmin {
+		unplaced, err := s.teamUnplaced(st.member.TeamID)
+		if err != nil {
+			panic(err)
+		}
+		if unplaced {
+			http.Redirect(w, r, "/billing/plans", http.StatusSeeOther)
+			return
+		}
+	}
 	ins, err := s.store.ListInstalls(st.member.TeamID)
 	if err != nil {
 		panic(err)
@@ -112,6 +123,20 @@ func (s *Server) renderTeamOverview(w http.ResponseWriter, r *http.Request, ins 
 	p := page{Title: "Overview", Account: st.account, CSRF: st.session.CSRF, TeamAdmin: st.member.Role == RoleAdmin,
 		OpenClients: s.openClients()}
 	if len(ins) == 0 {
+		if s.billingOn() {
+			// A team with no plan and nothing on its way says so, in the
+			// words /api/workspace uses.
+			unplaced, err := s.teamUnplaced(st.member.TeamID)
+			if err != nil {
+				panic(err)
+			}
+			if unplaced {
+				p.Notice = lineNoPlanMember
+				if st.member.Role == RoleAdmin {
+					p.Notice = lineNoPlanAdmin
+				}
+			}
+		}
 		s.render(w, http.StatusOK, "home", p)
 		return
 	}

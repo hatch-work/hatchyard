@@ -28,6 +28,7 @@ const (
 	problemMailOff           = "mail_off"
 	problemMailStuck         = "mail_stuck"
 	problemExtraServer       = "extra_server"
+	problemPaidTwice         = "paid_twice"
 )
 
 // consoleProblem is one open problem the console raised. TeamID is 0 when

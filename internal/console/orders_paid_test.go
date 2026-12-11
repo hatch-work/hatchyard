@@ -698,3 +698,86 @@ func TestPaidOrderEarlierTryRegisters(t *testing.T) {
 		t.Fatalf("%d try tokens left (%v)", left, err)
 	}
 }
+
+// c0: an unknown try's wait survives a later try that was claimed before
+// any tag lookup had run since it, even when that later try is refused: the
+// unknown try's droplet may still show up, so the refused try's short retry
+// does not apply.
+func TestPaidOrderUnknownWaitSurvivesRefusedTry(t *testing.T) {
+	e := newOrderEnv(t)
+	acct, team := e.paidBuyer("buyer@example.test")
+	e.do.lostAnswer = errors.New("DigitalOcean create droplet: context deadline exceeded")
+	t0 := e.clock.Now()
+	o := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_held"))
+	e.do.mu.Lock()
+	e.do.lostAnswer = nil
+	e.do.createErr = refusedByDO()
+	e.do.hideTagged = 3 // the listing lags behind the lost try's droplet
+	e.do.mu.Unlock()
+	cur := e.anyOrder(o.ID)
+	e.srv.tryCreatePaid(context.Background(), &cur, "buyer@example.test")
+	if got := e.anyOrder(o.ID); got.CreateAttempts != 2 || got.LastCreateOutcome != outcomeUnknownHeld {
+		t.Fatalf("a refused try right after an unknown one: %+v", got)
+	}
+	e.do.mu.Lock()
+	e.do.createErr = nil
+	e.do.mu.Unlock()
+	// A refused try alone would be retried at +15 minutes, into a second
+	// droplet; this one waits until the tag shows (the 4th sweep).
+	e.sweepEvery5(t0, 20*time.Minute, func(d time.Duration) {
+		if n := e.do.createdCount(); n != 1 {
+			t.Fatalf("+%v: %d droplets created, want 1", d, n)
+		}
+	})
+	if got := e.anyOrder(o.ID); got.State != orderBooting || got.DropletID == 0 || got.CreateAttempts != 2 {
+		t.Fatalf("once the tag shows: %+v", got)
+	}
+
+	// With a lookup in between, a refused try is refused again.
+	e2 := newOrderEnv(t)
+	acct2, team2 := e2.paidBuyer("buyer@example.test")
+	e2.do.createErr = errors.New("DigitalOcean create droplet: read tcp: connection reset by peer")
+	t1 := e2.clock.Now()
+	o2 := e2.mustPlacePaid(paidReq(acct2, team2, "buyer@example.test", "cs_test_after"))
+	e2.do.mu.Lock()
+	e2.do.createErr = refusedByDO()
+	e2.do.mu.Unlock()
+	e2.sweepEvery5(t1, 30*time.Minute, func(time.Duration) {})
+	if got := e2.anyOrder(o2.ID); got.CreateAttempts != 2 || got.LastCreateOutcome != outcomeRefused {
+		t.Fatalf("a refused try after lookups: %+v", got)
+	}
+}
+
+// c0: failing or deleting an order voids every try's token with it.
+func TestFailAndDeleteOrderDropTryTokens(t *testing.T) {
+	e := newOrderEnv(t)
+	acct, team := e.paidBuyer("buyer@example.test")
+	e.do.createErr = refusedByDO()
+	tokens := func(id string) int {
+		t.Helper()
+		var n int
+		if err := e.store.db.QueryRow(`SELECT count(*) FROM order_tokens WHERE order_id = ?`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	failed := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_fail"))
+	deleted := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_delete"))
+	if tokens(failed.ID) != 1 || tokens(deleted.ID) != 1 {
+		t.Fatalf("try tokens before: %d %d", tokens(failed.ID), tokens(deleted.ID))
+	}
+	now := e.clock.Now()
+	if err := e.store.FailOrder(acct, failed.ID, "test", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.DeleteOrder(acct, deleted.ID, "test", now); err != nil {
+		t.Fatal(err)
+	}
+	if tokens(failed.ID) != 0 || tokens(deleted.ID) != 0 {
+		t.Fatalf("try tokens left: failed %d, deleted %d", tokens(failed.ID), tokens(deleted.ID))
+	}
+	// A refused FailOrder (the order is no longer waiting) changes nothing.
+	if err := e.store.FailOrder(acct, failed.ID, "again", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("failing a failed order: %v", err)
+	}
+}

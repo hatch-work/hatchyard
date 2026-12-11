@@ -343,7 +343,7 @@ func (s *Server) signUpSubmit(w http.ResponseWriter, r *http.Request) {
 	st := s.stateForSession(w, r, se)
 	// Choose a plan first, when billing asks for it; return_client stays
 	// on the session so paying ends at the client.
-	if to := s.planGate(r, st); to != "" {
+	if to := s.planGate(r, st, returnClient); to != "" {
 		seeOther(w, to)
 		return
 	}

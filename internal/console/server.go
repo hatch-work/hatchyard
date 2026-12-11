@@ -33,6 +33,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/oidc"
 	"github.com/hatch-work/hatchyard/internal/oidckeys"
 	"github.com/hatch-work/hatchyard/internal/recipes"
+	"github.com/hatch-work/hatchyard/internal/stripe"
 	"github.com/hatch-work/hatchyard/internal/templates"
 	"github.com/hatch-work/hatchyard/internal/vault"
 	templatesfs "github.com/hatch-work/hatchyard/templates"
@@ -371,9 +372,6 @@ type Server struct {
 	authorizeLimit *rateLimit
 	// signups caps POST /signup per address (signup.go).
 	signups *rateLimit
-	// planGateFor stands in for planGate's answer; only tests set it. No
-	// flag or variable sets it.
-	planGateFor func(*reqState) string
 	// tokenFails counts failed client authentications at the token
 	// endpoint per address; clientAuthAudits caps their audit lines for all
 	// addresses together (oauth_limits.go).
@@ -576,7 +574,7 @@ func New(cfg Config) (*Server, error) {
 		"ended", "oauth", "logout", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
-		"marketplace", "search", "abuse", "reset_request", "reset"} {
+		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans"} {
 		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -869,6 +867,16 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// JSON body is the only credential (see sessionAndCSRF).
 	handle("POST /api/register", s.apiRegister)
 	handle("POST /api/register/progress", s.apiProgress)
+	if s.billingOn() {
+		// Billing (billing.go): team admins only; everyone else gets the
+		// catch-all's 404. Stripe comes back to the two GET pages from
+		// another site, so they may find the session by the sign-in cookie
+		// (ssoRoutes). The webhook proves itself with Stripe's signature.
+		handle("GET /billing/plans", s.withBrowserSession(s.requireBillingAdmin(s.billingPlansPage)))
+		handle("POST /billing/checkout", s.requireBillingAdmin(s.billingCheckout))
+		handle("GET /billing/return", s.withBrowserSession(s.requireBillingAdmin(s.billingReturn)))
+		handle("POST "+StripeWebhookPath, s.stripeWebhook)
+	}
 	handle("/", func(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusNotFound, "Page not found", "There is no page at this address. Go to the start page.")
 	})
@@ -1067,7 +1075,13 @@ func (s *Server) sessionAndCSRF(next http.Handler) http.Handler {
 		// and carry their own token, so they skip the form CSRF check; they
 		// must be JSON, which a cross-site form cannot send.
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+			limit := int64(maxFormBytes)
+			if r.URL.Path == StripeWebhookPath {
+				// Stripe's events are larger than a form; the webhook
+				// reads only after this cap.
+				limit = stripe.MaxWebhookBody
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			next.ServeHTTP(w, withState(r, &reqState{}))
 			return
 		}
@@ -1386,6 +1400,10 @@ type page struct {
 	FormName string
 	// OpenClients are the start page's links to the sign-in clients.
 	OpenClients []clientLink
+	// Plans are billing's Choose a plan cards; PlanNote is the line under
+	// each card's button.
+	Plans    []planCard
+	PlanNote string
 }
 
 // render executes a page into a buffer first, so a template error is a clean

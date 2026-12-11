@@ -147,9 +147,9 @@ func (s *Server) tryCreatePaid(ctx context.Context, o *Order, email string) {
 	dropletID, why, refused := s.createPaid(ctx, o, email, tok)
 	if why != "" {
 		if refused {
-			if err := s.store.NoteCreateRefused(o.ID); err != nil {
+			if ok, err := s.store.NoteCreateRefused(o.ID); err != nil {
 				s.log.ErrorContext(ctx, "paid order: a refused try could not be recorded; it is waited on as unknown", "order_id", o.ID, "err", err)
-			} else {
+			} else if ok {
 				o.LastCreateOutcome = outcomeRefused
 			}
 		}

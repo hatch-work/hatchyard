@@ -797,7 +797,7 @@ func TestSendBackToClient(t *testing.T) {
 			}
 		}
 	}
-	if got := e.srv.planGate(nil, &reqState{}); got != "" {
-		t.Errorf("planGate = %q, want \"\" until billing fills it in", got)
+	if got := e.srv.planGate(nil, &reqState{}, "hatch"); got != "" {
+		t.Errorf("planGate = %q, want \"\" with billing off", got)
 	}
 }

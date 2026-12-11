@@ -174,6 +174,7 @@ var problemLabels = map[string]string{
 	problemPlanUnknown:       "Subscription to a plan this console does not know",
 	problemPriceMismatch:     "Stripe price does not match the plan",
 	problemCheckoutMismatch:  "Payment does not match its checkout",
+	problemPaidTwice:         "Team paid twice; refund one in Stripe",
 	problemHoldIncomplete:    "Held workspace not fully stopped",
 	problemDeleteBlocked:     "Data deletion held back",
 	problemMailOff:           "Email waiting: mail is not set up",

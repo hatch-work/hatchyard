@@ -81,7 +81,9 @@ type Order struct {
 	// the console has claimed.
 	CreateAttempts int
 	// LastCreateOutcome is how the last try ended: outcomeUnknown from its
-	// claim on, outcomeRefused when DigitalOcean made nothing.
+	// claim on, outcomeRefused when DigitalOcean made nothing, and
+	// outcomeUnknownHeld when it was claimed before any tag lookup had run
+	// since an earlier unknown try (that try's droplet may still show up).
 	LastCreateOutcome string
 	// TagAbsentChecks counts the sweeps since the last try that found no
 	// droplet with the order's tag.
@@ -92,6 +94,10 @@ type Order struct {
 const (
 	outcomeUnknown = "unknown"
 	outcomeRefused = "refused"
+	// outcomeUnknownHeld keeps an earlier unknown try's wait: a later try
+	// claimed before any tag lookup had run since it stays unknown, even
+	// when that later try itself was refused.
+	outcomeUnknownHeld = "unknown_held"
 )
 
 // waiting reports whether the order still waits for its server to register.
@@ -369,11 +375,23 @@ func (s *Store) StartBooting(accountID int64, id string, at time.Time) error {
 }
 
 // FailOrder marks a waiting order failed with a plain reason and voids its
-// registration token.
+// registration tokens (every try's).
 func (s *Store) FailOrder(accountID int64, id, reason string, at time.Time) error {
-	return oneRow(s.db.Exec(`UPDATE orders SET state = ?, reason = ?, token_hash = NULL, updated_at = ?, failed_at = ?
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := oneRow(tx.Exec(`UPDATE orders SET state = ?, reason = ?, token_hash = NULL, updated_at = ?, failed_at = ?
 		WHERE id = ? AND account_id = ? AND state IN (?, ?, ?)`,
-		orderFailed, reason, ts(at), ts(at), id, accountID, orderCreating, orderBooting, orderInstalling))
+		orderFailed, reason, ts(at), ts(at), id, accountID, orderCreating, orderBooting, orderInstalling)); err != nil {
+		return err
+	}
+	// Every try's token goes with the order's own.
+	if _, err := tx.Exec(`DELETE FROM order_tokens WHERE order_id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // OrderProgress records the step a waiting order's server reported.
@@ -430,8 +448,8 @@ func (s *Store) MarkOrderDeleting(accountID int64, id string, at time.Time) erro
 		orderDeleting, ts(at), id, accountID, orderCreating))
 }
 
-// DeleteOrder marks one of the account's orders deleted, voids its token and
-// removes the install it registered, in one transaction. The row stays, for
+// DeleteOrder marks one of the account's orders deleted, voids its tokens
+// (every try's) and removes the install it registered, in one transaction. The row stays, for
 // billing. reason, when not empty, replaces the order's reason.
 func (s *Store) DeleteOrder(accountID int64, id, reason string, at time.Time) error {
 	tx, err := s.db.Begin()
@@ -455,6 +473,9 @@ func (s *Store) DeleteOrder(accountID int64, id, reason string, at time.Time) er
 	if _, err := tx.Exec(`UPDATE orders SET state = ?, token_hash = NULL, install_row = NULL, step = '',
 		reason = CASE WHEN ? = '' THEN reason ELSE ? END, updated_at = ?, deleted_at = ?
 		WHERE id = ? AND account_id = ?`, orderDeleted, reason, reason, ts(at), ts(at), id, accountID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM order_tokens WHERE order_id = ?`, id); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -543,7 +564,9 @@ func (s *Store) CreatePaidOrder(o Order) (Order, error) {
 // droplet: it counts the try, stores the new registration token's hash and
 // expiry (kept beside every earlier try's, so whichever try's droplet comes
 // up can register), marks the outcome unknown until the try says otherwise
-// (a crash after the claim stays unknown), and returns the new count. Only
+// (a crash after the claim stays unknown; outcomeUnknownHeld when the last
+// try was unknown and no tag lookup has run since it, so that try's wait
+// survives this one), and returns the new count. Only
 // the caller that read the order with attempts tries can win it, and only
 // while the order is creating with no droplet; every other caller gets
 // ErrNotFound and must not create anything.
@@ -554,9 +577,11 @@ func (s *Store) NoteCreateAttempt(id string, attempts int, tokenHash string, exp
 	}
 	defer tx.Rollback()
 	err = oneRow(tx.Exec(`UPDATE orders SET create_attempts = create_attempts + 1, token_hash = ?, token_expires_at = ?, updated_at = ?,
-			last_create_outcome = ?, tag_absent_checks = 0
+			last_create_outcome = CASE WHEN last_create_outcome IN (?, ?) AND tag_absent_checks = 0 THEN ? ELSE ? END,
+			tag_absent_checks = 0
 		WHERE id = ? AND create_attempts = ? AND droplet_id = 0 AND state = ? AND paid_ref IS NOT NULL`,
-		tokenHash, ts(expires), ts(at), outcomeUnknown, id, attempts, orderCreating))
+		tokenHash, ts(expires), ts(at), outcomeUnknown, outcomeUnknownHeld, outcomeUnknownHeld, outcomeUnknown,
+		id, attempts, orderCreating))
 	if err != nil {
 		return 0, err
 	}
@@ -570,10 +595,17 @@ func (s *Store) NoteCreateAttempt(id string, attempts int, tokenHash string, exp
 }
 
 // NoteCreateRefused records that the paid order id's last try made nothing
-// (DigitalOcean refused it, or it was never sent).
-func (s *Store) NoteCreateRefused(id string) error {
-	_, err := s.db.Exec(`UPDATE orders SET last_create_outcome = ? WHERE id = ? AND state = ? AND droplet_id = 0`, outcomeRefused, id, orderCreating)
-	return err
+// (DigitalOcean refused it, or it was never sent). A held try keeps
+// outcomeUnknownHeld: an earlier try's droplet may still show up, so its
+// wait goes on. recorded is false when the outcome stays unknown.
+func (s *Store) NoteCreateRefused(id string) (recorded bool, err error) {
+	res, err := s.db.Exec(`UPDATE orders SET last_create_outcome = ? WHERE id = ? AND state = ? AND droplet_id = 0 AND last_create_outcome = ?`,
+		outcomeRefused, id, orderCreating, outcomeUnknown)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // NoteTagAbsent counts a sweep that found no droplet with the paid order

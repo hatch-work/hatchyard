@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -315,7 +316,7 @@ func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request, st *reqSta
 			Back: s.clientURL(req, url.Values{"error": {"access_denied"}}), Name: client.Name})
 		return
 	}
-	if to := s.planGate(r, st); to != "" {
+	if to := s.planGate(r, st, client.ID); to != "" {
 		if !interactive {
 			s.dropRequest(w, req.IDHash, false)
 			s.authorizeError(w, r, req, "interaction_required")
@@ -348,37 +349,62 @@ func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request, st *reqSta
 	seeOther(w, s.clientURL(req, url.Values{"code": {code}}))
 }
 
-// planGate is the billing hook: the console path to send the browser to
-// before the client gets its answer, or "" to go on. It always goes on
-// today. Billing fills it in: billing on, the team has no subscription and
-// this person is a team admin, so the session remembers the client
-// (return_client) and the answer is /billing/plans. Sign-up calls it too,
-// right after the new session starts.
-func (s *Server) planGate(r *http.Request, st *reqState) string {
-	if s.planGateFor != nil {
-		return s.planGateFor(st)
+// planGate is billing's gate: the console path to send the browser to
+// before the client gets its answer, or "" to go on. With billing on, a
+// team admin whose team is unplaced (teamUnplaced: no subscription, no
+// server, nothing ordered, not Enterprise) goes to Choose a plan, and the
+// session remembers clientID (R13), so paying ends back at that app. Every
+// other person, and every team that already runs something, goes on. Sign-up
+// calls it too, right after the new session starts. A gate that cannot read
+// the team lets the person on: the app sees "no plan" in /api/workspace.
+func (s *Server) planGate(r *http.Request, st *reqState, clientID string) string {
+	if !s.billingOn() || st == nil || st.member == nil || st.member.Role != RoleAdmin {
+		return ""
 	}
-	return ""
+	ctx := context.Background()
+	if r != nil {
+		ctx = r.Context()
+	}
+	unplaced, err := s.teamUnplaced(st.member.TeamID)
+	if err != nil {
+		s.log.ErrorContext(ctx, "billing: the team's plan could not be read, so Choose a plan is skipped", "team_id", st.member.TeamID, "err", err)
+		return ""
+	}
+	if !unplaced {
+		return ""
+	}
+	if clientID != "" && st.session != nil {
+		if err := s.store.SetReturnClient(st.session.IDHash, clientID); err != nil {
+			s.log.ErrorContext(ctx, "billing: the app to go back to after paying could not be remembered", "err", err)
+		}
+	}
+	return "/billing/plans"
 }
 
 // sendBackToClient sends a browser back to the client its session
-// remembered (sign-up, then Choose a plan): that client's after-sign-up
-// address when it is still enabled and has one, else the start page. The
-// remembered client is read once. Billing's /billing/return calls it.
+// remembered (sign-up, then Choose a plan), or to the start page.
 func (s *Server) sendBackToClient(w http.ResponseWriter, r *http.Request, se *Session) {
-	to := "/"
-	if se != nil {
-		id, err := s.store.TakeReturnClient(se.IDHash)
-		if err != nil {
-			s.log.ErrorContext(r.Context(), "the app to go back to could not be read", "err", err)
-		}
-		if id != "" {
-			if c, ok := s.enabledClient(id); ok && c.AfterSignupURI != "" {
-				to = c.AfterSignupURI
-			}
+	http.Redirect(w, r, s.clientReturnURL(r.Context(), se, "/"), http.StatusSeeOther)
+}
+
+// clientReturnURL is where a browser goes back to: the after-sign-up
+// address of the client its session se remembered, when that client is
+// still enabled and has one, else fallback. The remembered client is read
+// once. Billing's /billing/return uses it with the overview as fallback.
+func (s *Server) clientReturnURL(ctx context.Context, se *Session, fallback string) string {
+	if se == nil {
+		return fallback
+	}
+	id, err := s.store.TakeReturnClient(se.IDHash)
+	if err != nil {
+		s.log.ErrorContext(ctx, "the app to go back to could not be read", "err", err)
+	}
+	if id != "" {
+		if c, ok := s.enabledClient(id); ok && c.AfterSignupURI != "" {
+			return c.AfterSignupURI
 		}
 	}
-	http.Redirect(w, r, to, http.StatusSeeOther)
+	return fallback
 }
 
 // authorizeError sends an OAuth error back to the request's (checked)

@@ -1,0 +1,23 @@
+{{define "content"}}<section class="card card-narrow">
+  <p>{{.Message}}</p>
+</section>
+<div class="grid">{{range .Plans}}
+<section class="card" aria-labelledby="plan-{{.ID}}">
+  <h2 id="plan-{{.ID}}">{{.Name}}</h2>
+  <p><strong>{{.Month}}</strong> <span class="muted">or {{.Year}}</span></p>
+  <ul>{{range .Lines}}
+    <li>{{.}}</li>{{end}}
+  </ul>
+  <form method="post" action="/billing/checkout" class="form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="plan" value="{{.ID}}">
+    <fieldset>
+      <legend>How often to pay</legend>
+      <label class="check"><input type="radio" name="interval" value="month" checked> Monthly <span class="muted">· {{.Month}}</span></label>
+      <label class="check"><input type="radio" name="interval" value="year"> Yearly <span class="muted">· {{.Year}}</span></label>
+    </fieldset>
+    <div class="btn-row"><button type="submit">Continue to payment</button></div>
+    <p class="help">{{$.PlanNote}}</p>
+  </form>
+</section>{{end}}
+</div>{{end}}

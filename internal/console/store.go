@@ -1181,6 +1181,14 @@ func (s *Store) SessionBySSO(ssoHash string) (Session, error) {
 	return scanSession(s.db.QueryRow(`SELECT `+sessionColumns+` FROM sessions WHERE sso_hash = ?`, ssoHash))
 }
 
+// SetReturnClient makes the session remember clientID, the app to send the
+// browser back to once billing's Choose a plan is done (planGate). An
+// unknown session is no error: nothing is remembered.
+func (s *Store) SetReturnClient(idHash, clientID string) error {
+	_, err := s.db.Exec(`UPDATE sessions SET return_client = ? WHERE id_hash = ?`, clientID, idHash)
+	return err
+}
+
 // TakeReturnClient reads and clears the client the session remembered: ""
 // when there is none or no such session. The clear only succeeds while the
 // value is still the one read, so of two calls at once only one gets it.
