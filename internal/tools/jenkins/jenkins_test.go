@@ -268,3 +268,21 @@ func TestErrorsHideTheSecretAndUnknownOpsAreRefused(t *testing.T) {
 		t.Fatalf("unknown op = %v", err)
 	}
 }
+
+// Jenkins console annotations (ESC[8m ha:////<base64> ESC[0m) are noise to an
+// AI: build_wait's log tail has none of them, and the text around them stays.
+func TestBuildWaitStripsConsoleAnnotations(t *testing.T) {
+	note := "\x1b[8mha:////4AAAAKh+LCAAAAAAAAP9b85aBtbiIQTGjNKU4P08vOT+vOD8nVc+jsiC1MDNHtSjPxxW/0hzZ3ZnF+Ux2oQzBPQBGs4sZQ==\x1b[0m"
+	f := &fakeJenkins{queuePolls: 1, buildPolls: 1, result: "SUCCESS",
+		log: "Started by user admin\n" + note + "[Pipeline] Start of Pipeline\n" + note + "[Pipeline] sh\nha:////QUJD+/=\x1b[0mbuild: done\n"}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+	m, err := run(t, &Executor{Poll: time.Millisecond}, srv, "build_wait", `{"queue_id":42}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Started by user admin\n[Pipeline] Start of Pipeline\n[Pipeline] sh\nbuild: done"
+	if got := m["log_tail"]; got != want {
+		t.Fatalf("log tail = %q, want %q", got, want)
+	}
+}

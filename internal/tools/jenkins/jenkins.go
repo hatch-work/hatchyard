@@ -37,7 +37,14 @@ var (
 	jobPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 	pathPattern   = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 	queuePath     = regexp.MustCompile(`/queue/item/(\d+)/?$`)
+	// consoleNote is one Jenkins console annotation, ESC[8m ha:////<base64>
+	// ESC[0m: a serialized object the web page hides and that is only noise
+	// in text. A log window cut mid-way may have lost the leading escape.
+	consoleNote = regexp.MustCompile("(?:\x1b\\[8m)?ha:////[A-Za-z0-9+/=]*\x1b\\[0m")
 )
+
+// StripNotes removes Jenkins console annotations from log text.
+func StripNotes(s string) string { return consoleNote.ReplaceAllString(s, "") }
 
 // Executor runs kind "jenkins" upstreams: {kind: jenkins, op: build_start |
 // build_wait, url: <jenkins base url>, auth: {secret: admin-basic}}. The
@@ -339,7 +346,7 @@ func (c *client) logTail(ctx context.Context, buildPath string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	text := string(data)
+	text := StripNotes(string(data))
 	if start > 0 {
 		// The window starts mid-line; drop the partial first line.
 		if i := strings.IndexByte(text, '\n'); i >= 0 {
