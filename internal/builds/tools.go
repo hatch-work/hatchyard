@@ -85,7 +85,56 @@ func (s *Service) toolList(h gateway.HandlerContext, args json.RawMessage) (json
 	if list == nil {
 		list = []model.Build{}
 	}
-	return json.Marshal(map[string]any{"builds": list})
+	out := map[string]any{"builds": list}
+	if s.gw.HasBundle("jenkins") {
+		// Jenkins builds pushes here: without its builds the list would
+		// miss every push.
+		jb, err := s.jenkinsBuilds(ctxOf(h), in.Repo, in.Limit)
+		if err != nil {
+			out["jenkins_error"] = "Jenkins builds pushes on this server, but its builds could not be read: " + err.Error()
+		} else {
+			out["jenkins_builds"] = jb
+			out["jenkins_note"] = "Jenkins builds pushes on this server: its builds are in jenkins_builds. Read one with builds.get or builds.log and its id, which is negative (the Jenkins build number with a minus sign)."
+		}
+	}
+	return json.Marshal(out)
+}
+
+// jenkinsRead tells a Jenkins build from a build of the queue in
+// builds.get's and builds.log's arguments: builds.list gives a Jenkins
+// build the id -<its number>, and jenkins_build <its number> is taken too.
+// 0 is a build of the queue.
+func (s *Service) jenkinsRead(args json.RawMessage) (int, error) {
+	var in struct {
+		ID      int64 `json:"id"`
+		Jenkins int   `json:"jenkins_build"`
+	}
+	json.Unmarshal(args, &in)
+	n := in.Jenkins
+	if in.ID < 0 {
+		if n != 0 && int64(n) != -in.ID {
+			return 0, errors.New("id and jenkins_build name different Jenkins builds; give one of them")
+		}
+		n = int(-in.ID)
+	} else if n != 0 && in.ID > 0 {
+		return 0, errors.New("give either id or jenkins_build, not both")
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	if n < 0 || !s.gw.HasBundle("jenkins") {
+		return 0, errors.New("there is no such Jenkins build: Jenkins is not installed on this server, or the number is not one builds.list gave")
+	}
+	return n, nil
+}
+
+// lastLines is the end of a log, at most tailLines lines.
+func lastLines(log string) string {
+	lines := strings.Split(strings.TrimRight(log, "\n"), "\n")
+	if len(lines) > tailLines {
+		lines = lines[len(lines)-tailLines:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (s *Service) getBuild(args json.RawMessage) (model.Build, error) {
@@ -105,14 +154,24 @@ func (s *Service) getBuild(args json.RawMessage) (model.Build, error) {
 
 func (s *Service) tail(id int64) string {
 	log, _ := s.st.BuildLog(id)
-	lines := strings.Split(strings.TrimRight(log, "\n"), "\n")
-	if len(lines) > tailLines {
-		lines = lines[len(lines)-tailLines:]
-	}
-	return strings.Join(lines, "\n")
+	return lastLines(log)
 }
 
 func (s *Service) toolGet(h gateway.HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+	if n, err := s.jenkinsRead(args); err != nil || n > 0 {
+		if err != nil {
+			return nil, err
+		}
+		b, err := s.jenkinsBuild(ctxOf(h), n)
+		if err != nil {
+			return nil, err
+		}
+		log, err := s.jenkinsLog(ctxOf(h), n)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"jenkins_build": b, "log_tail": lastLines(log)})
+	}
 	b, err := s.getBuild(args)
 	if err != nil {
 		return nil, err
@@ -121,6 +180,20 @@ func (s *Service) toolGet(h gateway.HandlerContext, args json.RawMessage) (json.
 }
 
 func (s *Service) toolLog(h gateway.HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+	if n, err := s.jenkinsRead(args); err != nil || n > 0 {
+		if err != nil {
+			return nil, err
+		}
+		b, err := s.jenkinsBuild(ctxOf(h), n)
+		if err != nil {
+			return nil, err
+		}
+		log, err := s.jenkinsLog(ctxOf(h), n)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"jenkins_build": n, "state": b.State, "log": log})
+	}
 	b, err := s.getBuild(args)
 	if err != nil {
 		return nil, err

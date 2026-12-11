@@ -79,6 +79,9 @@ type Config struct {
 	// GiteaURL and ArgoURL are the APIs; default https://gitea.<domain>
 	// and https://argocd.<domain>.
 	GiteaURL, ArgoURL string
+	// JenkinsURL is the jenkins building block, where it builds pushes;
+	// default https://jenkins.<domain>.
+	JenkinsURL string
 	// HookURL is where Gitea delivers pushes, without /<org>/<repo>;
 	// default the gateway's Service inside the cluster.
 	HookURL string
@@ -149,6 +152,10 @@ func New(gw Gateway, st *store.Store, kube kubernetes.Interface, cfg Config) (*S
 	if cfg.ArgoURL == "" {
 		cfg.ArgoURL = "https://argocd." + cfg.Domain
 	}
+	if cfg.JenkinsURL == "" {
+		cfg.JenkinsURL = "https://jenkins." + cfg.Domain
+	}
+	cfg.JenkinsURL = strings.TrimRight(cfg.JenkinsURL, "/")
 	if cfg.HookURL == "" {
 		cfg.HookURL = "http://hatchyard.hatchyard.svc.cluster.local/hooks/builds"
 	}
