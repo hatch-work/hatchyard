@@ -29,7 +29,9 @@ critical hole.
 Whatever the policy, the findings go three places: the commit status in Gitea
 (`hatchyard/audit` for the source check, `hatchyard/build` for the image), the
 Jenkins build page, and the gateway, where an AI with the `scans:read` grant
-reads them with `scans.latest` and fixes them. A blocked commit's status reads
+reads them with `scans.latest` and fixes them. `scans.latest` gives the newest
+commit's source check and image scans together, with the worse verdict, so a
+clean image does not hide what the source check found. A blocked commit's status reads
 "Not deployed: 1 critical vulnerability. Fix them and push again".
 
 Changing the policy takes effect on the next build, once you apply it: run

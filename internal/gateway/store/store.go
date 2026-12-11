@@ -430,12 +430,26 @@ func (s *Store) LatestScan(repo string) (model.Scan, error) {
 	return scanScan(s.db.QueryRow(`SELECT `+scanColumns+` FROM scans WHERE repo = ? ORDER BY received_at DESC, id DESC LIMIT 1`, repo))
 }
 
+// ScansForCommit returns the scans of one commit of a repository, newest
+// first, at most limit of them: the audit of its code and the scan of each
+// image built from it.
+func (s *Store) ScansForCommit(repo, commit string, limit int) ([]model.Scan, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	return s.queryScans(`SELECT `+scanColumns+` FROM scans WHERE repo = ? AND commit_sha = ? ORDER BY received_at DESC, id DESC LIMIT ?`, repo, commit, limit)
+}
+
 // ListScans returns a repository's scans, newest first.
 func (s *Store) ListScans(repo string, limit int) ([]model.Scan, error) {
 	if limit <= 0 {
 		limit = 20
 	}
-	rows, err := s.db.Query(`SELECT `+scanColumns+` FROM scans WHERE repo = ? ORDER BY received_at DESC, id DESC LIMIT ?`, repo, limit)
+	return s.queryScans(`SELECT `+scanColumns+` FROM scans WHERE repo = ? ORDER BY received_at DESC, id DESC LIMIT ?`, repo, limit)
+}
+
+func (s *Store) queryScans(query string, args ...any) ([]model.Scan, error) {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

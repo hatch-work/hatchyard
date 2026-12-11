@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
@@ -34,13 +35,13 @@ func ScansBundle(g *Gateway) Bundle {
 	return Bundle{
 		Name: "scans",
 		Tools: []Tool{
-			{Name: "scans.latest", Description: "The newest scan result for a repository: verdict, whether the policy blocked the deploy, counts and the findings with how to fix them.", InputSchema: repoSchema,
+			{Name: "scans.latest", Description: "The scan result of a repository's newest scanned commit: the worst verdict of that commit's code audit and image scans, whether the policy blocked the deploy, the highest counts, the findings with how to fix them, and each scan on its own under scans.", InputSchema: repoSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Repo string `json:"repo"`
 					}
 					json.Unmarshal(args, &in)
-					sc, err := g.LatestScan(context.Background(), in.Repo)
+					sc, err := g.LatestCommitScan(context.Background(), in.Repo)
 					if err != nil {
 						return nil, err
 					}
@@ -84,6 +85,102 @@ func (g *Gateway) LatestScan(ctx context.Context, repo string) (Scan, error) {
 		return Scan{}, fmt.Errorf("there is no scan for %s yet", repo)
 	}
 	return sc, err
+}
+
+// ScanPart is one scan of a commit inside a CommitScan: the audit of the
+// code (kind audit) or the scan of one image built from it (kind image).
+type ScanPart struct {
+	ID         int64             `json:"id"`
+	Kind       string            `json:"kind"`
+	Image      string            `json:"image,omitempty"`
+	Verdict    string            `json:"verdict"`
+	Blocking   bool              `json:"blocking"`
+	Summary    model.ScanSummary `json:"summary"`
+	ReportURL  string            `json:"report_url,omitempty"`
+	ReceivedAt time.Time         `json:"received_at"`
+}
+
+// CommitScan is scans.latest's answer: the newest scan's own fields, but
+// with verdict, blocking, summary and findings combined over every scan of
+// the same commit, so an image scan that came last cannot hide what the
+// audit of the code found. Scans lists each of them.
+type CommitScan struct {
+	Scan
+	Scans []ScanPart `json:"scans"`
+}
+
+// verdictRank orders verdicts from best to worst.
+var verdictRank = map[string]int{"clean": 0, "findings": 1, "error": 2, "blocked": 3}
+
+// scanKind is what a scan looked at: "" for the audit of the code, else
+// the image's name without its tag or digest, so a rebuild of the same
+// image replaces its older scan.
+func scanKind(image string) string {
+	name, _, _ := strings.Cut(image, "@")
+	if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
+		name = name[:i]
+	}
+	return name
+}
+
+// LatestCommitScan combines the scans of the newest scanned commit of a
+// repository: the newest scan of each kind (the audit, each image), the
+// worst verdict, blocking when any blocked, the highest of each count and
+// every finding once.
+func (g *Gateway) LatestCommitScan(ctx context.Context, repo string) (CommitScan, error) {
+	newest, err := g.LatestScan(ctx, repo)
+	if err != nil {
+		return CommitScan{}, err
+	}
+	all, err := g.store.ScansForCommit(repo, newest.Commit, 50)
+	if err != nil {
+		return CommitScan{}, err
+	}
+	out := CommitScan{Scan: newest}
+	out.Findings, out.Truncated = nil, false
+	seenKind, seenFinding := map[string]bool{}, map[Finding]bool{}
+	for _, sc := range all {
+		kind := scanKind(sc.Image)
+		if seenKind[kind] {
+			continue
+		}
+		seenKind[kind] = true
+		part := ScanPart{ID: sc.ID, Kind: "image", Image: sc.Image, Verdict: sc.Verdict, Blocking: sc.Blocking, Summary: sc.Summary, ReportURL: sc.ReportURL, ReceivedAt: sc.ReceivedAt}
+		if kind == "" {
+			part.Kind = "audit"
+		}
+		out.Scans = append(out.Scans, part)
+		if verdictRank[sc.Verdict] > verdictRank[out.Verdict] {
+			out.Verdict = sc.Verdict
+		}
+		out.Blocking = out.Blocking || sc.Blocking
+		out.Summary = maxSummary(out.Summary, sc.Summary)
+		out.Truncated = out.Truncated || sc.Truncated
+		for _, f := range sc.Findings {
+			if seenFinding[f] {
+				continue
+			}
+			seenFinding[f] = true
+			if len(out.Findings) == model.MaxFindings {
+				out.Truncated = true
+				break
+			}
+			out.Findings = append(out.Findings, f)
+		}
+	}
+	if len(out.Scans) == 0 { // the newest scan always belongs; a defence only
+		return CommitScan{Scan: newest, Scans: []ScanPart{}}, nil
+	}
+	return out, nil
+}
+
+// maxSummary is the higher of each count: the audit and an image scan may
+// both see the same dependency, so adding them would count it twice.
+func maxSummary(a, b model.ScanSummary) model.ScanSummary {
+	return model.ScanSummary{
+		Secrets: max(a.Secrets, b.Secrets), CriticalFixed: max(a.CriticalFixed, b.CriticalFixed), High: max(a.High, b.High),
+		Misconfig: max(a.Misconfig, b.Misconfig), CodeErrors: max(a.CodeErrors, b.CodeErrors), CodeWarnings: max(a.CodeWarnings, b.CodeWarnings),
+	}
 }
 
 // ListScans returns a repository's scans, newest first.

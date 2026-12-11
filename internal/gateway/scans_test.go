@@ -189,3 +189,66 @@ func TestScansLatestPerRepoIsOperatorOnly(t *testing.T) {
 		}
 	}
 }
+
+// The audit of a commit's code and the scan of its image arrive one after
+// the other; scans.latest gives the worse of the two, not the newest alone,
+// and lists both. An older commit's scan stays out.
+func TestScansLatestCombinesTheCommitsAuditAndImageScans(t *testing.T) {
+	h, reporter, reader := scansHarness(t)
+	ctx := context.Background()
+	old := scanBody(strings.Repeat("0", 40), "blocked", true)
+	commit := strings.Repeat("e", 40)
+	audit := scanBody(commit, "findings", false)
+	delete(audit, "image")
+	audit["summary"] = map[string]int{"code_warnings": 1}
+	audit["findings"] = []map[string]string{{"scanner": "semgrep", "severity": "warning", "title": "Unsafe HTML", "location": "web/app.js:9"}}
+	img := scanBody(commit, "clean", false)
+	img["summary"] = map[string]int{"high": 2}
+	img["findings"] = []map[string]string{}
+	rebuilt := scanBody(commit, "clean", false)
+	rebuilt["image"] = "gitea.example/acme/site@sha256:" + strings.Repeat("1", 64)
+	rebuilt["summary"] = map[string]int{}
+	rebuilt["findings"] = []map[string]string{}
+	for i, b := range []map[string]any{old, audit, img, rebuilt} {
+		if code, _, _ := h.do(t, reporter, "POST", "/api/scans", b); code != http.StatusCreated {
+			t.Fatalf("post %d: %d", i, code)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	cs, err := mcpSession(t, h.srv.URL, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "scans.latest", Arguments: map[string]any{"repo": "acme/site"}})
+	if err != nil || res.IsError {
+		t.Fatalf("latest: %+v %v", res, err)
+	}
+	var out struct {
+		Commit   string         `json:"commit"`
+		Image    string         `json:"image"`
+		Verdict  string         `json:"verdict"`
+		Blocking bool           `json:"blocking"`
+		Summary  map[string]int `json:"summary"`
+		Findings []Finding      `json:"findings"`
+		Scans    []ScanPart     `json:"scans"`
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Commit != commit || out.Verdict != "findings" || out.Blocking {
+		t.Fatalf("combined verdict: %s", text)
+	}
+	if out.Summary["code_warnings"] != 1 || out.Summary["high"] != 0 {
+		// The rebuilt image's clean scan replaces the first image scan.
+		t.Fatalf("combined summary: %s", text)
+	}
+	if len(out.Findings) != 1 || out.Findings[0].Title != "Unsafe HTML" {
+		t.Fatalf("combined findings: %s", text)
+	}
+	if len(out.Scans) != 2 || out.Scans[0].Kind != "image" || out.Scans[1].Kind != "audit" || out.Scans[0].Image != rebuilt["image"] || out.Image != rebuilt["image"] {
+		t.Fatalf("scans: %s", text)
+	}
+}
