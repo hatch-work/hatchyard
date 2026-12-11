@@ -93,23 +93,30 @@ func TestBillingPagesAndMailsUseCustomerWords(t *testing.T) {
 
 	// Each state of a plan.
 	for _, st := range []struct {
-		name, shown string
-		set         func(*billingSub)
+		name, shown, line string
+		set               func(*billingSub)
 	}{
-		{"active", "Running", func(s *billingSub) {}},
-		{"cancel at period end", "Running", func(s *billingSub) { s.CancelAtPeriodEnd = true }},
-		{"past due", "Needs your input", func(s *billingSub) { s.Status = subPastDue }},
-		{"unpaid", "Needs your input", func(s *billingSub) { s.Status = subUnpaid }},
-		{"canceled", "Needs your input", func(s *billingSub) { s.Status = subCanceled }},
+		{"active", "Running", "Your plan renews on 12 Jan 2027.", func(s *billingSub) {}},
+		// Nothing stops the workspace at the period end until Task 9, so
+		// the line never says it stops.
+		{"cancel at period end", "Running", "Your plan ends on 12 Jan 2027. Choose a plan to keep your workspace running after that.",
+			func(s *billingSub) { s.CancelAtPeriodEnd = true }},
+		{"past due", "Needs your input", linePastDueAdmin, func(s *billingSub) { s.Status = subPastDue }},
+		{"unpaid", "Needs your input", linePastDueAdmin, func(s *billingSub) { s.Status = subUnpaid }},
+		{"canceled", "Needs your input", lineCanceledAdmin, func(s *billingSub) { s.Status = subCanceled }},
 	} {
 		se := newBillingEnv(t)
 		team, _ := se.subscribed("plus", intervalYear)
 		se.setSub(team, func(s *billingSub) { s.PeriodEnd = periodEnd; st.set(s) })
 		get(st.name, se.admin(), "/billing")
-		if text := plainText(pages[len(pages)-1].raw); !strings.Contains(text, st.shown) || strings.Contains(text, "Stopped") {
-			t.Errorf("%s: Billing does not show %s alone:\n%s", st.name, st.shown, text)
+		if text := plainText(pages[len(pages)-1].raw); !strings.Contains(text, st.shown) || !strings.Contains(text, st.line) ||
+			strings.Contains(text, "Stopped") || regexp.MustCompile(`(?i)\bstops?\b|\bstopped\b`).MatchString(text) {
+			t.Errorf("%s: Billing does not show %s and %q alone, or says the workspace stops:\n%s", st.name, st.shown, st.line, text)
 		}
 		get(st.name, se.admin(), "/workspaces")
+		if text := plainText(pages[len(pages)-1].raw); regexp.MustCompile(`(?i)\bstops\b`).MatchString(text) {
+			t.Errorf("%s: the workspaces page says the workspace stops:\n%s", st.name, text)
+		}
 		// Change plan; while a payment did not go through, Billing says
 		// what to do instead.
 		if rec := se.admin().do("GET", "/billing/plans", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/billing" {

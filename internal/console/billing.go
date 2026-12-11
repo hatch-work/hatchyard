@@ -441,8 +441,10 @@ func billingLine(sub billingSub, held string, deleteAt time.Time) (status, line 
 	case sub.Status == subPastDue || sub.Status == subUnpaid:
 		return shownLabel(shownNeedsInput), linePastDueAdmin
 	case sub.CancelAtPeriodEnd:
+		// Nothing stops the workspace at the period end until holds are
+		// built (Task 9), so the line promises no stop.
 		return shownLabel(shownRunning), "Your plan ends on " + sub.PeriodEnd.Format(billingDate) +
-			". Your workspace stops then. Choose a plan to keep it."
+			". Choose a plan to keep your workspace running after that."
 	}
 	return shownLabel(shownRunning), "Your plan renews on " + sub.PeriodEnd.Format(billingDate) + "."
 }

@@ -68,7 +68,7 @@ func TestBillingPageStates(t *testing.T) {
 	}{
 		{"active", func(s *billingSub) {}, "", "Running", "Your plan renews on 12 Jan 2027.", "Change plan", false, true},
 		{"cancel at period end", func(s *billingSub) { s.CancelAtPeriodEnd = true }, "", "Running",
-			"Your plan ends on 12 Jan 2027. Your workspace stops then. Choose a plan to keep it.", "Choose a plan", true, false},
+			"Your plan ends on 12 Jan 2027. Choose a plan to keep your workspace running after that.", "Choose a plan", true, false},
 		{"past due", func(s *billingSub) { s.Status = subPastDue }, "", "Needs your input",
 			"Your last payment didn't go through. Update your card to keep your workspace running.", "Update card", true, false},
 		{"unpaid in the grace period", func(s *billingSub) { s.Status = subUnpaid }, "", "Needs your input",

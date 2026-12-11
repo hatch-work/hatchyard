@@ -538,7 +538,7 @@ billing page.
 | None yet | | Choose a hosting plan, and how often to pay. Back from Stripe without paying: "Nothing was charged." |
 | Paid, payment being confirmed | Setting up | "Your payment is being confirmed. We set up your workspace as soon as it goes through; you can leave this page." |
 | Active | Running | "Your plan renews on 12 Jan 2027." with **Change plan** and **Manage payment and invoices**. |
-| Cancelled for the end of the period | Running | "Your plan ends on 12 Jan 2027. Your workspace stops then. Choose a plan to keep it." |
+| Cancelled for the end of the period | Running | "Your plan ends on 12 Jan 2027. Choose a plan to keep your workspace running after that." |
 | A payment did not go through (Stripe still retrying, or retries over) | Needs your input | "Your last payment didn't go through. Update your card to keep your workspace running." |
 | Ended | Needs your input | "Your plan has ended. Choose a plan to keep your workspace running." |
 | Enterprise | | "Your team is on Enterprise. Billing is arranged with us directly." No buttons. |
@@ -599,9 +599,9 @@ Not built yet: stopping the apps of a workspace whose plan is unpaid or has
 ended (planned: 14 days after the payment stopped or the plan ended), and
 deleting its data (planned: 30 days after it stopped, with a warning email
 first). Until then such a workspace keeps running and its data is kept;
-Health lists it, so you can stop or remove it by hand. The words "Your
-workspace stops then" on a plan cancelled for the end of the period describe
-that plan: today the workspace keeps running and shows Needs your input.
+Health lists it, so you can stop or remove it by hand. When a plan cancelled
+for the end of its period ends, the workspace keeps running and shows Needs
+your input.
 
 ## Domain buying
 
