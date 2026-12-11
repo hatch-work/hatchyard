@@ -15,6 +15,10 @@ package gateway
 // and rollback hatchyard upgrade --cookie-zone has, saves the zone in
 // hatchyard.yaml only once it is on, and restarts the gateway with the
 // zone in force, which GET /api/install reports.
+//
+// hold is the third kind, also alone in its request: the workspace hold
+// (hold.go). The gateway applies and saves it itself when the request
+// comes in, and records the request as done; the agent never sees it.
 
 import (
 	"bytes"
@@ -50,7 +54,7 @@ const (
 )
 
 // policyTakes is what a refusal says a policy request takes.
-const policyTakes = `a policy request takes retain_days, visible_days, max_size or any of them together in set, such as {"retain_days": "90", "visible_days": "7"} or {"max_size": "small"}, and nothing else; or cookie_zone alone, such as {"cookie_zone": "example.com"} or {"cookie_zone": "none"}`
+const policyTakes = `a policy request takes retain_days, visible_days, max_size or any of them together in set, such as {"retain_days": "90", "visible_days": "7"} or {"max_size": "small"}, and nothing else; or cookie_zone alone, such as {"cookie_zone": "example.com"} or {"cookie_zone": "none"}; or hold alone, such as {"hold": "unpaid"} or {"hold": ""}`
 
 // retainDaysRe is a whole number with no sign, no leading zero and at most
 // four digits; the range is checked after.
@@ -70,6 +74,9 @@ func (g *Gateway) checkPolicyRequest(in InstallInput) error {
 	}
 	if len(in.Set) == 0 {
 		return refuse(http.StatusBadRequest, "%s", policyTakes)
+	}
+	if hold, ok := in.Set[PolicyHold]; ok {
+		return checkHold(in.Set, hold)
 	}
 	if zone, ok := in.Set[PolicyCookieZone]; ok {
 		return g.checkCookieZone(in.Set, zone)

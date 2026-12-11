@@ -11,7 +11,9 @@ package gateway
 //     a browser's GET, a plain sentence for anything else;
 //   - for an app a person stopped (appctl.go), starts nothing and answers
 //     503 without Retry-After: a calm page that says it is stopped, with
-//     nothing of Hatchyard on it (it is the customer's address).
+//     nothing of Hatchyard on it (it is the customer's address);
+//   - while the workspace is held (hold.go), starts nothing for any app
+//     and answers the same way with the hold's sentence.
 //
 // It reads nothing from the request but its method, its host and its
 // Accept header, proxies nothing, and names nothing but the app of that
@@ -124,8 +126,14 @@ func (g *Gateway) serveWaker(w http.ResponseWriter, r *http.Request, e wakerEntr
 		http.Error(w, "Too many requests. Wait a minute and try again.", http.StatusTooManyRequests)
 		return
 	}
+	if text := HoldText(g.Hold()); text != "" {
+		// Checked first: while the workspace is held, a visit starts
+		// nothing, and says why instead of "starting" or "stopped".
+		serveHeld(w, r, text)
+		return
+	}
 	if e.Stopped {
-		// Checked first: a stopped app is never started by a visit.
+		// A stopped app is never started by a visit.
 		serveStopped(w, r, e)
 		return
 	}
@@ -167,18 +175,23 @@ func serveStopped(w http.ResponseWriter, r *http.Request, e wakerEntry) {
 		http.Error(w, StoppedPageText, http.StatusServiceUnavailable)
 		return
 	}
+	writeCalmPage(w, e.Name+" is stopped", "This app is stopped.", "A team admin can start it.")
+}
+
+// writeCalmPage writes a 503 page with no Retry-After and nothing of
+// Hatchyard on it: a title, a heading and one line, each escaped.
+func writeCalmPage(w http.ResponseWriter, title, heading, line string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusServiceUnavailable)
-	name := html.EscapeString(e.Name)
 	_, _ = w.Write([]byte(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
-<title>` + name + ` is stopped</title>
+<title>` + html.EscapeString(title) + `</title>
 <style>body{margin:0;font:16px/1.5 system-ui,sans-serif;color:#1c1c1c;background:#fafaf7}main{max-width:32rem;margin:20vh auto;padding:0 1.5rem}h1{font-size:1.4rem;margin:0 0 .5rem}p{margin:0;color:#555}</style>
 </head><body><main>
-<h1>This app is stopped.</h1>
-<p>A team admin can start it.</p>
+<h1>` + html.EscapeString(heading) + `</h1>
+<p>` + html.EscapeString(line) + `</p>
 </main></body></html>
 `))
 }
@@ -201,7 +214,7 @@ func (g *Gateway) requestWake(id string) {
 	s.mu.Lock()
 	on, watching, ctx := s.on, s.watching[id], s.ctx
 	s.mu.Unlock()
-	if !on || watching || !s.wakes.Allow() {
+	if !on || watching || g.Hold() != "" || !s.wakes.Allow() {
 		return
 	}
 	go func() {

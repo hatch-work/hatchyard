@@ -233,6 +233,11 @@ func sizeEnum(g *Gateway) string {
 // console with its credentials) and queues its install.
 func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, config map[string]string) (json.RawMessage, error) {
 	keyName := mcpKeyName(ctx)
+	// Refused before an app is recorded: while the workspace is held
+	// (hold.go) nothing is installed.
+	if err := g.refuseHeld(); err != nil {
+		return nil, err
+	}
 	a, err := g.AppByName(ctx, name)
 	switch {
 	case err == nil:

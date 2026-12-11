@@ -332,4 +332,10 @@ ALTER TABLE apps ADD COLUMN stopped_json TEXT NOT NULL DEFAULT '';
 ALTER TABLE calls ADD COLUMN request_bytes INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE calls ADD COLUMN response_bytes INTEGER NOT NULL DEFAULT 0;
 `,
+	`
+-- The workspace hold (gateway/hold.go): '' when none, unpaid or ended
+-- while the hosted console holds the workspace. Nothing is started,
+-- restarted, installed or deployed while it is on.
+ALTER TABLE install ADD COLUMN hold TEXT NOT NULL DEFAULT '';
+`,
 }

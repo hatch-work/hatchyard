@@ -356,7 +356,7 @@ func (g *Gateway) SetAppSleep(ctx context.Context, keyName, id, value string) (A
 	if err != nil {
 		return App{}, err
 	}
-	if _, never, _, _ := g.sleepRule(out); never && out.Asleep != nil {
+	if _, never, _, _ := g.sleepRule(out); never && out.Asleep != nil && g.Hold() == "" {
 		if err := g.startWake(ctx, id, "its sleep was set to never"); err != nil {
 			return out, err
 		}
@@ -378,6 +378,9 @@ func (g *Gateway) WakeApp(ctx context.Context, keyName, id string) (App, error) 
 		return a, nil
 	case a.State != "sleeping" || a.Asleep == nil:
 		return App{}, refuse(http.StatusConflict, "app %s is %s, not asleep, so there is nothing to wake", a.Name, a.State)
+	}
+	if err := g.refuseHeld(); err != nil {
+		return App{}, err
 	}
 	if err := g.startWake(ctx, id, "asked through the API by "+keyName); err != nil {
 		return App{}, err
@@ -570,6 +573,10 @@ func (g *Gateway) startWake(ctx context.Context, id, why string) error {
 	if !s.on {
 		return nil
 	}
+	if err := g.refuseHeld(); err != nil {
+		// Held (hold.go): nothing is woken, whoever asks.
+		return err
+	}
 	now := g.now().UTC()
 	a, err := g.store.UpdateApp(id, func(x *App) error {
 		if x.State != "sleeping" || x.Asleep == nil || x.Asleep.Phase != phaseSleeping {
@@ -609,6 +616,9 @@ func (g *Gateway) rewake(ctx context.Context, id string, replicas map[string]int
 	defer s.mu.Unlock()
 	if !s.on {
 		return errors.New("sleeping apps are off on this server")
+	}
+	if err := g.refuseHeld(); err != nil {
+		return err
 	}
 	now := g.now().UTC()
 	a, err := g.store.UpdateApp(id, func(x *App) error {

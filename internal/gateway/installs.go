@@ -160,7 +160,7 @@ func (g *Gateway) auditInstall(ctx context.Context, keyName, tool string, r Inst
 	case "backup":
 		summary = fmt.Sprintf(`{"id":%q,"kind":"backup","action":%q,"item":%q,"snapshot":%q,"state":%q%s}`, r.ID, r.Action, r.Set["item"], r.Set["snapshot"], r.State, extra)
 	case "policy":
-		summary = fmt.Sprintf(`{"id":%q,"kind":"policy","action":%q,"retain_days":%q,"visible_days":%q,"max_size":%q,"cookie_zone":%q,"state":%q%s}`, r.ID, r.Action, r.Set[PolicyRetainDays], r.Set[PolicyVisibleDays], r.Set[PolicyMaxSize], r.Set[PolicyCookieZone], r.State, extra)
+		summary = fmt.Sprintf(`{"id":%q,"kind":"policy","action":%q,"retain_days":%q,"visible_days":%q,"max_size":%q,"cookie_zone":%q,"hold":%q,"state":%q%s}`, r.ID, r.Action, r.Set[PolicyRetainDays], r.Set[PolicyVisibleDays], r.Set[PolicyMaxSize], r.Set[PolicyCookieZone], r.Set[PolicyHold], r.State, extra)
 	}
 	_ = g.Record(ctx, Call{KeyName: keyName, Tool: tool, ArgsSummary: summary, Status: StatusOK})
 }
@@ -208,6 +208,9 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 			return InstallRequest{}, err
 		}
 		in.Bundle = PolicyBundle
+		if _, ok := in.Set[PolicyHold]; ok {
+			return g.applyHold(ctx, keyName, in)
+		}
 	}
 	switch in.Action {
 	case "now", "restore":
@@ -237,6 +240,11 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 	// queueRecipe and the request stored below are one step.
 	g.ctlMu.Lock()
 	defer g.ctlMu.Unlock()
+	if holdBlocks(in) {
+		if err := g.refuseHeld(); err != nil {
+			return InstallRequest{}, err
+		}
+	}
 	var recipeReq InstallRequest
 	switch in.Kind {
 	case "", "bundle":
@@ -540,6 +548,9 @@ type InstallInfo struct {
 	// CookieZone is the cookie zone in force: the shared parent domain
 	// whose cookies Traefik drops, or "" when the cookie filter is off.
 	CookieZone string `json:"cookie_zone"`
+	// Hold is the workspace hold in force (hold.go): unpaid or ended, or
+	// "" when there is none.
+	Hold string `json:"hold"`
 	// Version is the Hatchyard release the gateway runs, such as v0.3.12,
 	// or dev for a local build.
 	Version string `json:"version"`
@@ -554,7 +565,7 @@ func (g *Gateway) version() string {
 }
 
 func (g *Gateway) apiInstallID(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, InstallInfo{ID: g.installID, MaxSize: g.MaxSize(), RetainDays: g.RetainDays(), VisibleDays: g.VisibleDays(), CookieZone: g.opts.CookieZone, Version: g.version()})
+	writeJSON(w, http.StatusOK, InstallInfo{ID: g.installID, MaxSize: g.MaxSize(), RetainDays: g.RetainDays(), VisibleDays: g.VisibleDays(), CookieZone: g.opts.CookieZone, Hold: g.Hold(), Version: g.version()})
 }
 
 func (g *Gateway) apiQueueInstall(w http.ResponseWriter, r *http.Request) {

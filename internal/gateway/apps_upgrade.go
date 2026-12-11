@@ -135,6 +135,9 @@ func (g *Gateway) UpgradeApp(ctx context.Context, keyName, id string, in AppUpgr
 		g.audit(ctx, keyName, "apps.upgrade", fmt.Sprintf(`{"app":%q,"name":%q,"to":%q}`, a.ID, a.Name, capText(in.To, maxUpgradeTo)), StatusRefused, err.Error())
 		return AppUpgrade{}, err
 	}
+	if err := g.refuseHeld(); err != nil {
+		return refused(err)
+	}
 	if a.State == "stopped" {
 		// The upgrade's deploy sets the workloads' replicas and waits for
 		// them: it would start the app behind the stop.

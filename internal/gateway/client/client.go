@@ -447,11 +447,27 @@ func (c *Client) QueueCookieZone(ctx context.Context, zone, requestedBy string) 
 	})
 }
 
+// QueueHold sets the workspace hold with a {kind: policy} request with
+// hold alone: reason is gateway.HoldUnpaid or gateway.HoldEnded, or "" to
+// clear it. The gateway applies it at once and answers with the request
+// already done; the agent is never handed it. While it is on, a start,
+// restart, wake, install, deploy or upgrade is refused with 409 and
+// reason workspace_held (gateway.ReasonWorkspaceHeld); stopping apps is
+// not, so the console stops them itself. Install reports the hold.
+func (c *Client) QueueHold(ctx context.Context, reason, requestedBy string) (gateway.InstallRequest, error) {
+	return c.QueueInstall(ctx, gateway.InstallInput{
+		Kind: "policy", Action: gateway.PolicyAction,
+		Set:         map[string]string{gateway.PolicyHold: reason},
+		RequestedBy: requestedBy,
+	})
+}
+
 // Install reads GET /api/install: the stack's id, the biggest app size,
 // the days of tool call records kept and shown, the cookie zone in force
-// ("" when the cookie filter is off), and the release the gateway runs
-// (dev for a local build). A gateway from before a field leaves it at its
-// zero value; MaxSize reads it as large.
+// ("" when the cookie filter is off), the workspace hold ("" when none),
+// and the release the gateway runs (dev for a local build). A gateway
+// from before a field leaves it at its zero value; MaxSize reads it as
+// large.
 func (c *Client) Install(ctx context.Context) (gateway.InstallInfo, error) {
 	var out gateway.InstallInfo
 	err := c.do(ctx, "GET", "/api/install", nil, &out)

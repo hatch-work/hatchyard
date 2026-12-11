@@ -118,6 +118,8 @@ type Gateway struct {
 	catalog     map[string]bool // bundle names in the embedded catalog
 	wakeMu      sync.Mutex
 	installWake chan struct{} // closed and replaced when a request is queued
+	// hold is the workspace hold in force (hold.go): "", unpaid or ended.
+	hold atomic.Pointer[string]
 
 	// The recipes apps may use (apps.go).
 	recipeFS fs.FS
@@ -190,6 +192,9 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 	g.executors["http"] = HTTPExecutor{}
 	g.health.init()
 	if err := g.initInstalls(); err != nil {
+		return nil, err
+	}
+	if err := g.initHold(); err != nil {
 		return nil, err
 	}
 	if err := g.initRecipes(); err != nil {

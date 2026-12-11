@@ -35,6 +35,9 @@ package gateway
 // take the same lock (ctlMu), so neither slips in between the other's
 // check and its change.
 //
+// While the workspace is held (hold.go), a start and a restart are
+// refused (workspace_held); a stop is not.
+//
 // A sleeping app may be stopped (it becomes stopped) but not restarted:
 // it starts fresh on its next visit anyway. Stopping an app other running
 // apps take values from (wires) is refused with the names of those apps.
@@ -162,6 +165,9 @@ func (g *Gateway) restartApp(ctx context.Context, a App) error {
 	}
 	g.ctlMu.Lock()
 	defer g.ctlMu.Unlock()
+	if err := g.refuseHeld(); err != nil {
+		return err
+	}
 	switch {
 	case a.State == "starting":
 		return refuseFor(ReasonNotRunning, http.StatusConflict, "%s is starting, so there is nothing to restart yet.", a.Name)
@@ -337,6 +343,11 @@ func (g *Gateway) StartApp(ctx context.Context, keyName, id string) error {
 
 // startApp reports whether it started the app.
 func (g *Gateway) startApp(ctx context.Context, a App) (bool, error) {
+	// Checked first (and again under ctlMu): while the workspace is held,
+	// no start, not even a no-op one, is answered as if it could work.
+	if err := g.refuseHeld(); err != nil {
+		return false, err
+	}
 	switch {
 	case a.State == "running" || a.State == "sleeping" || a.State == "starting" || a.State == "needs-setup":
 		return false, nil
@@ -348,6 +359,9 @@ func (g *Gateway) startApp(ctx context.Context, a App) (bool, error) {
 	}
 	g.ctlMu.Lock()
 	defer g.ctlMu.Unlock()
+	if err := g.refuseHeld(); err != nil {
+		return false, err
+	}
 	// A restore or a dump may have started the app's database for itself
 	// (cli/agent_sleep.go), and stops it again when it is done: a start
 	// now would race it.

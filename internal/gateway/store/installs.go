@@ -241,3 +241,27 @@ func (s *Store) ListInstallRequests(limit int) ([]model.InstallRequest, error) {
 	}
 	return out, rows.Err()
 }
+
+// Hold is the workspace hold: "" when none, or its reason (unpaid,
+// ended). It is "" until InstallID has made the install's row.
+func (s *Store) Hold() (string, error) {
+	var hold string
+	err := s.db.QueryRow(`SELECT hold FROM install WHERE one = 1`).Scan(&hold)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return hold, err
+}
+
+// SetHold saves the workspace hold ("" clears it). The install's row must
+// exist (InstallID).
+func (s *Store) SetHold(hold string) error {
+	res, err := s.db.Exec(`UPDATE install SET hold = ? WHERE one = 1`, hold)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errors.New("the install has no id yet")
+	}
+	return nil
+}

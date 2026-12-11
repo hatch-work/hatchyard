@@ -1006,7 +1006,32 @@ under the same lock as your own hatchyard commands. Each request has a kind:
 | `recipe` | `add`, `upgrade`, `publish`, `remove` | deploys, upgrades, publishes or removes an app |
 | `template` | `add`, `remove` | prepares or removes a template install's namespace and parts |
 | `backup` | `now`, `restore` | backs up now, or puts a snapshot back |
-| `policy` | `set` | sets how many days of tool call records the gateway keeps (`set: {retain_days: "90"}`, 1 to 3650) and shows (`visible_days`, 1 to the days kept), the biggest size an app may have (`set: {max_size: "small"}`), or any of them together, as `hatchyard upgrade --retain-days`, `--visible-days` and `--max-size` do, and restarts the gateway; see [App sizes](#app-sizes) and [Connect your AI](connect-your-ai.md). Or, alone in its request, the cookie filter (`set: {cookie_zone: "example.com"}`, a parent of the server's domain, or `none` to turn it off), as `hatchyard upgrade --cookie-zone` does: on failure Traefik is put back and the request fails with "The cookie filter could not be turned on; Traefik is back as it was." and the reason; see [Cookies for the parent domain](#cookies-for-the-parent-domain) |
+| `policy` | `set` | sets how many days of tool call records the gateway keeps (`set: {retain_days: "90"}`, 1 to 3650) and shows (`visible_days`, 1 to the days kept), the biggest size an app may have (`set: {max_size: "small"}`), or any of them together, as `hatchyard upgrade --retain-days`, `--visible-days` and `--max-size` do, and restarts the gateway; see [App sizes](#app-sizes) and [Connect your AI](connect-your-ai.md). Or, alone in its request, the cookie filter (`set: {cookie_zone: "example.com"}`, a parent of the server's domain, or `none` to turn it off), as `hatchyard upgrade --cookie-zone` does: on failure Traefik is put back and the request fails with "The cookie filter could not be turned on; Traefik is back as it was." and the reason; see [Cookies for the parent domain](#cookies-for-the-parent-domain). Or, alone in its request, the workspace hold (`set: {hold: "unpaid"}`, `"ended"`, or `""` to clear it), which the gateway applies itself: the agent never gets it; see below |
+
+The workspace hold is how a hosted console holds a workspace whose plan is
+unpaid or has ended (the gateway client's `QueueHold`):
+
+```json
+{ "kind": "policy", "action": "set", "set": { "hold": "unpaid" }, "requested_by": "console:billing" }
+```
+
+The gateway refuses `hold` with any other setting, and any value but
+`unpaid`, `ended` or `""`. It saves the hold in its own database, so a
+restart keeps it, applies it at once and answers with the request already
+`done`. `GET /api/install` reports it as `hold` (`""` when there is none).
+While it is on, starting, restarting or waking an app, and installing,
+deploying, publishing or upgrading an app, a template or a building block,
+are refused through the API and the AI tools alike, with 409, reason
+`workspace_held`, and one of these sentences:
+
+- unpaid: "This workspace is stopped because the plan is unpaid. A team admin can update the card in Billing."
+- ended: "This team's plan has ended. A team admin can choose a plan in Billing."
+
+Stopping, removing, reading, logs and backups go on, so the console stops
+the apps itself, one by one, with `POST /api/apps/{id}/stop`. A visit to a
+sleeping or stopped app starts nothing and shows the same sentence. Clear
+the hold with `{"hold": ""}`; the apps stay stopped until someone starts
+them.
 
 To run a console yourself, see [The Hatchyard console](console.md).
 
