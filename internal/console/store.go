@@ -730,6 +730,49 @@ CREATE TABLE company_teams (
   team_id    INTEGER NOT NULL UNIQUE REFERENCES teams(id) ON DELETE CASCADE,
   created_at TEXT NOT NULL);
 `,
+	`
+-- Billing (billing.go, billing_store.go). Stripe ids only; never a card.
+-- One subscription per team; stripe_updated is the subscription's own
+-- change time from Stripe, so an older write never replaces a newer one.
+-- ended_at is the later of the period end and the first time the console
+-- saw canceled. A paid order carries its Checkout session id in paid_ref.
+-- Holds record the apps the console stopped, so only those start again.
+-- mail_outbox is mail the console sends and retries; console_problems are
+-- problems the console raises itself (/admin/health).
+CREATE TABLE billing_customers (
+  team_id INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+  stripe_customer_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+CREATE TABLE billing_subscriptions (
+  team_id INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+  stripe_subscription_id TEXT NOT NULL UNIQUE,
+  plan TEXT NOT NULL, interval TEXT NOT NULL CHECK (interval IN ('month','year')),
+  status TEXT NOT NULL,
+  current_period_end TEXT NOT NULL, cancel_at_period_end INTEGER NOT NULL,
+  past_due_since TEXT, stripe_updated INTEGER NOT NULL, updated_at TEXT NOT NULL,
+  ended_at TEXT);
+CREATE TABLE billing_checkouts (
+  id TEXT PRIMARY KEY,
+  team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL REFERENCES accounts(id),
+  plan TEXT NOT NULL, interval TEXT NOT NULL,
+  stripe_session_id TEXT UNIQUE, state TEXT NOT NULL,
+  created_at TEXT NOT NULL);
+CREATE TABLE stripe_events (id TEXT PRIMARY KEY, type TEXT NOT NULL,
+  received_at TEXT NOT NULL);
+ALTER TABLE orders ADD COLUMN paid_ref TEXT;
+ALTER TABLE orders ADD COLUMN create_attempts INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX orders_paid_ref ON orders(paid_ref) WHERE paid_ref IS NOT NULL;
+CREATE TABLE billing_holds (team_id INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+  reason TEXT NOT NULL CHECK (reason IN ('unpaid','ended')), held_at TEXT NOT NULL);
+CREATE TABLE billing_held_apps (team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  install_row TEXT NOT NULL, app_id TEXT NOT NULL, stopped_at TEXT NOT NULL,
+  PRIMARY KEY (install_row, app_id));
+CREATE TABLE mail_outbox (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
+  to_addr TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0, last_try_at TEXT, sent_at TEXT, created_at TEXT NOT NULL);
+CREATE TABLE console_problems (key TEXT PRIMARY KEY, kind TEXT NOT NULL,
+  team_id INTEGER, detail TEXT NOT NULL, opened_at TEXT NOT NULL, cleared_at TEXT);
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also
