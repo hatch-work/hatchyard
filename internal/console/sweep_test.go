@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 )
@@ -109,11 +110,24 @@ type sweepWorld struct {
 	acctA               int64
 	id, orderID, credID string
 	fill                func(pattern string) (method, path string)
+
+	// The billing run's additions (newSweepWorldWithBilling): more public
+	// routes and what they answer a stranger, more routes that carry no id
+	// of another account, GET routes the first account is sent on from, and
+	// more of the first team's rows that must stay put.
+	public    map[string]int
+	own       map[string]bool
+	sendsOn   map[string]bool
+	firstTeam func() string
 }
 
 func newSweepWorld(t *testing.T) *sweepWorld {
+	return newSweepWorldOn(t, newInstallEnv(t))
+}
+
+// newSweepWorldOn is newSweepWorld on the console e.
+func newSweepWorldOn(t *testing.T, e *testEnv) *sweepWorld {
 	w := &sweepWorld{}
-	e := newInstallEnv(t)
 	e.srv.abuseEmail = "abuse@example.com" // so security.txt answers 200
 	e.srv.templates = []marketItem{stubTemplate(e.srv)}
 	g := newFakeGateway(t, gwKeyA, gwInstallID)
@@ -197,7 +211,12 @@ func newSweepWorld(t *testing.T) *sweepWorld {
 // the first account's ids, it answers 404 or 403, never reaches the first
 // account's gateway and changes no row in any table.
 func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
-	w := newSweepWorld(t)
+	sweepEveryRoute(t, newSweepWorld(t))
+}
+
+// sweepEveryRoute is the sweep of TestSweepEveryRouteSignedOutAndCrossAccount
+// over w's console, with w's additions.
+func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 	e, g, do, a, acctA, id, orderID, credID, fill := w.e, w.g, w.do, w.a, w.acctA, w.id, w.orderID, w.credID, w.fill
 
 	// Routes anyone may use, and what they answer to a stranger. Every other
@@ -291,6 +310,12 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		"GET /api/oauth/userinfo": true, "GET /api/workspace": true,
 		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 	}
+	for p, code := range w.public {
+		public[p] = code
+	}
+	for p := range w.own {
+		own[p] = true
+	}
 
 	routes := registeredRoutes(e.srv)
 	if len(routes) < 30 {
@@ -312,7 +337,7 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 	// The paths are real: the first account reaches every GET page.
 	for _, p := range routes {
 		method, path := fill(p)
-		if method != "GET" || public[p] != 0 || p == "GET /installs" || p == "GET /map" || p == "GET /installs/{id}/map" || p == "GET /installs/{id}/open/{bundle}" || p == "GET /installs/{id}/apps/{app}/open" || p == "GET /avatars/{file}" {
+		if method != "GET" || public[p] != 0 || p == "GET /installs" || p == "GET /map" || p == "GET /installs/{id}/map" || p == "GET /installs/{id}/open/{bundle}" || p == "GET /installs/{id}/apps/{app}/open" || p == "GET /avatars/{file}" || w.sendsOn[p] {
 			// (GET /map redirects to /apps and a workspace's /map to its Apps page; the sweep's stack has no domain and its app no address, so open
 			// answers 404; TestOpenToolRedirect and TestListingsOnIPStackShowNoIP cover them;
 			// the sweep's account has no photo, so its photo is 404: TestAvatarPhoto covers it)
@@ -369,7 +394,13 @@ func TestSweepEveryRouteSignedOutAndCrossAccount(t *testing.T) {
 		ordered = append(ordered, p)
 	}
 	ordered = append(ordered, last...)
-	firstRows := func() string { return accountRows(t, e.store.db, acctA) }
+	firstRows := func() string {
+		rows := accountRows(t, e.store.db, acctA)
+		if w.firstTeam != nil {
+			rows += w.firstTeam()
+		}
+		return rows
+	}
 	for _, p := range ordered {
 		method, path := fill(p)
 		var form url.Values
@@ -484,4 +515,102 @@ func accountRows(t *testing.T, db *sql.DB, acct int64) string {
 		rows.Close()
 	}
 	return b.String()
+}
+
+// newSweepWorldWithBilling is newSweepWorld with billing on, against a fake
+// Stripe. The first account's team pays for a plan: it has a Stripe
+// customer, a paid checkout and an active subscription. Every billing route
+// is the signed-in team admin's own, but for the return page, which carries
+// the first team's checkout id. Signed out, the billing pages send the
+// browser to sign in, and the webhook refuses a call without Stripe's
+// signature.
+func newSweepWorldWithBilling(t *testing.T) *sweepWorld {
+	be := newBillingEnv(t)
+	w := newSweepWorldOn(t, be.testEnv)
+	if !w.e.srv.billingOn() {
+		t.Fatal("billing is off")
+	}
+	team := teamOf(t, w.e, w.acctA)
+	now := w.e.clock.Now()
+	c := testCheckout(team, w.acctA, "chk_first", "cs_test_first", now)
+	if err := w.e.store.CreateCheckout(c); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := w.e.store.ApplyPaidCheckout(c, "cus_first", testSub(team, "sub_first", subActive, now.Add(30*24*time.Hour), now.Unix()), planStandard, now); err != nil || !applied {
+		t.Fatalf("the first team's plan: %v %v", applied, err)
+	}
+	fill := w.fill
+	w.fill = func(pattern string) (string, string) {
+		if pattern == "GET /billing/return" {
+			return "GET", "/billing/return?c=chk_first"
+		}
+		return fill(pattern)
+	}
+	w.public = map[string]int{"POST " + StripeWebhookPath: http.StatusBadRequest}
+	w.own = map[string]bool{
+		"GET /billing": true, "GET /billing/plans": true, "POST /billing/checkout": true,
+		"POST /billing/plan": true, "POST /billing/portal": true, "POST " + StripeWebhookPath: true,
+	}
+	// The return page sends the first account on to its workspaces.
+	w.sendsOn = map[string]bool{"GET /billing/return": true}
+	w.firstTeam = func() string { return teamBillingRows(t, w.e.store.db, team) }
+	return w
+}
+
+// teamBillingRows is every billing row of team, as text.
+func teamBillingRows(t *testing.T, db *sql.DB, team int64) string {
+	t.Helper()
+	var b strings.Builder
+	for _, tbl := range []string{"billing_customers", "billing_subscriptions", "billing_checkouts", "billing_holds", "billing_held_apps"} {
+		r, err := db.Query(`SELECT * FROM "`+tbl+`" WHERE team_id = ? ORDER BY 1`, team)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, _ := r.Columns()
+		for r.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := r.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintln(&b, tbl, vals)
+		}
+		r.Close()
+	}
+	return b.String()
+}
+
+// The sweep of TestSweepEveryRouteSignedOutAndCrossAccount with billing on:
+// every billing route is in it, a stranger is sent to sign in, and a second
+// team's admin changes no row of the first team's.
+func TestSweepEveryRouteWithBillingOn(t *testing.T) {
+	w := newSweepWorldWithBilling(t)
+	team := teamOf(t, w.e, w.acctA)
+	before := teamBillingRows(t, w.e.store.db, team)
+	if !strings.Contains(before, "sub_first") || !strings.Contains(before, "cus_first") {
+		t.Fatalf("the first team has no plan:\n%s", before)
+	}
+	billing := 0
+	for _, p := range registeredRoutes(w.e.srv) {
+		_, path, _ := strings.Cut(p, " ")
+		if path == "/billing" || strings.HasPrefix(path, "/billing/") || path == StripeWebhookPath {
+			billing++
+			if !w.own[p] && !w.sendsOn[p] {
+				t.Errorf("billing route %s is not in the sweep: add it", p)
+			}
+		}
+	}
+	if billing != len(billingPaths) {
+		t.Fatalf("%d billing routes registered, want %d", billing, len(billingPaths))
+	}
+	sweepEveryRoute(t, w)
+	if after := teamBillingRows(t, w.e.store.db, team); after != before {
+		t.Errorf("the first team's billing rows changed:\n%s\n---\n%s", before, after)
+	}
+	if rec := w.a.do("GET", "/billing", nil); rec.Code != http.StatusOK || !strings.Contains(plainText(rec.Body.String()), "Running") {
+		t.Errorf("the first team's Billing page after the sweep: %d", rec.Code)
+	}
 }

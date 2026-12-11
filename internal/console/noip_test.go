@@ -2,6 +2,7 @@ package console
 
 import (
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -128,5 +129,30 @@ func TestAppCountsMatchTheFitView(t *testing.T) {
 	}
 	if strings.Contains(mapBody, "Gateway") || strings.Contains(mapBody, ">online<") {
 		t.Error("the picture shows the gateway")
+	}
+}
+
+// ipLiteral finds IPv4 and IPv6 address literals in text: a run of digits
+// and dots, or of hex digits and colons, that parses as an address.
+var ipCandidate = regexp.MustCompile(`[0-9]+(?:\.[0-9]+){3}|[0-9A-Fa-f]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f.]*`)
+
+func ipLiterals(text string) []string {
+	var out []string
+	for _, c := range ipCandidate.FindAllString(text, -1) {
+		if _, err := netip.ParseAddr(c); err == nil {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func TestIPLiterals(t *testing.T) {
+	for text, want := range map[string]int{
+		"at 192.0.2.7 now": 1, "[2001:db8::1]:443": 1, "::1": 1, "at 09:00:00 on 12 Jan 2027": 0,
+		"version 1.2.3": 0, "$19 a month": 0, "fe80::1 and 198.51.100.2": 2,
+	} {
+		if got := ipLiterals(text); len(got) != want {
+			t.Errorf("%q: found %v, want %d", text, got, want)
+		}
 	}
 }

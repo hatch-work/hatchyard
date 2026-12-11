@@ -54,7 +54,7 @@ To build the image yourself: `docker build -f deploy/console/Dockerfile .`
 
 ## Settings
 
-These settings are environment variables. Billing, mail and
+These settings are environment variables. [Billing](#billing), mail and
 [domain buying](#domain-buying) need none: each turns on when its files are
 in the `secrets` folder next to the database, and a variable only overrides
 its default file.
@@ -458,6 +458,151 @@ another app has), and the engine refuses a name any other Ingress serves, but
 anyone holding the stack's operator key can set an app's domains without a
 TXT record. Keep operator keys to the stack's owners.
 
+## Billing
+
+Team admins can pay for hosting from the console. They choose a plan, pay on
+Stripe's page, and the console makes their workspace as soon as the payment
+goes through. It is off until you set it up, and with it off every billing
+page answers "Page not found", there is no **Billing** link, and ordering
+works as described in [Order a server](#order-a-server).
+
+**Turn it on.** Billing needs no variables: it turns on when both of these
+files are in the `secrets` folder next to the database (`/data/secrets` in
+the image), readable only by the console's user (`chmod 600`):
+
+| File | What it holds |
+| --- | --- |
+| `secrets/stripe-key` | A Stripe secret key (`sk_`) or restricted key (`rk_`). It is read from the file and never printed. |
+| `secrets/stripe-webhook-secret` | The webhook's signing secret (`whsec_`). `hatchyard console billing-setup` writes it; you never copy it by hand. |
+
+With neither file, billing is off. With only one, the console does not start,
+and says which one is missing. A payment makes a server, so billing also
+needs [ordering servers](#order-a-server) and
+[workspace names](workspace-names.md): without them the console does not
+start, and says what to set.
+
+Two variables override the defaults, and most consoles need neither:
+
+| Variable | What it does |
+| --- | --- |
+| `HATCHYARD_CONSOLE_STRIPE_KEY_FILE` | A file holding the Stripe key, instead of `secrets/stripe-key`. Never put the key itself in a variable. |
+| `HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE` | A file holding the webhook signing secret, instead of `secrets/stripe-webhook-secret`. |
+
+**Test and live.** The key decides the mode: a test key (`sk_test_`,
+`rk_test_`) takes only Stripe's test cards, and a live key (`sk_live_`,
+`rk_live_`) charges real cards. There is no other switch. With a live key the
+log says `Stripe is in live mode: real cards are charged.` at start. Billing
+emails go through the console's mail; if mail is not set up, the log says so
+at start, and the emails wait in the outbox until it is.
+
+**Set up Stripe with billing-setup.** Run it once before billing is on, and
+again after a plan's price changes:
+
+```sh
+hatchyard console billing-setup
+```
+
+It reads the key from `secrets/stripe-key` and the console's address from
+`HATCHYARD_CONSOLE_PUBLIC_URL`. It makes, or keeps, a monthly and a yearly
+price for each plan, and the webhook endpoint at
+`https://console.example.com/api/stripe/webhook`. When it makes the endpoint
+it writes the signing secret to `secrets/stripe-webhook-secret` (making the
+folder, mode 0700, if needed). Run as root, it gives the folder and the file
+to the owner of the console database, so the console can read them. Running
+it again makes nothing new, and it never prints the key or the secret. If an
+endpoint already exists, it lists any events the endpoint does not send.
+
+It runs in Stripe's test mode: it refuses a live key unless you add `--live`.
+Run it with a test key first, and use `--live` only with the owner's OK.
+
+**Set two things in the Stripe dashboard.** billing-setup cannot set these:
+
+- For failed payments, when all retries fail, mark the subscription as
+  **unpaid** (not canceled). The team then sees Needs your input and can
+  update its card, rather than losing its plan.
+- In the customer portal, allow customers to update their card, see their
+  invoices, and cancel, with a cancel taking effect **at the end of the
+  billing period**.
+
+**Plans.** Standard is $19 a month or $190 a year; Plus is $49 a month or
+$490 a year. A year costs ten months. Customers never see sizes, CPU or
+memory. Today each paid team gets its own server, of the size
+`HATCHYARD_CONSOLE_DO_SIZE` sets.
+
+**What a team admin sees.** A **Billing** link appears for team admins only.
+Developers, contributors and other teams get "Page not found" on every
+billing page.
+
+| The team's plan | Status | What the Billing page says |
+| --- | --- | --- |
+| None yet | | Choose a hosting plan, and how often to pay. Back from Stripe without paying: "Nothing was charged." |
+| Paid, payment being confirmed | Setting up | "Your payment is being confirmed. We set up your workspace as soon as it goes through; you can leave this page." |
+| Active | Running | "Your plan renews on 12 Jan 2027." with **Change plan** and **Manage payment and invoices**. |
+| Cancelled for the end of the period | Running | "Your plan ends on 12 Jan 2027. Your workspace stops then. Choose a plan to keep it." |
+| A payment did not go through (Stripe still retrying, or retries over) | Needs your input | "Your last payment didn't go through. Update your card to keep your workspace running." |
+| Ended | Needs your input | "Your plan has ended. Choose a plan to keep your workspace running." |
+| Enterprise | | "Your team is on Enterprise. Billing is arranged with us directly." No buttons. |
+
+Members who are not admins see the same status on their workspace, with a
+line that asks a team admin to act in Billing. Apps such as Hatch read the same status from
+`/api/workspace`.
+
+**Change plan** charges straight away for the rest of the current period,
+and the new plan starts once that payment goes through. While a payment has
+not gone through, the team updates its card first. **Manage payment and
+invoices** opens Stripe's customer portal, where the admin updates the card,
+reads invoices and cancels.
+
+**Emails.** Each time a plan's payment is declined, every team admin gets
+"Your Hatchyard payment didn't go through", with a link to Billing. The
+console's admin (`HATCHYARD_CONSOLE_ADMIN_EMAIL`) gets an email when a paid
+server still could not be created after 4 tries.
+
+**Refunds are made by hand** in the Stripe dashboard. The console never
+refunds a plan and never changes a plan because of a refund.
+
+**Health.** Billing raises these problems on the admin Health page. Each is
+sent to Sentry once while it lasts, when the console has a Sentry DSN:
+
+| Problem | What to do |
+| --- | --- |
+| Paid server not created yet, retrying | The console tries again after 5, 15 and 45 minutes, then every hour. Read the reason; fix ordering (token, limits, region). |
+| Paid server slow to set up | A paid server is not ready 2 hours after the payment. Check its order in Admin → All ordered servers. |
+| Payment with no server ordered | A paid checkout has had no server ordered for 15 minutes. The console tries again every 5 minutes; read the reason and fix ordering. |
+| Second server for one order | Two servers carry one order's tag. Delete the extra one. |
+| Team paid twice; refund one in Stripe | A team with a plan paid again (two tabs, say). Cancel the new subscription and refund it in the Stripe dashboard. |
+| Payment does not match its checkout | A payment's reference does not match the checkout the console started, so nothing was applied. Check it in the Stripe dashboard. |
+| Subscription to a plan this console does not know | A subscription is on a price without the console's lookup key for its plan. Nothing is applied and the team keeps the plan it had; check the price in Stripe. |
+| Stripe price does not match the plan | A price's amount differs from the plan's, so checkouts and plan changes on it are refused. Run billing-setup. |
+| Stripe sends a different API version | Events are still processed. In the Stripe dashboard, delete the webhook endpoint, then run billing-setup to make it again at the console's version. |
+| Plan unpaid; workspace still running | All retries failed. See "Not built yet". |
+| Plan ended; workspace still running | The plan was cancelled or ended. See "Not built yet". |
+| Email waiting: mail is not set up | Set up mail; the waiting emails are then sent. |
+| Some emails could not be sent | An email was given up after 12 tries. |
+
+**Go live.** In this order:
+
+1. Put the key in `secrets/stripe-key`, readable only by the console's user
+   (`chmod 600`, owned by that user).
+2. Run `hatchyard console billing-setup` with a test key first.
+3. In the Stripe dashboard, set failed payments to mark the subscription
+   unpaid once all retries fail, and let the portal cancel at the end of the
+   period.
+4. Restart the console. The log lists billing among the features on.
+5. Make a test purchase with one of Stripe's test cards, and check that the
+   workspace is made.
+
+For real payments, repeat with the live key and `--live`, with the owner's
+OK.
+
+Not built yet: stopping the apps of a workspace whose plan is unpaid or has
+ended (planned: 14 days after the payment stopped or the plan ended), and
+deleting its data (planned: 30 days after it stopped, with a warning email
+first). Until then such a workspace keeps running and its data is kept;
+Health lists it, so you can stop or remove it by hand. The words "Your
+workspace stops then" on a plan cancelled for the end of the period describe
+that plan: today the workspace keeps running and shows Needs your input.
+
 ## Domain buying
 
 Team admins can buy a domain from the console and point it at one of their
@@ -478,8 +623,8 @@ image), readable only by the console's user (`chmod 600`):
 
 With neither file, domain buying is off. With only one, the console does not
 start, and says which one is missing. The console also does not
-start if the files are there but billing is not (`secrets/stripe-key` and
-`secrets/stripe-webhook-secret`).
+start if the files are there but [billing](#billing) is not
+(`secrets/stripe-key` and `secrets/stripe-webhook-secret`).
 
 Three variables override the defaults, and most consoles need none of them:
 
