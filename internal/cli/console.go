@@ -184,6 +184,9 @@ func runConsoleContext(ctx context.Context, args []string, io IO) int {
 	if len(args) > 0 && args[0] == "client" {
 		return runConsoleClient(args[1:], io)
 	}
+	if len(args) > 0 && args[0] == "stats" {
+		return runConsoleStats(args[1:], io)
+	}
 	logger, shutdown := obs.Setup(obs.OptionsFromEnv("console", Version, io.Stderr))
 	defer shutdown()
 	fs := newFlagSet("console", io)
@@ -191,11 +194,13 @@ func runConsoleContext(ctx context.Context, args []string, io IO) int {
 		fmt.Fprint(io.Stderr, `Usage: hatchyard console
        hatchyard console oidc rotate --now
        hatchyard console client add|secret|disable|enable|list ...
+       hatchyard console stats
 
 Runs the hosted web console. "console oidc rotate --now" replaces the key the
 console signs app sign-ins with, at once (see "hatchyard console oidc").
 "console client" registers the apps that sign people in with Hatchyard, such
 as Hatch, and makes their secrets (see "hatchyard console client").
+"console stats" prints counts about the console's database, with no names.
 The console is configured by environment variables:
   HATCHYARD_CONSOLE_PUBLIC_URL         the console's https address (required)
   HATCHYARD_CONSOLE_LISTEN             address to listen on (default :8080; PORT wins)
