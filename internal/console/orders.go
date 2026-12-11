@@ -323,7 +323,9 @@ var (
 )
 
 // orderRequest is what placeOrder orders: a server for the team's new
-// workspace, ordered by the account. Name and SentryDSN are already checked.
+// workspace, ordered by the account. TeamID is real (a team that exists),
+// and Name and SentryDSN are already checked. PaidRef, when set, is the
+// Checkout session the server was paid with (orders_paid.go).
 type orderRequest struct {
 	TeamID, AccountID               int64
 	Email, Name, SentryDSN, PaidRef string
@@ -428,9 +430,12 @@ func orderRefusal(err error) (int, string) {
 // placeOrder stores an order for req and has DigitalOcean create its server.
 // It returns orderingReady's errors, errNoFreeAddress, errUnsafeEmail or an
 // *errOrderLimit when nothing was ordered. DigitalOcean failing to create the
-// server is not an error: the order comes back failed, with its reason.
-// PaidRef is not used yet.
+// server is not an error: the order comes back failed, with its reason. A
+// paid order (PaidRef set) goes through placePaidOrder instead.
 func (s *Server) placeOrder(ctx context.Context, req orderRequest) (Order, error) {
+	if req.PaidRef != "" {
+		return s.placePaidOrder(ctx, req)
+	}
 	domain, err := s.orderingReady()
 	if err != nil {
 		return Order{}, err
@@ -533,8 +538,9 @@ func (s *Server) orderNow(o Order) Order {
 
 // expireOrder fails a waiting order whose server did not register in time.
 // It logs an Error only when it is the one that fails the order.
+// A paid order never expires: SweepBilling reports a slow one instead.
 func (s *Server) expireOrder(ctx context.Context, o *Order) {
-	if !o.waiting() || !s.now().After(o.TokenExpiresAt) {
+	if o.PaidRef != "" || !o.waiting() || !s.now().After(o.TokenExpiresAt) {
 		return
 	}
 	reason := "The server did not finish setting up within 2 hours. It is still running: delete it below, then order a new one."
@@ -553,6 +559,9 @@ func (s *Server) orderPage(w http.ResponseWriter, r *http.Request, o *Order) {
 	st := stateOf(r)
 	s.expireOrder(r.Context(), o)
 	row := orderRowOf(*o)
+	if s.paidOrderSlow(*o) {
+		row.Reason = lineTakingLonger
+	}
 	if d := s.workspaceDomain(); d != "" && o.Slug != "" {
 		row.Address = o.Slug + "." + d
 	}

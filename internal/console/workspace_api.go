@@ -50,6 +50,9 @@ type workspaceFacts struct {
 	// Waiting: an order of the team waits for its server; Failed: one went
 	// wrong (ours to fix).
 	Waiting, Failed bool
+	// Slow: a paid order of the team still waits for its server 2 hours
+	// after it was ordered (it is never failed).
+	Slow bool
 	// NoPlan: billing is on and the team has no hosting plan.
 	NoPlan bool
 }
@@ -66,6 +69,8 @@ func workspaceWords(f workspaceFacts, role Role) workspaceState {
 		return workspaceState{shownLabel(shownStopped), lineStoppedAsk, true}
 	case f.Servers:
 		return workspaceState{shownLabel(shownRunning), lineRunning, true}
+	case f.Slow:
+		return workspaceState{shownLabel(shownSettingUp), lineTakingLonger, false}
 	case f.Waiting:
 		return workspaceState{shownLabel(shownSettingUp), lineSettingUp, false}
 	case f.Failed:
@@ -101,6 +106,7 @@ func (s *Server) teamWorkspace(teamID int64, role Role) (workspaceState, error) 
 	for _, o := range orders {
 		f.Waiting = f.Waiting || o.waiting()
 		f.Failed = f.Failed || o.State == orderFailed
+		f.Slow = f.Slow || s.paidOrderSlow(o)
 	}
 	p, err := s.teamPlan(teamID)
 	if err != nil {

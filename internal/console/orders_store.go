@@ -74,6 +74,12 @@ type Order struct {
 	UpdatedAt     time.Time
 	FailedAt      time.Time
 	DeletedAt     time.Time
+	// PaidRef is the Checkout session a paid order was paid with ("" for an
+	// order made through the form): one server per payment.
+	PaidRef string
+	// CreateAttempts is how many tries at creating a paid order's droplet
+	// the console has claimed.
+	CreateAttempts int
 }
 
 // waiting reports whether the order still waits for its server to register.
@@ -82,14 +88,16 @@ func (o Order) waiting() bool {
 }
 
 const orderColumns = `id, COALESCE(team_id, 0), account_id, name, state, step, reason, COALESCE(token_hash, ''), token_expires_at, droplet_id,
-	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(failed_at, ''), COALESCE(deleted_at, ''), slug, suspended_at, suspend_reason`
+	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(failed_at, ''), COALESCE(deleted_at, ''), slug, suspended_at, suspend_reason,
+	COALESCE(paid_ref, ''), create_attempts`
 
 func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	var o Order
 	var expires, created, updated, failed, deleted string
 	var suspended sql.NullInt64
 	dest := []any{&o.ID, &o.TeamID, &o.AccountID, &o.Name, &o.State, &o.Step, &o.Reason, &o.TokenHash, &expires, &o.DropletID,
-		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &failed, &deleted, &o.Slug, &suspended, &o.SuspendReason}
+		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &failed, &deleted, &o.Slug, &suspended, &o.SuspendReason,
+		&o.PaidRef, &o.CreateAttempts}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Order{}, ErrNotFound
@@ -131,24 +139,8 @@ func (s *Store) CreateOrder(o Order, l orderLimits) error {
 	defer tx.Rollback()
 	// The address is claimed in the same transaction, so two orders cannot
 	// both get it. A released one can be taken again after its hold.
-	if o.Slug != "" {
-		res, err := tx.Exec(`INSERT INTO workspace_slugs (slug, order_id) VALUES (?, ?)
-			ON CONFLICT(slug) DO UPDATE SET order_id = excluded.order_id, released_at = NULL, named_at = NULL
-			WHERE released_at IS NOT NULL AND released_at <= ?`,
-			o.Slug, o.ID, o.CreatedAt.Add(-slugHold).Unix())
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			var released *int64
-			if err := tx.QueryRow(`SELECT released_at FROM workspace_slugs WHERE slug = ?`, o.Slug).Scan(&released); err != nil {
-				return err
-			}
-			if released == nil {
-				return errSlugTaken
-			}
-			return errSlugHeld
-		}
+	if err := claimSlug(tx, o); err != nil {
+		return err
 	}
 	res, err := tx.Exec(`INSERT INTO orders (id, team_id, account_id, name, state, token_hash, token_expires_at, region, size, image, created_at, updated_at, slug)
 		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
@@ -188,6 +180,29 @@ func (s *Store) CreateOrder(o Order, l orderLimits) error {
 	default:
 		return &errOrderLimit{limitGlobalPerHour}
 	}
+}
+
+// claimSlug claims o's address for o inside tx: errSlugTaken while another
+// order holds it, errSlugHeld while a released one is still held.
+func claimSlug(tx *sql.Tx, o Order) error {
+	res, err := tx.Exec(`INSERT INTO workspace_slugs (slug, order_id) VALUES (?, ?)
+		ON CONFLICT(slug) DO UPDATE SET order_id = excluded.order_id, released_at = NULL, named_at = NULL
+		WHERE released_at IS NOT NULL AND released_at <= ?`,
+		o.Slug, o.ID, o.CreatedAt.Add(-slugHold).Unix())
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	var released *int64
+	if err := tx.QueryRow(`SELECT released_at FROM workspace_slugs WHERE slug = ?`, o.Slug).Scan(&released); err != nil {
+		return err
+	}
+	if released == nil {
+		return errSlugTaken
+	}
+	return errSlugHeld
 }
 
 // Order loads one of the account's orders. Another account's order is
@@ -406,6 +421,129 @@ func (s *Store) DeleteOrder(accountID int64, id, reason string, at time.Time) er
 		return err
 	}
 	return tx.Commit()
+}
+
+// --- paid orders ---
+
+// LiveOrderRoom says whether the account and the console have room for one
+// more server: "" when they do, otherwise the cap that is full
+// (limitAccountLive or limitGlobalLive). The order exceptID, the paid order
+// being created, is left out of the counts, so it never takes its own
+// place; checkout passes "". The per-hour caps are not checked: a paid
+// order skips them. The check and the create that follows are not one
+// statement, so two paid orders at once can pass one server over a cap:
+// these caps guard cost, not safety.
+func (s *Store) LiveOrderRoom(accountID int64, l orderLimits, exceptID string) (which string, err error) {
+	var accLive, allLive int
+	err = s.db.QueryRow(`SELECT
+		(SELECT count(*) FROM orders WHERE account_id = ? AND state != 'deleted' AND id != ?),
+		(SELECT count(*) FROM orders WHERE state != 'deleted' AND id != ?)`,
+		accountID, exceptID, exceptID).Scan(&accLive, &allLive)
+	switch {
+	case err != nil:
+		return "", err
+	case accLive >= l.perAccountLive:
+		return limitAccountLive, nil
+	case allLive >= l.globalLive:
+		return limitGlobalLive, nil
+	}
+	return "", nil
+}
+
+// OrderByPaidRef is the order paid with the Checkout session ref.
+func (s *Store) OrderByPaidRef(ref string) (Order, error) {
+	if ref == "" {
+		return Order{}, ErrNotFound
+	}
+	return scanOrder(s.db.QueryRow(`SELECT `+orderColumns+` FROM orders WHERE paid_ref = ?`, ref))
+}
+
+// CreatePaidOrder stores the paid order o, in state creating with no token
+// (each create attempt makes one), and claims its address like CreateOrder.
+// No cap is checked here: the live caps are checked before each create
+// attempt, and a paid order skips the per-hour caps. When an order with the
+// same PaidRef is already stored, nothing is written and that order comes
+// back instead: one server per payment.
+func (s *Store) CreatePaidOrder(o Order) (Order, error) {
+	if o.TeamID == 0 {
+		return Order{}, errors.New("an order must belong to a team")
+	}
+	if o.Slug == "" {
+		return Order{}, errors.New("an order must have a workspace address")
+	}
+	if o.PaidRef == "" {
+		return Order{}, errors.New("a paid order must carry its payment")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Order{}, err
+	}
+	defer tx.Rollback()
+	if err := claimSlug(tx, o); err != nil {
+		return Order{}, err
+	}
+	res, err := tx.Exec(`INSERT INTO orders (id, team_id, account_id, name, state, token_hash, token_expires_at, region, size, image, created_at, updated_at, slug, paid_ref)
+		VALUES (?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(paid_ref) WHERE paid_ref IS NOT NULL DO NOTHING`,
+		o.ID, o.TeamID, o.AccountID, o.Name, orderCreating, o.TokenHash, ts(o.TokenExpiresAt), o.Region, o.Size, o.Image,
+		ts(o.CreatedAt), ts(o.CreatedAt), o.Slug, o.PaidRef)
+	if err != nil {
+		return Order{}, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		// Another call stored this payment's order first. Its address claim
+		// is rolled back with the rest.
+		tx.Rollback()
+		return s.OrderByPaidRef(o.PaidRef)
+	}
+	if err := tx.Commit(); err != nil {
+		return Order{}, err
+	}
+	return s.AnyOrder(o.ID)
+}
+
+// NoteCreateAttempt claims the next try at creating the paid order id's
+// droplet: it counts the try, stores the new registration token's hash and
+// expiry, and returns the new count. Only the caller that read the order
+// with attempts tries can win it, and only while the order is creating with
+// no droplet; every other caller gets ErrNotFound and must not create
+// anything.
+func (s *Store) NoteCreateAttempt(id string, attempts int, tokenHash string, expires, at time.Time) (int, error) {
+	err := oneRow(s.db.Exec(`UPDATE orders SET create_attempts = create_attempts + 1, token_hash = ?, token_expires_at = ?, updated_at = ?
+		WHERE id = ? AND create_attempts = ? AND droplet_id = 0 AND state = ? AND paid_ref IS NOT NULL`,
+		tokenHash, ts(expires), ts(at), id, attempts, orderCreating))
+	if err != nil {
+		return 0, err
+	}
+	return attempts + 1, nil
+}
+
+// PaidOrdersToCreate are the paid orders whose droplet is still to be
+// created: creating, with no droplet recorded. Oldest first.
+func (s *Store) PaidOrdersToCreate() ([]Order, error) {
+	return s.paidOrders(`state = ? AND droplet_id = 0`, orderCreating)
+}
+
+// WaitingPaidOrders are the paid orders still waiting for their server.
+func (s *Store) WaitingPaidOrders() ([]Order, error) {
+	return s.paidOrders(`state IN (?, ?, ?)`, orderCreating, orderBooting, orderInstalling)
+}
+
+func (s *Store) paidOrders(where string, args ...any) ([]Order, error) {
+	rows, err := s.db.Query(`SELECT `+orderColumns+` FROM orders WHERE paid_ref IS NOT NULL AND `+where+` ORDER BY created_at, id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Order
+	for rows.Next() {
+		o, err := scanOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
 }
 
 // --- orphan droplets ---

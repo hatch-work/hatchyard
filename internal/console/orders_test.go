@@ -25,9 +25,12 @@ type fakeDO struct {
 	droplets    map[int64]*Droplet
 	deletedTags []string
 	createErr   error
-	getErr      error
-	deleteErr   error
-	listErr     error
+	// lostAnswer makes CreateDroplet create the droplet and then return
+	// this error, like an answer lost on the way back.
+	lostAnswer error
+	getErr     error
+	deleteErr  error
+	listErr    error
 	// When set, CreateDroplet signals started and waits for release before
 	// it creates anything, like a slow DigitalOcean.
 	started chan struct{}
@@ -51,6 +54,9 @@ func (f *fakeDO) CreateDroplet(_ context.Context, r DropletRequest) (int64, erro
 	f.next++
 	f.created = append(f.created, r)
 	f.droplets[f.next] = &Droplet{ID: f.next, Status: "new", PublicIPv4: f.ip, Tags: append([]string(nil), r.Tags...)}
+	if f.lostAnswer != nil {
+		return 0, f.lostAnswer
+	}
 	return f.next, nil
 }
 

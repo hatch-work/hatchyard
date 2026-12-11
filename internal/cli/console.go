@@ -416,6 +416,9 @@ The console is configured by environment variables:
 	if provision != nil {
 		go sweepOrders(ctx, srv)
 	}
+	// The email outbox is swept whatever else is set up: every email the
+	// console sends goes through it.
+	go sweepMail(ctx, srv)
 	// The Health sweep runs every console.HealthEvery; its alerts go to
 	// Sentry only when HATCHYARD_SENTRY_DSN is set.
 	go srv.SweepHealth(ctx)
@@ -466,14 +469,31 @@ func pruneSessions(ctx context.Context, srv *console.Server, io IO) {
 	}
 }
 
-// sweepOrders runs the ordered-server sweep at start and every
-// console.SweepEvery. It keeps no state of its own, so a restart loses
-// nothing.
+// sweepOrders runs the ordered-server sweep, then the billing sweep (paid
+// orders), at start and every console.SweepEvery. It keeps no state of its
+// own, so a restart loses nothing.
 func sweepOrders(ctx context.Context, srv *console.Server) {
 	t := time.NewTicker(console.SweepEvery)
 	defer t.Stop()
 	for {
 		srv.SweepOrders(ctx)
+		srv.SweepBilling(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// sweepMail sends the email outbox's due emails at start and every
+// console.SweepEvery. The outbox is in the database, so a restart loses
+// nothing.
+func sweepMail(ctx context.Context, srv *console.Server) {
+	t := time.NewTicker(console.SweepEvery)
+	defer t.Stop()
+	for {
+		srv.SweepMail(ctx)
 		select {
 		case <-ctx.Done():
 			return

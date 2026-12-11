@@ -348,7 +348,9 @@ func (s *Server) healthReportLogs(ctx context.Context, now time.Time, deadline t
 			ordered[o.InstallRow] = true
 		}
 		switch {
-		case o.waiting() && now.Sub(o.CreatedAt) > stuckAfter:
+		// A paid order is reported by its own console problems
+		// (SweepBilling), not as stuck.
+		case o.waiting() && o.PaidRef == "" && now.Sub(o.CreatedAt) > stuckAfter:
 			row.Created = day(o.CreatedAt)
 			rep.StuckOrders = append(rep.StuckOrders, row)
 		case o.State == orderFailed && !o.FailedAt.IsZero() && now.Sub(o.FailedAt) <= healthWindow:
