@@ -10,9 +10,20 @@ package cluster
 // The plugin's files go into the ConfigMap kube-system/traefik-cookieguard,
 // which Traefik mounts where it looks for local plugins; the Middleware
 // kube-system/cookieguard sets the zone and this server's own domain; and
-// Traefik's web and websecure entry points run that middleware for every
-// route, so no Ingress needs to name it. Nothing is downloaded: the code is
-// part of this program.
+// Traefik's websecure entry point runs that middleware for every route, so
+// no Ingress needs to name it. Nothing is downloaded: the code is part of
+// this program.
+//
+// The web entry point does not run it. Everything on web is Traefik's own:
+// the redirect to https, and the answers to Let's Encrypt's HTTP-01
+// challenges. Traefik puts an entry point's middlewares on its internal
+// routers too, so with the guard on web the challenge router needs the
+// Middleware from the Kubernetes CRD provider. Right after Traefik starts,
+// the Ingress provider can hand over a route before that one hands over
+// the Middleware: Traefik then asks for the route's certificate, the
+// challenge router is broken for want of the Middleware, Let's Encrypt
+// gets a 404, and Traefik does not try that certificate again until the
+// route changes.
 
 import (
 	"context"
@@ -81,8 +92,9 @@ type traefikDeploymentValues struct {
 }
 
 // addCookieGuard adds the plugin to Traefik's values: the mount, the
-// plugin in the static settings, the middleware on both entry points, and
-// the plugin's hash on the pods.
+// plugin in the static settings, the middleware on the websecure entry
+// point (never on web, the HTTP-01 challenge's: see the top of this
+// file), and the plugin's hash on the pods.
 func addCookieGuard(v *traefikValues) {
 	v.Volumes = append(v.Volumes, traefikVolume{
 		Name:      cookieGuardConfigMap,
@@ -91,7 +103,6 @@ func addCookieGuard(v *traefikValues) {
 	})
 	v.AdditionalArguments = append(v.AdditionalArguments,
 		"--experimental.localPlugins."+cookieGuardName+".moduleName="+cookieguard.ModuleName,
-		"--entryPoints.web.http.middlewares="+cookieGuardRef,
 		"--entryPoints.websecure.http.middlewares="+cookieGuardRef,
 	)
 	if v.Deployment == nil {

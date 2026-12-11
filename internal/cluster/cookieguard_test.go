@@ -56,7 +56,6 @@ func TestTraefikACMEWithCookieGuard(t *testing.T) {
 		args, _ := v["additionalArguments"].([]any)
 		wantArgs := []any{
 			"--experimental.localPlugins.cookieguard.moduleName=" + cookieguard.ModuleName,
-			"--entryPoints.web.http.middlewares=kube-system-cookieguard@kubernetescrd",
 			"--entryPoints.websecure.http.middlewares=kube-system-cookieguard@kubernetescrd",
 		}
 		if !reflect.DeepEqual(args, wantArgs) {
@@ -490,5 +489,30 @@ func TestApplyTraefikACMELeavesOutAnOldGuard(t *testing.T) {
 	}
 	if vc, _ := dig(t, h.applies()[0].Body, "spec", "valuesContent").(string); vc != valuesFor(t, nil) {
 		t.Fatalf("Traefik's settings:\n%s", vc)
+	}
+}
+
+// Traefik puts an entry point's middlewares on its internal routers too,
+// Let's Encrypt's HTTP-01 challenge router among them. A middleware from
+// the Kubernetes CRD provider there leaves the challenge answering 404
+// while Traefik starts, until that provider has loaded, and Traefik does
+// not retry the certificate. So the challenge's entry point runs none.
+func TestCookieGuardLeavesTheChallengeEntryPointAlone(t *testing.T) {
+	for _, dns := range []*DNSChallenge{nil, testDNS()} {
+		out, err := TraefikACME("a@b.com", dns, testGuard())
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := traefikValuesOf(t, out)
+		ep, _ := dig(t, v, "certificatesResolvers", "letsencrypt", "acme", "httpChallenge", "entryPoint").(string)
+		if ep == "" {
+			t.Fatal("no HTTP-01 entry point")
+		}
+		args, _ := v["additionalArguments"].([]any)
+		for _, a := range args {
+			if s, _ := a.(string); strings.HasPrefix(strings.ToLower(s), "--entrypoints."+ep+".http.middlewares") {
+				t.Errorf("the HTTP-01 entry point %s runs a middleware: %s", ep, s)
+			}
+		}
 	}
 }

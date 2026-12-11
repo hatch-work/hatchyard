@@ -937,9 +937,11 @@ or a name under it, and every other header pass unchanged.
 
 The filter is a small Traefik plugin that is part of the `hatchyard` program;
 it is not downloaded from anywhere. It is a ConfigMap `traefik-cookieguard`
-and a Middleware `cookieguard` in `kube-system`, which Traefik's `web` and
-`websecure` entry points run for every route. Running the command again
-changes nothing.
+and a Middleware `cookieguard` in `kube-system`, which Traefik's `websecure`
+entry point runs for every route. The `web` entry point does not run it: all it
+serves is the redirect to https and Let's Encrypt's challenges, and with the
+filter there a challenge right after Traefik restarts could get a 404, before
+Traefik had loaded the Middleware. Running the command again changes nothing.
 
 Hatchyard turns the filter on only once the gateway answers. It then checks
 that Traefik restarted, that the gateway still answers through it, and that
