@@ -74,6 +74,10 @@ type userDataInput struct {
 	// plan.go); "" leaves it uncapped. It is passed only to a release that
 	// takes --max-size.
 	MaxSize string
+	// DataDisk has hatchyard up keep the apps' data on the blank block
+	// storage volume the droplet was created with (datadisk.go). It is
+	// passed only to a release that takes --data-disk.
+	DataDisk bool
 }
 
 var (
@@ -177,7 +181,7 @@ done
 step installing_hatchyard
 cat >/root/hatchyard-install.sh <<'` + installScriptEnd + `'
 {{.Script}}` + installScriptEnd + `
-{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" {{if .RetainFlag}}--retain-days {{.RetainDays}} {{end}}{{if .VisibleFlag}}--visible-days {{.VisibleDays}} {{end}}{{if .MaxSizeFlag}}--max-size {{.MaxSize}} {{end}}|| fail
+{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" {{if .RetainFlag}}--retain-days {{.RetainDays}} {{end}}{{if .VisibleFlag}}--visible-days {{.VisibleDays}} {{end}}{{if .MaxSizeFlag}}--max-size {{.MaxSize}} {{end}}{{if .DataDiskFlag}}--data-disk auto {{end}}|| fail
 rm -f /root/hatchyard-install.sh
 
 step starting_agent
@@ -248,12 +252,16 @@ func renderUserData(in userDataInput) (string, error) {
 	// --visible-days the same way, and always with --retain-days, since
 	// the days shown must fit in the days kept.
 	visibleFlag := retainFlag && in.VisibleDays > 0 && versionAtLeast(in.Version, visibleDaysSince)
+	// --data-disk auto takes the one blank extra disk: the volume the
+	// console attached at create. Only a pinned release that takes it.
+	dataDiskFlag := in.DataDisk && dataDiskOn(in.Version)
 	err := userDataTmpl.Execute(&b, struct {
 		userDataInput
-		Script      string
-		RetainFlag  bool
-		VisibleFlag bool
-		MaxSizeFlag bool
-	}{in, script, retainFlag, visibleFlag, maxSizeFlag})
+		Script       string
+		RetainFlag   bool
+		VisibleFlag  bool
+		MaxSizeFlag  bool
+		DataDiskFlag bool
+	}{in, script, retainFlag, visibleFlag, maxSizeFlag, dataDiskFlag})
 	return b.String(), err
 }

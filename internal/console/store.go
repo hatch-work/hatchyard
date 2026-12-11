@@ -858,6 +858,15 @@ CREATE INDEX feature_suggestions_account ON feature_suggestions(account_id, crea
 -- these; the runner never moves an 'ai' row.
 ALTER TABLE template_installs ADD COLUMN made_by TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- The data disk of an ordered server (datadisk.go): volume_id is its block
+-- storage volume at DigitalOcean, '' when none was recorded. volume_state is
+-- '' while the disk is kept, 'delete' once the server was deleted on
+-- purpose (the disk is deleted with it, or by the sweep) and 'deleted' once
+-- it is gone.
+ALTER TABLE orders ADD COLUMN volume_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN volume_state TEXT NOT NULL DEFAULT '';
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

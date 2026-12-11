@@ -186,16 +186,24 @@ func (s *Server) createPaid(ctx context.Context, o *Order, email, tok string) (i
 	version := pinnedVersion(s.provision.Version)
 	retain, visible := callDaysFor(plan, version)
 	userData, err := renderUserData(userDataInput{OrderID: o.ID, ConsoleURL: s.publicURL, Token: tok, Email: email, Version: version,
-		Domain: o.Slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan)})
+		Domain: o.Slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan), DataDisk: dataDiskOn(version)})
 	if err != nil {
 		return 0, "the server's setup could not be written: " + err.Error(), true
 	}
 	// The payment is made: a caller that goes away does not cut the call
-	// short.
+	// short. The data disk comes first; one an earlier try made is reused,
+	// and none is ever deleted here. Without it no droplet is created, so
+	// the try is refused and retried like any other.
+	volumes, err := s.orderVolumes(context.WithoutCancel(ctx), o, plan, version)
+	if err != nil {
+		s.log.ErrorContext(ctx, "paid order: DigitalOcean did not create the server's data disk", "order_id", o.ID, "attempts", o.CreateAttempts, "err", err)
+		return 0, "DigitalOcean did not create the server's data disk", true
+	}
 	doCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), doTimeout)
 	defer cancel()
 	id, err = s.provision.DO.CreateDroplet(doCtx, DropletRequest{
 		Name: "hatchyard-" + o.ID[:12], Region: o.Region, Size: o.Size, Image: o.Image, UserData: userData, Tags: []string{orderTag(o.ID)},
+		Volumes: volumes,
 	})
 	if err != nil {
 		refused = createRefused(err)

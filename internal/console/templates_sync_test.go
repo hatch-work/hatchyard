@@ -191,7 +191,7 @@ func TestTemplateRowsKeptOnAnEmptyList(t *testing.T) {
 
 // The migration adds made_by after the 41 before it.
 func TestTemplateMadeByMigration(t *testing.T) {
-	if len(migrations) != 42 || !strings.Contains(migrations[41], "ADD COLUMN made_by") {
+	if len(migrations) < 42 || !strings.Contains(migrations[41], "ADD COLUMN made_by") {
 		t.Fatalf("made_by is not migration 42 of %d", len(migrations))
 	}
 }

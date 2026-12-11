@@ -461,6 +461,7 @@ func (s *Server) placeOrder(ctx context.Context, req orderRequest) (Order, error
 	var o Order
 	var userData string
 	var limit *errOrderLimit
+	version := pinnedVersion(s.provision.Version)
 	for try := 0; ; try++ {
 		if try == slugTries {
 			s.log.ErrorContext(ctx, "order: no free workspace address was found", "tries", slugTries)
@@ -473,9 +474,8 @@ func (s *Server) placeOrder(ctx context.Context, req orderRequest) (Order, error
 		if slug, err = checkSlug(slug); err != nil {
 			continue
 		}
-		version := pinnedVersion(s.provision.Version)
 		retain, visible := callDaysFor(plan, version)
-		userData, err = renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: req.Email, Version: version, SentryDSN: req.SentryDSN, Domain: slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan)})
+		userData, err = renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: req.Email, Version: version, SentryDSN: req.SentryDSN, Domain: slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan), DataDisk: dataDiskOn(version)})
 		if err != nil {
 			return Order{}, err
 		}
@@ -497,11 +497,18 @@ func (s *Server) placeOrder(ctx context.Context, req orderRequest) (Order, error
 		break
 	}
 	s.audit(req.AccountID, "order_created", "order "+id)
-	doCtx, cancel := context.WithTimeout(ctx, doTimeout)
-	defer cancel()
-	dropletID, err := s.provision.DO.CreateDroplet(doCtx, DropletRequest{
-		Name: "hatchyard-" + id[:12], Region: o.Region, Size: o.Size, Image: o.Image, UserData: userData, Tags: []string{orderTag(id)},
-	})
+	// The data disk comes first. If it fails, the order fails like any
+	// other create; the disk is deleted only when the order is.
+	volumes, err := s.orderVolumes(ctx, &o, plan, version)
+	var dropletID int64
+	if err == nil {
+		doCtx, cancel := context.WithTimeout(ctx, doTimeout)
+		dropletID, err = s.provision.DO.CreateDroplet(doCtx, DropletRequest{
+			Name: "hatchyard-" + id[:12], Region: o.Region, Size: o.Size, Image: o.Image, UserData: userData, Tags: []string{orderTag(id)},
+			Volumes: volumes,
+		})
+		cancel()
+	}
 	if err != nil {
 		s.log.ErrorContext(ctx, "order: DigitalOcean did not create the server", "order_id", id, "err", err)
 		reason := "DigitalOcean did not create the server. Delete this order to make sure nothing was left running, then order again. If it keeps failing, tell the console's admin."
@@ -613,6 +620,10 @@ func (s *Server) deleteOrderForm(w http.ResponseWriter, r *http.Request, o *Orde
 		s.renderOrderDelete(w, r, http.StatusServiceUnavailable, o, "Servers cannot be deleted from this console right now, because ordering is not set up. Nothing was deleted; tell the console's admin.", base, done)
 		return
 	}
+	// The server is deleted on purpose, so its data disk goes with it.
+	if err := s.markVolumeForDelete(o); err != nil {
+		panic(err)
+	}
 	if o.State == orderCreating {
 		// DigitalOcean may still be making the droplet, so a delete by tag now
 		// could find nothing. Mark it; the order's own request or the sweeper
@@ -662,6 +673,7 @@ func (s *Server) deleteOrderForm(w http.ResponseWriter, r *http.Request, o *Orde
 	}
 	s.releaseSlug(r.Context(), o.ID)
 	s.audit(st.account.ID, "order_deleted", "order "+o.ID)
+	s.dropVolumeNow(ctx, o)
 	http.Redirect(w, r, done, http.StatusSeeOther)
 }
 
@@ -671,6 +683,11 @@ func (s *Server) deleteOrderForm(w http.ResponseWriter, r *http.Request, o *Orde
 func (s *Server) finishDeleting(ctx context.Context, o *Order) bool {
 	ctx, cancel := context.WithTimeout(ctx, doTimeout)
 	defer cancel()
+	// A deleting order was deleted on purpose: its data disk goes too.
+	if err := s.markVolumeForDelete(o); err != nil {
+		s.log.ErrorContext(ctx, "order: its data disk could not be marked for deleting", "order_id", o.ID, "err", err)
+		return false
+	}
 	if err := s.dropRecords(ctx, o.ID); err != nil {
 		s.logRecordsKept(ctx, o.ID, err)
 		return false
@@ -685,6 +702,7 @@ func (s *Server) finishDeleting(ctx context.Context, o *Order) bool {
 	}
 	s.releaseSlug(ctx, o.ID)
 	s.audit(o.AccountID, "order_deleted", "order "+o.ID)
+	s.dropVolumeNow(ctx, o)
 	return true
 }
 
