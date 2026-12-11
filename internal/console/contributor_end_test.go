@@ -115,7 +115,7 @@ func TestContributorDaysRefused(t *testing.T) {
 	}
 }
 
-// The last migration clears every contributor's end date, which the old
+// The contributor migration clears every contributor's end date, which the old
 // rule forced, and leaves every other row alone.
 func TestMigrationClearsContributorEnds(t *testing.T) {
 	f := newTeam(t)
@@ -129,10 +129,18 @@ func TestMigrationClearsContributorEnds(t *testing.T) {
 	}
 	var inviteEnds int
 	db.QueryRow(`SELECT count(*) FROM invites WHERE expires_at IS NOT NULL`).Scan(&inviteEnds)
-	if _, err := db.Exec(`UPDATE schema_version SET version = ?`, len(migrations)-1); err != nil {
-		t.Fatal(err)
+	// Run that migration again on its own: later migrations follow it, so
+	// rewinding the version would re-run them too.
+	idx := -1
+	for i, m := range migrations {
+		if strings.Contains(m, "SET expires_at = NULL WHERE role = 'contributor'") {
+			idx = i
+		}
 	}
-	if err := f.e.store.migrate(); err != nil {
+	if idx < 0 {
+		t.Fatal("the contributor end-date migration is missing")
+	}
+	if _, err := db.Exec(migrations[idx]); err != nil {
 		t.Fatal(err)
 	}
 	end := func(id int64) string {
