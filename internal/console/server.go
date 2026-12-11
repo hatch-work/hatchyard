@@ -188,6 +188,10 @@ type Config struct {
 	// this console sends no email, and its forgotten-password page says to
 	// ask an admin.
 	Mail mail.Sender
+	// Billing turns on paying for hosting through Stripe (billing.go). nil
+	// means billing is off and the console behaves as without it. It needs
+	// Provision with workspace names.
+	Billing *BillingConfig
 }
 
 // Server is the console's HTTP side.
@@ -385,6 +389,8 @@ type Server struct {
 	// afterOutboxRead, when set (tests only), runs in SweepMail between
 	// reading the due emails and claiming them.
 	afterOutboxRead func()
+	// billing is Config.Billing: nil while billing is off (billingOn).
+	billing *BillingConfig
 }
 
 // New checks the configuration and builds the server.
@@ -501,6 +507,12 @@ func New(cfg Config) (*Server, error) {
 		}
 		s.provision = &pc
 	}
+	if cfg.Billing != nil {
+		if err := checkBilling(cfg.Billing, cfg.Provision); err != nil {
+			return nil, err
+		}
+		s.billing = cfg.Billing
+	}
 	if s.gatewayHTTP, err = s.newGatewayHTTPClient(cfg.GatewayHTTP); err != nil {
 		return nil, err
 	}
@@ -509,6 +521,10 @@ func New(cfg Config) (*Server, error) {
 	}
 	if s.now == nil {
 		s.now = time.Now
+	}
+	if s.billing != nil {
+		// Webhook signatures are checked against the console's clock.
+		s.billing.Webhook.Now = s.now
 	}
 	if s.discoveryDoc, err = oidc.DiscoveryDoc(s.publicURL); err != nil {
 		return nil, err

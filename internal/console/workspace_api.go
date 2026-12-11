@@ -146,20 +146,40 @@ type workspacePlan struct {
 	Name   string `json:"name,omitempty"`
 }
 
-// billingOn says whether billing is on. Billing hook: while false, plan is
-// null and there is no billing link.
-func (s *Server) billingOn() bool { return false }
+// billingOn says whether billing is on (Config.Billing). While it is off,
+// plan is null and there is no billing link.
+func (s *Server) billingOn() bool { return s.billing != nil }
 
-// teamPlan is teamID's hosting plan, nil while billing is off. Billing
-// hook: billing reads the team's subscription here, and a team without one
-// is planNone, which teamWorkspace shows as the no-plan line.
+// teamPlan is teamID's hosting plan, nil while billing is off. An
+// Enterprise team (set by the owner, never through Checkout) is active on
+// Enterprise. A team without a subscription is planNone, which
+// teamWorkspace shows as the no-plan line. Otherwise it is the
+// subscription's status and its plan's name.
 func (s *Server) teamPlan(teamID int64) (*workspacePlan, error) {
-	return nil, nil
+	if !s.billingOn() {
+		return nil, nil
+	}
+	tier, err := s.store.TeamPlan(teamID)
+	if err != nil {
+		return nil, err
+	}
+	if tier == planEnterprise {
+		return &workspacePlan{Status: subActive, Name: planName(planEnterprise)}, nil
+	}
+	sub, err := s.store.Subscription(teamID)
+	if errors.Is(err, ErrNotFound) {
+		return &workspacePlan{Status: planNone}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	p, _ := planByID(sub.Plan)
+	return &workspacePlan{Status: sub.Status, Name: p.Name}, nil
 }
 
 // adminLinks are the console pages Hatch links to for m: nil unless m is
-// a team admin; then the team page, and billing and domains once those
-// features are on (both off for now).
+// a team admin; then the team page, and billing once it is on (domains
+// later).
 func (s *Server) adminLinks(m Membership) map[string]string {
 	if m.Role != RoleAdmin {
 		return nil

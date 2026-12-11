@@ -16,6 +16,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/console"
 	"github.com/hatch-work/hatchyard/internal/mail"
 	"github.com/hatch-work/hatchyard/internal/obs"
+	"github.com/hatch-work/hatchyard/internal/stripe"
 )
 
 func init() {
@@ -98,6 +99,45 @@ func consoleMail() (mail.Sender, error) {
 		return nil, err
 	}
 	return mail.New(cfg), nil
+}
+
+// consoleBilling reads the billing settings. With neither
+// HATCHYARD_CONSOLE_STRIPE_KEY_FILE nor
+// HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE, billing is off (nil); one
+// alone is an error. A live key also needs HATCHYARD_CONSOLE_STRIPE_LIVE=1,
+// so test mode stays the default. The key and the secret are read from
+// their files and never printed.
+func consoleBilling() (*console.BillingConfig, error) {
+	keyFile := os.Getenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE")
+	secretFile := os.Getenv("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE")
+	switch {
+	case keyFile == "" && secretFile == "":
+		return nil, nil
+	case keyFile == "":
+		return nil, errors.New("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE is set but HATCHYARD_CONSOLE_STRIPE_KEY_FILE is not. Set both to turn billing on, or neither.")
+	case secretFile == "":
+		return nil, errors.New("HATCHYARD_CONSOLE_STRIPE_KEY_FILE is set but HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE is not. Set both to turn billing on, or neither.")
+	}
+	live := false
+	switch v := os.Getenv("HATCHYARD_CONSOLE_STRIPE_LIVE"); v {
+	case "", "0":
+	case "1":
+		live = true
+	default:
+		return nil, fmt.Errorf("HATCHYARD_CONSOLE_STRIPE_LIVE must be 1 (take real payments) or 0 (got %q)", v)
+	}
+	client, err := stripe.New(stripe.Config{KeyFile: keyFile})
+	if err != nil {
+		return nil, err
+	}
+	if client.Live() && !live {
+		return nil, errors.New("HATCHYARD_CONSOLE_STRIPE_KEY_FILE holds a live Stripe key, but billing runs in test mode by default. Use a test key (sk_test_), or set HATCHYARD_CONSOLE_STRIPE_LIVE=1 to take real payments.")
+	}
+	hook, err := stripe.NewWebhook(secretFile)
+	if err != nil {
+		return nil, err
+	}
+	return &console.BillingConfig{Stripe: client, Webhook: hook}, nil
 }
 
 // consoleProvision reads the ordering settings. With no
@@ -246,6 +286,12 @@ The console is configured by environment variables:
   HATCHYARD_CONSOLE_SMTP_PORT          optional: the mail server's port (default 587; 465 for TLS from the start)
   HATCHYARD_CONSOLE_SMTP_FROM          optional: the sender address (default noreply@ plus the host of the
                                        console's public address); required if there is no public address
+  HATCHYARD_CONSOLE_STRIPE_KEY_FILE    optional: a file holding a Stripe secret key; with the next one, turns on
+                                       billing (team admins pay for hosting). Needs ordering servers and workspace names
+  HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE
+                                       a file holding the Stripe webhook signing secret (whsec_)
+  HATCHYARD_CONSOLE_STRIPE_LIVE        1 to accept a live Stripe key and take real payments; without it only
+                                       test keys (sk_test_, rk_test_) are accepted
   HATCHYARD_SENTRY_ISSUES_URL          optional: your Sentry project's issues address, such as
                                        https://sentry.example.com/organizations/example/issues/; the admin Health page then
                                        links each error to Sentry by its trace ID
@@ -295,6 +341,10 @@ The console is configured by environment variables:
 	if err != nil {
 		return fail(io, err)
 	}
+	billing, err := consoleBilling()
+	if err != nil {
+		return fail(io, err)
+	}
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
 		return fail(io, fmt.Errorf("the database folder could not be created: %v", err))
 	}
@@ -327,9 +377,13 @@ The console is configured by environment variables:
 		SentryDSN:            sentryDSN,
 		OIDCDevClients:       devClients,
 		Mail:                 mailer,
+		Billing:              billing,
 	})
 	if err != nil {
 		return fail(io, err)
+	}
+	if billing != nil && mailer == nil {
+		logger.Warn("billing is on but SMTP is not set up (HATCHYARD_CONSOLE_SMTP_HOST): billing emails wait in the outbox until SMTP is set up")
 	}
 	if err := srv.PrepareSetup(); err != nil {
 		return fail(io, fmt.Errorf("first-admin setup could not be prepared: %v", err))

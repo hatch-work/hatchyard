@@ -54,7 +54,8 @@ func consoleEnv(t *testing.T) string {
 	t.Setenv("PORT", "")
 	for _, k := range []string{"HATCHYARD_CONSOLE_DO_TOKEN_FILE", "HATCHYARD_CONSOLE_DO_REGION", "HATCHYARD_CONSOLE_DO_SIZE", "HATCHYARD_CONSOLE_DO_IMAGE",
 		"HATCHYARD_CONSOLE_DO_MAX_SERVERS", "HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR", "HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS",
-		"HATCHYARD_WORKSPACE_DOMAIN", "HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE"} {
+		"HATCHYARD_WORKSPACE_DOMAIN", "HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE",
+		"HATCHYARD_CONSOLE_STRIPE_KEY_FILE", "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE", "HATCHYARD_CONSOLE_STRIPE_LIVE"} {
 		t.Setenv(k, "")
 	}
 	return dir
@@ -254,6 +255,82 @@ func TestConsoleProvisionSettings(t *testing.T) {
 	stderr.Reset()
 	if code := Run([]string{"console"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "HATCHYARD_CONSOLE_DO_SIZE") || strings.Contains(stderr.String(), tok) {
 		t.Fatalf("bad size: exit=%d stderr=%q", code, stderr.String())
+	}
+}
+
+func TestConsoleBillingSettings(t *testing.T) {
+	dir := consoleEnv(t)
+	if b, err := consoleBilling(); b != nil || err != nil {
+		t.Fatalf("neither set: %v %v", b, err)
+	}
+	write := func(name, v string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(v+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	// Fake secrets in test-mode shapes, never real ones.
+	const testKey, liveKey, secret = "sk_test_cliexample", "sk_live_cliexample", "whsec_cliexample"
+	keyFile, liveFile, secretFile := write("key", testKey), write("live", liveKey), write("secret", secret)
+
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE", keyFile)
+	if _, err := consoleBilling(); err == nil || !strings.Contains(err.Error(), "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE is set but") &&
+		!strings.Contains(err.Error(), "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE is not") {
+		t.Fatalf("only the key: %v", err)
+	}
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE", "")
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE", secretFile)
+	if _, err := consoleBilling(); err == nil || !strings.Contains(err.Error(), "HATCHYARD_CONSOLE_STRIPE_KEY_FILE is not") {
+		t.Fatalf("only the secret: %v", err)
+	}
+
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE", keyFile)
+	b, err := consoleBilling()
+	if err != nil || b == nil || b.Stripe == nil || b.Webhook == nil || b.Stripe.Live() {
+		t.Fatalf("test key: %v %v", b, err)
+	}
+
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE", liveFile)
+	_, err = consoleBilling()
+	if err == nil || !strings.Contains(err.Error(), "test mode by default") || !strings.Contains(err.Error(), "HATCHYARD_CONSOLE_STRIPE_LIVE=1") {
+		t.Fatalf("live key without the switch: %v", err)
+	}
+	if strings.Contains(err.Error(), liveKey) {
+		t.Fatal("the error shows the key")
+	}
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_LIVE", "1")
+	if b, err := consoleBilling(); err != nil || b == nil || !b.Stripe.Live() {
+		t.Fatalf("live key with the switch: %v %v", b, err)
+	}
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_LIVE", "yes")
+	if _, err := consoleBilling(); err == nil || !strings.Contains(err.Error(), "HATCHYARD_CONSOLE_STRIPE_LIVE") {
+		t.Fatalf("a bad switch: %v", err)
+	}
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_LIVE", "")
+
+	// A file that does not hold a key: stripe.New's own error, without the
+	// file's contents.
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE", write("notakey", "pk_test_cliexample"))
+	_, err = consoleBilling()
+	if err == nil || !strings.Contains(err.Error(), "does not hold a secret key") || strings.Contains(err.Error(), "pk_test_cliexample") {
+		t.Fatalf("not a key: %v", err)
+	}
+	// A webhook file that does not hold a signing secret.
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE", keyFile)
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE", write("notasecret", "sk_test_wrongfile"))
+	if _, err := consoleBilling(); err == nil || !strings.Contains(err.Error(), "signing secret") || strings.Contains(err.Error(), "sk_test_wrongfile") {
+		t.Fatalf("not a secret: %v", err)
+	}
+
+	// Billing without ordering stops the console before it serves, and
+	// says what to set.
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE", secretFile)
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"console"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "HATCHYARD_CONSOLE_DO_TOKEN_FILE") ||
+		strings.Contains(stderr.String(), testKey) || strings.Contains(stderr.String(), secret) {
+		t.Fatalf("billing without ordering: exit=%d stderr=%q", code, stderr.String())
 	}
 }
 
