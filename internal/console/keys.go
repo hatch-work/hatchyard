@@ -67,7 +67,10 @@ type keyRow struct {
 }
 
 type grantChoice struct {
-	Value   string
+	Value string
+	// Label says in plain words what the grant allows, where its name
+	// alone does not; else "".
+	Label   string
 	Checked bool
 }
 
@@ -98,7 +101,16 @@ func grantChoices(bundles []gateway.Bundle) []string {
 	for g := range set {
 		out = append(out, g)
 	}
-	sort.Strings(out)
+	// By building block, then from least to most power: read, propose,
+	// write, merge, admin.
+	sort.Slice(out, func(i, j int) bool {
+		bi, si, _ := strings.Cut(out[i], ":")
+		bj, sj, _ := strings.Cut(out[j], ":")
+		if bi != bj {
+			return bi < bj
+		}
+		return scopeLess(si, sj)
+	})
 	return out
 }
 
@@ -155,7 +167,7 @@ func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install,
 	}
 	if errB == nil {
 		for _, g := range grantChoices(bundles) {
-			p.Grants = append(p.Grants, grantChoice{Value: g, Checked: checked[g]})
+			p.Grants = append(p.Grants, grantChoice{Value: g, Label: grantLabelOf(g), Checked: checked[g]})
 		}
 	}
 	if errK == nil {

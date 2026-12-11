@@ -63,6 +63,9 @@ type toolGroup struct {
 	Title  string
 	Scope  string
 	Grant  string
+	// Label says in plain words what the right allows, for a scope whose
+	// name alone does not (gitea's propose and merge); else "".
+	Label  string
 	Anchor string
 	Write  bool
 	// KeyHas: the template's own key holds this right (templates only).
@@ -83,12 +86,41 @@ type toolsView struct {
 	FromApp string
 }
 
-// scopeRank orders a bundle's scopes from least to most power. Unknown
-// scopes go after these, by name.
-var scopeRank = []string{"read", "write", "build", "deploy", "admin"}
+// scopeRank orders a bundle's scopes from least to most power, as pages
+// list them. Unknown scopes go after these, by name. propose and merge are
+// gitea's: propose changes a repository only away from its default branch,
+// merge lands changes on it.
+var scopeRank = []string{"read", "propose", "write", "merge", "build", "deploy", "admin"}
 
-func scopeLess(a, b string) bool {
-	ia, ib := slices.Index(scopeRank, a), slices.Index(scopeRank, b)
+// scopePlaceRank is the order tools are placed in groups: each tool goes
+// under the narrowest scope that opens it. gitea's write holds every tool
+// of propose and merge, so both are placed before it.
+var scopePlaceRank = []string{"read", "propose", "merge", "write", "build", "deploy", "admin"}
+
+// scopeLabels says what a scope allows where its name alone does not.
+var scopeLabels = map[string]string{
+	"propose": "Propose changes (on a branch; cannot change the main branch)",
+	"merge":   "Merge changes into the main branch",
+}
+
+// scopeLabelOf is the plain label of a scope, or "".
+func scopeLabelOf(scope string) string { return scopeLabels[scope] }
+
+// grantLabelOf is the plain label of a grant ("gitea:propose"), or "".
+func grantLabelOf(grant string) string {
+	_, scope, ok := strings.Cut(grant, ":")
+	if !ok {
+		return ""
+	}
+	return scopeLabelOf(scope)
+}
+
+func scopeLess(a, b string) bool { return rankLess(scopeRank, a, b) }
+
+func scopePlaceLess(a, b string) bool { return rankLess(scopePlaceRank, a, b) }
+
+func rankLess(rank []string, a, b string) bool {
+	ia, ib := slices.Index(rank, a), slices.Index(rank, b)
 	switch {
 	case ia >= 0 && ib >= 0:
 		return ia < ib
@@ -164,7 +196,7 @@ func (s *Server) bundleToolGroups(name string, keyGrants []string) ([]toolGroup,
 	for sc := range scopes {
 		names = append(names, sc)
 	}
-	sort.Slice(names, func(i, j int) bool { return scopeLess(names[i], names[j]) })
+	sort.Slice(names, func(i, j int) bool { return scopePlaceLess(names[i], names[j]) })
 	title := platformTitle(name)
 	switch name { // the gateway's own tools
 	case "apps":
@@ -175,9 +207,8 @@ func (s *Server) bundleToolGroups(name string, keyGrants []string) ([]toolGroup,
 	placed := map[string]bool{}
 	var out []toolGroup
 	for _, sc := range names {
-		g := toolGroup{Bundle: name, Title: title, Scope: sc, Grant: name + ":" + sc,
+		g := toolGroup{Bundle: name, Title: title, Scope: sc, Grant: name + ":" + sc, Label: scopeLabelOf(sc),
 			Anchor: "tools-" + name + "-" + sc, Write: sc != "read"}
-		g.KeyHas = slices.Contains(keyGrants, g.Grant)
 		for _, tn := range scopes[sc] {
 			if placed[tn] {
 				continue // the apps bundle's scopes include the ones below them
@@ -195,10 +226,38 @@ func (s *Server) bundleToolGroups(name string, keyGrants []string) ([]toolGroup,
 			g.Tools = append(g.Tools, td)
 		}
 		if len(g.Tools) > 0 {
+			g.KeyHas = keyOpens(keyGrants, name, scopes, g)
 			out = append(out, g)
 		}
 	}
+	sort.SliceStable(out, func(i, j int) bool { return scopeLess(out[i].Scope, out[j].Scope) })
 	return out, nil
+}
+
+// keyOpens reports whether a key with keyGrants may call every tool of g:
+// it holds g's right, or rights of the bundle that open all its tools
+// (gitea:write opens what propose and merge do).
+func keyOpens(keyGrants []string, bundle string, scopes map[string][]string, g toolGroup) bool {
+	if slices.Contains(keyGrants, g.Grant) {
+		return true
+	}
+	if keyGrants == nil {
+		return false
+	}
+	open := map[string]bool{}
+	for sc, names := range scopes {
+		if slices.Contains(keyGrants, bundle+":"+sc) {
+			for _, n := range names {
+				open[bundle+"."+n] = true
+			}
+		}
+	}
+	for _, t := range g.Tools {
+		if !open[t.Name] {
+			return false
+		}
+	}
+	return true
 }
 
 // toolsViewOf adds up groups into a section.

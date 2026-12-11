@@ -447,6 +447,9 @@ func docTools(w func(string, ...any), v *itemView) {
 			rw = "write"
 		}
 		w("### %s %s (%s)\n\n", mdText(g.Title), mdText(g.Scope), rw)
+		if g.Label != "" {
+			w("%s.\n\n", mdText(g.Label))
+		}
 		w("Needs the right %s. %s.", mdCode(g.Grant), plainCount(len(g.Tools), "tool", "tools"))
 		if tv.ForTemplate {
 			if g.KeyHas {

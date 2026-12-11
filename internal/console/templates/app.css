@@ -2159,6 +2159,7 @@ div.stack-item { color: var(--foreground); }
 .mkt-group-head:hover { background: var(--accent); }
 .mkt-group-title { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .mkt-group-title .muted { font-weight: 400; }
+.mkt-group-label { display: block; font-weight: 400; font-size: .875rem; color: var(--muted-foreground); }
 .mkt-group-head .mkt-count { white-space: nowrap; min-width: 4.5rem; text-align: right; }
 .mkt-rw { font-family: var(--font-mono); font-size: var(--text-nano); letter-spacing: 0.06em; text-transform: uppercase; padding: 0.0625rem 0.375rem; border-radius: 999px; border: 1px solid var(--border); color: var(--muted-foreground); }
 .mkt-rw-w { color: color-mix(in oklab, var(--warn) 70%, var(--foreground)); border-color: color-mix(in oklab, var(--warn) 45%, var(--border)); }

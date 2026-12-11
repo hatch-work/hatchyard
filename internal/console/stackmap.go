@@ -279,23 +279,12 @@ func appMapState(a mapAppIn) (string, string) {
 	return stateLabel("installing"), "warn"
 }
 
-// scopeOrder is the order the scopes of a bundle are listed in; any other
-// scope follows, by name.
-var scopeOrder = []string{"read", "write", "deploy", "admin"}
-
-// toolGroups is every AI tool of a bundle, grouped by scope in scopeOrder.
-// Only names in the bundle's Tools count: a scope naming a tool the bundle
-// does not have leaves it out. Tools in no scope come last, as "Tools" when
-// the bundle has no scopes at all, else as "Other".
+// toolGroups is every AI tool of a bundle, grouped by scope in scopeRank
+// order. Each tool is placed under the narrowest scope that opens it
+// (scopePlaceRank). Only names in the bundle's Tools count: a scope naming
+// a tool the bundle does not have leaves it out. Tools in no scope come
+// last, as "Tools" when the bundle has no scopes at all, else as "Other".
 func toolGroups(b gateway.Bundle) []mapToolGroup {
-	rank := func(s string) int {
-		for i, o := range scopeOrder {
-			if s == o {
-				return i
-			}
-		}
-		return len(scopeOrder)
-	}
 	has := map[string]bool{}
 	for _, t := range b.Tools {
 		has[t.Name] = true
@@ -309,16 +298,15 @@ func toolGroups(b gateway.Bundle) []mapToolGroup {
 			}
 		}
 	}
-	sort.Slice(scopes, func(i, j int) bool {
-		if ri, rj := rank(scopes[i]), rank(scopes[j]); ri != rj {
-			return ri < rj
-		}
-		return scopes[i] < scopes[j]
-	})
+	sort.Slice(scopes, func(i, j int) bool { return scopePlaceLess(scopes[i], scopes[j]) })
 	var out []mapToolGroup
+	var outScope []string
 	inScope := map[string]bool{}
 	for _, s := range scopes {
 		g := mapToolGroup{Label: scopeLabel(s)}
+		if l := scopeLabelOf(s); l != "" {
+			g.Label = l
+		}
 		for _, n := range b.Scopes[s] {
 			if !has[n] || inScope[n] {
 				continue
@@ -327,7 +315,18 @@ func toolGroups(b gateway.Bundle) []mapToolGroup {
 			g.Names = append(g.Names, shorten(n))
 		}
 		out = append(out, g)
+		outScope = append(outScope, s)
 	}
+	idx := make([]int, len(out))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(i, j int) bool { return scopeLess(outScope[idx[i]], outScope[idx[j]]) })
+	sorted := make([]mapToolGroup, 0, len(out))
+	for _, i := range idx {
+		sorted = append(sorted, out[i])
+	}
+	out = sorted
 	var rest []string
 	seen := map[string]bool{}
 	for _, t := range b.Tools {

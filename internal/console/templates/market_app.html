@@ -50,7 +50,7 @@ GitHub (docs/marketplace, made by marketdocs.go). */}}
     <h2 id="tools-h">Tools your AI gets</h2>
     {{if $tv.Total}}<p class="mkt-tools-sum">{{$tv.Total}} tools: {{$tv.Read}} read, {{$tv.Write}} write</p>
     <div class="mkt-groups">{{range $tv.Groups}}<details class="mkt-group">
-      <summary class="mkt-group-head"><span class="mkt-group-title">{{.Title}} <span class="muted">{{.Scope}}</span></span><span class="mkt-rw mkt-rw-{{if .Write}}w{{else}}r{{end}}">{{if .Write}}write{{else}}read{{end}}</span><span class="mkt-count">{{toolCount (len .Tools)}}</span></summary>
+      <summary class="mkt-group-head"><span class="mkt-group-title">{{.Title}} <span class="muted">{{.Scope}}</span>{{if .Label}} <span class="mkt-group-label">{{.Label}}</span>{{end}}</span><span class="mkt-rw mkt-rw-{{if .Write}}w{{else}}r{{end}}">{{if .Write}}write{{else}}read{{end}}</span><span class="mkt-count">{{toolCount (len .Tools)}}</span></summary>
       <ul class="mkt-toollist">{{range .Tools}}<li data-tool="{{.Name}}"><span class="mkt-tool-name">{{.Name}}</span>{{if .Short}}<span class="mkt-tool-desc">{{.Short}}</span>{{end}}</li>{{end}}</ul>
     </details>{{end}}</div>
     {{else if $tv.FromApp}}<p class="hint">{{$tv.FromApp}}</p>{{else if .Tools}}<ul class="mkt-setup">{{range .Tools}}<li>{{.}}</li>{{end}}</ul>{{else}}<p class="hint">None. It offers your AI no tools.</p>{{end}}

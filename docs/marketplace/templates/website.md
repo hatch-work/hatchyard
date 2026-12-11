@@ -670,30 +670,24 @@ Example call:
 }
 ```
 
-### Gitea write (write)
+### Gitea propose (write)
 
-Needs the right `gitea:write`. 16 tools. The template's own key holds this right.
+Propose changes (on a branch; cannot change the main branch).
 
-#### `gitea.create_org_repo`
+Needs the right `gitea:propose`. 7 tools. The template's own key holds this right.
 
-Create a repository in an organization
+#### `gitea.repo_create_branch`
+
+Create a branch
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
-| `org` | string | required | name of organization |
-| `body` | object | optional | CreateRepoOption options when creating repository |
-| `body.name` | string | required | Name of the repository to create |
-| `body.auto_init` | boolean | optional | Whether the repository should be auto-initialized? |
-| `body.default_branch` | string | optional | DefaultBranch of the repository (used when initializes and in template) |
-| `body.description` | string | optional | Description of the repository to create |
-| `body.gitignores` | string | optional | Gitignores to use |
-| `body.issue_labels` | string | optional | Label-Set to use |
-| `body.license` | string | optional | License to use |
-| `body.object_format_name` | one of sha1, sha256 | optional | ObjectFormatName of the underlying git repository |
-| `body.private` | boolean | optional | Whether the repository is private |
-| `body.readme` | string | optional | Readme of the repository to create |
-| `body.template` | boolean | optional | Whether the repository is template |
-| `body.trust_model` | one of default, collaborator, committer, collaboratorcommitter | optional | TrustModel of the repository |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `body` | object | optional | CreateBranchRepoOption options when creating a branch in a repository |
+| `body.new_branch_name` | string | required | Name of the branch to create |
+| `body.old_branch_name` | string | optional | Deprecated: true Name of the old branch to create from |
+| `body.old_ref_name` | string | optional | Name of the old branch/tag/commit to create from |
 
 Example call:
 
@@ -701,47 +695,37 @@ Example call:
 {
   "method": "tools/call",
   "params": {
-    "name": "gitea.create_org_repo",
+    "name": "gitea.repo_create_branch",
     "arguments": {
-      "org": "<org>",
+      "owner": "<owner>",
+      "repo": "<repo>",
       "body": {
-        "name": "<name>",
-        "auto_init": false,
-        "default_branch": "<default_branch>",
-        "description": "<description>",
-        "gitignores": "<gitignores>",
-        "issue_labels": "<issue_labels>",
-        "license": "<license>",
-        "object_format_name": "sha1",
-        "private": false,
-        "readme": "<readme>",
-        "template": false,
-        "trust_model": "default"
+        "new_branch_name": "<new_branch_name>",
+        "old_branch_name": "<old_branch_name>",
+        "old_ref_name": "<old_ref_name>"
       }
     }
   }
 }
 ```
 
-#### `gitea.create_current_user_repo`
+#### `gitea.repo_change_files`
 
-Create a repository
+Modify multiple files in a repository
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
-| `body` | object | optional | CreateRepoOption options when creating repository |
-| `body.name` | string | required | Name of the repository to create |
-| `body.auto_init` | boolean | optional | Whether the repository should be auto-initialized? |
-| `body.default_branch` | string | optional | DefaultBranch of the repository (used when initializes and in template) |
-| `body.description` | string | optional | Description of the repository to create |
-| `body.gitignores` | string | optional | Gitignores to use |
-| `body.issue_labels` | string | optional | Label-Set to use |
-| `body.license` | string | optional | License to use |
-| `body.object_format_name` | one of sha1, sha256 | optional | ObjectFormatName of the underlying git repository |
-| `body.private` | boolean | optional | Whether the repository is private |
-| `body.readme` | string | optional | Readme of the repository to create |
-| `body.template` | boolean | optional | Whether the repository is template |
-| `body.trust_model` | one of default, collaborator, committer, collaboratorcommitter | optional | TrustModel of the repository |
+| `body` | object | required | ChangeFilesOptions options for creating, updating or deleting multiple files Note: \`author\` and \`committer\` are optional (if only one is given, it will be used for the other, otherwise the authenticated user will be used) |
+| `body.files` | array of object | required | list of file operations |
+| `body.author` | object | optional | Identity for a person's identity like an author or committer |
+| `body.branch` | string | optional | branch (optional) to base this file from. if not given, the default branch is used |
+| `body.committer` | object | optional | Identity for a person's identity like an author or committer |
+| `body.dates` | object | optional | CommitDateOptions store dates for GIT\_AUTHOR\_DATE and GIT\_COMMITTER\_DATE |
+| `body.message` | string | optional | message (optional) for the commit of this file. if not supplied, a default message will be used |
+| `body.new_branch` | string | optional | new\_branch (optional) will make a new branch from \`branch\` before creating the file |
+| `body.signoff` | boolean | optional | Add a Signed-off-by trailer by the committer at the end of the commit log message. |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
 
 Example call:
 
@@ -749,22 +733,29 @@ Example call:
 {
   "method": "tools/call",
   "params": {
-    "name": "gitea.create_current_user_repo",
+    "name": "gitea.repo_change_files",
     "arguments": {
       "body": {
-        "name": "<name>",
-        "auto_init": false,
-        "default_branch": "<default_branch>",
-        "description": "<description>",
-        "gitignores": "<gitignores>",
-        "issue_labels": "<issue_labels>",
-        "license": "<license>",
-        "object_format_name": "sha1",
-        "private": false,
-        "readme": "<readme>",
-        "template": false,
-        "trust_model": "default"
-      }
+        "files": [{}],
+        "author": {
+          "email": "<email>",
+          "name": "<name>"
+        },
+        "branch": "<branch>",
+        "committer": {
+          "email": "<email>",
+          "name": "<name>"
+        },
+        "dates": {
+          "author": "<author>",
+          "committer": "<committer>"
+        },
+        "message": "<message>",
+        "new_branch": "<new_branch>",
+        "signoff": false
+      },
+      "owner": "<owner>",
+      "repo": "<repo>"
     }
   }
 }
@@ -882,39 +873,6 @@ Example call:
 }
 ```
 
-#### `gitea.repo_create_branch`
-
-Create a branch
-
-| Input | Type | Required | Description |
-| --- | --- | --- | --- |
-| `owner` | string | required | owner of the repo |
-| `repo` | string | required | name of the repo |
-| `body` | object | optional | CreateBranchRepoOption options when creating a branch in a repository |
-| `body.new_branch_name` | string | required | Name of the branch to create |
-| `body.old_branch_name` | string | optional | Deprecated: true Name of the old branch to create from |
-| `body.old_ref_name` | string | optional | Name of the old branch/tag/commit to create from |
-
-Example call:
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "gitea.repo_create_branch",
-    "arguments": {
-      "owner": "<owner>",
-      "repo": "<repo>",
-      "body": {
-        "new_branch_name": "<new_branch_name>",
-        "old_branch_name": "<old_branch_name>",
-        "old_ref_name": "<old_ref_name>"
-      }
-    }
-  }
-}
-```
-
 #### `gitea.repo_create_pull_request`
 
 Create a pull request
@@ -960,24 +918,17 @@ Example call:
 }
 ```
 
-#### `gitea.repo_merge_pull_request`
+#### `gitea.issue_create_comment`
 
-Merge a pull request
+Add a comment to an issue
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
-| `index` | integer (int64) | required | index of the pull request to merge |
+| `index` | integer (int64) | required | index of the issue |
 | `owner` | string | required | owner of the repo |
 | `repo` | string | required | name of the repo |
-| `body` | object | optional | MergePullRequestForm form for merging Pull Request |
-| `body.Do` | one of merge, rebase, rebase-merge, squash, fast-forward-only, manually-merged | required |  |
-| `body.MergeCommitID` | string | optional |  |
-| `body.MergeMessageField` | string | optional |  |
-| `body.MergeTitleField` | string | optional |  |
-| `body.delete_branch_after_merge` | boolean | optional |  |
-| `body.force_merge` | boolean | optional |  |
-| `body.head_commit_id` | string | optional |  |
-| `body.merge_when_checks_succeed` | boolean | optional |  |
+| `body` | object | optional | CreateIssueCommentOption options for creating a comment on an issue |
+| `body.body` | string | required |  |
 
 Example call:
 
@@ -985,20 +936,139 @@ Example call:
 {
   "method": "tools/call",
   "params": {
-    "name": "gitea.repo_merge_pull_request",
+    "name": "gitea.issue_create_comment",
     "arguments": {
       "index": 1,
       "owner": "<owner>",
       "repo": "<repo>",
       "body": {
-        "Do": "merge",
-        "MergeCommitID": "<MergeCommitID>",
-        "MergeMessageField": "<MergeMessageField>",
-        "MergeTitleField": "<MergeTitleField>",
-        "delete_branch_after_merge": false,
-        "force_merge": false,
-        "head_commit_id": "<head_commit_id>",
-        "merge_when_checks_succeed": false
+        "body": "<body>"
+      }
+    }
+  }
+}
+```
+
+#### `gitea.repo_delete_branch`
+
+Delete a specific branch from a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branch` | string | required | branch to delete |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_delete_branch",
+    "arguments": {
+      "branch": "<branch>",
+      "owner": "<owner>",
+      "repo": "<repo>"
+    }
+  }
+}
+```
+
+### Gitea write (write)
+
+Needs the right `gitea:write`. 7 tools. The template's own key holds this right.
+
+#### `gitea.create_org_repo`
+
+Create a repository in an organization
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `org` | string | required | name of organization |
+| `body` | object | optional | CreateRepoOption options when creating repository |
+| `body.name` | string | required | Name of the repository to create |
+| `body.auto_init` | boolean | optional | Whether the repository should be auto-initialized? |
+| `body.default_branch` | string | optional | DefaultBranch of the repository (used when initializes and in template) |
+| `body.description` | string | optional | Description of the repository to create |
+| `body.gitignores` | string | optional | Gitignores to use |
+| `body.issue_labels` | string | optional | Label-Set to use |
+| `body.license` | string | optional | License to use |
+| `body.object_format_name` | one of sha1, sha256 | optional | ObjectFormatName of the underlying git repository |
+| `body.private` | boolean | optional | Whether the repository is private |
+| `body.readme` | string | optional | Readme of the repository to create |
+| `body.template` | boolean | optional | Whether the repository is template |
+| `body.trust_model` | one of default, collaborator, committer, collaboratorcommitter | optional | TrustModel of the repository |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.create_org_repo",
+    "arguments": {
+      "org": "<org>",
+      "body": {
+        "name": "<name>",
+        "auto_init": false,
+        "default_branch": "<default_branch>",
+        "description": "<description>",
+        "gitignores": "<gitignores>",
+        "issue_labels": "<issue_labels>",
+        "license": "<license>",
+        "object_format_name": "sha1",
+        "private": false,
+        "readme": "<readme>",
+        "template": false,
+        "trust_model": "default"
+      }
+    }
+  }
+}
+```
+
+#### `gitea.create_current_user_repo`
+
+Create a repository
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `body` | object | optional | CreateRepoOption options when creating repository |
+| `body.name` | string | required | Name of the repository to create |
+| `body.auto_init` | boolean | optional | Whether the repository should be auto-initialized? |
+| `body.default_branch` | string | optional | DefaultBranch of the repository (used when initializes and in template) |
+| `body.description` | string | optional | Description of the repository to create |
+| `body.gitignores` | string | optional | Gitignores to use |
+| `body.issue_labels` | string | optional | Label-Set to use |
+| `body.license` | string | optional | License to use |
+| `body.object_format_name` | one of sha1, sha256 | optional | ObjectFormatName of the underlying git repository |
+| `body.private` | boolean | optional | Whether the repository is private |
+| `body.readme` | string | optional | Readme of the repository to create |
+| `body.template` | boolean | optional | Whether the repository is template |
+| `body.trust_model` | one of default, collaborator, committer, collaboratorcommitter | optional | TrustModel of the repository |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.create_current_user_repo",
+    "arguments": {
+      "body": {
+        "name": "<name>",
+        "auto_init": false,
+        "default_branch": "<default_branch>",
+        "description": "<description>",
+        "gitignores": "<gitignores>",
+        "issue_labels": "<issue_labels>",
+        "license": "<license>",
+        "object_format_name": "sha1",
+        "private": false,
+        "readme": "<readme>",
+        "template": false,
+        "trust_model": "default"
       }
     }
   }
@@ -1045,89 +1115,6 @@ Example call:
         "milestone": 1,
         "ref": "<ref>"
       }
-    }
-  }
-}
-```
-
-#### `gitea.issue_create_comment`
-
-Add a comment to an issue
-
-| Input | Type | Required | Description |
-| --- | --- | --- | --- |
-| `index` | integer (int64) | required | index of the issue |
-| `owner` | string | required | owner of the repo |
-| `repo` | string | required | name of the repo |
-| `body` | object | optional | CreateIssueCommentOption options for creating a comment on an issue |
-| `body.body` | string | required |  |
-
-Example call:
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "gitea.issue_create_comment",
-    "arguments": {
-      "index": 1,
-      "owner": "<owner>",
-      "repo": "<repo>",
-      "body": {
-        "body": "<body>"
-      }
-    }
-  }
-}
-```
-
-#### `gitea.repo_change_files`
-
-Modify multiple files in a repository
-
-| Input | Type | Required | Description |
-| --- | --- | --- | --- |
-| `body` | object | required | ChangeFilesOptions options for creating, updating or deleting multiple files Note: \`author\` and \`committer\` are optional (if only one is given, it will be used for the other, otherwise the authenticated user will be used) |
-| `body.files` | array of object | required | list of file operations |
-| `body.author` | object | optional | Identity for a person's identity like an author or committer |
-| `body.branch` | string | optional | branch (optional) to base this file from. if not given, the default branch is used |
-| `body.committer` | object | optional | Identity for a person's identity like an author or committer |
-| `body.dates` | object | optional | CommitDateOptions store dates for GIT\_AUTHOR\_DATE and GIT\_COMMITTER\_DATE |
-| `body.message` | string | optional | message (optional) for the commit of this file. if not supplied, a default message will be used |
-| `body.new_branch` | string | optional | new\_branch (optional) will make a new branch from \`branch\` before creating the file |
-| `body.signoff` | boolean | optional | Add a Signed-off-by trailer by the committer at the end of the commit log message. |
-| `owner` | string | required | owner of the repo |
-| `repo` | string | required | name of the repo |
-
-Example call:
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "gitea.repo_change_files",
-    "arguments": {
-      "body": {
-        "files": [{}],
-        "author": {
-          "email": "<email>",
-          "name": "<name>"
-        },
-        "branch": "<branch>",
-        "committer": {
-          "email": "<email>",
-          "name": "<name>"
-        },
-        "dates": {
-          "author": "<author>",
-          "committer": "<committer>"
-        },
-        "message": "<message>",
-        "new_branch": "<new_branch>",
-        "signoff": false
-      },
-      "owner": "<owner>",
-      "repo": "<repo>"
     }
   }
 }
@@ -1255,83 +1242,6 @@ Example call:
 }
 ```
 
-#### `gitea.repo_edit_pull_request`
-
-Update a pull request. If using deadline only the date will be taken into account, and time of day ignored.
-
-| Input | Type | Required | Description |
-| --- | --- | --- | --- |
-| `index` | integer (int64) | required | index of the pull request to edit |
-| `owner` | string | required | owner of the repo |
-| `repo` | string | required | name of the repo |
-| `body` | object | optional | EditPullRequestOption options when modify pull request |
-| `body.allow_maintainer_edit` | boolean | optional |  |
-| `body.assignee` | string | optional |  |
-| `body.assignees` | array of string | optional |  |
-| `body.base` | string | optional |  |
-| `body.body` | string | optional |  |
-| `body.due_date` | string (date-time) | optional |  |
-| `body.labels` | array of integer (int64) | optional |  |
-| `body.milestone` | integer (int64) | optional |  |
-| `body.state` | string | optional |  |
-| `body.title` | string | optional |  |
-| `body.unset_due_date` | boolean | optional |  |
-
-Example call:
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "gitea.repo_edit_pull_request",
-    "arguments": {
-      "index": 1,
-      "owner": "<owner>",
-      "repo": "<repo>",
-      "body": {
-        "allow_maintainer_edit": false,
-        "assignee": "<assignee>",
-        "assignees": ["<assignees>"],
-        "base": "<base>",
-        "body": "<body>",
-        "due_date": "<due_date>",
-        "labels": [1],
-        "milestone": 1,
-        "state": "<state>",
-        "title": "<title>",
-        "unset_due_date": false
-      }
-    }
-  }
-}
-```
-
-#### `gitea.repo_delete_branch`
-
-Delete a specific branch from a repository
-
-| Input | Type | Required | Description |
-| --- | --- | --- | --- |
-| `branch` | string | required | branch to delete |
-| `owner` | string | required | owner of the repo |
-| `repo` | string | required | name of the repo |
-
-Example call:
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "gitea.repo_delete_branch",
-    "arguments": {
-      "branch": "<branch>",
-      "owner": "<owner>",
-      "repo": "<repo>"
-    }
-  }
-}
-```
-
 #### `gitea.repo_migrate`
 
 Migrate a remote git repository
@@ -1389,6 +1299,108 @@ Example call:
         "service": "git",
         "uid": 1,
         "wiki": false
+      }
+    }
+  }
+}
+```
+
+### Gitea merge (write)
+
+Merge changes into the main branch.
+
+Needs the right `gitea:merge`. 2 tools. The template's own key holds this right.
+
+#### `gitea.repo_merge_pull_request`
+
+Merge a pull request
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `index` | integer (int64) | required | index of the pull request to merge |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `body` | object | optional | MergePullRequestForm form for merging Pull Request |
+| `body.Do` | one of merge, rebase, rebase-merge, squash, fast-forward-only, manually-merged | required |  |
+| `body.MergeCommitID` | string | optional |  |
+| `body.MergeMessageField` | string | optional |  |
+| `body.MergeTitleField` | string | optional |  |
+| `body.delete_branch_after_merge` | boolean | optional |  |
+| `body.force_merge` | boolean | optional |  |
+| `body.head_commit_id` | string | optional |  |
+| `body.merge_when_checks_succeed` | boolean | optional |  |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_merge_pull_request",
+    "arguments": {
+      "index": 1,
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "body": {
+        "Do": "merge",
+        "MergeCommitID": "<MergeCommitID>",
+        "MergeMessageField": "<MergeMessageField>",
+        "MergeTitleField": "<MergeTitleField>",
+        "delete_branch_after_merge": false,
+        "force_merge": false,
+        "head_commit_id": "<head_commit_id>",
+        "merge_when_checks_succeed": false
+      }
+    }
+  }
+}
+```
+
+#### `gitea.repo_edit_pull_request`
+
+Update a pull request. If using deadline only the date will be taken into account, and time of day ignored.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `index` | integer (int64) | required | index of the pull request to edit |
+| `owner` | string | required | owner of the repo |
+| `repo` | string | required | name of the repo |
+| `body` | object | optional | EditPullRequestOption options when modify pull request |
+| `body.allow_maintainer_edit` | boolean | optional |  |
+| `body.assignee` | string | optional |  |
+| `body.assignees` | array of string | optional |  |
+| `body.base` | string | optional |  |
+| `body.body` | string | optional |  |
+| `body.due_date` | string (date-time) | optional |  |
+| `body.labels` | array of integer (int64) | optional |  |
+| `body.milestone` | integer (int64) | optional |  |
+| `body.state` | string | optional |  |
+| `body.title` | string | optional |  |
+| `body.unset_due_date` | boolean | optional |  |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "gitea.repo_edit_pull_request",
+    "arguments": {
+      "index": 1,
+      "owner": "<owner>",
+      "repo": "<repo>",
+      "body": {
+        "allow_maintainer_edit": false,
+        "assignee": "<assignee>",
+        "assignees": ["<assignees>"],
+        "base": "<base>",
+        "body": "<body>",
+        "due_date": "<due_date>",
+        "labels": [1],
+        "milestone": 1,
+        "state": "<state>",
+        "title": "<title>",
+        "unset_due_date": false
       }
     }
   }

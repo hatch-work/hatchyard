@@ -30,7 +30,7 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
     {{if .Grants}}<fieldset>
       <legend>What this key may do</legend>
       <div class="checks">
-      {{range .Grants}}<label class="check"><input type="checkbox" name="grant" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Value}}</label>
+      {{range .Grants}}<label class="check"><input type="checkbox" name="grant" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Value}}{{if .Label}} <span class="muted">{{.Label}}</span>{{end}}</label>
       {{end}}</div>
     </fieldset>{{else}}<p class="callout callout-warn">The console cannot read this workspace's apps right now, so it cannot offer choices.</p>{{end}}
     <button type="submit">Create API key</button>
