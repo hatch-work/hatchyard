@@ -218,7 +218,9 @@ func (g *Gateway) planTemplate(ctx context.Context, keyName string, t *templates
 		pin.Taken.Apps = append(pin.Taken.Apps, a.Name)
 	}
 	pin.Taken.Hosts = append(g.recordedHosts(apps), g.ingressHosts(ctx)...)
-	pin.Taken.Repos, pin.Taken.ArgoApps = g.takenByTools(ctx, keyName)
+	if pin.Taken.Repos, pin.Taken.ArgoApps, err = g.takenByTools(ctx, keyName); err != nil {
+		return nil, err
+	}
 	p, err := t.Plan(pin)
 	if err != nil {
 		return nil, refuse(http.StatusConflict, "%s", sentenceOf(err))
@@ -247,15 +249,18 @@ func (g *Gateway) planTemplate(ctx context.Context, keyName string, t *templates
 }
 
 // takenByTools reads the repositories of the templates' Gitea
-// organisation and the names of ArgoCD's applications, as keyName. What
-// cannot be read is left out: the steps themselves refuse a repository or
-// an application that is someone else's.
-func (g *Gateway) takenByTools(ctx context.Context, keyName string) (repos, argoApps []string) {
+// organisation and the names of ArgoCD's applications, as keyName. The
+// plan picks its names from what is free, so what cannot be read refuses
+// the install: a name planned blind could be another install's repository
+// or application.
+func (g *Gateway) takenByTools(ctx context.Context, keyName string) (repos, argoApps []string, err error) {
+	const pages, perPage = 20, 50
 	if _, ok := g.Tool("gitea.org_list_repos"); ok {
-		for page := 1; page <= 20; page++ {
-			out, err := g.runTool(ctx, keyName, "gitea.org_list_repos", map[string]any{"org": templates.DefaultOrg, "page": page, "limit": 50})
+		whole := false
+		for page := 1; page <= pages; page++ {
+			out, err := g.runTool(ctx, keyName, "gitea.org_list_repos", map[string]any{"org": templates.DefaultOrg, "page": page, "limit": perPage})
 			if err != nil {
-				break
+				return nil, nil, refuse(http.StatusServiceUnavailable, "Gitea's repositories could not be read just now (%s), so the install's names cannot be checked; try again in a minute", strings.TrimSuffix(sentenceOf(err), "."))
 			}
 			items, _ := out["items"].([]any)
 			for _, it := range items {
@@ -264,24 +269,30 @@ func (g *Gateway) takenByTools(ctx context.Context, keyName string) (repos, argo
 					repos = append(repos, strings.ToLower(n))
 				}
 			}
-			if len(items) < 50 {
+			if len(items) < perPage {
+				whole = true
 				break
 			}
 		}
+		if !whole {
+			return nil, nil, refuse(http.StatusConflict, "Gitea's %s organisation has more than %d repositories, too many to check the install's names against; install it from the console", templates.DefaultOrg, pages*perPage)
+		}
 	}
 	if _, ok := g.Tool("argocd.app_list"); ok {
-		if out, err := g.runTool(ctx, keyName, "argocd.app_list", map[string]any{}); err == nil {
-			items, _ := out["items"].([]any)
-			for _, it := range items {
-				m, _ := it.(map[string]any)
-				meta, _ := m["metadata"].(map[string]any)
-				if n, _ := meta["name"].(string); n != "" {
-					argoApps = append(argoApps, n)
-				}
+		out, err := g.runTool(ctx, keyName, "argocd.app_list", map[string]any{})
+		if err != nil {
+			return nil, nil, refuse(http.StatusServiceUnavailable, "ArgoCD's applications could not be read just now (%s), so the install's names cannot be checked; try again in a minute", strings.TrimSuffix(sentenceOf(err), "."))
+		}
+		items, _ := out["items"].([]any)
+		for _, it := range items {
+			m, _ := it.(map[string]any)
+			meta, _ := m["metadata"].(map[string]any)
+			if n, _ := meta["name"].(string); n != "" {
+				argoApps = append(argoApps, n)
 			}
 		}
 	}
-	return repos, argoApps
+	return repos, argoApps, nil
 }
 
 // installRunSteps are an install's steps, in the console's order: the
@@ -330,13 +341,15 @@ func (g *Gateway) removeTemplateApp(ctx context.Context, keyName string, a App, 
 		}
 		return nil, refuseFor(ReasonBusy, http.StatusConflict, "%s is still being installed. Remove it once the install has finished or stopped.", a.Name)
 	}
+	if run == nil || run.Plan == nil {
+		// Made in the console: the console keeps its plan and its own
+		// record of it, so a person removes it there.
+		return nil, refuse(http.StatusConflict, "%s was installed in the console, so it is removed there: a person removes it on its page in the console.", a.Name)
+	}
 	if a.State == "removed" && (!a.DataKept || !purge) {
 		return nil, refuse(http.StatusConflict, "%s is already removed", a.Name)
 	}
-	next := &templateRun{App: a.ID, Key: keyName, Action: "remove", Purge: purge, Steps: removeRunSteps(purge), State: runRunning, Started: g.now().UTC()}
-	if run != nil {
-		next.Plan = run.Plan
-	}
+	next := &templateRun{App: a.ID, Key: keyName, Action: "remove", Purge: purge, Plan: run.Plan, Steps: removeRunSteps(purge), State: runRunning, Started: g.now().UTC()}
 	if err := g.saveRun(next); err != nil {
 		return nil, fmt.Errorf("the remove could not be recorded: %w", err)
 	}

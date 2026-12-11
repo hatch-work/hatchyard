@@ -22,6 +22,18 @@ type fakeForge struct {
 	argo    map[string]map[string]any    // name -> app
 	deleted []string
 	built   bool
+	// listFails makes the list tools fail, as Gitea or ArgoCD down does.
+	listFails bool
+}
+
+// argoApp is an ArgoCD application as argocd.app_get answers it.
+func argoApp(name, project, ns, repoURL, sourceRepo string) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{"name": name, "annotations": map[string]any{"hatchyard.dev/source-repo": sourceRepo}},
+		"spec": map[string]any{"project": project, "destination": map[string]any{"namespace": ns},
+			"source": map[string]any{"repoURL": repoURL}},
+		"status": map[string]any{"health": map[string]any{"status": "Missing"}, "sync": map[string]any{"status": "OutOfSync"}},
+	}
 }
 
 func newFakeForge() *fakeForge {
@@ -50,6 +62,9 @@ func str(m map[string]any, k string) string { s, _ := m[k].(string); return s }
 func (f *fakeForge) bundles() []Bundle {
 	gitea := []Tool{
 		f.tool("gitea.org_list_repos", func(a map[string]any) (any, error) {
+			if f.listFails {
+				return nil, &UpstreamError{Status: 503, Body: "unavailable"}
+			}
 			out := []any{}
 			for full := range f.repos {
 				org, name, _ := strings.Cut(full, "/")
@@ -112,11 +127,10 @@ func (f *fakeForge) bundles() []Bundle {
 	}
 	argo := []Tool{
 		f.tool("argocd.app_create", func(a map[string]any) (any, error) {
-			f.argo[str(a, "name")] = map[string]any{
-				"metadata": map[string]any{"name": str(a, "name"), "annotations": map[string]any{}},
-				"spec":     map[string]any{"project": str(a, "project"), "destination": map[string]any{"namespace": str(a, "namespace")}},
-				"status":   map[string]any{"health": map[string]any{"status": "Missing"}, "sync": map[string]any{"status": "OutOfSync"}},
+			if f.argo[str(a, "name")] != nil {
+				return nil, &UpstreamError{Status: 409, Body: "ArgoCD already has an application called " + str(a, "name") + " that deploys something else"}
 			}
+			f.argo[str(a, "name")] = argoApp(str(a, "name"), str(a, "project"), str(a, "namespace"), str(a, "repo_url"), str(a, "source_repo"))
 			return f.argo[str(a, "name")], nil
 		}),
 		f.tool("argocd.app_get", func(a map[string]any) (any, error) {
@@ -126,15 +140,22 @@ func (f *fakeForge) bundles() []Bundle {
 			}
 			if f.built {
 				// The pipeline deployed the build.
-				app["metadata"].(map[string]any)["annotations"] = map[string]any{"hatchyard.dev/deployed-sha": strings.Repeat("2", 40)}
+				app["metadata"].(map[string]any)["annotations"].(map[string]any)["hatchyard.dev/deployed-sha"] = strings.Repeat("2", 40)
 				app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}}
 			}
 			return app, nil
 		}),
 		f.tool("argocd.app_list", func(a map[string]any) (any, error) {
+			if f.listFails {
+				return nil, &UpstreamError{Status: 503, Body: "unavailable"}
+			}
+			// As the real tool asks ArgoCD: the name, the repository and the
+			// destination only (bundles/argocd/tools.yaml).
 			out := []any{}
-			for _, app := range f.argo {
-				out = append(out, app)
+			for name, app := range f.argo {
+				spec := app["spec"].(map[string]any)
+				out = append(out, map[string]any{"metadata": map[string]any{"name": name},
+					"spec": map[string]any{"source": spec["source"], "destination": spec["destination"]}})
 			}
 			return map[string]any{"items": out}, nil
 		}),
@@ -377,5 +398,89 @@ func TestTemplatesInstallNeedsItsBuildingBlocks(t *testing.T) {
 	}
 	if _, err := h.g.AppByName(context.Background(), "acme"); err == nil {
 		t.Fatal("a refused install was recorded")
+	}
+}
+
+// apps.remove deletes only the ArgoCD applications the install made: an
+// application under a name the plan holds that deploys something else
+// (another install's, made under the same name meanwhile), and one that
+// only deploys into the install's namespace, are left alone.
+func TestTemplatesRemoveLeavesOtherArgoAppsAlone(t *testing.T) {
+	h, f := templateHarness(t)
+	ctx := context.Background()
+	ai := appsSession(t, h, "templates:deploy", "apps:admin")
+	if text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme"}); isErr {
+		t.Fatalf("install: %s", text)
+	}
+	a, _ := h.g.AppByName(ctx, "acme")
+	h.g.TemplateTick(ctx)
+	h.agentRuns(t, "add", "running", map[string]any{"placed": true})
+	h.ticksUntil(t, a.ID, runDone)
+
+	f.mu.Lock()
+	// yard-site is now another install's, and something else deploys into
+	// app-acme from the default project.
+	f.argo["yard-site"] = argoApp("yard-site", "app-other", "app-other", "https://gitea.d.example/yard/site.git", "yard/site")
+	f.argo["intruder"] = argoApp("intruder", "default", "app-acme", "https://git.example.com/x.git", "")
+	f.mu.Unlock()
+
+	if text, isErr := callText(t, ai, "apps.remove", map[string]any{"name": "acme", "purge": true}); isErr {
+		t.Fatalf("remove: %s", text)
+	}
+	for range 3 {
+		h.g.TemplateTick(ctx)
+	}
+	f.mu.Lock()
+	deleted := strings.Join(f.deleted, ",")
+	_, site := f.argo["yard-site"]
+	_, intruder := f.argo["intruder"]
+	f.mu.Unlock()
+	if deleted != "" || !site || !intruder {
+		t.Fatalf("ArgoCD deletes: %q (yard-site kept %v, intruder kept %v)", deleted, site, intruder)
+	}
+	run, _ := h.g.loadRun(a.ID)
+	if run == nil || run.Steps[0].State != runDone {
+		t.Fatalf("the undeploy step: %+v", run)
+	}
+}
+
+// When Gitea or ArgoCD cannot be read, the install's names cannot be
+// checked, so it is refused and nothing is recorded.
+func TestTemplatesInstallRefusedWhenNamesCannotBeChecked(t *testing.T) {
+	h, f := templateHarness(t)
+	f.mu.Lock()
+	f.listFails = true
+	f.mu.Unlock()
+	ai := appsSession(t, h, "templates:deploy")
+	text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme"})
+	if !isErr || !strings.Contains(text, "could not be read just now") {
+		t.Fatalf("install: %s", text)
+	}
+	if _, err := h.g.AppByName(context.Background(), "acme"); err == nil {
+		t.Fatal("a refused install was recorded")
+	}
+}
+
+// A template install the console made has no plan in the gateway: an AI
+// cannot tell its ArgoCD applications, so apps.remove refuses it.
+func TestTemplatesRemoveRefusesAConsoleInstall(t *testing.T) {
+	h, f := templateHarness(t)
+	ctx := context.Background()
+	a, err := h.g.createTemplateApp(ctx, "console", AppInput{Name: "acme", Template: "website", CreatedBy: "console"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ai := appsSession(t, h, "apps:admin")
+	text, isErr := callText(t, ai, "apps.remove", map[string]any{"name": "acme"})
+	if !isErr || !strings.Contains(text, "installed in the console") {
+		t.Fatalf("remove: %s", text)
+	}
+	if run, _ := h.g.loadRun(a.ID); run != nil {
+		t.Fatalf("a run was recorded: %+v", run)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.deleted) > 0 {
+		t.Fatalf("ArgoCD deletes: %v", f.deleted)
 	}
 }

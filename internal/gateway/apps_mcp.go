@@ -116,7 +116,7 @@ func AppsBundle(g *Gateway) Bundle {
 				Handler: g.mcpAppControl("stop", g.StopApp, "The app is stopped. Start it with apps.start.")},
 			{Name: "apps.start", Description: "Start an app that was stopped. Nothing happens for an app that runs.", InputSchema: controlSchema,
 				Handler: g.mcpAppControl("start", g.StartApp, "The app is starting; check on it with apps.get.")},
-			{Name: "apps.remove", Description: "Remove an app, or a template install (its ArgoCD applications go first; its Git repository stays). Its data is kept 7 days unless purge is true.", InputSchema: removeSchema,
+			{Name: "apps.remove", Description: "Remove an app, or a template install made with templates.install (the ArgoCD applications it made go first; its Git repository stays; one made in the console is removed there). Its data is kept 7 days unless purge is true.", InputSchema: removeSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Name  string `json:"name"`

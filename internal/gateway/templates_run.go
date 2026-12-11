@@ -489,7 +489,7 @@ func (g *Gateway) stepArgoApp(ctx context.Context, run *templateRun, sp *templat
 		"namespace": d.Namespace, "project": d.Project, "source_repo": d.SourceRepo})
 	if err != nil {
 		cur, gerr := g.runTool(ctx, run.Key, "argocd.app_get", map[string]any{"name": d.App})
-		if gerr != nil || argoProject(cur) != d.Project {
+		if gerr != nil || !argoAppIs(cur, d) {
 			return toolProblem("ArgoCD did not take the application "+d.App, err)
 		}
 	}
@@ -501,6 +501,32 @@ func argoProject(app map[string]any) string {
 	spec, _ := app["spec"].(map[string]any)
 	p, _ := spec["project"].(string)
 	return p
+}
+
+// argoSourceRepoAnnotation marks an ArgoCD application as a Gitea
+// repository's (argocd.AnnotationSourceRepo; that package imports this
+// one).
+const argoSourceRepoAnnotation = "hatchyard.dev/source-repo"
+
+// argoAppIs reports whether app, as argocd.app_get answers it, is the one
+// the deploy step d makes: the same project, destination namespace,
+// repository and source repository. argocd.app_create refuses to make an
+// application whose name is taken by one that differs in any of them, so
+// only the install's own matches.
+func argoAppIs(app map[string]any, d *templates.DeployStep) bool {
+	if d == nil || d.Project == "" || d.Namespace == "" {
+		return false
+	}
+	meta, _ := app["metadata"].(map[string]any)
+	notes, _ := meta["annotations"].(map[string]any)
+	spec, _ := app["spec"].(map[string]any)
+	dest, _ := spec["destination"].(map[string]any)
+	src, _ := spec["source"].(map[string]any)
+	project, _ := spec["project"].(string)
+	ns, _ := dest["namespace"].(string)
+	repoURL, _ := src["repoURL"].(string)
+	sourceRepo, _ := notes[argoSourceRepoAnnotation].(string)
+	return project == d.Project && ns == d.Namespace && repoURL == d.RepoURL && sourceRepo == d.SourceRepo
 }
 
 // repoMarker is in the description of a repository an install made, so a
@@ -677,23 +703,25 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 
 // stepUndeployArgo deletes the install's ArgoCD applications with cascade
 // (ArgoCD deletes what they deployed first), then waits until none is
-// left. An application is the install's when the plan names it, or when
-// its project or its destination is the install's namespace, which is the
-// install's own. The ref is "deleting" once the deletes were asked.
+// left. An application is the install's only when the plan names it and
+// ArgoCD's own record of it is what the plan's deploy step made: its
+// project, its destination, its repository and the repository it is
+// built from. A name the plan holds that ArgoCD gives to something else
+// (made before the install, or by another install that planned the same
+// name at the same time) is left alone: a cascade delete would take
+// down what another team member runs. The ref is "deleting" once the
+// deletes were asked.
 func (g *Gateway) stepUndeployArgo(ctx context.Context, run *templateRun, sp *templateStep) runResult {
-	a, err := g.GetApp(ctx, run.App)
-	if err != nil {
-		return runResult{state: runFailed, detail: sentenceOf(err)}
-	}
 	if _, ok := g.Tool("argocd.app_list"); !ok {
 		return runResult{state: runDone, detail: "ArgoCD is not installed, so nothing deploys the install."}
 	}
-	var planned []string
-	if run.Plan != nil {
-		for _, st := range run.Plan.Steps {
-			if st.Kind == templates.StepDeploy && st.Deploy != nil {
-				planned = append(planned, st.Deploy.App)
-			}
+	if run.Plan == nil {
+		return runResult{state: runFailed, detail: "This install has no plan in the gateway, so which ArgoCD applications are its own is not known; a person removes it in the console."}
+	}
+	planned := map[string]*templates.DeployStep{}
+	for _, st := range run.Plan.Steps {
+		if st.Kind == templates.StepDeploy && st.Deploy != nil {
+			planned[st.Deploy.App] = st.Deploy
 		}
 	}
 	out, err := g.runTool(ctx, run.Key, "argocd.app_list", map[string]any{})
@@ -705,12 +733,18 @@ func (g *Gateway) stepUndeployArgo(ctx context.Context, run *templateRun, sp *te
 	for _, it := range items {
 		m, _ := it.(map[string]any)
 		meta, _ := m["metadata"].(map[string]any)
-		spec, _ := m["spec"].(map[string]any)
-		dest, _ := spec["destination"].(map[string]any)
 		name, _ := meta["name"].(string)
-		project, _ := spec["project"].(string)
-		ns, _ := dest["namespace"].(string)
-		if name != "" && (slices.Contains(planned, name) || project == a.Namespace || ns == a.Namespace) {
+		d, ok := planned[name]
+		if !ok {
+			continue
+		}
+		// The list leaves out the project and the annotations: the
+		// application itself is read to tell whose it is.
+		cur, err := g.runTool(ctx, run.Key, "argocd.app_get", map[string]any{"name": name})
+		if err != nil {
+			return runResult{state: runRunning, ref: sp.Ref, detail: "ArgoCD could not be read just now; trying again."}
+		}
+		if argoAppIs(cur, d) {
 			ours = append(ours, name)
 		}
 	}
