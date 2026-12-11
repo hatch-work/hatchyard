@@ -92,7 +92,7 @@
     <div class="title-row">{{if .TitleIcon}}<img class="app-icon app-icon-lg" src="{{.TitleIcon}}" alt="" width="48" height="48">{{end}}<h1>{{.Title}}</h1>{{block "pill" .}}{{end}}</div>
   </div>
   <div class="page-actions">{{block "actions" .}}{{end}}</div>
-</header>{{end}}
+</header>{{block "tabs" .}}{{end}}{{end}}
 {{if .Suspended}}<p class="callout callout-warn" role="status">This workspace is suspended. Contact support{{if .AbuseEmail}} at {{.AbuseEmail}}{{end}}.</p>
 {{end}}{{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}

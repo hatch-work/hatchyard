@@ -71,7 +71,7 @@ func TestFitViewOnAppsPage(t *testing.T) {
 		t.Error("the picture draws boxes")
 	}
 	// The view switch: two links, the chosen one marked.
-	sw := between(body, `class="viewsw"`, `</nav>`)
+	sw := between(body, `class="ptabs"`, `</nav>`)
 	if !strings.Contains(sw, `href="/installs/`+f.devIn+`/apps?view=list"`) || !strings.Contains(sw, `href="/installs/`+f.devIn+`/apps?view=fit#fit"`) {
 		t.Errorf("the view switch: %s", sw)
 	}
@@ -97,7 +97,7 @@ func TestAppsListViewSwitch(t *testing.T) {
 	threeApps(f)
 	for _, p := range []string{"/apps", "/apps?view=list", "/apps?view=other"} {
 		body := f.dev.do("GET", "/installs/"+f.devIn+p, nil).Body.String()
-		sw := between(body, `class="viewsw"`, `</nav>`)
+		sw := between(body, `class="ptabs"`, `</nav>`)
 		if !regexp.MustCompile(`<a[^>]*aria-current="page"[^>]*>List</a>`).MatchString(sw) {
 			t.Errorf("%s: List is not the chosen view: %s", p, sw)
 		}
@@ -148,7 +148,7 @@ func TestOverviewHasSmallFit(t *testing.T) {
 	if !strings.Contains(body, `href="/installs/`+f.devIn+`/apps?view=fit#fit"`) {
 		t.Error("no link to the full picture")
 	}
-	assertOrder(t, body, `id="h-calls"`, `id="h-fit"`, `data-live id="fit"`, `<svg class="fit"`, `class="rail"`)
+	assertOrder(t, body, `id="h-mcp"`, `id="h-fit"`, `data-live id="fit"`, `<svg class="fit"`, `class="rail"`)
 	if strings.Contains(body, `class="fit-pic" tabindex`) {
 		t.Error("the Overview's small picture is a scroll region")
 	}

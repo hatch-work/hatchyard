@@ -2301,17 +2301,26 @@ svg.fit a.fn:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px
 .fsearch:focus-within { border-color: var(--foreground); box-shadow: 0 0 0 3px color-mix(in oklab, var(--foreground) 8%, transparent); }
 .fsearch input { border: 0; background: none; outline: none; box-shadow: none; flex: 1; min-width: 0; height: auto; padding: 0; font-size: 0.84375rem; color: var(--foreground); }
 .fsearch input::placeholder { color: var(--muted-foreground); }
-.tools .tabs { display: flex; gap: 2px; align-self: flex-end; flex-wrap: wrap; }
-.tab { display: inline-flex; align-items: center; gap: 0.4375rem; height: 2.625rem; padding: 0 0.625rem; color: var(--muted-foreground); font-size: 0.8125rem; font-weight: 500; text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; }
-.tab:hover { color: var(--foreground); }
-.tab[aria-current="true"] { color: var(--foreground); border-bottom-color: var(--foreground); }
-.tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: 4px; }
-.tab .n { color: var(--muted-foreground); font-weight: 400; font-variant-numeric: tabular-nums; }
-.tab .dot { position: relative; width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-.tab .dot-running { background: var(--st-run); }
-.tab .dot-needs-input { background: var(--st-input); }
-.tab .dot-setting-up { border: 1.5px solid var(--st-setup); }
-.tab .dot-stopped { background: var(--muted-foreground); opacity: 0.5; }
+/* The state filter: a segmented control, the same look as .viewsw (an
+   in-page choice), never the page's tabs. */
+.tools .seg { margin-bottom: 0.5rem; display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: var(--muted); }
+.seg a { display: inline-flex; align-items: center; gap: 0.4375rem; height: 28px; padding: 0 0.625rem; border-radius: 6px; color: var(--muted-foreground); font-size: 0.8125rem; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.seg a:hover { color: var(--foreground); }
+.seg a[aria-current="true"] { background: var(--background); color: var(--foreground); box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 0 0 1px var(--border); }
+.seg a:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.seg .n { color: var(--muted-foreground); font-weight: 400; font-variant-numeric: tabular-nums; }
+.seg .dot { position: relative; width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.seg .dot-running { background: var(--st-run); }
+.seg .dot-needs-input { background: var(--st-input); }
+.seg .dot-setting-up { border: 1.5px solid var(--st-setup); }
+.seg .dot-stopped { background: var(--muted-foreground); opacity: 0.5; }
+/* A page's tabs: one underline row, directly under its title. */
+.ptabs { display: flex; gap: 0.25rem; margin: -0.5rem 0 1.75rem; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.ptabs a { display: inline-flex; align-items: center; height: 2.5rem; padding: 0 0.75rem; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--muted-foreground); font-size: var(--text-compact); font-weight: 500; text-decoration: none; white-space: nowrap; }
+.ptabs a:first-child { padding-left: 0.125rem; }
+.ptabs a:hover { color: var(--foreground); }
+.ptabs a[aria-current="page"] { color: var(--foreground); border-bottom-color: var(--foreground); }
+.ptabs a:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: 4px; }
 .sort { margin-left: auto; display: flex; align-items: center; gap: 0.5rem; font-size: 0.8125rem; color: var(--muted-foreground); margin-bottom: 0.5rem; }
 .sort select { height: 2rem; border: 1px solid var(--input); border-radius: 7px; background: var(--background); color: var(--foreground); padding: 0 0.5rem; font-size: 0.8125rem; width: auto; }
 .apps .ww { font-size: 0.78rem; color: var(--muted-foreground); max-width: 15rem; }

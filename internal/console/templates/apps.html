@@ -1,4 +1,6 @@
-{{define "actions"}}<nav class="viewsw" aria-label="Show apps as"><a href="/installs/{{.Install.ID}}/apps?view=list"{{if ne .View "fit"}} aria-current="page"{{end}}>List</a><a href="/installs/{{.Install.ID}}/apps?view=fit#fit"{{if eq .View "fit"}} aria-current="page"{{end}}>How it fits together</a></nav>{{if .TeamAdmin}}<a class="btn btn-secondary" href="/installs/{{.Install.ID}}/apps/cleanup">Clean up apps that no longer exist</a>{{end}}{{if .CanDeploy}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Add apps</a>{{end}}{{end}}
+{{define "actions"}}{{if .TeamAdmin}}<a class="btn btn-secondary" href="/installs/{{.Install.ID}}/apps/cleanup">Clean up apps that no longer exist</a>{{end}}{{if .CanDeploy}}<a class="btn btn-arrow" href="/installs/{{.Install.ID}}/market">Add apps</a>{{end}}{{end}}
+{{/* The page's tabs, directly under its title (base.html). */}}
+{{define "tabs"}}<nav class="ptabs" aria-label="Show apps as"><a href="/installs/{{.Install.ID}}/apps?view=list"{{if ne .View "fit"}} aria-current="page"{{end}}>List</a><a href="/installs/{{.Install.ID}}/apps?view=fit#fit"{{if eq .View "fit"}} aria-current="page"{{end}}>How it fits together</a></nav>{{end}}
 {{define "content"}}
 <p class="lead">Every app in {{.Install.Name}}. Open one to use it.</p>
 {{if eq .View "fit"}}{{template "fitview" .}}{{else}}{{template "fresh" .Fresh}}
@@ -8,12 +10,12 @@
   </div>{{end}}{{else}}<p class="hint">Not known right now.</p>{{end}}{{end}}
 {{end}}
 
-{{/* appslist is the list: a GET form (search, state tabs as links, sort), the table and its count. It works
+{{/* appslist is the list: a GET form (search, the state filter as links, sort), the table and its count. It works
 without a script; console.js only submits the form for [data-autosubmit] fields. */}}
 {{define "appslist"}}<form class="tools" method="get" action="{{.Base}}" role="search">
   <label class="fsearch"><svg class="i" width="16" height="16" aria-hidden="true" focusable="false"><use href="#i-search"/></svg><span class="sr-only">Search apps</span><input type="search" name="q" value="{{.Query.Q}}" maxlength="100" placeholder="Search by name, type or address" autocomplete="off" data-autosubmit></label>
   {{if .Query.State}}<input type="hidden" name="state" value="{{.Query.State}}">{{end}}
-  <div class="tabs" role="group" aria-label="Filter by state" data-live id="apps-tabs">{{range .Tabs}}<a class="tab" href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{if .State}}<span class="dot dot-{{.State}}" aria-hidden="true"></span>{{end}}{{.Word}}<span class="n">{{.Count}}</span></a>{{end}}</div>
+  <div class="seg" role="group" aria-label="Filter by state" data-live id="apps-tabs">{{range .Tabs}}<a href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{if .State}}<span class="dot dot-{{.State}}" aria-hidden="true"></span>{{end}}{{.Word}}<span class="n">{{.Count}}</span></a>{{end}}</div>
   <label class="sort">Sort<select name="sort" data-autosubmit>
     <option value="input"{{if eq .Query.Sort "input"}} selected{{end}}>Needs input first</option>
     <option value="used"{{if eq .Query.Sort "used"}} selected{{end}}>Last used</option>
