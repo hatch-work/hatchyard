@@ -41,7 +41,7 @@ func (s *Store) CreateInvite(tokenHash, emailLock string, createdBy int64, at, e
 
 // CreateTeamInvite stores the SHA-256 of a new invite token that joins the
 // team with the role; memberDays > 0 ends a contributor's access that many
-// days after sign-up. A team has at most maxOpenTeamInvites open invites.
+// days after sign-up; 0 means no end date. A team has at most maxOpenTeamInvites open invites.
 func (s *Store) CreateTeamInvite(tokenHash, emailLock string, createdBy, teamID int64, role Role, memberDays int, at, expires time.Time) error {
 	if !role.Valid() {
 		return errors.New("an invite needs a role")
@@ -126,9 +126,6 @@ func (s *Store) RedeemInvite(tokenHash, email, passwordHash, teamName string, at
 		join = &teamJoin{TeamID: inv.TeamID, Role: inv.Role}
 		if inv.MemberDays > 0 {
 			join.Expires = at.Add(time.Duration(inv.MemberDays) * 24 * time.Hour)
-		}
-		if inv.Role == RoleContributor && join.Expires.IsZero() {
-			return 0, ErrInviteInvalid
 		}
 	}
 	id, err := insertAccount(tx, email, passwordHash, false, at, join, teamName)

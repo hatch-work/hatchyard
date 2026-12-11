@@ -166,8 +166,9 @@ func (s *Server) renderTeam(w http.ResponseWriter, r *http.Request, status int, 
 	s.render(w, status, "team", p)
 }
 
-// roleAndDays reads a role and, for a contributor, the days of access
-// (1 to 90). The error is a plain sentence for the page.
+// roleAndDays reads a role and, for a contributor, the days of access:
+// blank for no end date, or 1 to maxContributorDays. The error is a plain
+// sentence for the page.
 func roleAndDays(r *http.Request) (Role, int, string) {
 	role := Role(r.PostForm.Get("role"))
 	if !role.Valid() {
@@ -176,9 +177,13 @@ func roleAndDays(r *http.Request) (Role, int, string) {
 	if role != RoleContributor {
 		return role, 0, ""
 	}
-	days, err := strconv.Atoi(strings.TrimSpace(r.PostForm.Get("days")))
+	raw := strings.TrimSpace(r.PostForm.Get("days"))
+	if raw == "" {
+		return role, 0, ""
+	}
+	days, err := strconv.Atoi(raw)
 	if err != nil || days < 1 || days > maxContributorDays {
-		return "", 0, fmt.Sprintf("A contributor's access must end: give a number of days from 1 to %d.", maxContributorDays)
+		return "", 0, fmt.Sprintf("Access ends: give a number of days from 1 to %d, or leave it blank to keep access until removed.", maxContributorDays)
 	}
 	return role, days, ""
 }

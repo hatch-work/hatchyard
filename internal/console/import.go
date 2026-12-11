@@ -749,10 +749,9 @@ func (s *Store) applyCompany(ctx context.Context, c *importCompany, ok []*import
 					return res, err
 				}
 			}
+			// Imported contributors have no end date: they stay until an
+			// admin removes them.
 			join := &teamJoin{TeamID: teamID, Role: r.role}
-			if r.role == RoleContributor {
-				join.Expires = now.Add(maxContributorDays * 24 * time.Hour)
-			}
 			id, err := insertAccount(tx, r.email, hash, false, now, join, "")
 			if err != nil {
 				return res, err
@@ -775,12 +774,8 @@ func (s *Store) applyCompany(ctx context.Context, c *importCompany, ok []*import
 			err := tx.QueryRow(`SELECT team_id, role FROM memberships WHERE account_id = ?`, a.ID).Scan(&o.memberTeam, &role)
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
-				var exp any
-				if r.role == RoleContributor {
-					exp = ts(now.Add(maxContributorDays * 24 * time.Hour))
-				}
-				if _, err := tx.Exec(`INSERT INTO memberships (team_id, account_id, role, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,
-					teamID, a.ID, string(r.role), exp, ts(now)); err != nil {
+				if _, err := tx.Exec(`INSERT INTO memberships (team_id, account_id, role, created_at) VALUES (?, ?, ?, ?)`,
+					teamID, a.ID, string(r.role), ts(now)); err != nil {
 					return res, err
 				}
 				if err := auditTo(tx, a.ID, "member_imported", "joined team "+short+" as "+string(r.role), now); err != nil {

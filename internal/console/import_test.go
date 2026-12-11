@@ -184,11 +184,9 @@ func TestImportFresh(t *testing.T) {
 		if err != nil || m.TeamID != w.team.ID || m.Role != w.role {
 			t.Errorf("%s: membership %+v %v", email, m, err)
 		}
-		if (w.role == RoleContributor) != !m.Expires.IsZero() {
+		// Nobody imported has an end date, contributors included.
+		if !m.Expires.IsZero() {
 			t.Errorf("%s: membership end %v", email, m.Expires)
-		}
-		if w.role == RoleContributor && !m.Expires.Equal(e.clock.Now().Add(maxContributorDays*24*time.Hour)) {
-			t.Errorf("contributor end %v", m.Expires)
 		}
 		// The password is a real hash nobody knows: no password matches.
 		if !strings.HasPrefix(a.PasswordHash, "$argon2id$") || VerifyPassword(a.PasswordHash, "") {
@@ -367,6 +365,33 @@ func TestImportKeepsExistingAccount(t *testing.T) {
 	e.browser("192.0.2.151").mustSignIn("kept@example.com", "a long test password")
 	if rep.Answer.Accounts[0].Email != "kept@example.com" || rep.Answer.Accounts[0].Sub != strconv.FormatInt(id, 10) {
 		t.Fatalf("answer %+v", rep.Answer)
+	}
+}
+
+// An existing account imported as a contributor joins with no end date,
+// and keeps access past 90 days.
+func TestImportExistingContributorHasNoEnd(t *testing.T) {
+	e := newImportEnv(t)
+	id := e.addAccount("kept@example.com", "a long test password", false)
+	if _, err := e.store.db.Exec(`DELETE FROM memberships WHERE account_id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	rep := e.run(importFile(
+		"c-1,Acme,,new@example.com,,,,admin",
+		"c-1,Acme,,kept@example.com,,,,contributor",
+	))
+	if len(rep.Refused) != 0 || rep.MembersAdded != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	m, err := e.store.MembershipOf(id)
+	if err != nil || m.Role != RoleContributor || !m.Expires.IsZero() {
+		t.Fatalf("membership %+v %v, want a contributor with no end", m, err)
+	}
+	e.clock.Advance(91 * 24 * time.Hour)
+	b := e.browser("192.0.2.152")
+	b.mustSignIn("kept@example.com", "a long test password")
+	if rec := b.do("GET", "/credentials", nil); rec.Code != http.StatusOK {
+		t.Fatalf("after 91 days: %d", rec.Code)
 	}
 }
 

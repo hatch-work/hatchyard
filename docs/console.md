@@ -144,11 +144,13 @@ members there:
 | --- | --- |
 | admin | manage the team and its members; add, change and delete team credentials; delete anyone's personal credential |
 | developer | add, change and delete their own credentials; see the team's credentials (their names, never their values) |
-| contributor | add, change and delete their own credentials only, until their access ends |
+| contributor | add, change and delete their own credentials only |
 
-- A contributor's access always ends, at most 90 days after it is given. An
-  admin can give more time by setting the role again. Once it ends, every page
-  says so and the only thing left to do is sign out.
+- A contributor stays until an admin removes them. An admin may also give an
+  end date, from 1 to 90 days on (for example a contractor's last day), when
+  inviting them or setting their role; leaving the days blank means no end
+  date. Setting the role again changes or clears the end date. Once it ends,
+  every page says so and the only thing left to do is sign out.
 - A team always keeps at least one admin who is turned on.
 - Team invites are listed on the Team page and can be withdrawn there. A team
   has at most 20 open invites. An invite to join as admin works for 48 hours,

@@ -1,4 +1,4 @@
-{{define "content"}}<p class="lead">Admins manage the team and its credentials. Developers manage their own credentials and see the team's. Contributors manage only their own, until their access ends (at most {{.MaxDays}} days, renewable).</p>
+{{define "content"}}<p class="lead">Admins manage the team and its credentials. Developers manage their own credentials and see the team's. Contributors manage only their own, until an admin removes them or the end date you chose, if any.</p>
 {{if .PlanLine}}<p class="hint">{{.PlanLine}}</p>{{end}}
 <section class="card">
   <div class="card-head"><h2>Members</h2><span class="pill pill-neutral pill-plain">{{len .Members}} {{if eq (len .Members) 1}}person{{else}}people{{end}}</span></div>
@@ -18,7 +18,7 @@
             </select>
           </div>
           <div class="field">
-            <label for="days-{{.ID}}">Days of access (contributors, 1 to {{$.MaxDays}})</label>
+            <label for="days-{{.ID}}">Access ends (optional): number of days, up to {{$.MaxDays}}. Leave blank to keep access until removed.</label>
             <input id="days-{{.ID}}" name="days" type="number" min="1" max="{{$.MaxDays}}">
           </div>
           <button type="submit" class="secondary">Change role</button>
@@ -50,7 +50,7 @@
         </select>
       </div>
       <div class="field">
-        <label for="days">Days of access (contributors, 1 to {{.MaxDays}})</label>
+        <label for="days">Access ends (optional): number of days, up to {{.MaxDays}}. Leave blank to keep access until removed.</label>
         <input id="days" name="days" type="number" min="1" max="{{.MaxDays}}">
       </div>
     </div>

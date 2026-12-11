@@ -778,6 +778,12 @@ CREATE INDEX mail_outbox_unsent ON mail_outbox(created_at) WHERE sent_at IS NULL
 CREATE TABLE console_problems (key TEXT PRIMARY KEY, kind TEXT NOT NULL,
   team_id INTEGER, detail TEXT NOT NULL, opened_at TEXT NOT NULL, cleared_at TEXT);
 `,
+	`
+-- A contributor's end date is optional now (owner, 2026-12-10). The old
+-- rule forced one on every contributor, so those dates were not chosen:
+-- clear them. NULL means no end.
+UPDATE memberships SET expires_at = NULL WHERE role = 'contributor';
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

@@ -17,11 +17,13 @@ const (
 	RoleAdmin = vault.RoleAdmin
 	// RoleDeveloper manages their own credentials and sees the team's.
 	RoleDeveloper = vault.RoleDeveloper
-	// RoleContributor manages only their own credentials, for a limited time.
+	// RoleContributor manages only their own credentials, until an admin
+	// removes them or the end date an admin chose, if any, passes.
 	RoleContributor = vault.RoleContributor
 )
 
-// maxContributorDays is the longest a contributor's access may run.
+// maxContributorDays is the longest end date an admin may choose for a
+// contributor. The end date itself is optional.
 const maxContributorDays = 90
 
 // ErrLastTeamAdmin is a change that would leave a team with no admin.
@@ -173,15 +175,15 @@ func withdrawInvitesBy(tx *sql.Tx, teamID, accountID int64, at time.Time) error 
 	return err
 }
 
-// SetRole changes a member's role. A contributor needs an end date; other
-// roles have none. The last admin cannot be demoted. A member who stops
+// SetRole changes a member's role. A contributor may have an end date
+// (zero: none); other roles have none. The last admin cannot be demoted. A member who stops
 // being an admin loses the open invites they made; one who becomes a
 // contributor loses the bindings of their personal credentials, since
 // contributors do not bind. Their app access tokens are deleted, so apps
 // refresh and see the new role.
 func (s *Store) SetRole(teamID, accountID int64, role Role, expires, at time.Time) error {
-	if !role.Valid() || (role == RoleContributor) == expires.IsZero() {
-		return errors.New("a contributor needs an end date, and only a contributor has one")
+	if !role.Valid() || (role != RoleContributor && !expires.IsZero()) {
+		return errors.New("only a contributor may have an end date")
 	}
 	tx, err := s.db.Begin()
 	if err != nil {

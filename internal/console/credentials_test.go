@@ -274,8 +274,8 @@ func TestContributorExpiry(t *testing.T) {
 	if rec := f.con.do("GET", "/credentials", nil); rec.Code != http.StatusOK {
 		t.Fatalf("after renewal: %d", rec.Code)
 	}
-	// Contributors need 1 to 90 days.
-	for _, days := range []string{"", "0", "91", "x"} {
+	// A chosen end is 1 to 90 days; blank means no end (contributor_end_test.go).
+	for _, days := range []string{"0", "91", "x"} {
 		if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {tok}, "role": {"contributor"}, "days": {days}}); rec.Code != http.StatusBadRequest {
 			t.Errorf("days %q: %d", days, rec.Code)
 		}
