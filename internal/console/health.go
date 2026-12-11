@@ -195,6 +195,8 @@ var problemLabels = map[string]string{
 	problemDomainOffRegistering: "Domain order needs a check by hand: domain buying was turned off mid-registration",
 	// Template removes (templates_run.go).
 	problemTemplateAppNotOurs: "Template remove left an ArgoCD application in place: it is not the install's",
+	// Platform upgrades (upgrade_blocks.go).
+	problemBlockUpgrade: "Building block upgrade did not finish",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this

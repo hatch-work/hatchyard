@@ -49,6 +49,11 @@ const problemUpgrade = "hatchyard_upgrade"
 type upgradeState struct {
 	mu        sync.Mutex
 	byInstall map[string]upgradeTry
+	// blocks is, by console install id, the building blocks the newest
+	// finished upgrade left on their old version (upgrade_blocks.go). It
+	// is kept apart from byInstall, which is forgotten once a server is on
+	// the release.
+	blocks map[string][]blockMiss
 }
 
 // upgradeTry is one server's upgrades so far.
@@ -91,6 +96,11 @@ func (st *upgradeState) keepOnly(keep map[string]Order) {
 	for id := range st.byInstall {
 		if _, ok := keep[id]; !ok {
 			delete(st.byInstall, id)
+		}
+	}
+	for id := range st.blocks {
+		if _, ok := keep[id]; !ok {
+			delete(st.blocks, id)
 		}
 	}
 }
@@ -195,6 +205,7 @@ func (s *Server) lookUpgrade(ctx context.Context, in *Install, pin string) upgra
 	if err != nil {
 		return upgradeLook{open: try.open}
 	}
+	s.noteBlockUpgrades(ctx, in, reqs)
 	open, last := upgradeRequests(reqs)
 	if open {
 		// Waiting for the installer agent, whoever asked.

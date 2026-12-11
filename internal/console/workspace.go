@@ -54,6 +54,9 @@ type wsView struct {
 	MCP *mcpView
 	// Fit is the small How it fits together, when AppsRead.
 	Fit *fitView
+	// Blocks are the lines about building blocks the last platform
+	// upgrade left on their old version (upgrade_blocks.go).
+	Blocks []string
 	// Start is Get started, which takes the place of Your apps, the
 	// charts and How it fits together while the workspace has no apps
 	// (workspaceEmpty).
@@ -236,7 +239,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	row := rowOf(*in)
 	p := page{Title: in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, TeamAdmin: s.canAdmin(r), CanDeploy: s.canDeploy(r), OwnHead: true, Wide: true}
 	base := "/installs/" + in.ID
-	ws := &wsView{Name: in.Name, Domain: row.Domain, AddApps: base + "/market", Connect: base + "/keys"}
+	ws := &wsView{Name: in.Name, Domain: row.Domain, AddApps: base + "/market", Connect: base + "/keys", Blocks: s.blockUpgradeLines(in.ID)}
 	p.WS = ws
 	key, err := s.sealer.Open(in.ID, in.SealedKey)
 	if err != nil {

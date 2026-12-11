@@ -3,7 +3,8 @@
   <div><h1>{{.Name}}</h1><p class="sub">Your workspace{{with .Domain}} · <b class="mono">{{.}}</b>{{end}}</p></div>
   {{template "fresh" .Fresh}}
 </div>
-{{if .Start}}{{template "wsstart" .}}{{else}}<p class="lead">Add apps from the marketplace; each one runs in this workspace at its own address. Connect an MCP client with the workspace's MCP address and an API key, and it can call tools in every app.</p>
+{{range .Blocks}}<p class="hint" role="status">{{.}}</p>
+{{end}}{{if .Start}}{{template "wsstart" .}}{{else}}<p class="lead">Add apps from the marketplace; each one runs in this workspace at its own address. Connect an MCP client with the workspace's MCP address and an API key, and it can call tools in every app.</p>
 <div class="go">
   <a class="btn btn-arrow" href="{{.AddApps}}">Add apps<span class="sr-only">, adds to {{.Name}}</span></a>
   <a class="btn btn-secondary btn-arrow" href="{{.Connect}}">Connect your AI</a>

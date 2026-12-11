@@ -47,6 +47,10 @@ const (
 	// A template remove found an ArgoCD application with a planned name that
 	// is not the install's (templates_run.go).
 	problemTemplateAppNotOurs = "template_app_not_ours"
+
+	// A platform upgrade left building blocks on their old version
+	// (upgrade_blocks.go).
+	problemBlockUpgrade = "block_upgrade"
 )
 
 // consoleProblem is one open problem the console raised. TeamID is 0 when
@@ -87,6 +91,14 @@ WHERE console_problems.cleared_at IS NOT NULL`, key, kind, team, detail, ts(at))
 func (s *Store) SetProblemDetail(key, detail string) error {
 	_, err := s.db.Exec(`UPDATE console_problems SET detail = ? WHERE key = ? AND cleared_at IS NULL`, detail, key)
 	return err
+}
+
+// ProblemKnown reports whether the problem key was ever opened, open or
+// cleared.
+func (s *Store) ProblemKnown(key string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM console_problems WHERE key = ?`, key).Scan(&n)
+	return n > 0, err
 }
 
 // ClearProblem clears the problem key at at, if it is open.
