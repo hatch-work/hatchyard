@@ -46,7 +46,7 @@ func fakeAPI(t *testing.T, log *[]seen) *httptest.Server {
 		record(r)
 		w.Write([]byte(`{"items":[{"metadata":{"name":"gitea-0","creationTimestamp":"2026-01-02T00:00:00Z"},"status":{"phase":"Running","containerStatuses":[{"name":"gitea","ready":true,"restartCount":2}]}}]}`))
 	})
-	mux.HandleFunc("/api/v1/namespaces/gitea/pods/gitea-0/log", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/v1/namespaces/acme-site/pods/web-0/log", func(w http.ResponseWriter, r *http.Request) {
 		record(r)
 		w.Write([]byte("line one\nline two\n"))
 	})
@@ -147,7 +147,7 @@ func TestListsAreCompactSummaries(t *testing.T) {
 
 func TestPodLogsTailAndForbidden(t *testing.T) {
 	e, log := newExec(t, "")
-	m, _, err := call(t, e, "pod_logs", `{"namespace":"gitea","pod":"gitea-0","tail":5000}`)
+	m, _, err := call(t, e, "pod_logs", `{"namespace":"acme-site","pod":"web-0","tail":5000}`)
 	if err != nil || m["log"] != "line one\nline two\n" {
 		t.Fatalf("logs = %v %v", m, err)
 	}
@@ -189,6 +189,20 @@ func TestDeploymentRestartRefusesReservedNamespaces(t *testing.T) {
 	}
 	if len(*log) != 0 {
 		t.Fatalf("the API was called for a reserved namespace: %+v", *log)
+	}
+}
+
+// The stack's own namespaces are refused before the API is called.
+func TestPodLogsRefusesStackNamespaces(t *testing.T) {
+	e, log := newExec(t, "")
+	for _, ns := range []string{"hatchyard", "hatchyard-backups", "kube-system", "default", "gitea", "jenkins", "argocd"} {
+		_, _, err := call(t, e, "pod_logs", `{"namespace":"`+ns+`","pod":"p"}`)
+		if err == nil || !strings.Contains(err.Error(), "stack's own namespaces") {
+			t.Errorf("%s: error = %v", ns, err)
+		}
+	}
+	if len(*log) != 0 {
+		t.Fatalf("the API was called for a stack namespace: %+v", *log)
 	}
 }
 

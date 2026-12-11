@@ -162,6 +162,12 @@ func (e *Executor) Invoke(ctx context.Context, upstream json.RawMessage, _ strin
 		if err := needName("pod", a.Pod); err != nil {
 			return nil, err
 		}
+		// The stack's own logs can carry tokens, addresses and other
+		// workspaces' requests; the ClusterRole cannot exclude namespaces,
+		// so the tool does.
+		if systemNamespace(a.Namespace) || reservedNamespace(a.Namespace) {
+			return nil, fmt.Errorf("%s is one of the stack's own namespaces, not an application's; its logs are not shown here. Ask for logs from an application namespace (see kube.namespaces_list)", a.Namespace)
+		}
 		return e.podLogs(ctx, a)
 	case "deployment_restart":
 		if err := needName("namespace", a.Namespace); err != nil {
