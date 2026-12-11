@@ -270,7 +270,7 @@ func TestLiveGVisorRecipes(t *testing.T) {
 			s.fatalf("could not read the k3d kubeconfig: %v", err)
 		}
 		kube = kubernetes.NewForConfigOrDie(rest)
-		if hk, _, err = cluster.Connect(kubeconfig); err != nil {
+		if hk, err = connectCluster(kubeconfig, clusterAnswerLimit); err != nil {
 			s.fatalf("Hatchyard's own cluster client could not connect to the k3d cluster: %v", err)
 		}
 		// The first-run setup reaches a pod in gVisor at its address, from

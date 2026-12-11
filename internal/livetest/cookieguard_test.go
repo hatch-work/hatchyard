@@ -85,7 +85,7 @@ func TestLiveCookieGuard(t *testing.T) {
 	}
 	kube := kubernetes.NewForConfigOrDie(rest)
 	dyn := dynamic.NewForConfigOrDie(rest)
-	hk, _, err := cluster.Connect(kubeconfig)
+	hk, err := connectCluster(kubeconfig, clusterAnswerLimit)
 	if err != nil {
 		t.Fatalf("Hatchyard's cluster client could not connect: %v", err)
 	}

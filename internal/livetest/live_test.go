@@ -27,6 +27,7 @@ package livetest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -136,7 +137,7 @@ func TestLiveFullStack(t *testing.T) {
 		}
 		kube = kubernetes.NewForConfigOrDie(rest)
 		dyn = dynamic.NewForConfigOrDie(rest)
-		if hk, _, err = cluster.Connect(kubeconfig); err != nil {
+		if hk, err = connectCluster(kubeconfig, clusterAnswerLimit); err != nil {
 			t.Fatalf("Hatchyard's own cluster client could not connect to the k3d cluster: %v", err)
 		}
 		// Registered after the cluster's deletion, so it runs before it.
@@ -457,6 +458,31 @@ func waitFor(ctx context.Context, t *testing.T, timeout time.Duration, what stri
 	}
 }
 
+// clusterAnswerLimit is how long a new cluster's API may take to answer
+// after k3d reports it created: on a busy CI runner the API sometimes
+// does not answer at once.
+const clusterAnswerLimit = 2 * time.Minute
+
+// clusterConnect is cluster.Connect; a test replaces it.
+var clusterConnect = cluster.Connect
+
+// connectCluster connects Hatchyard's cluster client, trying again every
+// few seconds for up to limit while the API does not answer yet, and
+// returns the last error after that.
+func connectCluster(kubeconfig string, limit time.Duration) (*cluster.Kube, error) {
+	deadline := time.Now().Add(limit)
+	for {
+		hk, _, err := clusterConnect(kubeconfig)
+		if err == nil || !time.Now().Before(deadline) {
+			return hk, err
+		}
+		time.Sleep(clusterRetryEvery)
+	}
+}
+
+// clusterRetryEvery is the wait between connectCluster's tries.
+var clusterRetryEvery = 3 * time.Second
+
 // sleep waits d, or less when ctx ends.
 func sleep(ctx context.Context, d time.Duration) {
 	select {
@@ -506,5 +532,29 @@ func copyFile(t *testing.T, from, to string) {
 	}
 	if err := os.WriteFile(to, b, 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestConnectClusterRetries(t *testing.T) {
+	defer func(c func(string) (*cluster.Kube, string, error), e time.Duration) {
+		clusterConnect, clusterRetryEvery = c, e
+	}(clusterConnect, clusterRetryEvery)
+	clusterRetryEvery = time.Millisecond
+	tries := 0
+	clusterConnect = func(string) (*cluster.Kube, string, error) {
+		tries++
+		if tries < 3 {
+			return nil, "", errors.New("the Kubernetes API does not answer")
+		}
+		return &cluster.Kube{}, "", nil
+	}
+	if hk, err := connectCluster("kubeconfig", time.Minute); err != nil || hk == nil || tries != 3 {
+		t.Fatalf("answers on the third try: %v %v, %d tries", hk, err, tries)
+	}
+	clusterConnect = func(string) (*cluster.Kube, string, error) {
+		return nil, "", errors.New("the Kubernetes API does not answer")
+	}
+	if _, err := connectCluster("kubeconfig", 20*time.Millisecond); err == nil || err.Error() != "the Kubernetes API does not answer" {
+		t.Fatalf("never answers: want the last error, got %v", err)
 	}
 }

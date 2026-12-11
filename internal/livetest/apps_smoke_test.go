@@ -168,7 +168,7 @@ func TestLiveAppsSmoke(t *testing.T) {
 		}
 		kube = kubernetes.NewForConfigOrDie(rest)
 		dyn = dynamic.NewForConfigOrDie(rest)
-		if hk, _, err = cluster.Connect(kubeconfig); err != nil {
+		if hk, err = connectCluster(kubeconfig, clusterAnswerLimit); err != nil {
 			s.fatalf("Hatchyard's own cluster client could not connect to the k3d cluster: %v", err)
 		}
 		// Registered after the cluster's deletion, so it runs before it.
