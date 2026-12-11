@@ -722,6 +722,14 @@ CREATE INDEX oauth_grants_client ON oauth_grants(client_id);
 -- run by migrationSteps.
 SELECT 1;
 `,
+	`
+-- hatchyard console import (import.go): each imported company's id and
+-- the team it became, so a second import of the same company finds it.
+CREATE TABLE company_teams (
+  company_id TEXT PRIMARY KEY,
+  team_id    INTEGER NOT NULL UNIQUE REFERENCES teams(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL);
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

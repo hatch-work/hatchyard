@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -159,7 +158,7 @@ func (s *Server) bearerFor(w http.ResponseWriter, r *http.Request, ended bool) (
 // with sub.
 func (s *Server) userinfoClaims(a Account, m Membership, scope string) oidc.UserClaims {
 	c := s.userClaims(a, m, scope)
-	c.Subject = strconv.FormatInt(a.ID, 10)
+	c.Subject = subjectOf(a.ID)
 	return c
 }
 

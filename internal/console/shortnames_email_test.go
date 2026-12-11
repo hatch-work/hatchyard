@@ -58,7 +58,9 @@ func TestMigrationRederivesEmailShortNames(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := st.db.Exec(`UPDATE schema_version SET version = ?`, len(migrations)-1); err != nil {
+	// Back to just before migration 34, the one that re-derives them. The
+	// migrations after it run again too, so their tables go first.
+	if _, err := st.db.Exec(`DROP TABLE company_teams; UPDATE schema_version SET version = 33`); err != nil {
 		t.Fatal(err)
 	}
 	st.Close()

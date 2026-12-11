@@ -1,0 +1,677 @@
+package console
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/mail"
+	"github.com/hatch-work/hatchyard/internal/mail/mailtest"
+)
+
+// setPasswordLinkRE is the link a set-your-password email holds.
+var setPasswordLinkRE = regexp.MustCompile(regexp.QuoteMeta(testPublicURL) + `/password/reset/([A-Za-z0-9_-]{43})\.`)
+
+// importFile is an import file: the header, then rows.
+func importFile(rows ...string) string {
+	return ImportHeader + "\n" + strings.Join(rows, "\n") + "\n"
+}
+
+// importEnv is a console with a mail recorder, and an import that uses its
+// clock and cheap password hashing.
+type importEnv struct {
+	*testEnv
+	sent *mailtest.Recorder
+}
+
+func newImportEnv(t *testing.T) *importEnv {
+	t.Helper()
+	e, sent := newResetEnv(t)
+	return &importEnv{testEnv: e, sent: sent}
+}
+
+func (e *importEnv) options(dry bool, m mail.Sender) ImportOptions {
+	return ImportOptions{DryRun: dry, Mail: m, PublicURL: testPublicURL, Now: e.clock.Now, params: cheapParams}
+}
+
+// run imports file with mail to the recorder.
+func (e *importEnv) run(file string) *ImportReport {
+	e.t.Helper()
+	return e.runWith(file, e.options(false, e.sent))
+}
+
+func (e *importEnv) runWith(file string, opt ImportOptions) *ImportReport {
+	e.t.Helper()
+	rep, err := ImportCSV(context.Background(), e.store, []byte(file), opt)
+	if err != nil {
+		e.t.Fatalf("import: %v", err)
+	}
+	return rep
+}
+
+// answerJSON is the report's answer as the command prints it.
+func answerJSON(t *testing.T, rep *ImportReport) string {
+	t.Helper()
+	b, err := json.MarshalIndent(rep.Answer, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// tables are the tables an import may change.
+var importTables = []string{"teams", "accounts", "memberships", "company_teams", "password_resets", "audit"}
+
+func (e *importEnv) counts() map[string]int {
+	out := map[string]int{}
+	for _, tb := range importTables {
+		out[tb] = rowCount(e.t, e.testEnv, tb)
+	}
+	return out
+}
+
+func (e *importEnv) mustTeamOf(companyID string) Team {
+	e.t.Helper()
+	var id int64
+	if err := e.store.db.QueryRow(`SELECT team_id FROM company_teams WHERE company_id = ?`, companyID).Scan(&id); err != nil {
+		e.t.Fatalf("company %s: %v", companyID, err)
+	}
+	tm, err := e.store.Team(id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return tm
+}
+
+func (e *importEnv) mustAccount(email string) Account {
+	e.t.Helper()
+	a, err := e.store.AccountByEmail(email)
+	if err != nil {
+		e.t.Fatalf("account %s: %v", email, err)
+	}
+	return a
+}
+
+// setPasswordToken is the token in the set-your-password email to email.
+func setPasswordToken(t *testing.T, sent []mail.Message, email string) string {
+	t.Helper()
+	for _, m := range sent {
+		if m.To != email {
+			continue
+		}
+		if m.Subject != "Set your Hatchyard password" {
+			t.Fatalf("subject %q", m.Subject)
+		}
+		link := setPasswordLinkRE.FindStringSubmatch(m.Text)
+		if link == nil {
+			t.Fatalf("no link in the mail: %q", m.Text)
+		}
+		want := "A Hatchyard account was made for you. Open this link within 7 days to choose your password: " + testPublicURL +
+			"/password/reset/" + link[1] + `. If the link has expired, use "Forgot your password?" on the Hatchyard sign-in page to get a new one.`
+		if m.Text != want {
+			t.Fatalf("mail text %q, want %q", m.Text, want)
+		}
+		return link[1]
+	}
+	t.Fatalf("no mail to %s", email)
+	return ""
+}
+
+// noSecrets fails when any token mailed so far, or any link, is in the
+// report's words.
+func noSecrets(t *testing.T, rep *ImportReport, sent []mail.Message) {
+	t.Helper()
+	text := strings.Join(rep.Refused, "\n") + strings.Join(rep.Warnings, "\n") + strings.Join(rep.Planned, "\n") +
+		strings.Join(rep.MailFailures, "\n") + answerJSON(t, rep)
+	if strings.Contains(text, "/password/reset") {
+		t.Fatalf("the report holds a link: %s", text)
+	}
+	for _, m := range sent {
+		if l := setPasswordLinkRE.FindStringSubmatch(m.Text); l != nil && strings.Contains(text, l[1]) {
+			t.Fatal("the report holds a token")
+		}
+	}
+}
+
+var freshFile = importFile(
+	"c-100,Acme Bakery,acme,alice@example.com,Alice Baker,owner,,admin",
+	"c-100,Acme Bakery,acme,Bob@Example.com,,member,yes,developer",
+	"c-200,Beta Studio,,carol@example.com,,owner,,admin",
+	"c-200,Beta Studio,,dave@example.com,Dave,member,,contributor",
+)
+
+// Brief 1: a fresh import makes the teams, accounts and memberships, and
+// the answer's sub is the ID token's subject.
+func TestImportFresh(t *testing.T) {
+	e := newImportEnv(t)
+	secret := e.addClient(oidcHatch)
+	rep := e.run(freshFile)
+	if len(rep.Refused) != 0 || len(rep.Warnings) != 0 || len(rep.MailFailures) != 0 {
+		t.Fatalf("refused %v warnings %v failures %v", rep.Refused, rep.Warnings, rep.MailFailures)
+	}
+	if rep.TeamsMade != 2 || rep.AccountsMade != 4 || rep.MembersAdded != 0 || rep.MailSent != 4 {
+		t.Fatalf("report %+v", rep)
+	}
+	acme, beta := e.mustTeamOf("c-100"), e.mustTeamOf("c-200")
+	if acme.Name != "Acme Bakery" || acme.ShortName != "acme" || beta.Name != "Beta Studio" || beta.ShortName != "beta-studio" {
+		t.Fatalf("teams %+v %+v", acme, beta)
+	}
+	want := map[string]struct {
+		team Team
+		role Role
+		name string
+	}{
+		"alice@example.com": {acme, RoleAdmin, "Alice Baker"},
+		"bob@example.com":   {acme, RoleDeveloper, ""},
+		"carol@example.com": {beta, RoleAdmin, ""},
+		"dave@example.com":  {beta, RoleContributor, "Dave"},
+	}
+	var accounts []ImportAccount
+	for _, email := range []string{"alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com"} {
+		w := want[email]
+		a := e.mustAccount(email)
+		if a.Admin || a.Disabled || a.Name != w.name {
+			t.Errorf("%s: %+v", email, a)
+		}
+		m, err := e.store.MembershipOf(a.ID)
+		if err != nil || m.TeamID != w.team.ID || m.Role != w.role {
+			t.Errorf("%s: membership %+v %v", email, m, err)
+		}
+		if (w.role == RoleContributor) != !m.Expires.IsZero() {
+			t.Errorf("%s: membership end %v", email, m.Expires)
+		}
+		if w.role == RoleContributor && !m.Expires.Equal(e.clock.Now().Add(maxContributorDays*24*time.Hour)) {
+			t.Errorf("contributor end %v", m.Expires)
+		}
+		// The password is a real hash nobody knows: no password matches.
+		if !strings.HasPrefix(a.PasswordHash, "$argon2id$") || VerifyPassword(a.PasswordHash, "") {
+			t.Errorf("%s: password hash %q", email, a.PasswordHash)
+		}
+		accounts = append(accounts, ImportAccount{Email: email, Sub: strconv.FormatInt(a.ID, 10)})
+	}
+	wantAnswer := ImportAnswer{
+		Teams: []ImportTeam{
+			{CompanyID: "c-100", TeamID: strconv.FormatInt(acme.ID, 10), ShortName: "acme"},
+			{CompanyID: "c-200", TeamID: strconv.FormatInt(beta.ID, 10), ShortName: "beta-studio"},
+		},
+		Accounts: accounts,
+	}
+	wantJSON, _ := json.MarshalIndent(wantAnswer, "", "  ")
+	if got := answerJSON(t, rep); got != string(wantJSON) {
+		t.Fatalf("answer\n%s\nwant\n%s", got, wantJSON)
+	}
+	// Exactly these keys, all strings.
+	var raw map[string][]map[string]any
+	if err := json.Unmarshal([]byte(answerJSON(t, rep)), &raw); err != nil || len(raw) != 2 {
+		t.Fatalf("answer shape: %v %v", raw, err)
+	}
+	for _, row := range append(raw["teams"], raw["accounts"]...) {
+		for k, v := range row {
+			if _, ok := v.(string); !ok {
+				t.Errorf("%s is %T", k, v)
+			}
+		}
+	}
+
+	// Alice sets her password through the mailed link, signs in to Hatch,
+	// and the ID token's sub and team short name are the answer's.
+	tok := setPasswordToken(t, e.sent.Sent(), "alice@example.com")
+	b := e.browser("192.0.2.150")
+	if rec := b.setNewPassword(b.openReset(tok), newPassword); rec.Code != http.StatusOK {
+		t.Fatalf("set password: %d %s", rec.Code, rec.Body.String())
+	}
+	b.mustSignIn("alice@example.com", newPassword)
+	code := (&oidcEnv{testEnv: e.testEnv}).mustCode(b, nil).Get("code")
+	claims := e.idClaims(mustTokens(t, e.postToken(codeForm(code), "hatch", secret)).IDToken)
+	if claims["sub"] != rep.Answer.Accounts[0].Sub || claims["team_short_name"] != rep.Answer.Teams[0].ShortName {
+		t.Fatalf("ID token sub %v team %v, answer %+v", claims["sub"], claims["team_short_name"], rep.Answer)
+	}
+	noSecrets(t, rep, e.sent.Sent())
+}
+
+// Brief 2: the same file again gives a byte-identical answer, makes
+// nothing and sends no mail.
+func TestImportRerunIsIdentical(t *testing.T) {
+	e := newImportEnv(t)
+	first := e.run(freshFile)
+	before := e.counts()
+	e.sent.Reset()
+	e.clock.Advance(time.Hour)
+	again := e.run(freshFile)
+	if answerJSON(t, first) != answerJSON(t, again) {
+		t.Fatalf("answers differ:\n%s\n%s", answerJSON(t, first), answerJSON(t, again))
+	}
+	if after := e.counts(); !mapsEqual(before, after) {
+		t.Fatalf("rows changed: %v -> %v", before, after)
+	}
+	if n := len(e.sent.Sent()); n != 0 {
+		t.Fatalf("%d mails on a re-run", n)
+	}
+	if again.TeamsMade+again.AccountsMade+again.MembersAdded+again.MailSent != 0 || len(again.Refused)+len(again.Warnings) != 0 {
+		t.Fatalf("re-run report %+v", again)
+	}
+}
+
+func mapsEqual(a, b map[string]int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// Brief 3: a given short name is kept; a taken one refuses every row of
+// its company and the other companies are still imported; an invalid one
+// is refused.
+func TestImportShortNames(t *testing.T) {
+	e := newImportEnv(t)
+	e.addAccount("owner@example.org", "a long test password", false) // team "owner"
+	rep := e.run(importFile(
+		"c-1,Kept Name,kept-1,a@example.com,,,,admin",
+		"c-2,Taken,owner,b@example.com,,,,admin",
+		"c-2,Taken,owner,c@example.com,,,,developer",
+		"c-3,Bad,Bad_Name,d@example.com,,,,admin",
+		"c-4,Dashes,-x-,e@example.com,,,,admin",
+		"c-5,Two,kept-1,f@example.com,,,,admin",
+	))
+	if tm := e.mustTeamOf("c-1"); tm.ShortName != "kept-1" {
+		t.Fatalf("short name %q", tm.ShortName)
+	}
+	want := []string{
+		"line 3: short name owner is already used by another team",
+		"line 4: short name owner is already used by another team",
+		`line 5: short name "Bad_Name" is not allowed: use 3 to 40 lower-case letters, digits and single dashes, with no dash at either end`,
+		`line 6: short name "-x-" is not allowed: use 3 to 40 lower-case letters, digits and single dashes, with no dash at either end`,
+		"line 7: short name kept-1 is also asked for by company c-1",
+	}
+	if strings.Join(rep.Refused, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("refused:\n%s\nwant\n%s", strings.Join(rep.Refused, "\n"), strings.Join(want, "\n"))
+	}
+	if rep.TeamsMade != 1 || len(rep.Answer.Teams) != 1 || len(rep.Answer.Accounts) != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	for _, email := range []string{"b@example.com", "c@example.com", "d@example.com", "e@example.com", "f@example.com"} {
+		if _, err := e.store.AccountByEmail(email); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s was made: %v", email, err)
+		}
+	}
+	// The mapped team keeps its short name: another one in the file refuses
+	// the company and changes nothing.
+	rep = e.run(importFile("c-1,Kept Name,other-name,a@example.com,,,,admin"))
+	if strings.Join(rep.Refused, "\n") != "line 2: short name other-name does not match the team's existing short name kept-1" {
+		t.Fatalf("refused %v", rep.Refused)
+	}
+	// Nor is the team renamed.
+	rep = e.run(importFile("c-1,New Name,,a@example.com,,,,admin"))
+	if len(rep.Refused) != 0 {
+		t.Fatalf("refused %v", rep.Refused)
+	}
+	if tm := e.mustTeamOf("c-1"); tm.Name != "Kept Name" || tm.ShortName != "kept-1" {
+		t.Fatalf("team %+v", tm)
+	}
+}
+
+// Brief 4: an empty short name follows the console's own rule.
+func TestImportEmptyShortNameFromEmail(t *testing.T) {
+	e := newImportEnv(t)
+	rep := e.run(importFile("c-1,alice@example.com,,alice@example.com,,,,admin"))
+	if len(rep.Refused) != 0 || rep.Answer.Teams[0].ShortName != "alice" {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
+// Brief 5: an existing account is kept: its password works, its name and
+// flags stay, and it gets no mail. The console keeps every account in one
+// team, so it joins only when it is in none.
+func TestImportKeepsExistingAccount(t *testing.T) {
+	e := newImportEnv(t)
+	id := e.addAccount("kept@example.com", "a long test password", false)
+	if err := e.store.SetName(id, "Kept Person"); err != nil {
+		t.Fatal(err)
+	}
+	// It left its own team.
+	if _, err := e.store.db.Exec(`DELETE FROM memberships WHERE account_id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	before := e.mustAccount("kept@example.com")
+	rep := e.run(importFile(
+		"c-1,Acme,,new@example.com,,,,admin",
+		"c-1,Acme,,kept@example.com,Another Name,,,developer",
+	))
+	if len(rep.Refused) != 0 || rep.AccountsMade != 1 || rep.MembersAdded != 1 || rep.MailSent != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	after := e.mustAccount("kept@example.com")
+	if after.PasswordHash != before.PasswordHash || after.Name != "Kept Person" || after.Admin || after.Disabled {
+		t.Fatalf("account changed: %+v", after)
+	}
+	if m, err := e.store.MembershipOf(id); err != nil || m.TeamID != e.mustTeamOf("c-1").ID || m.Role != RoleDeveloper {
+		t.Fatalf("membership %+v %v", m, err)
+	}
+	for _, m := range e.sent.Sent() {
+		if m.To == "kept@example.com" {
+			t.Fatal("the existing account was mailed")
+		}
+	}
+	e.browser("192.0.2.151").mustSignIn("kept@example.com", "a long test password")
+	if rep.Answer.Accounts[0].Email != "kept@example.com" || rep.Answer.Accounts[0].Sub != strconv.FormatInt(id, 10) {
+		t.Fatalf("answer %+v", rep.Answer)
+	}
+}
+
+// An account already in another team is refused: the console keeps every
+// account in exactly one team. Nothing about it changes.
+func TestImportRefusesAccountInAnotherTeam(t *testing.T) {
+	e := newImportEnv(t)
+	id := e.addAccount("busy@example.com", "a long test password", false)
+	own, _ := e.store.MembershipOf(id)
+	rep := e.run(importFile(
+		"c-1,Acme,,boss@example.com,,,,admin",
+		"c-1,Acme,,busy@example.com,,,,developer",
+	))
+	want := "line 3: busy@example.com is already in another team, and an account can be in only one team on this console"
+	if strings.Join(rep.Refused, "\n") != want {
+		t.Fatalf("refused %v", rep.Refused)
+	}
+	if m, _ := e.store.MembershipOf(id); m.TeamID != own.TeamID || m.Role != RoleAdmin {
+		t.Fatalf("membership changed: %+v", m)
+	}
+	if len(rep.Answer.Accounts) != 1 || rep.Answer.Accounts[0].Email != "boss@example.com" {
+		t.Fatalf("answer %+v", rep.Answer)
+	}
+}
+
+// Brief 6: one person in two companies. The console keeps every account in
+// one team (memberships_one_team), so the person gets one account in the
+// first company's team, and the other company's row is refused with the
+// line it conflicts with.
+func TestImportPersonInTwoCompanies(t *testing.T) {
+	e := newImportEnv(t)
+	rep := e.run(importFile(
+		"c-2,Second,,both@example.com,,,,developer",
+		"c-2,Second,,lead2@example.com,,,,admin",
+		"c-1,First,,both@example.com,,,,admin",
+	))
+	want := "line 2: both@example.com is also listed for company c-1 on line 4, and an account can be in only one team on this console"
+	if strings.Join(rep.Refused, "\n") != want {
+		t.Fatalf("refused %v", rep.Refused)
+	}
+	if n := rowCount(t, e.testEnv, "accounts"); n != 2 {
+		t.Fatalf("%d accounts", n)
+	}
+	a := e.mustAccount("both@example.com")
+	if m, _ := e.store.MembershipOf(a.ID); m.TeamID != e.mustTeamOf("c-1").ID {
+		t.Fatalf("membership %+v", m)
+	}
+	if len(rep.Answer.Teams) != 2 || len(rep.Answer.Accounts) != 2 {
+		t.Fatalf("answer %+v", rep.Answer)
+	}
+}
+
+// Brief 7: an existing membership keeps its role, with a warning.
+func TestImportKeepsMembershipRole(t *testing.T) {
+	e := newImportEnv(t)
+	e.run(freshFile)
+	rep := e.run(strings.Replace(freshFile, "Bob@Example.com,,member,yes,developer", "bob@example.com,,member,yes,admin", 1))
+	if len(rep.Refused) != 0 || len(rep.Warnings) != 1 ||
+		rep.Warnings[0] != "line 3: bob@example.com stays developer in company c-100's team; the file asks for admin, which the import does not change" {
+		t.Fatalf("report %+v", rep)
+	}
+	if m, _ := e.store.MembershipOf(e.mustAccount("bob@example.com").ID); m.Role != RoleDeveloper {
+		t.Fatalf("role %s", m.Role)
+	}
+}
+
+// Brief 8: a bad header, too large a file or too many rows changes nothing.
+func TestImportFileErrors(t *testing.T) {
+	e := newImportEnv(t)
+	before := e.counts()
+	many := make([]string, MaxImportRows+1)
+	for i := range many {
+		many[i] = "c-1,Acme,,p" + strconv.Itoa(i) + "@example.com,,,,admin"
+	}
+	for name, file := range map[string]string{
+		"empty":        "",
+		"other header": "company,company_name,short_name,email,name,hatch_role,delegate,proposed_role\nc-1,Acme,,a@example.com,,,,admin\n",
+		"reordered":    "company_name,company_id,short_name,email,name,hatch_role,delegate,proposed_role\n",
+		"too large":    ImportHeader + "\n" + strings.Repeat("x", MaxImportBytes),
+		"too many":     importFile(many...),
+		"bad quotes":   importFile(`c-1,"Acme,,a@example.com,,,,admin`),
+		"not utf-8":    importFile("c-1,Acme\xff,,a@example.com,,,,admin"),
+	} {
+		_, err := ImportCSV(context.Background(), e.store, []byte(file), e.options(false, e.sent))
+		var fe *ImportFileError
+		if !errors.As(err, &fe) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Exactly the limit is fine.
+	rep := e.runWith(importFile(many[:MaxImportRows]...), e.options(true, nil))
+	if rep.Rows != MaxImportRows {
+		t.Fatalf("%d rows", rep.Rows)
+	}
+	if after := e.counts(); !mapsEqual(before, after) || len(e.sent.Sent()) != 0 {
+		t.Fatalf("changed: %v -> %v", before, after)
+	}
+}
+
+// Brief 9: a bad email, role, name or company name refuses its row, with
+// the line number.
+func TestImportRowChecks(t *testing.T) {
+	rlo := string(rune(0x202E)) // right-to-left override
+	e := newImportEnv(t)
+	rep := e.run(importFile(
+		"c-1,Acme,,ok@example.com,,,,admin",
+		"c-1,Acme,,not-an-email,,,,developer",
+		"c-1,Acme,,role@example.com,,,,owner",
+		"c-1,Acme,,name@example.com,Mallory"+rlo+"gnp.exe,,,developer",
+		"c-2,Evil"+rlo+"Co,,evil@example.com,,,,admin",
+		`"c-1","Acme","","quoted@example.com","Line`+"\n"+`Break",,,developer`,
+		",Acme,,noid@example.com,,,,admin",
+		"c-1,Acme,,ok@example.com,,,,developer",
+		"c-1,Acme,,,,,,developer",
+		"c-1,Acme,,empty-role@example.com,,,,",
+		"c-3,,,noname@example.com,,,,admin",
+		"c-1,Acme,,short@example.com,,,admin",
+	))
+	want := []string{
+		`line 3: email "not-an-email" is not a valid email address`,
+		`line 4: proposed_role "owner" must be admin, developer or contributor`,
+		"line 5: name is longer than 100 characters or holds a hidden or control character",
+		"line 6: company_name holds a hidden or control character",
+		"line 7: name is longer than 100 characters or holds a hidden or control character",
+		"line 9: company_id is empty",
+		"line 10: ok@example.com is already listed for company c-1 on line 2",
+		"line 11: email is empty",
+		"line 12: proposed_role is empty",
+		"line 13: company_name is empty",
+		"line 14: it has 7 fields, and every row needs 8",
+	}
+	if strings.Join(rep.Refused, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("refused:\n%s\nwant\n%s", strings.Join(rep.Refused, "\n"), strings.Join(want, "\n"))
+	}
+	if rep.Rows != 12 || rep.RowsRefused != 11 || len(rep.Answer.Accounts) != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
+// A company whose rows disagree is refused whole, and so is a new team
+// with no admin.
+func TestImportCompanyChecks(t *testing.T) {
+	e := newImportEnv(t)
+	rep := e.run(importFile(
+		"c-1,Acme,,a@example.com,,,,admin",
+		"c-1,Acme Ltd,,b@example.com,,,,developer",
+		"c-2,Beta,,c@example.com,,,,developer",
+		"c-3,Gamma,,d@example.com,,,,admin",
+	))
+	want := []string{
+		"line 2: the rows of company c-1 give different company names or short names; every row of a company must give the same ones",
+		"line 3: the rows of company c-1 give different company names or short names; every row of a company must give the same ones",
+		"line 4: company c-2 has no one with proposed_role admin who can be added, and a new team needs an admin",
+	}
+	if strings.Join(rep.Refused, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("refused:\n%s", strings.Join(rep.Refused, "\n"))
+	}
+	if rep.TeamsMade != 1 || rowCount(t, e.testEnv, "company_teams") != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
+// Brief 10 (store half): with no mail, the import goes ahead and sends
+// nothing. The command's half is in internal/cli.
+func TestImportWithoutMail(t *testing.T) {
+	e := newImportEnv(t)
+	rep := e.runWith(freshFile, e.options(false, nil))
+	if rep.AccountsMade != 4 || rep.MailSent != 0 || len(e.sent.Sent()) != 0 || rowCount(t, e.testEnv, "password_resets") != 0 {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
+// Brief 11: the link works after 2 hours, so it is not the reset link's
+// hour, and not after 7 days and a minute. Using it sets the password
+// through the reset flow (setPasswordTx).
+func TestImportSetPasswordLinkLasts7Days(t *testing.T) {
+	e := newImportEnv(t)
+	e.run(freshFile)
+	alice := setPasswordToken(t, e.sent.Sent(), "alice@example.com")
+	bob := setPasswordToken(t, e.sent.Sent(), "bob@example.com")
+
+	e.clock.Advance(2 * time.Hour)
+	b := e.browser("192.0.2.160")
+	if rec := b.setNewPassword(b.openReset(alice), newPassword); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Your password was changed") {
+		t.Fatalf("after 2 hours: %d %s", rec.Code, rec.Body.String())
+	}
+	b.mustSignIn("alice@example.com", newPassword)
+	if n := len(e.auditRows("password_reset_used")); n != 1 {
+		t.Fatalf("%d password_reset_used lines", n)
+	}
+
+	e.clock.Advance(inviteLife - 2*time.Hour + time.Minute)
+	b2 := e.browser("192.0.2.161")
+	if rec := b2.do("GET", "/password/reset/"+bob, nil); rec.Code != http.StatusGone {
+		t.Fatalf("after 7 days and a minute: %d", rec.Code)
+	}
+}
+
+// A failed send is reported with the email and why, never the link; the
+// account stays, and a re-run sends nothing.
+func TestImportMailFailure(t *testing.T) {
+	e := newImportEnv(t)
+	e.sent.FailWith(errors.New("the mail server said no"))
+	rep := e.run(freshFile)
+	if rep.MailSent != 0 || len(rep.MailFailures) != 4 || rep.AccountsMade != 4 {
+		t.Fatalf("report %+v", rep)
+	}
+	if rep.MailFailures[0] != `the set-your-password email to alice@example.com was not sent: the mail server said no; they can use "Forgot your password?" on the sign-in page` {
+		t.Fatalf("failure %q", rep.MailFailures[0])
+	}
+	noSecrets(t, rep, nil)
+	e.sent.FailWith(nil)
+	if rep := e.run(freshFile); rep.MailSent != 0 || len(e.sent.Sent()) != 0 {
+		t.Fatalf("re-run mailed: %+v", rep)
+	}
+}
+
+// Brief 12: a dry run changes nothing and sends nothing; its answer has
+// only what already exists, and the rest is planned.
+func TestImportDryRun(t *testing.T) {
+	e := newImportEnv(t)
+	e.run(importFile("c-100,Acme Bakery,acme,alice@example.com,Alice Baker,owner,,admin"))
+	e.sent.Reset()
+	before := e.counts()
+	rep := e.runWith(freshFile, e.options(true, e.sent))
+	if after := e.counts(); !mapsEqual(before, after) || len(e.sent.Sent()) != 0 {
+		t.Fatalf("dry run changed: %v -> %v, %d mails", before, after, len(e.sent.Sent()))
+	}
+	acme := e.mustTeamOf("c-100")
+	alice := e.mustAccount("alice@example.com")
+	wantJSON, _ := json.MarshalIndent(ImportAnswer{
+		Teams:    []ImportTeam{{CompanyID: "c-100", TeamID: strconv.FormatInt(acme.ID, 10), ShortName: "acme"}},
+		Accounts: []ImportAccount{{Email: "alice@example.com", Sub: strconv.FormatInt(alice.ID, 10)}},
+	}, "", "  ")
+	if got := answerJSON(t, rep); got != string(wantJSON) {
+		t.Fatalf("answer %s", got)
+	}
+	wantPlan := []string{
+		"line 3: would make account bob@example.com in company c-100's team, as developer",
+		`would make team "Beta Studio" for company c-200, short name made from its name`,
+		"line 4: would make account carol@example.com in company c-200's team, as admin",
+		"line 5: would make account dave@example.com in company c-200's team, as contributor",
+	}
+	if strings.Join(rep.Planned, "\n") != strings.Join(wantPlan, "\n") {
+		t.Fatalf("planned:\n%s", strings.Join(rep.Planned, "\n"))
+	}
+	if rep.TeamsMade != 1 || rep.AccountsMade != 3 {
+		t.Fatalf("report %+v", rep)
+	}
+	// An empty database: an empty answer, with both lists present.
+	e2 := newImportEnv(t)
+	if got := answerJSON(t, e2.runWith(freshFile, e2.options(true, nil))); got != "{\n  \"teams\": [],\n  \"accounts\": []\n}" {
+		t.Fatalf("empty answer %s", got)
+	}
+}
+
+// Two imports at once, through two connections as two processes would
+// have, make each team and account once.
+func TestImportConcurrent(t *testing.T) {
+	e := newImportEnv(t)
+	var dbPath string
+	if err := e.store.db.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbPath); err != nil {
+		t.Fatal(err)
+	}
+	other, err := OpenStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	var wg sync.WaitGroup
+	reps := make([]*ImportReport, 2)
+	errs := make([]error, 2)
+	for i, st := range []*Store{e.store, other} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reps[i], errs[i] = ImportCSV(context.Background(), st, []byte(freshFile), e.options(false, nil))
+		}()
+	}
+	wg.Wait()
+	for i := range errs {
+		if errs[i] != nil || len(reps[i].Refused) != 0 {
+			t.Fatalf("import %d: %v %+v", i, errs[i], reps[i])
+		}
+	}
+	if answerJSON(t, reps[0]) != answerJSON(t, reps[1]) {
+		t.Fatal("the two answers differ")
+	}
+	if n := rowCount(t, e.testEnv, "teams"); n != 2 {
+		t.Fatalf("%d teams", n)
+	}
+	if n := rowCount(t, e.testEnv, "accounts"); n != 4 {
+		t.Fatalf("%d accounts", n)
+	}
+	if reps[0].AccountsMade+reps[1].AccountsMade != 4 {
+		t.Fatalf("made %d + %d accounts", reps[0].AccountsMade, reps[1].AccountsMade)
+	}
+}
+
+// A file saved with a UTF-8 byte order mark, as some spreadsheets do, is
+// read the same.
+func TestImportByteOrderMark(t *testing.T) {
+	e := newImportEnv(t)
+	rep := e.run("\xEF\xBB\xBF" + importFile("c-1,Acme,,a@example.com,,,,admin"))
+	if len(rep.Refused) != 0 || len(rep.Answer.Teams) != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+}

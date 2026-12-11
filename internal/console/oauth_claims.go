@@ -52,6 +52,10 @@ func (s *Server) userClaims(a Account, m Membership, scope string) oidc.UserClai
 	return u
 }
 
+// subjectOf is the sub claim for an account: its id in decimal. The ID
+// token, userinfo and hatchyard console import's answer all use it.
+func subjectOf(accountID int64) string { return strconv.FormatInt(accountID, 10) }
+
 // idToken is a signed ID token for clientID about a, issued now and valid
 // 15 minutes, never past the end of the membership m nor past g's last day
 // (grantMax after it was made): sub is
@@ -69,7 +73,7 @@ func (s *Server) idToken(g grant, a Account, m Membership, clientID, nonce strin
 	}
 	c := oidc.IDClaims{
 		Issuer:          s.publicURL,
-		Subject:         strconv.FormatInt(a.ID, 10),
+		Subject:         subjectOf(a.ID),
 		Audience:        clientID,
 		AuthorizedParty: clientID,
 		Expiry:          exp.Unix(),
