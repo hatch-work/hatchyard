@@ -15,10 +15,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io/fs"
-	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -46,9 +42,6 @@ const (
 	// templateKeyMargin: a key with less than this left is made again.
 	templateKeyMargin = 15 * time.Minute
 )
-
-// maxStarterBytes caps the starter code pushed to a new repository.
-const maxStarterBytes = 4 << 20
 
 // The install's own key may only do what its steps need: make and fill its
 // repository, make its ArgoCD applications and read their state. It gets
@@ -668,14 +661,14 @@ func (s *Server) stepRepo(ctx context.Context, ti *templateInstall, ops template
 			}
 		}
 	}
-	files, err := s.starterFiles(p.Template, rs)
+	files, err := templates.StarterFiles(s.templateFS, p.Template, rs)
 	if err != nil {
 		return stepResult{state: "failed", ref: sp.Ref, detail: sentence(err.Error())}
 	}
 	var changes []map[string]any
 	for _, f := range files {
-		op := map[string]any{"operation": "create", "path": f.path, "content": base64.StdEncoding.EncodeToString(f.data)}
-		if f.path == "README.md" {
+		op := map[string]any{"operation": "create", "path": f.Path, "content": base64.StdEncoding.EncodeToString(f.Data)}
+		if f.Path == "README.md" {
 			// Gitea made one; the starter's replaces it.
 			cur, err := ops.CallTool(ctx, key, "gitea.repo_get_contents", map[string]any{"owner": rs.Org, "repo": rs.Name, "filepath": "README.md", "ref": "main"})
 			if sha, ok := cur["sha"].(string); err == nil && ok {
@@ -715,50 +708,6 @@ func isSHA(v string) bool {
 		}
 	}
 	return true
-}
-
-type starterFile struct {
-	path string
-	data []byte
-}
-
-// starterFiles are the template's starter folder plus the deploy/ files
-// Hatchyard writes, in path order.
-func (s *Server) starterFiles(tmpl string, rs *templates.RepoStep) ([]starterFile, error) {
-	byPath := map[string][]byte{}
-	total := 0
-	root := path.Join(tmpl, rs.Starter)
-	err := fs.WalkDir(s.templateFS, root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		data, err := fs.ReadFile(s.templateFS, p)
-		if err != nil {
-			return err
-		}
-		total += len(data)
-		byPath[strings.TrimPrefix(p, root+"/")] = data
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("the template's starter code could not be read: %v", err)
-	}
-	for p, c := range rs.Files {
-		byPath[p] = []byte(c)
-		total += len(c)
-	}
-	if total > maxStarterBytes {
-		return nil, errors.New("the starter code is larger than the console pushes in one go")
-	}
-	var out []starterFile
-	for p, d := range byPath {
-		out = append(out, starterFile{p, d})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].path < out[j].path })
-	return out, nil
 }
 
 // statusOf is one commit status context's state and description.

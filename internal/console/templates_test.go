@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/templates"
+	templatesfs "github.com/hatch-work/hatchyard/templates"
 )
 
 // addTemplateInstallRow records a finished template install for the
@@ -50,6 +53,8 @@ type fakeTools struct {
 	headMsg  string
 	apps     map[string]map[string]any // ArgoCD applications by name
 	pushes   int
+	// pushed are the files of the last push, path -> content.
+	pushed map[string]string
 	// pushDuring: someone pushes once the starter's build passed, so the
 	// pipeline deploys a newer commit. history is main's commits, oldest first.
 	pushDuring bool
@@ -97,6 +102,11 @@ func (f *fakeTools) CallTool(ctx context.Context, key, name string, args map[str
 		return nil, errors.New("not found")
 	case "gitea.repo_change_files":
 		f.pushes++
+		f.pushed = map[string]string{}
+		for _, x := range args["body"].(map[string]any)["files"].([]map[string]any) {
+			b, _ := base64.StdEncoding.DecodeString(x["content"].(string))
+			f.pushed[x["path"].(string)] = string(b)
+		}
 		f.head = strings.Repeat("c", 39) + string(rune('0'+f.pushes))
 		f.history = append(f.history, f.head)
 		f.headMsg = args["body"].(map[string]any)["message"].(string)
@@ -617,6 +627,41 @@ func TestTemplateUsesTheStacksOwnPin(t *testing.T) {
 	for _, p := range pins {
 		if p != "203.0.113.5" {
 			t.Fatalf("requests went to %q", p)
+		}
+	}
+}
+
+// The console pushes the same starter as an AI's install over MCP:
+// templates.StarterFiles, file for file.
+func TestTemplateStarterIsTheSharedOne(t *testing.T) {
+	e, a, g, f, id := templateSetup(t)
+	installGuests(t, e, a, id)
+	ctx := context.Background()
+	e.srv.AdvanceTemplates(ctx)
+	g.finishRequests("done", "")
+	e.srv.AdvanceTemplates(ctx)
+	if f.pushes != 1 {
+		t.Fatalf("pushes %d, calls %v", f.pushes, f.calls)
+	}
+	var planJSON string
+	if err := e.store.db.QueryRow(`SELECT plan_json FROM template_installs`).Scan(&planJSON); err != nil {
+		t.Fatal(err)
+	}
+	var plan templates.Plan
+	if err := json.Unmarshal([]byte(planJSON), &plan); err != nil {
+		t.Fatal(err)
+	}
+	rs := stepOf(&plan, templates.StepRepo, 0, func(st templates.Step) *templates.RepoStep { return st.Repo })
+	want, err := templates.StarterFiles(templatesfs.FS, "web-app-postgres", rs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(want) == 0 || len(f.pushed) != len(want) {
+		t.Fatalf("pushed %d files, want %d", len(f.pushed), len(want))
+	}
+	for _, w := range want {
+		if got, ok := f.pushed[w.Path]; !ok || got != string(w.Data) {
+			t.Fatalf("%s differs from templates.StarterFiles", w.Path)
 		}
 	}
 }
