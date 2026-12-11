@@ -65,6 +65,7 @@
         <ul class="menu-list">
           <li><a href="/account"{{if eq .Nav.Section "account"}} aria-current="page"{{end}}>Profile</a></li>
           {{if .Nav.TeamNav}}<li><a href="/team"{{if eq .Nav.Section "team"}} aria-current="page"{{end}}>Team &amp; invites</a></li>
+          {{end}}{{if .Nav.Domains}}<li><a href="/domains"{{if eq .Nav.Section "domains"}} aria-current="page"{{end}}>Domains</a></li>
           {{end}}{{if .Nav.Base}}<li><a href="{{.Nav.Base}}/edit">Workspace settings</a></li>
           {{end}}<li><a href="https://github.com/hatch-work/hatchyard/tree/main/docs" rel="noreferrer">Docs</a></li>
         </ul>

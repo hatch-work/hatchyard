@@ -30,6 +30,9 @@ type navInfo struct {
 	// BillingNav adds Billing: team admins only, and only while billing
 	// is on.
 	BillingNav bool
+	// Domains adds Domains, where a team admin buys domains, when domain
+	// buying is on.
+	Domains bool
 	// Role is the person's role in words, for the profile menu; Avatar is
 	// the one they chose.
 	Role   string
@@ -78,6 +81,8 @@ var pageSections = map[string]string{
 	"install_new":       "",
 	"billing":           "billing",
 	"billing_plans":     "billing",
+	"domains":           "domains",
+	"domains_buy":       "domains",
 	"install_edit":      "",
 	"install_remove":    "",
 	"market":            "marketplace",
@@ -128,10 +133,10 @@ func (n navInfo) sectionRoot() crumb {
 	label := map[string]string{"apps": "Apps", "marketplace": "Add apps", "builds": "Code & builds",
 		"backups": "Backups", "activity": "Activity", "connect": "Connect your AI", "credentials": "Credentials",
 		"hosting": "Hosting", "team": "Team & invites", "admin": "People & invites", "overview": "Overview",
-		"billing": "Billing"}[n.Section]
+		"billing": "Billing", "domains": "Domains"}[n.Section]
 	href := map[string]string{"marketplace": "/marketplace", "connect": "/connect", "builds": "/builds", "activity": "/activity",
 		"credentials": "/credentials", "hosting": "/servers", "team": "/team", "admin": "/admin", "overview": "/workspaces",
-		"billing": "/billing"}[n.Section]
+		"billing": "/billing", "domains": "/domains"}[n.Section]
 	if sub, ok := sectionSubs[n.Section]; ok {
 		if n.Base != "" {
 			href = n.Base + sub
@@ -155,6 +160,7 @@ func (s *Server) navFor(name string, p *page) navInfo {
 	n.Member = p.Account.TeamRole != ""
 	n.TeamNav = p.Account.TeamRole == RoleAdmin || p.Account.TeamRole == RoleDeveloper
 	n.BillingNav = s.billingOn() && p.Account.TeamRole == RoleAdmin
+	n.Domains = s.domainsOn() && p.Account.TeamRole == RoleAdmin
 	n.Avatar = accountAvatar(p.Account)
 	n.Role = "No team access"
 	if n.Member {
@@ -225,7 +231,7 @@ func (s *Server) crumbsFor(name string, p *page, n navInfo) []crumb {
 	root := n.sectionRoot()
 	here := crumb{Label: p.Title}
 	switch name {
-	case "app", "apps_cleanup", "templates", "key_created", "key_revoke",
+	case "app", "apps_cleanup", "templates", "key_created", "key_revoke", "domains_buy",
 		"credential_new", "credential_edit", "credential_delete", "server", "server_new", "admin_servers":
 		return []crumb{root, here}
 	case "server_delete":

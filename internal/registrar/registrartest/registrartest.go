@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -325,7 +326,7 @@ func (s *Server) route(r *http.Request, body map[string]any, req *Request) (int,
 	case p == "domains:checkAvailability" && r.Method == "POST":
 		return s.check(body, false)
 	case p == "domains:search" && r.Method == "POST":
-		return s.check(map[string]any{"domainNames": []any{body["keyword"]}}, true)
+		return s.check(map[string]any{"domainNames": s.like(str(body["keyword"]))}, true)
 	case p == "domains" && r.Method == "POST":
 		return s.create(body, req)
 	}
@@ -411,6 +412,25 @@ func (s *Server) check(body map[string]any, search bool) (int, string) {
 			`,"purchaseType":"registration","purchasePrice":`+total(pr.Purchase, 1)+`,"renewalPrice":`+total(pr.Renewal, 1)+`}`)
 	}
 	return 200, `{"results":[` + strings.Join(res, ",") + `]}`
+}
+
+// like is what the fake suggests for a search: every priced name that
+// contains the keyword's first label, by name, as Name.com suggests names
+// like the word asked for.
+func (s *Server) like(keyword string) []any {
+	word, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(keyword)), ".")
+	var names []string
+	for n := range s.prices {
+		if word != "" && strings.Contains(n, word) {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	out := make([]any, len(names))
+	for i, n := range names {
+		out[i] = n
+	}
+	return out
 }
 
 // paid is a total plus any surcharge, as a JSON number.

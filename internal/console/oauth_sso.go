@@ -31,6 +31,8 @@ var ssoRoutes = map[string]bool{
 	"/billing/return":  true,
 	"/billing/plans":   true,
 	"/billing":         true,
+	"/domains":         true,
+	"/domains/return":  true,
 }
 
 // ssoAllowed reports whether r may be matched to a session by the sign-in

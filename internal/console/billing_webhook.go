@@ -116,16 +116,25 @@ func (s *Server) handleEvent(ctx context.Context, ev *stripe.Event) error {
 	switch ev.Type {
 	case evCheckoutCompleted, evCheckoutAsyncPaid:
 		cs, ok := s.eventSession(ctx, ev)
-		if !ok || cs.Mode != "subscription" {
-			return nil // payment mode is domain buying's, later
+		switch {
+		case !ok:
+			return nil
+		case cs.Mode == "subscription":
+			return s.applyCheckout(ctx, cs, ev.Created)
+		case cs.Mode == "payment" && s.domainsOn():
+			// Payment mode is domain buying's (domains_buy.go).
+			return s.applyDomainCheckout(ctx, cs)
 		}
-		return s.applyCheckout(ctx, cs, ev.Created)
+		return nil
 	case evCheckoutExpired, evCheckoutAsyncFail:
 		// A delayed payment that failed ends the checkout like an expiry:
-		// the admin may choose a plan again.
+		// the admin may choose a plan, or buy the domain, again.
 		cs, ok := s.eventSession(ctx, ev)
-		if !ok {
+		switch {
+		case !ok:
 			return nil
+		case cs.Mode == "payment" && s.domainsOn():
+			return s.expireDomainCheckout(ctx, cs)
 		}
 		return s.store.ExpireCheckout(cs.ID)
 	case evSubCreated, evSubUpdated, evSubDeleted:

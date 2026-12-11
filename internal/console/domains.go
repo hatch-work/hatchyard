@@ -776,7 +776,10 @@ func (s *Server) renderDomainDeploy(w http.ResponseWriter, r *http.Request, in *
 		_, msg := s.appGatewayProblem(r, in, step.Err)
 		s.renderDomains(w, r, in, c, a, http.StatusBadGateway, "The domains are saved, but the deploy was not queued. "+msg+" Use Retry, or Upgrade on the app's page.", "", nil, "")
 	case err != nil:
-		panic(err)
+		// Not a step of the change: nothing names it, so the page says
+		// only that the workspace did not answer as expected.
+		s.logFrom(r.Context()).Warn("a domain change failed outside its steps", "install_id", in.ID, "err", errText(err))
+		s.renderDomains(w, r, in, c, a, http.StatusBadGateway, gatewayReadProblem(err), "", nil, "")
 	case !queued:
 		// Stopped: the gateway keeps the deploy for when it starts.
 		s.renderDomains(w, r, in, c, a, http.StatusOK, "", appStoppedSavedText(a.Name), nil, "")

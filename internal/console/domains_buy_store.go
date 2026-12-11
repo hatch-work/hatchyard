@@ -397,3 +397,36 @@ func (s *Server) openContact(orderID string, sealed []byte) (registrar.Contact, 
 	}
 	return c, nil
 }
+
+// TakenDomains is which of names are already bought, or have an open order
+// (one still waiting for payment or being registered), so search never
+// offers them.
+func (s *Store) TakenDomains(names []string) (map[string]bool, error) {
+	taken := map[string]bool{}
+	if len(names) == 0 {
+		return taken, nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?, ", len(names)), ", ")
+	args := make([]any, 0, 2*len(names)+4)
+	for _, n := range names {
+		args = append(args, n)
+	}
+	args = append(args, domainPendingPayment, domainPaid, domainRegistering, domainNoticed)
+	for _, n := range names {
+		args = append(args, n)
+	}
+	rows, err := s.db.Query(`SELECT domain FROM domain_orders WHERE domain IN (`+marks+`) AND state IN (?, ?, ?, ?)
+		UNION SELECT name FROM bought_domains WHERE name IN (`+marks+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		taken[n] = true
+	}
+	return taken, rows.Err()
+}

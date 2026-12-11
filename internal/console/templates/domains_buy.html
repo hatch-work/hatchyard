@@ -1,0 +1,29 @@
+{{define "content"}}{{with .Buy}}<section class="card card-narrow">
+  <form method="post" action="/domains/checkout" class="form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="name" value="{{.Name}}">
+    <input type="hidden" name="shown_cents" value="{{.ShownCents}}">
+    <p>You're buying {{.Name}} for 1 year for {{.Price}}. It renews every year on your card. It will point at <label class="sr-only" for="buy-app">App</label><select id="buy-app" name="app">
+      <option value="">No app</option>
+      {{$app := .App}}{{range .Apps}}<option value="{{.Value}}"{{if eq .Value $app}} selected{{end}}>{{.Label}}</option>
+      {{end}}</select>.</p>
+    <fieldset>
+      <legend>Registrant</legend>
+      <p class="help">{{.RegNote}}</p>
+      <div class="field"><label for="first_name">First name</label><input id="first_name" name="first_name" type="text" maxlength="200" value="{{.Contact.FirstName}}" required autocomplete="given-name"></div>
+      <div class="field"><label for="last_name">Last name</label><input id="last_name" name="last_name" type="text" maxlength="200" value="{{.Contact.LastName}}" required autocomplete="family-name"></div>
+      <div class="field"><label for="organization">Organization <span class="muted">(optional)</span></label><input id="organization" name="organization" type="text" maxlength="200" value="{{.Contact.Organization}}" autocomplete="organization"></div>
+      <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" maxlength="200" value="{{.Contact.Email}}" required autocomplete="email"></div>
+      <div class="field"><label for="phone">Phone</label><input id="phone" name="phone" type="tel" maxlength="200" value="{{.Contact.Phone}}" required autocomplete="tel"><p class="help">In international form, starting with + and the country code.</p></div>
+      <div class="field"><label for="address1">Address</label><input id="address1" name="address1" type="text" maxlength="200" value="{{.Contact.Address1}}" required autocomplete="address-line1"></div>
+      <div class="field"><label for="address2">Address line 2 <span class="muted">(optional)</span></label><input id="address2" name="address2" type="text" maxlength="200" value="{{.Contact.Address2}}" autocomplete="address-line2"></div>
+      <div class="field"><label for="city">City</label><input id="city" name="city" type="text" maxlength="200" value="{{.Contact.City}}" required autocomplete="address-level2"></div>
+      <div class="field"><label for="state">State or region</label><input id="state" name="state" type="text" maxlength="200" value="{{.Contact.State}}" required autocomplete="address-level1"></div>
+      <div class="field"><label for="postal_code">Postal code</label><input id="postal_code" name="postal_code" type="text" maxlength="200" value="{{.Contact.PostalCode}}" required autocomplete="postal-code"></div>
+      <div class="field"><label for="country">Country</label><input id="country" name="country" type="text" minlength="2" maxlength="2" value="{{.Contact.Country}}" required autocomplete="country" placeholder="US"><p class="help">Two letters, such as US or GB.</p></div>
+    </fieldset>
+    <div class="btn-row"><button type="submit">Continue to payment</button></div>
+    <p class="help">{{.StripeNote}}</p>
+  </form>
+</section>{{end}}
+<div class="btn-row"><a class="btn btn-secondary" href="/domains">Back to Domains</a></div>{{end}}

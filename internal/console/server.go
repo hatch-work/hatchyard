@@ -397,6 +397,8 @@ type Server struct {
 	// domains is Config.Domains: nil while domain buying is off
 	// (domainsOn).
 	domains *DomainsConfig
+	// domainSearches counts each team's domain searches (D15).
+	domainSearches *keyLimit
 }
 
 // New checks the configuration and builds the server.
@@ -451,6 +453,7 @@ func New(cfg Config) (*Server, error) {
 		allowPrivateGateways: cfg.AllowPrivateGateways,
 		installAdds:          newInstallAddLimit(),
 		keyCreates:           newKeyLimit(),
+		domainSearches:       newDomainSearchLimit(),
 		photoLimits:          newPhotoLimits(),
 		catalog:              cat,
 
@@ -595,7 +598,8 @@ func New(cfg Config) (*Server, error) {
 		"ended", "oauth", "logout", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
-		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing"} {
+		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing",
+		"domains", "domains_buy"} {
 		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -902,6 +906,16 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 		handle("POST /billing/portal", s.requireBillingAdmin(s.billingPortal))
 		handle("GET /billing/return", s.withBrowserSession(s.requireBillingAdmin(s.billingReturn)))
 		handle("POST "+StripeWebhookPath, s.stripeWebhook)
+	}
+	if s.domainsOn() {
+		// Domain buying (domains_buy.go): team admins only, as billing.
+		// Stripe comes back to /domains and /domains/return from another
+		// site (ssoRoutes).
+		handle("GET /domains", s.withBrowserSession(s.requireBillingAdmin(s.domainsPage)))
+		handle("GET /domains/search", s.requireBillingAdmin(s.domainSearch))
+		handle("GET /domains/buy", s.requireBillingAdmin(s.domainBuyPage))
+		handle("POST /domains/checkout", s.requireBillingAdmin(s.domainCheckout))
+		handle("GET /domains/return", s.withBrowserSession(s.requireBillingAdmin(s.domainReturn)))
 	}
 	handle("/", func(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusNotFound, "Page not found", "There is no page at this address. Go to the start page.")
@@ -1433,6 +1447,10 @@ type page struct {
 	PlanNote   string
 	ChangePlan bool
 	Billing    *billingView
+	// Shop is the domain buying page with its search; Buy is the page
+	// before payment for one domain (domains_buy.go).
+	Shop *shopView
+	Buy  *buyView
 }
 
 // render executes a page into a buffer first, so a template error is a clean
