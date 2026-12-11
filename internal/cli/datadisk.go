@@ -381,7 +381,7 @@ func runMoveData(args []string, io IO) int {
 		return fail(io, err)
 	}
 	if hasStep(steps, datadisk.StepCopy) {
-		if err := moveChecks(ctx, mv, d, steps, dir, *skipBackup); err != nil {
+		if err := moveChecks(ctx, mv, d, steps, dir, o.K3sActive); err != nil {
 			return fail(io, err)
 		}
 	}
@@ -406,7 +406,7 @@ func hasStep(steps []datadisk.Step, s datadisk.Step) bool {
 
 // moveChecks refuses a move before anything changes: a disk too small, no
 // rsync, no backups (unless skipped), more than one machine.
-func moveChecks(ctx context.Context, mv *datadisk.Mover, d datadisk.Disk, steps []datadisk.Step, dir string, skipBackup bool) error {
+func moveChecks(ctx context.Context, mv *datadisk.Mover, d datadisk.Disk, steps []datadisk.Step, dir string, k3sActive bool) error {
 	data, err := mv.Host.Tree(mv.Layout.StorageDir)
 	if err != nil {
 		return fmt.Errorf("could not count the apps' data in %s: %v", mv.Layout.StorageDir, err)
@@ -428,7 +428,7 @@ func moveChecks(ctx context.Context, mv *datadisk.Mover, d datadisk.Disk, steps 
 			return err
 		}
 	}
-	if hasStep(steps, datadisk.StepStop) {
+	if k3sActive {
 		if _, err := soleNode(ctx); err != nil {
 			return err
 		}

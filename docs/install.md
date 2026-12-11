@@ -686,9 +686,9 @@ Before it installs k3s, `up`:
 4. binds the disk's folder `/var/lib/hatchyard/data/storage` onto k3s's
    storage folder, `/var/lib/rancher/k3s/storage` (also in `/etc/fstab`);
 5. makes k3s wait for the disk: a systemd drop-in,
-   `/etc/systemd/system/k3s.service.d/hatchyard-data.conf`, makes k3s need
-   both mounts and check, before it starts, that the disk is mounted and
-   carries the marker.
+   `/etc/systemd/system/k3s.service.d/hatchyard-data.conf`, makes k3s wait
+   for both mounts and check, before it starts, that the disk is mounted,
+   carries the marker and holds k3s's storage.
 
 The disk is saved in `/etc/hatchyard/hatchyard.yaml` (`dataDisk`), so later
 upgrades know it.
@@ -704,7 +704,10 @@ why, when:
 - with `auto`, there is more than one empty disk: it names them, and you pick
   one with `--data-disk /dev/disk/by-id/<name>`;
 - something in `/etc/fstab` already mounts something at
-  `/var/lib/hatchyard/data` or `/var/lib/rancher/k3s/storage`.
+  `/var/lib/hatchyard/data` or `/var/lib/rancher/k3s/storage`;
+- for `move-data`, the disk is labelled `hatchyard-data` and its storage
+  folder already holds app data this move did not copy there (another
+  server's, for example): the copy would delete it.
 
 To use a disk that holds something you do not need, erase it yourself first
 (`wipefs -a /dev/sdb`, with the right device), then run `up` again.
@@ -716,12 +719,18 @@ then does not start: the drop-in holds it until the disk is mounted with its
 marker and the storage folder is bound to it. The empty folders under the
 mounts are also made read-only (`chattr +i`), so nothing writes app data to
 the root disk by mistake. `hatchyard status` says what is wrong, in its first
-line. Attach the disk, then:
+line. Attach the disk: k3s keeps trying every few seconds, and each try
+mounts the disk and binds the storage folder first, so it starts by itself
+once the disk is there. To try at once:
 
 ```sh
-sudo mount /var/lib/hatchyard/data && sudo mount /var/lib/rancher/k3s/storage
 sudo systemctl restart k3s
 ```
+
+Do not mount the storage folder by hand while it may still be bound: a
+second bind on top of the first one is dangerous, because
+`k3s-killall.sh` unmounts each mount under `/var/lib/rancher/k3s` once and
+then deletes what is under it.
 
 While the gateway runs, the installer agent checks the disk every minute.
 The operators' health list (`GET /api/health/problems`, and the console's
@@ -748,16 +757,20 @@ It goes step by step, and says what it does:
    up it stops here unless you add `--skip-backup`; the data from before the
    move stays on the root disk either way.
 4. Stops every app gently (`kubectl drain`, each app gets its usual time to
-   shut down), then k3s and its containers.
+   shut down), then k3s and its containers (`k3s-killall.sh`, also when k3s
+   was already stopped: stopping k3s alone leaves the containers running).
 5. Copies the storage folder to the disk with `rsync -aHAX --numeric-ids`
    (owners, permissions, hard links, ACLs and extended attributes kept).
 6. Checks the copy: the same number of files, folders and links, and the same
-   bytes, on both disks. A copy that does not match stops the move, and the
-   data stays where it was.
-7. Switches: writes `/etc/fstab` and the k3s drop-in, renames the old folder
-   to `/var/lib/rancher/k3s/storage.before-data-disk` (kept as it is, not
-   touched), and binds the disk's folder in its place. The path every volume
-   uses does not change, so no app's settings change.
+   bytes, on both disks; then `rsync --checksum --dry-run` compares every
+   file's content, owner, permissions, links, ACLs and extended attributes
+   and must find nothing to change. A copy that does not match stops the
+   move, and the data stays where it was.
+7. Switches: writes the k3s drop-in (k3s now waits for the disk), renames the
+   old folder to `/var/lib/rancher/k3s/storage.before-data-disk` (kept as it
+   is, not touched), writes `/etc/fstab`, and binds the disk's folder in its
+   place. The path every volume uses does not change, so no app's settings
+   change.
 8. Starts k3s, lets the apps run again, and waits until every one runs.
 
 At the end it prints the command that undoes the move. If it is cut off (a

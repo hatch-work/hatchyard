@@ -51,6 +51,7 @@ type blockDev struct {
 	Size       flexInt    `json:"size"`
 	RO         flexBool   `json:"ro"`
 	FSType     string     `json:"fstype"`
+	PTType     string     `json:"pttype"`
 	Label      string     `json:"label"`
 	UUID       string     `json:"uuid"`
 	MountPoint string     `json:"mountpoint"`
@@ -88,7 +89,7 @@ func (f *flexBool) UnmarshalJSON(b []byte) error {
 
 // lsblkArgs are the arguments lsblk runs with: every device, sizes in
 // bytes, as JSON.
-var lsblkArgs = []string{"-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,RO,FSTYPE,LABEL,UUID,MOUNTPOINT"}
+var lsblkArgs = []string{"-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,RO,FSTYPE,PTTYPE,LABEL,UUID,MOUNTPOINT"}
 
 // parseLsblk reads lsblk's JSON into a flat list, each device knowing its
 // parent.
@@ -195,10 +196,20 @@ func parseBlkid(out []byte) probe {
 }
 
 // probeDevice asks blkid what is on dev. blkid exits 2 when it finds
-// nothing: the device is blank.
+// nothing: the device is blank. It also exits 2, with a message, when it
+// cannot open the device at all: that is never taken as blank.
 func (m *Manager) probeDevice(ctx context.Context, dev string) (probe, error) {
 	out, err := m.Host.Run(ctx, "blkid", "-p", "-o", "export", dev)
 	if exitCode(err) == 2 {
+		var ce *CmdError
+		errors.As(err, &ce)
+		msg := strings.TrimSpace(ce.Output)
+		if msg == "" {
+			msg = strings.TrimSpace(string(out))
+		}
+		if msg != "" {
+			return probe{}, fmt.Errorf("could not read what is on %s, so Hatchyard leaves it alone: %s", dev, msg)
+		}
 		return probe{Blank: true}, nil
 	}
 	if err != nil {
@@ -209,6 +220,23 @@ func (m *Manager) probeDevice(ctx context.Context, dev string) (probe, error) {
 		// blkid found a signature it gives no type for (RAID, LVM): never
 		// blank.
 		p.Type = "unknown"
+	}
+	return p, nil
+}
+
+// probeBlock is probeDevice for a device lsblk listed. A device blkid
+// finds blank while lsblk (udev) knows a file system or a partition table
+// on it is not blank: either could be right, so the disk is left alone.
+func (m *Manager) probeBlock(ctx context.Context, d *blockDev) (probe, error) {
+	p, err := m.probeDevice(ctx, d.Path)
+	if err != nil || !p.Blank {
+		return p, err
+	}
+	if d.FSType != "" || d.PTType != "" {
+		p = probe{Type: d.FSType, PTType: d.PTType}
+		if p.Type == "" && p.PTType == "" {
+			p.Type = "unknown"
+		}
 	}
 	return p, nil
 }
@@ -305,7 +333,7 @@ func (m *Manager) chooseAuto(ctx context.Context, devs []*blockDev, ids map[stri
 		if d.MountPoint != "" && !m.ourMount(d.MountPoint) {
 			continue
 		}
-		p, err := m.probeDevice(ctx, d.Path)
+		p, err := m.probeBlock(ctx, d)
 		if err != nil {
 			return Disk{}, err
 		}
@@ -372,7 +400,7 @@ func (m *Manager) chooseNamed(ctx context.Context, spec string, devs []*blockDev
 	case d.MountPoint != "" && !m.ourMount(d.MountPoint):
 		return Disk{}, fmt.Errorf("%s is mounted at %s, so it is in use; give an empty disk", spec, d.MountPoint)
 	}
-	p, err := m.probeDevice(ctx, d.Path)
+	p, err := m.probeBlock(ctx, d)
 	if err != nil {
 		return Disk{}, err
 	}

@@ -126,6 +126,9 @@ func (l Layout) UpdateFstab(fstab []byte, uuid string) ([]byte, error) {
 		}
 		kept = append(kept, line)
 	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("could not read %s: %v", l.Fstab, err)
+	}
 	if tagged {
 		kept = append(kept, fstabTag)
 	}
@@ -139,24 +142,63 @@ func (l Layout) UpdateFstab(fstab []byte, uuid string) ([]byte, error) {
 	return []byte(out), nil
 }
 
-// DropInText is the systemd drop-in for k3s: k3s needs both mounts, and
-// starts only when the disk is mounted, carries the marker, and k3s's
+// DropInText is the systemd drop-in for k3s: k3s waits for both mounts,
+// and starts only when the disk is mounted, carries the marker, and k3s's
 // storage folder is bound to it. Without them k3s stays stopped rather
 // than write app data to the root disk.
+//
+// The mounts are wanted, not required: a disk that shows up late fails
+// its mount, and with Requires (or RequiresMountsFor) that failed k3s's
+// start for good, as a failed dependency is not restarted. Wanted, k3s
+// starts after the mounts were tried, its checks fail, and k3s's own
+// Restart=always tries again every few seconds, each time trying the
+// mounts again, until the disk is there.
 func (l Layout) DropInText() string {
+	units := MountUnit(l.MountPoint) + " " + MountUnit(l.StorageDir)
 	return fmt.Sprintf(`# Written by hatchyard: app data lives on the data disk (docs/install.md,
 # "A data disk"). k3s starts only when the disk is mounted at
 # %[1]s with Hatchyard's marker, and k3s's storage folder is bound to it,
 # so a missing disk never sends app data to the root disk. To see why k3s
 # does not start: hatchyard status
 [Unit]
-RequiresMountsFor=%[1]s %[2]s
+Wants=%[4]s
+After=%[4]s
 
 [Service]
 ExecStartPre=/usr/bin/mountpoint -q %[1]s
 ExecStartPre=/usr/bin/test -f %[3]s
 ExecStartPre=/usr/bin/mountpoint -q %[2]s
-`, l.MountPoint, l.StorageDir, l.Marker())
+`, l.MountPoint, l.StorageDir, l.Marker(), units)
+}
+
+// MountUnit is the name of systemd's mount unit for the path, as
+// systemd-escape --path --suffix=mount makes it.
+func MountUnit(p string) string {
+	var parts []string
+	for _, s := range strings.Split(p, "/") {
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	if len(parts) == 0 {
+		return "-.mount"
+	}
+	var b strings.Builder
+	for i, part := range parts {
+		if i > 0 {
+			b.WriteByte('-')
+		}
+		for j := 0; j < len(part); j++ {
+			c := part[j]
+			ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == ':' || c == '_' || c == '.'
+			if !ok || (c == '.' && i == 0 && j == 0) {
+				fmt.Fprintf(&b, `\x%02x`, c)
+				continue
+			}
+			b.WriteByte(c)
+		}
+	}
+	return b.String() + ".mount"
 }
 
 // writeIfChanged writes data to name unless it already holds it, and
@@ -175,6 +217,14 @@ func (m *Manager) writeIfChanged(name string, data []byte) (bool, error) {
 // storage to it, and holds k3s until both are there. The first change to
 // fstab keeps a copy of it next to it (fstab.before-hatchyard).
 func (m *Manager) WriteBoot(ctx context.Context, uuid string) error {
+	if err := m.writeDropIn(ctx); err != nil {
+		return err
+	}
+	return m.writeFstab(ctx, uuid)
+}
+
+// writeFstab puts Hatchyard's lines for the disk with this UUID in fstab.
+func (m *Manager) writeFstab(ctx context.Context, uuid string) error {
 	old, err := m.Host.ReadFile(m.Layout.Fstab)
 	if err != nil {
 		return fmt.Errorf("could not read %s: %v", m.Layout.Fstab, err)
@@ -183,34 +233,34 @@ func (m *Manager) WriteBoot(ctx context.Context, uuid string) error {
 	if err != nil {
 		return err
 	}
-	changed := false
-	if !bytes.Equal(old, fstab) {
-		keep := m.Layout.Fstab + ".before-hatchyard"
-		if !m.Host.Exists(keep) {
-			if err := m.Host.WriteFile(keep, old, 0o644); err != nil {
-				return fmt.Errorf("could not keep a copy of %s: %v", m.Layout.Fstab, err)
-			}
-		}
-		if err := m.Host.WriteFile(m.Layout.Fstab, fstab, 0o644); err != nil {
-			return fmt.Errorf("could not write %s: %v", m.Layout.Fstab, err)
-		}
-		m.log("Added the data disk to %s, mounted by its UUID with nofail.", m.Layout.Fstab)
-		changed = true
+	if bytes.Equal(old, fstab) {
+		return nil
 	}
+	keep := m.Layout.Fstab + ".before-hatchyard"
+	if !m.Host.Exists(keep) {
+		if err := m.Host.WriteFile(keep, old, 0o644); err != nil {
+			return fmt.Errorf("could not keep a copy of %s: %v", m.Layout.Fstab, err)
+		}
+	}
+	if err := m.Host.WriteFile(m.Layout.Fstab, fstab, 0o644); err != nil {
+		return fmt.Errorf("could not write %s: %v", m.Layout.Fstab, err)
+	}
+	m.log("Added the data disk to %s, mounted by its UUID with nofail.", m.Layout.Fstab)
+	return m.daemonReload(ctx)
+}
+
+// writeDropIn writes the drop-in that holds k3s until the disk is mounted
+// and bound.
+func (m *Manager) writeDropIn(ctx context.Context) error {
 	if err := m.Host.MkdirAll(parentDir(m.Layout.DropIn), 0o755); err != nil {
 		return fmt.Errorf("could not make %s: %v", parentDir(m.Layout.DropIn), err)
 	}
 	wrote, err := m.writeIfChanged(m.Layout.DropIn, []byte(m.Layout.DropInText()))
-	if err != nil {
+	if err != nil || !wrote {
 		return err
 	}
-	if wrote {
-		m.log("k3s now starts only once the data disk is mounted (%s).", m.Layout.DropIn)
-	}
-	if changed || wrote {
-		return m.daemonReload(ctx)
-	}
-	return nil
+	m.log("k3s now starts only once the data disk is mounted (%s).", m.Layout.DropIn)
+	return m.daemonReload(ctx)
 }
 
 // RemoveBoot takes Hatchyard's lines out of fstab and removes the drop-in

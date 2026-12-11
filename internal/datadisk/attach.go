@@ -49,11 +49,11 @@ func (s State) Percent() int {
 func (s State) Problem(l Layout) string {
 	switch {
 	case !s.Mounted:
-		return fmt.Sprintf("The data disk is not mounted at %s, so k3s and the apps are held stopped rather than write to the root disk. Check that the disk is attached to the server, then run: sudo mount %s && sudo mount %s && sudo systemctl restart k3s", l.MountPoint, l.MountPoint, l.StorageDir)
+		return fmt.Sprintf("The data disk is not mounted at %s, so k3s and the apps are held stopped rather than write to the root disk. Check that the disk is attached to the server: k3s mounts it and starts by itself within a minute of it being there. To try at once: sudo systemctl restart k3s", l.MountPoint)
 	case !s.Marker:
 		return fmt.Sprintf("The disk mounted at %s has no Hatchyard marker (%s), so it may not be this server's data disk. k3s is held stopped. Check which disk is attached.", l.MountPoint, l.Marker())
 	case !s.Bound:
-		return fmt.Sprintf("k3s's storage folder %s is not bound to the data disk, so k3s is held stopped. Run: sudo mount %s && sudo systemctl restart k3s", l.StorageDir, l.StorageDir)
+		return fmt.Sprintf("k3s's storage folder %s is not bound to the data disk, so k3s is held stopped. Run: sudo systemctl restart k3s (it binds the folder first)", l.StorageDir)
 	}
 	return ""
 }
@@ -86,6 +86,9 @@ func (m *Manager) Status() (State, error) {
 // returns the disk with its UUID.
 func (m *Manager) Prepare(ctx context.Context, d Disk) (Disk, error) {
 	if d.Blank {
+		if err := m.stillBlank(ctx, d); err != nil {
+			return d, err
+		}
 		m.log("Formatting %s (%s) as ext4, labelled %s…", d.Name(), HumanBytes(d.Size), Label)
 		if _, err := m.Host.Run(ctx, "mkfs.ext4", "-q", "-L", Label, "-m", "1", d.Device); err != nil {
 			return d, fmt.Errorf("could not format %s: %w", d.Name(), err)
@@ -132,6 +135,51 @@ func (m *Manager) Prepare(ctx context.Context, d Disk) (Disk, error) {
 	return d, nil
 }
 
+// stillBlank looks at the disk again right before it is formatted: its
+// stable name still leads to the same device, which is still the same
+// size, unmounted, without partitions, and blank. A disk swapped,
+// partitioned or written to since Choose looked is left alone.
+func (m *Manager) stillBlank(ctx context.Context, d Disk) error {
+	changed := func(why string) error {
+		return fmt.Errorf("%s changed since Hatchyard looked at it (%s), so it was not formatted. Run again", d.Name(), why)
+	}
+	if d.ByID != "" {
+		dev, err := m.Host.EvalSymlinks(d.ByID)
+		if err != nil || dev != d.Device {
+			return changed(d.ByID + " no longer leads to " + d.Device)
+		}
+	}
+	devs, err := m.listDevices(ctx)
+	if err != nil {
+		return err
+	}
+	var b *blockDev
+	for _, c := range devs {
+		if c.Path == d.Device {
+			b = c
+			break
+		}
+	}
+	switch {
+	case b == nil:
+		return changed("it is gone")
+	case int64(b.Size) != d.Size:
+		return changed("its size is not the same")
+	case len(b.Children) > 0 || len(b.mounts()) > 0 || b.holdsRoot() || bool(b.RO):
+		return changed("it has partitions, is mounted or is read-only")
+	case b.Type == "part" && b.top().holdsRoot():
+		return changed("it is on the root disk")
+	}
+	p, err := m.probeBlock(ctx, b)
+	if err != nil {
+		return err
+	}
+	if !p.Blank {
+		return changed("it now holds " + p.what())
+	}
+	return nil
+}
+
 // emptyGuardedDir makes dir if it is missing and, while nothing is mounted
 // on it, marks it immutable when it is empty: then nothing can write into
 // it on the root disk while the disk is away. A file system that cannot
@@ -145,7 +193,9 @@ func (m *Manager) emptyGuardedDir(ctx context.Context, dir string, perm fs.FileM
 		return fmt.Errorf("could not read %s: %v", dir, err)
 	}
 	if len(names) == 0 {
-		_, _ = m.Host.Run(ctx, "chattr", "+i", dir)
+		if _, err := m.Host.Run(ctx, "chattr", "+i", dir); err != nil {
+			m.log("Could not mark the empty %s immutable (%v); it is not guarded while the data disk is away.", dir, err)
+		}
 	}
 	return nil
 }

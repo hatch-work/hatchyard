@@ -228,13 +228,32 @@ func TestFstabLinesAndUpdate(t *testing.T) {
 func TestDropInHoldsK3sUntilTheDiskIsThere(t *testing.T) {
 	text := DefaultLayout().DropInText()
 	for _, s := range []string{
-		"[Unit]\nRequiresMountsFor=/var/lib/hatchyard/data /var/lib/rancher/k3s/storage\n",
+		"[Unit]\nWants=var-lib-hatchyard-data.mount var-lib-rancher-k3s-storage.mount\nAfter=var-lib-hatchyard-data.mount var-lib-rancher-k3s-storage.mount\n",
 		"ExecStartPre=/usr/bin/mountpoint -q /var/lib/hatchyard/data\n",
 		"ExecStartPre=/usr/bin/test -f /var/lib/hatchyard/data/.hatchyard-data\n",
 		"ExecStartPre=/usr/bin/mountpoint -q /var/lib/rancher/k3s/storage\n",
 	} {
 		if !strings.Contains(text, s) {
 			t.Errorf("the drop-in lacks %q:\n%s", s, text)
+		}
+	}
+	// Required mounts would leave k3s failed for good after a disk that
+	// shows up late; k3s's own restarts must keep trying instead.
+	if strings.Contains(text, "Requires") {
+		t.Errorf("the drop-in requires the mounts:\n%s", text)
+	}
+}
+
+func TestMountUnit(t *testing.T) {
+	for in, want := range map[string]string{
+		"/var/lib/hatchyard/data":      "var-lib-hatchyard-data.mount",
+		"/var/lib/rancher/k3s/storage": "var-lib-rancher-k3s-storage.mount",
+		"/tmp/Test-1/.x//data/":        `tmp-Test\x2d1-.x-data.mount`,
+		"/.hidden":                     `\x2ehidden.mount`,
+		"/":                            "-.mount",
+	} {
+		if got := MountUnit(in); got != want {
+			t.Errorf("MountUnit(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -367,10 +386,13 @@ func TestPlanMove(t *testing.T) {
 		err  error
 	}{
 		{"fresh", Observed{K3sActive: true}, all, nil},
+		// k3s stopped by hand leaves its containers running: the stop
+		// still runs, to stop them before the copy.
+		{"fresh, k3s stopped", Observed{}, all, nil},
 		{"no backup", Observed{K3sActive: true, SkipBackup: true}, []Step{StepPrepare, StepStop, StepCopy, StepVerify, StepSwitch, StepStart}, nil},
-		{"snapshot taken, cut off while copying", Observed{Snapshot: true}, []Step{StepPrepare, StepCopy, StepVerify, StepSwitch, StepStart}, nil},
+		{"snapshot taken, cut off while copying", Observed{Snapshot: true}, []Step{StepPrepare, StepStop, StepCopy, StepVerify, StepSwitch, StepStart}, nil},
 		{"rebooted after the snapshot", Observed{Snapshot: true, K3sActive: true}, []Step{StepPrepare, StepStop, StepCopy, StepVerify, StepSwitch, StepStart}, nil},
-		{"cut off after the rename", Observed{OldExists: true}, []Step{StepPrepare, StepSwitch, StepStart}, nil},
+		{"cut off after the rename", Observed{OldExists: true}, []Step{StepStop, StepPrepare, StepSwitch, StepStart}, nil},
 		{"rebooted after the rename", Observed{OldExists: true, K3sActive: true}, []Step{StepStop, StepPrepare, StepSwitch, StepStart}, nil},
 		{"cut off before the apps ran", Observed{OldExists: true, Bound: true}, []Step{StepStart}, nil},
 		{"already on the disk", Observed{Bound: true, K3sActive: true}, nil, ErrAlreadyMoved},
@@ -390,6 +412,16 @@ func TestPlanUndo(t *testing.T) {
 	got, _ := m.PlanUndo(Observed{Bound: true, OldExists: true, K3sActive: true})
 	if !reflect.DeepEqual(got, []Step{StepStop, StepUnbind, StepRestore, StepStart}) {
 		t.Fatalf("got %v", got)
+	}
+	got, _ = m.PlanUndo(Observed{Bound: true, OldExists: true})
+	if !reflect.DeepEqual(got, []Step{StepStop, StepUnbind, StepRestore, StepStart}) {
+		t.Fatalf("k3s stopped: got %v", got)
+	}
+	// Cut off between the drop-in and the rename: the data never moved,
+	// and only the drop-in that holds k3s comes out.
+	got, err := m.PlanUndo(Observed{BootSet: true})
+	if err != nil || !reflect.DeepEqual(got, []Step{StepUnboot, StepStart}) {
+		t.Fatalf("drop-in only: got %v %v", got, err)
 	}
 }
 

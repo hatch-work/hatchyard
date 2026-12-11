@@ -17,7 +17,7 @@
 // The disk is mounted by its file system's UUID through /etc/fstab, with
 // nofail so a missing disk never stops the server from booting. k3s then
 // must not start on the root disk instead: a systemd drop-in makes it
-// require both mounts, and checks before it starts that the disk is
+// wait for both mounts, and checks before it starts that the disk is
 // mounted and carries Hatchyard's marker file. The empty folders under the
 // mounts are made immutable, so nothing can write into them while the disk
 // is away.
