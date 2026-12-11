@@ -313,12 +313,47 @@ func (s *Server) orderTeam(raw string) (int64, error) {
 // configured but off.
 const namesDownOrdering = "New workspaces can't be ordered right now because their address can't be set up. The console checks again every few minutes; see Health."
 
+// The reasons placeOrder orders nothing before it stores an order. The order
+// form shows each as its own sentence.
+var (
+	errOrderingOff   = errors.New("ordering servers is not set up")
+	errNamesUnset    = errors.New("workspace names are not set up")
+	errNamesDown     = errors.New("workspace names are set up but off")
+	errNoFreeAddress = errors.New("no free workspace address was found")
+)
+
+// orderRequest is what placeOrder orders: a server for the team's new
+// workspace, ordered by the account. Name and SentryDSN are already checked.
+type orderRequest struct {
+	TeamID, AccountID               int64
+	Email, Name, SentryDSN, PaidRef string
+}
+
+// orderingReady is the domain new workspaces are named under, or why no
+// server can be ordered now: errOrderingOff, errNamesUnset or errNamesDown.
+func (s *Server) orderingReady() (string, error) {
+	if s.provision == nil {
+		return "", errOrderingOff
+	}
+	// A server is never ordered without its own address: with no workspace
+	// domain it would be reachable only at a name made from its IP. Names
+	// are either not set up (an admin must set them up) or set up but their
+	// check failed (the sweep turns them on again). The caller uses the one
+	// domain read here, so the sweep turning names on in between can't let
+	// an order through with no name.
+	domain := s.workspaceDomain()
+	if domain == "" {
+		if s.provision.Names == nil {
+			return "", errNamesUnset
+		}
+		return "", errNamesDown
+	}
+	return domain, nil
+}
+
 func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	rawName := strings.TrimSpace(r.PostForm.Get("name"))
-	// Every ordered server gets its own address under this domain; with
-	// none, nothing is ordered (see below).
-	domain := s.workspaceDomain()
 	// The team comes first: nothing is created for one that does not exist.
 	// Every later refusal draws the form with the team that was chosen.
 	teamID, err := s.orderTeam(r.PostForm.Get("team"))
@@ -330,22 +365,11 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		shown = ownTeamID(st)
 	}
 	again := func(status int, msg string) { s.renderOrderNew(w, r, status, msg, rawName, shown) }
-	if s.provision == nil {
-		again(http.StatusServiceUnavailable, orderingOff)
-		return
-	}
-	// A server is never ordered without its own address: with no workspace
-	// domain it would be reachable only at a name made from its IP. Names
-	// are either not set up (an admin must set them up) or set up but their
-	// check failed (the sweep turns them on again). Decided from the one
-	// domain read above, so the sweep turning names on in between can't let
-	// an order through with no name.
-	if domain == "" {
-		if s.provision.Names == nil {
-			again(http.StatusServiceUnavailable, namesUnsetOrdering)
-		} else {
-			again(http.StatusServiceUnavailable, namesDownOrdering)
-		}
+	// Every ordered server gets its own address; with none, nothing is
+	// ordered. placeOrder checks this again; checking it here first keeps
+	// the form's refusals in their order.
+	if _, err := s.orderingReady(); err != nil {
+		again(orderRefusal(err))
 		return
 	}
 	if teamID == 0 {
@@ -365,20 +389,66 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusBadRequest, "That Sentry DSN can't be used, so nothing was ordered. Copy it from your Sentry project's settings (Client Keys): it starts with https:// and has no spaces or quotes. Or leave the field empty.")
 		return
 	}
+	o, err := s.placeOrder(r.Context(), orderRequest{TeamID: teamID, AccountID: st.account.ID, Email: st.account.Email, Name: name, SentryDSN: dsn})
+	if err != nil {
+		again(orderRefusal(err))
+		return
+	}
+	http.Redirect(w, r, "/servers/"+o.ID, http.StatusSeeOther)
+}
+
+// orderRefusal is the order form's status and sentence for an error from
+// orderingReady or placeOrder. Any other error panics.
+func orderRefusal(err error) (int, string) {
+	var limit *errOrderLimit
+	switch {
+	case errors.Is(err, errOrderingOff):
+		return http.StatusServiceUnavailable, orderingOff
+	case errors.Is(err, errNamesUnset):
+		return http.StatusServiceUnavailable, namesUnsetOrdering
+	case errors.Is(err, errNamesDown):
+		return http.StatusServiceUnavailable, namesDownOrdering
+	case errors.Is(err, errNoFreeAddress):
+		return http.StatusServiceUnavailable, "We couldn't make a free address for this workspace, so nothing was ordered. Please try again."
+	case errors.Is(err, errUnsafeEmail):
+		return http.StatusBadRequest, "Your account's email has characters the server setup cannot use for its certificates, so nothing was ordered. Ask an admin for help."
+	case errors.As(err, &limit):
+		switch limit.which {
+		case limitAccountLive:
+			return http.StatusConflict, fmt.Sprintf("Your account already has %d servers, the most it can have. Delete one you no longer need, then order again.", maxLiveOrders)
+		case limitAccountPerHour:
+			return http.StatusTooManyRequests, "You have ordered servers too many times in the last hour, so nothing was ordered. Please wait and try again later."
+		default:
+			return http.StatusServiceUnavailable, "We cannot take more server orders right now, so nothing was ordered. Please try again later."
+		}
+	}
+	panic(err)
+}
+
+// placeOrder stores an order for req and has DigitalOcean create its server.
+// It returns orderingReady's errors, errNoFreeAddress, errUnsafeEmail or an
+// *errOrderLimit when nothing was ordered. DigitalOcean failing to create the
+// server is not an error: the order comes back failed, with its reason.
+// PaidRef is not used yet.
+func (s *Server) placeOrder(ctx context.Context, req orderRequest) (Order, error) {
+	domain, err := s.orderingReady()
+	if err != nil {
+		return Order{}, err
+	}
 	// The team's plan sets how long the new server keeps MCP tool call
 	// records and the largest app size it allows. Only a new server: one
 	// already running keeps its own.
-	plan, err := s.store.TeamPlan(teamID)
+	plan, err := s.store.TeamPlan(req.TeamID)
 	if err != nil {
-		panic(err)
+		return Order{}, err
 	}
 	id, err := newRowID()
 	if err != nil {
-		panic(err)
+		return Order{}, err
 	}
 	tok, err := randomToken()
 	if err != nil {
-		panic(err)
+		return Order{}, err
 	}
 	// The address is made at random, never from the name: names may repeat
 	// and stay out of DNS. A made address that is taken or held is simply
@@ -388,83 +458,77 @@ func (s *Server) orderCreate(w http.ResponseWriter, r *http.Request) {
 	var limit *errOrderLimit
 	for try := 0; ; try++ {
 		if try == slugTries {
-			s.log.ErrorContext(r.Context(), "order: no free workspace address was found", "tries", slugTries)
-			again(http.StatusServiceUnavailable, "We couldn't make a free address for this workspace, so nothing was ordered. Please try again.")
-			return
+			s.log.ErrorContext(ctx, "order: no free workspace address was found", "tries", slugTries)
+			return Order{}, errNoFreeAddress
 		}
 		slug, err := s.newSlug()
 		if err != nil {
-			panic(err)
+			return Order{}, err
 		}
 		if slug, err = checkSlug(slug); err != nil {
 			continue
 		}
 		version := pinnedVersion(s.provision.Version)
 		retain, visible := callDaysFor(plan, version)
-		userData, err = renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: st.account.Email, Version: version, SentryDSN: dsn, Domain: slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan)})
-		if errors.Is(err, errUnsafeEmail) {
-			again(http.StatusBadRequest, "Your account's email has characters the server setup cannot use for its certificates, so nothing was ordered. Ask an admin for help.")
-			return
-		}
+		userData, err = renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: req.Email, Version: version, SentryDSN: req.SentryDSN, Domain: slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan)})
 		if err != nil {
-			panic(err)
+			return Order{}, err
 		}
 		now := s.now()
-		o = Order{ID: id, TeamID: teamID, AccountID: st.account.ID, Name: name, State: orderCreating, TokenHash: hashToken(tok), TokenExpiresAt: now.Add(orderTokenTTL),
+		o = Order{ID: id, TeamID: req.TeamID, AccountID: req.AccountID, Name: req.Name, State: orderCreating, TokenHash: hashToken(tok), TokenExpiresAt: now.Add(orderTokenTTL),
 			Region: s.provision.Region, Size: s.provision.Size, Image: s.provision.Image, CreatedAt: now, Slug: slug}
 		err = s.store.CreateOrder(o, s.orderLimits())
 		if errors.Is(err, errSlugTaken) || errors.Is(err, errSlugHeld) {
 			continue
 		}
 		if errors.As(err, &limit) {
-			s.audit(st.account.ID, "order_limited", limit.which)
-			s.log.WarnContext(r.Context(), "an order was refused: the limit on "+limit.which+" is reached")
-			switch limit.which {
-			case limitAccountLive:
-				again(http.StatusConflict, fmt.Sprintf("Your account already has %d servers, the most it can have. Delete one you no longer need, then order again.", maxLiveOrders))
-			case limitAccountPerHour:
-				again(http.StatusTooManyRequests, "You have ordered servers too many times in the last hour, so nothing was ordered. Please wait and try again later.")
-			default:
-				again(http.StatusServiceUnavailable, "We cannot take more server orders right now, so nothing was ordered. Please try again later.")
-			}
-			return
+			s.audit(req.AccountID, "order_limited", limit.which)
+			s.log.WarnContext(ctx, "an order was refused: the limit on "+limit.which+" is reached")
+			return Order{}, limit
 		}
 		if err != nil {
-			panic(err)
+			return Order{}, err
 		}
 		break
 	}
-	s.audit(st.account.ID, "order_created", "order "+id)
-	ctx, cancel := context.WithTimeout(r.Context(), doTimeout)
+	s.audit(req.AccountID, "order_created", "order "+id)
+	doCtx, cancel := context.WithTimeout(ctx, doTimeout)
 	defer cancel()
-	dropletID, err := s.provision.DO.CreateDroplet(ctx, DropletRequest{
+	dropletID, err := s.provision.DO.CreateDroplet(doCtx, DropletRequest{
 		Name: "hatchyard-" + id[:12], Region: o.Region, Size: o.Size, Image: o.Image, UserData: userData, Tags: []string{orderTag(id)},
 	})
 	if err != nil {
-		s.log.ErrorContext(r.Context(), "order: DigitalOcean did not create the server", "order_id", id, "err", err)
+		s.log.ErrorContext(ctx, "order: DigitalOcean did not create the server", "order_id", id, "err", err)
 		reason := "DigitalOcean did not create the server. Delete this order to make sure nothing was left running, then order again. If it keeps failing, tell the console's admin."
-		if err := s.store.FailOrder(st.account.ID, id, reason, s.now()); err != nil && !errors.Is(err, ErrNotFound) {
-			panic(err)
+		if err := s.store.FailOrder(req.AccountID, id, reason, s.now()); err != nil && !errors.Is(err, ErrNotFound) {
+			return Order{}, err
 		}
-		s.audit(st.account.ID, "order_create_failed", "order "+id)
-		http.Redirect(w, r, "/servers/"+id, http.StatusSeeOther)
-		return
+		s.audit(req.AccountID, "order_create_failed", "order "+id)
+		return s.orderNow(o), nil
 	}
 	// The droplet id is recorded first, whatever happened to the order
 	// meanwhile, so it is never unaccounted for.
-	if err := s.store.RecordDroplet(st.account.ID, id, dropletID, s.now()); err != nil {
-		panic(err)
+	if err := s.store.RecordDroplet(req.AccountID, id, dropletID, s.now()); err != nil {
+		return Order{}, err
 	}
-	if err := s.store.StartBooting(st.account.ID, id, s.now()); errors.Is(err, ErrNotFound) {
+	if err := s.store.StartBooting(req.AccountID, id, s.now()); errors.Is(err, ErrNotFound) {
 		// Deleted while DigitalOcean was creating it: delete it now. If this
 		// fails, the sweeper does it.
-		if cur, err := s.store.Order(st.account.ID, id); err == nil && cur.State == orderDeleting {
-			s.finishDeleting(context.WithoutCancel(r.Context()), &cur)
+		if cur, err := s.store.Order(req.AccountID, id); err == nil && cur.State == orderDeleting {
+			s.finishDeleting(context.WithoutCancel(ctx), &cur)
 		}
 	} else if err != nil {
-		panic(err)
+		return Order{}, err
 	}
-	http.Redirect(w, r, "/servers/"+id, http.StatusSeeOther)
+	return s.orderNow(o), nil
+}
+
+// orderNow is o as stored now, or o itself when it can't be read.
+func (s *Server) orderNow(o Order) Order {
+	if cur, err := s.store.Order(o.AccountID, o.ID); err == nil {
+		return cur
+	}
+	return o
 }
 
 // expireOrder fails a waiting order whose server did not register in time.
