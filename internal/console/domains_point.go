@@ -234,12 +234,19 @@ func (s *Server) sweepGoneTargets(ctx context.Context, now time.Time) error {
 // domainRecheckBatch is the most pointed domains one sweep re-checks.
 const domainRecheckBatch = 500
 
+// domainAppGoneAfter is how long a pointed domain's app must stay missing
+// from its workspace's apps list, over at least two sweeps, before the
+// domain is cleared.
+const domainAppGoneAfter = 5 * time.Minute
+
 // sweepGoneApps is part of SweepDomains' step e: a
 // pointed domain whose app is no longer on its workspace (removed through
 // MCP, the command line or a template, which the console does not see)
-// points at no app. Each workspace is asked for its apps once a sweep, and
-// only an answer that lacks the app clears it; a workspace that does not
-// answer changes nothing until the next sweep.
+// points at no app. Each workspace is asked for its apps once a sweep. A
+// workspace that does not answer, or answers with no apps at all (a
+// rebuilt server), changes nothing. A domain is cleared only when its app
+// is missing from answers on two sweeps at least domainAppGoneAfter apart;
+// an answer that lists it again starts over.
 func (s *Server) sweepGoneApps(ctx context.Context, now time.Time) error {
 	ds, err := s.store.PointedBought(domainRecheckBatch)
 	if err != nil {
@@ -278,10 +285,20 @@ func (s *Server) sweepGoneApps(ctx context.Context, now time.Time) error {
 			s.log.WarnContext(ctx, "domains: a workspace did not list its apps; its bought domains are checked again next sweep", "install_id", in.ID, "err", errText(err))
 			continue
 		}
+		if len(apps) == 0 {
+			s.log.WarnContext(ctx, "domains: a workspace listed no apps at all; its bought domains are left as they are", "install_id", in.ID)
+			continue
+		}
 		for _, d := range byStack[k] {
+			target := d.StackID + "/" + d.AppID
 			if slices.ContainsFunc(apps, func(a gateway.App) bool { return a.ID == d.AppID && !appGone(a.State) }) {
+				s.appGoneMiss.forget(d.Name)
 				continue
 			}
+			if since := s.appGoneMiss.note(d.Name, target, now); now.Sub(since) < domainAppGoneAfter {
+				continue
+			}
+			s.appGoneMiss.forget(d.Name)
 			s.releaseBoughtTargets(ctx, d.TeamID, d.StackID, d.AppID)
 		}
 	}

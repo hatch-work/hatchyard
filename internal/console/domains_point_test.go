@@ -718,9 +718,61 @@ func TestSweepClearsDomainOfAppRemovedElsewhere(t *testing.T) {
 	if n := p.appLists() - before; n != 1 {
 		t.Errorf("%d apps lists for one workspace in one sweep, want 1", n)
 	}
+	// One miss clears nothing; a second, too soon, neither.
+	if d := p.boughtNow(); d.AppID != shopSiteApp || d.PointedAt == nil {
+		t.Fatalf("cleared after one miss: %+v", d)
+	}
+	p.clock.Advance(time.Minute)
+	p.sweep()
+	if d := p.boughtNow(); d.AppID != shopSiteApp {
+		t.Fatalf("cleared a minute after the first miss: %+v", d)
+	}
+	// Missing again 5 minutes after the first miss: cleared.
+	p.clock.Advance(4 * time.Minute)
+	p.sweep()
 	p.wantNeedsInput()
 	// blog is still there: its domain keeps pointing at it.
 	if d, err := p.store.BoughtDomain(team, "acme.net"); err != nil || d.AppID != blogApp || d.PointedAt == nil {
 		t.Fatalf("acme.net %+v, %v", d, err)
+	}
+}
+
+func TestSweepKeepsDomainsOnEmptyAppsList(t *testing.T) {
+	p := newPointEnv(t)
+	p.payFor(p.appValue(shopSiteApp))
+	// A rebuilt server answers with no apps at all, sweep after sweep.
+	p.gw.mu.Lock()
+	p.gw.apps = nil
+	p.gw.mu.Unlock()
+	for i := 0; i < 3; i++ {
+		p.sweep()
+		p.clock.Advance(10 * time.Minute)
+	}
+	if d := p.boughtNow(); d.AppID != shopSiteApp || d.PointedAt == nil {
+		t.Fatalf("cleared on an empty apps list: %+v", d)
+	}
+}
+
+func TestSweepAppBackStartsOver(t *testing.T) {
+	p := newPointEnv(t)
+	p.payFor(p.appValue(shopSiteApp))
+	site := p.app(shopSiteApp)
+	drop := func() {
+		p.gw.mu.Lock()
+		p.gw.apps = slices.DeleteFunc(p.gw.apps, func(a gateway.App) bool { return a.ID == shopSiteApp })
+		p.gw.mu.Unlock()
+	}
+	drop()
+	p.sweep() // first miss
+	p.gw.mu.Lock()
+	p.gw.apps = append(p.gw.apps, site)
+	p.gw.mu.Unlock()
+	p.clock.Advance(3 * time.Minute)
+	p.sweep() // listed again: starts over
+	drop()
+	p.clock.Advance(3 * time.Minute)
+	p.sweep() // a first miss again, 6 minutes after the old one
+	if d := p.boughtNow(); d.AppID != shopSiteApp || d.PointedAt == nil {
+		t.Fatalf("cleared though the app came back between misses: %+v", d)
 	}
 }

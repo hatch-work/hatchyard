@@ -402,6 +402,9 @@ type Server struct {
 	// pointMiss is when each unpointed bought domain first failed to
 	// point (domains_point.go).
 	pointMiss pointMisses
+	// appGoneMiss is when each pointed bought domain's app was first
+	// missing from its workspace's apps list (sweepGoneApps).
+	appGoneMiss pointMisses
 }
 
 // New checks the configuration and builds the server.
