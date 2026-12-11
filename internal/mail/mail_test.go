@@ -245,7 +245,7 @@ func TestConfigFromEnv(t *testing.T) {
 	if _, on, err := mail.ConfigFromEnv(get(map[string]string{})); on || err != nil {
 		t.Errorf("unset: %v %v", on, err)
 	}
-	for _, missing := range []string{mail.EnvPort, mail.EnvUser, mail.EnvPasswordFile, mail.EnvFrom} {
+	for _, missing := range []string{mail.EnvUser, mail.EnvPasswordFile} {
 		env := map[string]string{}
 		for k, v := range full {
 			if k != missing {
@@ -267,6 +267,50 @@ func TestConfigFromEnv(t *testing.T) {
 		if _, _, err := mail.ConfigFromEnv(get(env)); err == nil {
 			t.Errorf("bad %s accepted", k)
 		}
+	}
+}
+
+func TestConfigFromEnvDefaults(t *testing.T) {
+	pwFile := filepath.Join(t.TempDir(), "pw")
+	if err := os.WriteFile(pwFile, []byte("pw-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	load := func(extra map[string]string) (mail.Config, bool, error) {
+		env := map[string]string{mail.EnvUser: "u", mail.EnvPasswordFile: pwFile, mail.EnvPublicURL: "https://console.example.test:8443/x"}
+		for k, v := range extra {
+			env[k] = v
+		}
+		return mail.ConfigFromEnv(func(k string) string { return env[k] })
+	}
+	cfg, on, err := load(nil)
+	if err != nil || !on || cfg.Host != "email-smtp.us-east-2.amazonaws.com" || cfg.Port != "587" || cfg.ImplicitTLS || cfg.From != "noreply@console.example.test" {
+		t.Fatalf("defaults: %+v %v %v", cfg, on, err)
+	}
+	if cfg, _, _ := load(map[string]string{mail.EnvRegion: "eu-west-1"}); cfg.Host != "email-smtp.eu-west-1.amazonaws.com" {
+		t.Errorf("region host: %s", cfg.Host)
+	}
+	if cfg, _, _ := load(map[string]string{mail.EnvHost: "smtp.example.test", mail.EnvRegion: "eu-west-1", mail.EnvPort: "465", mail.EnvFrom: "a@example.com"}); cfg.Host != "smtp.example.test" || !cfg.ImplicitTLS || cfg.From != "a@example.com" {
+		t.Errorf("overrides: %+v", cfg)
+	}
+	for _, r := range []string{"US-East", "us east", "a.b", "x/y"} {
+		if _, _, err := load(map[string]string{mail.EnvRegion: r}); err == nil || !strings.Contains(err.Error(), mail.EnvRegion) {
+			t.Errorf("region %q: %v", r, err)
+		}
+	}
+	if _, on, err := load(map[string]string{mail.EnvPublicURL: ""}); on || err == nil || !strings.Contains(err.Error(), mail.EnvFrom) {
+		t.Errorf("no public url and no from: %v %v", on, err)
+	}
+	if cfg, on, err := load(map[string]string{mail.EnvPublicURL: "", mail.EnvFrom: "a@example.com"}); err != nil || !on || cfg.From != "a@example.com" {
+		t.Errorf("from without public url: %+v %v", cfg, err)
+	}
+	for _, k := range []string{mail.EnvUser, mail.EnvPasswordFile} {
+		other := map[string]string{mail.EnvUser: mail.EnvPasswordFile, mail.EnvPasswordFile: mail.EnvUser}[k]
+		if _, on, err := load(map[string]string{k: ""}); on || err == nil || !strings.Contains(err.Error(), other) {
+			t.Errorf("%s unset: %v %v", k, on, err)
+		}
+	}
+	if _, on, err := load(map[string]string{mail.EnvUser: "", mail.EnvPasswordFile: ""}); on || err != nil {
+		t.Errorf("neither: %v %v", on, err)
 	}
 }
 

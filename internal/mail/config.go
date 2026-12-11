@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/mail"
+	"net/url"
 	"os"
 	"regexp"
 	"runtime"
@@ -74,30 +75,53 @@ func (c Config) LogValue() slog.Value {
 	)
 }
 
-// ConfigFromEnv reads the SMTP settings. It returns false with no error when
-// HATCHYARD_CONSOLE_SMTP_HOST is unset, which means mail is off. If the host
-// is set, every other setting is required, and the error names the one that
-// is missing or wrong. The password is read from a file, never from the
-// environment.
+// Other settings read by ConfigFromEnv.
+const (
+	EnvRegion    = "HATCHYARD_CONSOLE_SMTP_REGION"
+	EnvPublicURL = "HATCHYARD_CONSOLE_PUBLIC_URL"
+
+	// DefaultRegion is used when EnvRegion is unset.
+	DefaultRegion = "us-east-2"
+	// DefaultPort is used when EnvPort is unset.
+	DefaultPort = "587"
+)
+
+var regionRE = regexp.MustCompile(`^[a-z0-9-]+$`)
+
+// ConfigFromEnv reads the SMTP settings. Mail is on when both
+// HATCHYARD_CONSOLE_SMTP_USER and HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE are
+// set, and off (false, no error) when neither is. With only one of the two,
+// the error names the missing one. Everything else has a default: the host
+// is email-smtp.<region>.amazonaws.com (region default us-east-2) unless
+// HATCHYARD_CONSOLE_SMTP_HOST overrides it, the port is 587, and the sender
+// is noreply@ plus the host of HATCHYARD_CONSOLE_PUBLIC_URL. The password is
+// read from a file, never from the environment.
 func ConfigFromEnv(getenv func(string) string) (Config, bool, error) {
-	host := strings.TrimSpace(getenv(EnvHost))
-	if host == "" {
+	user := strings.TrimSpace(getenv(EnvUser))
+	path := strings.TrimSpace(getenv(EnvPasswordFile))
+	switch {
+	case user == "" && path == "":
 		return Config{}, false, nil
+	case user == "":
+		return Config{}, false, fmt.Errorf("mail is half set up: %s is set but %s is not; set it, or unset %s to turn mail off", EnvPasswordFile, EnvUser, EnvPasswordFile)
+	case path == "":
+		return Config{}, false, fmt.Errorf("mail is half set up: %s is set but %s is not; set it, or unset %s to turn mail off", EnvUser, EnvPasswordFile, EnvUser)
 	}
-	cfg := Config{Host: host}
-	for _, s := range []struct {
-		name string
-		dst  *string
-	}{
-		{EnvPort, &cfg.Port},
-		{EnvUser, &cfg.User},
-		{EnvFrom, &cfg.From},
-	} {
-		v := strings.TrimSpace(getenv(s.name))
-		if v == "" {
-			return Config{}, false, fmt.Errorf("mail is half set up: %s is set but %s is not; set it, or unset %s to turn mail off", EnvHost, s.name, EnvHost)
+	cfg := Config{User: user, Port: DefaultPort}
+
+	cfg.Host = strings.TrimSpace(getenv(EnvHost))
+	if cfg.Host == "" {
+		region := strings.TrimSpace(getenv(EnvRegion))
+		if region == "" {
+			region = DefaultRegion
 		}
-		*s.dst = v
+		if !regionRE.MatchString(region) {
+			return Config{}, false, fmt.Errorf("%s must use only lowercase letters, digits and hyphens, such as %s", EnvRegion, DefaultRegion)
+		}
+		cfg.Host = "email-smtp." + region + ".amazonaws.com"
+	}
+	if v := strings.TrimSpace(getenv(EnvPort)); v != "" {
+		cfg.Port = v
 	}
 	n, err := strconv.Atoi(cfg.Port)
 	if err != nil || n < 1 || n > 65535 {
@@ -107,13 +131,19 @@ func ConfigFromEnv(getenv func(string) string) (Config, bool, error) {
 	if err := checkHeaderValue(cfg.User); err != nil || strings.ContainsAny(cfg.Host, " \t/\r\n") {
 		return Config{}, false, fmt.Errorf("%s or %s has a character that is not allowed", EnvUser, EnvHost)
 	}
+
+	cfg.From = strings.TrimSpace(getenv(EnvFrom))
+	if cfg.From == "" {
+		u, err := url.Parse(strings.TrimSpace(getenv(EnvPublicURL)))
+		if err != nil || u.Hostname() == "" {
+			return Config{}, false, fmt.Errorf("mail needs a sender address: set %s, such as noreply@example.com (or set %s so it can be worked out)", EnvFrom, EnvPublicURL)
+		}
+		cfg.From = "noreply@" + u.Hostname()
+	}
 	if _, err := parseAddress(cfg.From); err != nil {
 		return Config{}, false, fmt.Errorf("%s must be one email address", EnvFrom)
 	}
-	path := strings.TrimSpace(getenv(EnvPasswordFile))
-	if path == "" {
-		return Config{}, false, fmt.Errorf("mail is half set up: %s is set but %s is not; set it, or unset %s to turn mail off", EnvHost, EnvPasswordFile, EnvHost)
-	}
+
 	pw, err := readPasswordFile(path)
 	if err != nil {
 		return Config{}, false, err

@@ -48,7 +48,7 @@ func consoleEnv(t *testing.T) string {
 	t.Setenv("HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS", "")
 	t.Setenv("HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS", "")
 	for _, k := range []string{"HATCHYARD_CONSOLE_SMTP_HOST", "HATCHYARD_CONSOLE_SMTP_PORT", "HATCHYARD_CONSOLE_SMTP_USER",
-		"HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE", "HATCHYARD_CONSOLE_SMTP_FROM"} {
+		"HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE", "HATCHYARD_CONSOLE_SMTP_FROM", "HATCHYARD_CONSOLE_SMTP_REGION"} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("PORT", "")
@@ -64,10 +64,10 @@ func consoleEnv(t *testing.T) string {
 // before it touches the database, and says what is missing.
 func TestConsoleRefusesHalfSetMail(t *testing.T) {
 	dir := consoleEnv(t)
-	t.Setenv("HATCHYARD_CONSOLE_SMTP_HOST", "smtp.example.test")
+	t.Setenv("HATCHYARD_CONSOLE_SMTP_USER", "smtp-user")
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{"console"}, &stdout, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), "HATCHYARD_CONSOLE_SMTP_PORT") {
+	if code != 1 || !strings.Contains(stderr.String(), "HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE") {
 		t.Fatalf("exit=%d stderr=%q", code, stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(dir, "console.db")); !os.IsNotExist(err) {
@@ -75,7 +75,7 @@ func TestConsoleRefusesHalfSetMail(t *testing.T) {
 	}
 }
 
-func TestConsoleMailOffWithoutHost(t *testing.T) {
+func TestConsoleMailOffWithoutUser(t *testing.T) {
 	consoleEnv(t)
 	m, err := consoleMail()
 	if err != nil || m != nil {

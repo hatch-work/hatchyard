@@ -89,8 +89,8 @@ func consoleOIDCDevClients() (bool, error) {
 	}
 }
 
-// consoleMail reads the SMTP settings (mail.ConfigFromEnv). With no
-// HATCHYARD_CONSOLE_SMTP_HOST the console sends no email (nil); a half-set
+// consoleMail reads the SMTP settings (mail.ConfigFromEnv). With neither
+// HATCHYARD_CONSOLE_SMTP_USER nor ..._PASSWORD_FILE the console sends no email (nil); a half-set
 // configuration is an error, so it never starts without mail by mistake.
 func consoleMail() (mail.Sender, error) {
 	cfg, on, err := mail.ConfigFromEnv(os.Getenv)
@@ -235,14 +235,17 @@ The console is configured by environment variables:
                                        and named in the suspended-workspace banner
   HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS   1 to accept sign-in clients added with --dev (plain http to localhost),
                                        for a console on a developer's machine; never on a console people use
-  HATCHYARD_CONSOLE_SMTP_HOST          optional: the mail server that sends password reset links; without it
-                                       the forgotten-password page tells people to ask an admin. When set, the
-                                       next four are required. The connection is always encrypted (port 465:
-                                       TLS from the start; any other port: STARTTLS)
-  HATCHYARD_CONSOLE_SMTP_PORT          the mail server's port, such as 587 or 465
-  HATCHYARD_CONSOLE_SMTP_USER          the login for the mail server
+  HATCHYARD_CONSOLE_SMTP_USER          optional: the login for the mail server that sends password reset links. Mail is on
+                                       when this and the password file are both set (one alone stops the console);
+                                       with neither, the forgotten-password page tells people to ask an admin. The
+                                       connection is always encrypted (port 465: TLS from the start; any other
+                                       port: STARTTLS)
   HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE a file holding the mail server's password (not readable by every user)
-  HATCHYARD_CONSOLE_SMTP_FROM          the sender address, such as console@example.com
+  HATCHYARD_CONSOLE_SMTP_REGION        the Amazon SES region (default us-east-2); the mail server is email-smtp.<region>.amazonaws.com
+  HATCHYARD_CONSOLE_SMTP_HOST          optional: a different mail server, instead of the one from the region
+  HATCHYARD_CONSOLE_SMTP_PORT          optional: the mail server's port (default 587; 465 for TLS from the start)
+  HATCHYARD_CONSOLE_SMTP_FROM          optional: the sender address (default noreply@ plus the host of the
+                                       console's public address); required if there is no public address
   HATCHYARD_SENTRY_ISSUES_URL          optional: your Sentry project's issues address, such as
                                        https://sentry.example.com/organizations/example/issues/; the admin Health page then
                                        links each error to Sentry by its trace ID

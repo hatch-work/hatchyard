@@ -85,7 +85,7 @@ func runConsoleImport(ctx context.Context, args []string, io IO) int {
 			return stop(fmt.Errorf("the console's mail settings are not right: %v.", err))
 		}
 		if mailer == nil {
-			return stop(errors.New(`mail is not set up on this console (HATCHYARD_CONSOLE_SMTP_HOST is not set), so the set-your-password emails cannot be sent. Set up mail, or run again with --no-mail; people then use "Forgot your password?" on the sign-in page once mail is set up.`))
+			return stop(errors.New(`mail is not set up on this console (HATCHYARD_CONSOLE_SMTP_USER and HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE are not set), so the set-your-password emails cannot be sent. Set up mail, or run again with --no-mail; people then use "Forgot your password?" on the sign-in page once mail is set up.`))
 		}
 		publicURL := os.Getenv("HATCHYARD_CONSOLE_PUBLIC_URL")
 		if err := console.CheckPublicURL(publicURL); err != nil {
