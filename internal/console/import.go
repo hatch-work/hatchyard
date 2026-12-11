@@ -33,6 +33,14 @@ import (
 // memberships_one_team), so a person already in another team, or listed
 // for two companies, is refused for all but one of them.
 //
+// One exception: an account that signed up on its own has a team of its
+// own, named after its email. When a company with no team yet lists that
+// account as admin, and the account is its team's only member and admin,
+// with no open invites, and the team is no other company's, the company
+// takes over (adopts) that team instead of making one: the team is renamed
+// to the company's name, given the file's short name when it is free, and
+// recorded for the company like a made team. A re-run then finds it there.
+//
 // New accounts get a password nobody knows (the hash of random bytes that
 // are thrown away) and, after the commit, a set-your-password email: a
 // password reset link (reset.go) that works for inviteLife.
@@ -92,11 +100,13 @@ type ImportAnswer struct {
 	Accounts []ImportAccount `json:"accounts"`
 }
 
-// ImportTeam is a company's team.
+// ImportTeam is a company's team. Adopted is set when this import took
+// over an existing team for the company instead of making one.
 type ImportTeam struct {
 	CompanyID string `json:"company_id"`
 	TeamID    string `json:"team_id"`
 	ShortName string `json:"short_name"`
+	Adopted   bool   `json:"adopted,omitempty"`
 }
 
 // ImportAccount is a person's account: sub is the ID token's subject.
@@ -120,7 +130,9 @@ type ImportReport struct {
 
 	Rows, RowsRefused                     int
 	TeamsMade, AccountsMade, MembersAdded int
-	MailSent                              int
+	// TeamsAdopted are the existing teams taken over for companies.
+	TeamsAdopted int
+	MailSent     int
 }
 
 // importRow is one row of the file.
@@ -137,6 +149,10 @@ type importRow struct {
 	acctDisabled bool
 	memberTeam   int64 // 0: in no team
 	memberRole   Role
+	// adoptBlock is why memberTeam cannot be taken over for a company
+	// ("" when it can), and memberShort is its short name; both are set
+	// only when the account is in a team.
+	adoptBlock, memberShort string
 }
 
 func (r *importRow) ok() bool { return r.refused == "" && r.personRefused == "" }
@@ -150,6 +166,16 @@ type importCompany struct {
 	teamID    int64
 	teamShort string
 	teamName  string
+	// shortTakenBy is the team that already holds shortName, for a
+	// company with no team yet; 0 when it is free.
+	shortTakenBy int64
+	// shortKept says the team keeps its own short name, since the file's
+	// is another team's.
+	shortKept string
+	// adopt is the row whose account's own team the company takes over,
+	// when it has no team yet; adopted is set once that is saved.
+	adopt   *importRow
+	adopted bool
 }
 
 func (c *importCompany) okRows() []*importRow {
@@ -217,7 +243,7 @@ func Import(ctx context.Context, st *Store, f *ImportFile, opt ImportOptions) (*
 		opt.PublicURL = strings.TrimRight(opt.PublicURL, "/")
 	}
 	companies := checkImportRows(rows)
-	if err := st.lookupImport(companies, rows); err != nil {
+	if err := st.lookupImport(companies, rows, opt.Now()); err != nil {
 		return nil, err
 	}
 	settleImport(companies)
@@ -376,7 +402,7 @@ func checkImportRows(rows []*importRow) []*importCompany {
 
 // lookupImport reads, without changing anything, each company's team and
 // each person's account and membership, and checks the short names.
-func (s *Store) lookupImport(companies []*importCompany, rows []*importRow) error {
+func (s *Store) lookupImport(companies []*importCompany, rows []*importRow, now time.Time) error {
 	wanted := map[string]string{} // short name -> company that asked first
 	for _, c := range companies {
 		err := s.db.QueryRow(`SELECT t.id, t.name, COALESCE(t.short_name, '') FROM company_teams ct JOIN teams t ON t.id = ct.team_id
@@ -389,7 +415,14 @@ func (s *Store) lookupImport(companies []*importCompany, rows []*importRow) erro
 		}
 		if c.teamID != 0 {
 			if c.shortName != "" && c.shortName != c.teamShort {
-				c.refused = shortNameMismatch(c.shortName, c.teamShort)
+				kept, err := keptShortName(s.db, c, c.teamID, c.teamShort)
+				if err != nil {
+					return err
+				}
+				if kept == "" {
+					c.refused = shortNameMismatch(c.shortName, c.teamShort)
+				}
+				c.shortKept = kept
 			}
 			continue
 		}
@@ -400,10 +433,10 @@ func (s *Store) lookupImport(companies []*importCompany, rows []*importRow) erro
 			c.refused = fmt.Sprintf("short name %q is not allowed: use 3 to 40 lower-case letters, digits and single dashes, with no dash at either end", c.shortName)
 			continue
 		}
-		var taken int
-		err = s.db.QueryRow(`SELECT 1 FROM teams WHERE short_name = ?`, c.shortName).Scan(&taken)
+		// A taken short name refuses the company unless it takes over a
+		// team (settleImport decides).
+		err = s.db.QueryRow(`SELECT id FROM teams WHERE short_name = ?`, c.shortName).Scan(&c.shortTakenBy)
 		if err == nil {
-			c.refused = shortNameTaken(c.shortName)
 			continue
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -420,6 +453,8 @@ func (s *Store) lookupImport(companies []*importCompany, rows []*importRow) erro
 		disabled bool
 		team     int64
 		role     Role
+		block    string
+		short    string
 	}
 	seen := map[string]*person{}
 	for _, r := range rows {
@@ -442,34 +477,112 @@ func (s *Store) lookupImport(companies []*importCompany, rows []*importRow) erro
 					return err
 				}
 				p.role = Role(role)
+				if p.team != 0 {
+					if p.block, err = adoptBlock(s.db, p.team, p.role, p.disabled, now); err != nil {
+						return err
+					}
+					if err := s.db.QueryRow(`SELECT COALESCE(short_name, '') FROM teams WHERE id = ?`, p.team).Scan(&p.short); err != nil {
+						return err
+					}
+				}
 			}
 			seen[r.email] = p
 		}
 		r.acctID, r.acctDisabled, r.memberTeam, r.memberRole = p.id, p.disabled, p.team, p.role
+		r.adoptBlock, r.memberShort = p.block, p.short
 	}
 	return nil
 }
 
+// rowQuerier is a *sql.DB or a *sql.Tx.
+type rowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// adoptBlock is why team teamID, whose member has role and disabled,
+// cannot be taken over for a company, or "" when it can: the member must
+// be its only member and its admin, turned on, the team must have no open
+// invites, and no company may have it already.
+func adoptBlock(q rowQuerier, teamID int64, role Role, disabled bool, now time.Time) (string, error) {
+	var members, invites int
+	if err := q.QueryRow(`SELECT count(*) FROM memberships WHERE team_id = ?`, teamID).Scan(&members); err != nil {
+		return "", err
+	}
+	if err := q.QueryRow(`SELECT count(*) FROM invites WHERE team_id = ? AND used_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?`,
+		teamID, ts(now)).Scan(&invites); err != nil {
+		return "", err
+	}
+	var company string
+	err := q.QueryRow(`SELECT company_id FROM company_teams WHERE team_id = ?`, teamID).Scan(&company)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	switch {
+	case company != "":
+		return "that team is already company " + company + "'s team", nil
+	case members > 1:
+		return "that team has other members", nil
+	case role != RoleAdmin:
+		return "they are not that team's admin", nil
+	case disabled:
+		return "their account is turned off", nil
+	case invites > 0:
+		return "that team has open invites", nil
+	}
+	return "", nil
+}
+
+// keptShortName is the note for company c, whose team teamID keeps its
+// short name short since the file's short name is another team's, or ""
+// when the file's short name is free (the company is then refused).
+func keptShortName(q rowQuerier, c *importCompany, teamID int64, short string) (string, error) {
+	var holder int64
+	err := q.QueryRow(`SELECT id FROM teams WHERE short_name = ?`, c.shortName).Scan(&holder)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && holder == teamID) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return shortNameKept(c.id, c.shortName, short), nil
+}
+
 // settleImport refuses the people who would be in two teams, and the new
-// teams that would have no admin, until nothing changes.
+// teams that would have no admin or a taken short name, until nothing
+// changes. A company with no team takes over the team of the first of its
+// admins whose own team can be taken over (adoptBlock).
 func settleImport(companies []*importCompany) {
 	for {
 		claimed := map[string]*importRow{} // email -> the row that takes it
 		for _, c := range companies {
+			c.adopt = nil
 			for _, r := range c.rows {
 				r.personRefused = ""
 				if r.refused != "" || c.refused != "" {
 					continue
 				}
 				switch {
+				case r.memberTeam != 0 && c.teamID == 0 && r.role == RoleAdmin:
+					switch {
+					case r.adoptBlock != "":
+						r.personRefused = cannotAdopt(r.email, c.id, r.adoptBlock)
+					case c.adopt != nil:
+						r.personRefused = inAnotherTeam(r.email)
+					default:
+						if first, ok := claimed[r.email]; ok {
+							r.personRefused = alsoListed(r.email, first)
+							continue
+						}
+						claimed[r.email] = r
+						c.adopt = r
+					}
 				case r.memberTeam != 0 && (c.teamID == 0 || r.memberTeam != c.teamID):
 					r.personRefused = inAnotherTeam(r.email)
 				case r.memberTeam != 0:
 					// Already a member of this company's team.
 				default:
 					if first, ok := claimed[r.email]; ok {
-						r.personRefused = fmt.Sprintf("%s is also listed for company %s on line %d; an account can be in only one team on this console, so list them under one company only",
-							r.email, first.companyID, first.line)
+						r.personRefused = alsoListed(r.email, first)
 						continue
 					}
 					claimed[r.email] = r
@@ -479,6 +592,20 @@ func settleImport(companies []*importCompany) {
 		changed := false
 		for _, c := range companies {
 			if c.refused != "" || c.teamID != 0 {
+				continue
+			}
+			if c.adopt != nil {
+				// The adopted team keeps its own short name when the
+				// file's is another team's.
+				c.shortKept = ""
+				if c.shortTakenBy != 0 && c.shortTakenBy != c.adopt.memberTeam {
+					c.shortKept = shortNameKept(c.id, c.shortName, c.adopt.memberShort)
+				}
+				continue
+			}
+			if c.shortTakenBy != 0 {
+				c.refused = shortNameTaken(c.shortName)
+				changed = true
 				continue
 			}
 			ok := c.okRows()
@@ -503,13 +630,25 @@ func planImport(companies []*importCompany, rep *ImportReport) {
 		if len(ok) == 0 {
 			continue
 		}
-		if c.teamID == 0 {
+		switch {
+		case c.adopt != nil:
+			short := c.adopt.memberShort
+			if c.shortName != "" && c.shortKept == "" {
+				short = c.shortName
+			}
+			rep.Planned = append(rep.Planned, fmt.Sprintf("line %d: would take over the team of %s for company %s, renamed %q, short name %s",
+				c.adopt.line, c.adopt.email, c.id, c.name, short))
+			rep.TeamsAdopted++
+		case c.teamID == 0:
 			short := "made from its name"
 			if c.shortName != "" {
 				short = c.shortName
 			}
 			rep.Planned = append(rep.Planned, fmt.Sprintf("would make team %q for company %s, short name %s", c.name, c.id, short))
 			rep.TeamsMade++
+		}
+		if c.shortKept != "" {
+			rep.Warnings = append(rep.Warnings, c.shortKept)
 		}
 		for _, r := range ok {
 			switch {
@@ -549,6 +688,22 @@ func inAnotherTeam(email string) string {
 	return fmt.Sprintf("%s is already in another team; an account can be in only one team on this console, so remove them from that team first or leave this row out", email)
 }
 
+func cannotAdopt(email, companyID, why string) string {
+	return fmt.Sprintf("%s is already in another team, which cannot become company %s's team because %s; an account can be in only one team on this console, so remove them from that team first or leave this row out",
+		email, companyID, why)
+}
+
+func alsoListed(email string, first *importRow) string {
+	return fmt.Sprintf("%s is also listed for company %s on line %d; an account can be in only one team on this console, so list them under one company only",
+		email, first.companyID, first.line)
+}
+
+// shortNameKept notes a team that keeps its short name, kept, since the
+// file's, asked, is another team's.
+func shortNameKept(companyID, asked, kept string) string {
+	return fmt.Sprintf("company %s's team keeps short name %s: short name %s is already used by another team", companyID, kept, asked)
+}
+
 // importAnswer is the answer: the teams and accounts of the rows that are
 // matched, from the database ids read or made. A dry run gives only the
 // ones that already exist.
@@ -561,7 +716,7 @@ func importAnswer(companies []*importCompany) ImportAnswer {
 			continue
 		}
 		if c.teamID != 0 {
-			ans.Teams = append(ans.Teams, ImportTeam{CompanyID: c.id, TeamID: strconv.FormatInt(c.teamID, 10), ShortName: c.teamShort})
+			ans.Teams = append(ans.Teams, ImportTeam{CompanyID: c.id, TeamID: strconv.FormatInt(c.teamID, 10), ShortName: c.teamShort, Adopted: c.adopted})
 		}
 		for _, r := range ok {
 			if r.acctID != 0 {
@@ -644,10 +799,16 @@ func (s *Store) applyImport(ctx context.Context, companies []*importCompany, opt
 			}
 			continue
 		}
+		if c.shortKept != "" {
+			rep.Warnings = append(rep.Warnings, c.shortKept)
+		}
 		rep.Warnings = append(rep.Warnings, res.warnings...)
 		created = append(created, res.created...)
 		if res.teamMade {
 			rep.TeamsMade++
+		}
+		if res.teamAdopted {
+			rep.TeamsAdopted++
 		}
 		rep.AccountsMade += len(res.created)
 		rep.MembersAdded += res.added
@@ -662,10 +823,11 @@ type companyRefusal struct{ reason string }
 func (e *companyRefusal) Error() string { return e.reason }
 
 type companyResult struct {
-	teamMade bool
-	created  []importedAccount
-	added    int
-	warnings []string
+	teamMade    bool
+	teamAdopted bool
+	created     []importedAccount
+	added       int
+	warnings    []string
 }
 
 // applyCompany saves one company: its team, and its rows' accounts and
@@ -687,9 +849,22 @@ func (s *Store) applyCompany(ctx context.Context, c *importCompany, ok []*import
 		WHERE ct.company_id = ?`, c.id).Scan(&teamID, &teamName, &short)
 	switch {
 	case err == nil:
+		c.shortKept = ""
 		if c.shortName != "" && c.shortName != short {
-			return res, &companyRefusal{shortNameMismatch(c.shortName, short)}
+			kept, err := keptShortName(tx, c, teamID, short)
+			if err != nil {
+				return res, err
+			}
+			if kept == "" {
+				return res, &companyRefusal{shortNameMismatch(c.shortName, short)}
+			}
+			c.shortKept = kept
 		}
+	case errors.Is(err, sql.ErrNoRows) && c.adopt != nil:
+		if teamID, teamName, short, err = adoptTeam(tx, c, now); err != nil {
+			return res, err
+		}
+		res.teamAdopted = true
 	case errors.Is(err, sql.ErrNoRows):
 		teamName = c.name
 		r, err := tx.Exec(`INSERT INTO teams (name, created_at) VALUES (?, ?)`, c.name, ts(now))
@@ -803,7 +978,7 @@ func (s *Store) applyCompany(ctx context.Context, c *importCompany, ok []*import
 	if err := tx.Commit(); err != nil {
 		return res, err
 	}
-	c.teamID, c.teamName, c.teamShort = teamID, teamName, short
+	c.teamID, c.teamName, c.teamShort, c.adopted = teamID, teamName, short, res.teamAdopted
 	for _, o := range outcomes {
 		r := o.row
 		r.personRefused = o.refused
@@ -813,6 +988,76 @@ func (s *Store) applyCompany(ctx context.Context, c *importCompany, ok []*import
 		}
 	}
 	return res, nil
+}
+
+// adoptTeam takes over, inside tx, the own team of company c's adopt row's
+// account for c: it checks again that the team can be taken over, renames
+// it to the company's name, gives it the file's short name when that is
+// free (otherwise c.shortKept says it keeps its own), and records it as
+// the company's team. It returns the team's id, name and short name.
+func adoptTeam(tx *sql.Tx, c *importCompany, now time.Time) (int64, string, string, error) {
+	r := c.adopt
+	changed := &companyRefusal{fmt.Sprintf("the team of %s, which company %s was to take over, changed during the import; run the import again", r.email, c.id)}
+	a, err := scanAccount(tx.QueryRow(`SELECT `+accountColumns+` FROM accounts WHERE email = ?`, r.email))
+	if errors.Is(err, ErrNotFound) {
+		return 0, "", "", changed
+	}
+	if err != nil {
+		return 0, "", "", err
+	}
+	var teamID int64
+	var role string
+	err = tx.QueryRow(`SELECT team_id, role FROM memberships WHERE account_id = ?`, a.ID).Scan(&teamID, &role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", "", changed
+	}
+	if err != nil {
+		return 0, "", "", err
+	}
+	block, err := adoptBlock(tx, teamID, Role(role), a.Disabled, now)
+	if err != nil {
+		return 0, "", "", err
+	}
+	if block != "" {
+		return 0, "", "", &companyRefusal{cannotAdopt(r.email, c.id, block)}
+	}
+	var short string
+	if err := tx.QueryRow(`SELECT COALESCE(short_name, '') FROM teams WHERE id = ?`, teamID).Scan(&short); err != nil {
+		return 0, "", "", err
+	}
+	if _, err := tx.Exec(`UPDATE teams SET name = ? WHERE id = ?`, c.name, teamID); err != nil {
+		return 0, "", "", err
+	}
+	c.shortKept = ""
+	switch {
+	case c.shortName != "" && c.shortName != short:
+		kept, err := keptShortName(tx, c, teamID, short)
+		if err != nil {
+			return 0, "", "", err
+		}
+		if kept != "" {
+			c.shortKept = kept
+		} else {
+			if _, err := tx.Exec(`UPDATE teams SET short_name = ? WHERE id = ?`, c.shortName, teamID); err != nil {
+				return 0, "", "", err
+			}
+			short = c.shortName
+		}
+	case short == "":
+		if err := assignShortName(tx, teamID, c.name); err != nil {
+			return 0, "", "", err
+		}
+		if err := tx.QueryRow(`SELECT short_name FROM teams WHERE id = ?`, teamID).Scan(&short); err != nil {
+			return 0, "", "", err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO company_teams (company_id, team_id, created_at) VALUES (?, ?, ?)`, c.id, teamID, ts(now)); err != nil {
+		return 0, "", "", err
+	}
+	if err := auditTo(tx, a.ID, "team_adopted", "company "+c.id+" took over team "+short, now); err != nil {
+		return 0, "", "", err
+	}
+	return teamID, c.name, short, nil
 }
 
 // mailImported sends each account the import made a set-your-password

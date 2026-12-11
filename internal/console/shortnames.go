@@ -20,7 +20,9 @@ import (
 // team's short name after it is set, not even renaming the team. The one
 // exception is the migration that re-derives email-named teams' short names
 // (rederiveEmailShortNames), run once before the first app was registered
-// (2026-12-10). Never add another.
+// (2026-12-10), and the import's take-over of an account's own team for a
+// company (adoptTeam in import.go), which sets the company's short name on
+// a team its owner made alone. Never add another.
 
 const (
 	// shortNameBase is the longest a short name made from a team's name is,

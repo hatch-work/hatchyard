@@ -741,3 +741,207 @@ func TestImportFileUsedOnce(t *testing.T) {
 		t.Fatal("a parsed file was imported twice")
 	}
 }
+
+// soloAccount is an account that signed up on its own: the only member and
+// admin of a team named after its email. It returns the account and team.
+func (e *importEnv) soloAccount(email string) (int64, int64) {
+	e.t.Helper()
+	id := e.addAccount(email, "a long test password", false)
+	m, err := e.store.MembershipOf(id)
+	if err != nil || m.Role != RoleAdmin {
+		e.t.Fatalf("own team %+v %v", m, err)
+	}
+	return id, m.TeamID
+}
+
+// A company with no team takes over the own team of the admin it lists,
+// when that admin is the team's only member: the team is renamed, gets the
+// file's short name and is recorded for the company. The others join it.
+func TestImportAdoptsSoleAdminTeam(t *testing.T) {
+	e := newImportEnv(t)
+	id, team := e.soloAccount("owner@example.com")
+	rep := e.run(importFile(
+		"c-1,Acme Bakery,acme,new@example.com,,,,developer",
+		"c-1,Acme Bakery,acme,owner@example.com,,,,admin",
+	))
+	if len(rep.Refused) != 0 || len(rep.Warnings) != 0 {
+		t.Fatalf("refused %v warnings %v", rep.Refused, rep.Warnings)
+	}
+	if rep.TeamsAdopted != 1 || rep.TeamsMade != 0 || rep.AccountsMade != 1 || rep.MembersAdded != 0 {
+		t.Fatalf("report %+v", rep)
+	}
+	tm := e.mustTeamOf("c-1")
+	if tm.ID != team || tm.Name != "Acme Bakery" || tm.ShortName != "acme" {
+		t.Fatalf("team %+v, want team %d renamed", tm, team)
+	}
+	if m, _ := e.store.MembershipOf(id); m.TeamID != team || m.Role != RoleAdmin {
+		t.Fatalf("owner membership %+v", m)
+	}
+	if m, _ := e.store.MembershipOf(e.mustAccount("new@example.com").ID); m.TeamID != team || m.Role != RoleDeveloper {
+		t.Fatalf("new membership %+v", m)
+	}
+	if n := rowCount(t, e.testEnv, "teams"); n != 1 {
+		t.Fatalf("%d teams", n)
+	}
+	want := ImportTeam{CompanyID: "c-1", TeamID: strconv.FormatInt(team, 10), ShortName: "acme", Adopted: true}
+	if len(rep.Answer.Teams) != 1 || rep.Answer.Teams[0] != want {
+		t.Fatalf("answer %+v", rep.Answer.Teams)
+	}
+	if !strings.Contains(answerJSON(t, rep), `"adopted": true`) {
+		t.Fatalf("answer %s", answerJSON(t, rep))
+	}
+	if n := len(e.auditRows("team_adopted")); n != 1 {
+		t.Fatalf("%d team_adopted lines", n)
+	}
+	// Only the made account is mailed.
+	if sent := e.sent.Sent(); len(sent) != 1 || sent[0].To != "new@example.com" {
+		t.Fatalf("mails %+v", sent)
+	}
+}
+
+// When the file's short name is another team's, the adopted team keeps its
+// own, and the report says so.
+func TestImportAdoptKeepsTakenShortName(t *testing.T) {
+	e := newImportEnv(t)
+	e.addAccount("acme@example.org", "a long test password", false) // team "acme"
+	_, team := e.soloAccount("owner@example.com")                   // team "owner"
+	rep := e.run(importFile("c-1,Acme Bakery,acme,owner@example.com,,,,admin"))
+	if len(rep.Refused) != 0 || rep.TeamsAdopted != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	want := "company c-1's team keeps short name owner: short name acme is already used by another team"
+	if strings.Join(rep.Warnings, "\n") != want {
+		t.Fatalf("warnings %v", rep.Warnings)
+	}
+	if tm := e.mustTeamOf("c-1"); tm.ID != team || tm.Name != "Acme Bakery" || tm.ShortName != "owner" {
+		t.Fatalf("team %+v", tm)
+	}
+	if rep.Answer.Teams[0].ShortName != "owner" {
+		t.Fatalf("answer %+v", rep.Answer)
+	}
+	// A second run changes nothing and refuses nothing.
+	before := e.counts()
+	again := e.run(importFile("c-1,Acme Bakery,acme,owner@example.com,,,,admin"))
+	if len(again.Refused) != 0 || again.TeamsAdopted+again.TeamsMade != 0 || strings.Join(again.Warnings, "\n") != want {
+		t.Fatalf("re-run %+v", again)
+	}
+	if after := e.counts(); !mapsEqual(before, after) {
+		t.Fatalf("rows changed: %v -> %v", before, after)
+	}
+}
+
+// A second run finds the adopted team through the company's record and
+// changes nothing.
+func TestImportAdoptRerunChangesNothing(t *testing.T) {
+	e := newImportEnv(t)
+	_, team := e.soloAccount("owner@example.com")
+	file := importFile(
+		"c-1,Acme Bakery,acme,owner@example.com,,,,admin",
+		"c-1,Acme Bakery,acme,dev@example.com,,,,developer",
+	)
+	first := e.run(file)
+	if len(first.Refused) != 0 || first.TeamsAdopted != 1 {
+		t.Fatalf("first %+v", first)
+	}
+	before := e.counts()
+	e.sent.Reset()
+	e.clock.Advance(time.Hour)
+	again := e.run(file)
+	if len(again.Refused)+len(again.Warnings) != 0 ||
+		again.TeamsAdopted+again.TeamsMade+again.AccountsMade+again.MembersAdded+again.MailSent != 0 {
+		t.Fatalf("re-run %+v", again)
+	}
+	if after := e.counts(); !mapsEqual(before, after) || len(e.sent.Sent()) != 0 {
+		t.Fatalf("rows changed: %v -> %v", before, after)
+	}
+	want := ImportTeam{CompanyID: "c-1", TeamID: strconv.FormatInt(team, 10), ShortName: "acme"}
+	if len(again.Answer.Teams) != 1 || again.Answer.Teams[0] != want {
+		t.Fatalf("answer %+v", again.Answer.Teams)
+	}
+	if tm := e.mustTeamOf("c-1"); tm.Name != "Acme Bakery" || tm.ShortName != "acme" {
+		t.Fatalf("team %+v", tm)
+	}
+}
+
+// A dry run says it would take the team over, and changes nothing.
+func TestImportAdoptDryRun(t *testing.T) {
+	e := newImportEnv(t)
+	_, team := e.soloAccount("owner@example.com")
+	before := e.counts()
+	rep := e.runWith(importFile(
+		"c-1,Acme Bakery,acme,owner@example.com,,,,admin",
+		"c-1,Acme Bakery,acme,dev@example.com,,,,developer",
+	), e.options(true, e.sent))
+	if after := e.counts(); !mapsEqual(before, after) || len(e.sent.Sent()) != 0 {
+		t.Fatalf("dry run changed: %v -> %v", before, after)
+	}
+	wantPlan := []string{
+		`line 2: would take over the team of owner@example.com for company c-1, renamed "Acme Bakery", short name acme`,
+		"line 3: would make account dev@example.com in company c-1's team, as developer",
+	}
+	if strings.Join(rep.Planned, "\n") != strings.Join(wantPlan, "\n") {
+		t.Fatalf("planned:\n%s", strings.Join(rep.Planned, "\n"))
+	}
+	if len(rep.Refused) != 0 || rep.TeamsAdopted != 1 || rep.TeamsMade != 0 || rep.AccountsMade != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	tm, err := e.store.Team(team)
+	if err != nil || tm.Name != "owner@example.com" || tm.ShortName != "owner" {
+		t.Fatalf("team %+v %v", tm, err)
+	}
+}
+
+// A team that cannot be taken over is refused as before, with why.
+func TestImportAdoptRefusals(t *testing.T) {
+	refusal := func(why string) string {
+		return "line 2: owner@example.com is already in another team, which cannot become company c-1's team because " + why +
+			"; an account can be in only one team on this console, so remove them from that team first or leave this row out"
+	}
+	for name, tc := range map[string]struct {
+		setup func(e *importEnv, id, team int64)
+		why   string
+	}{
+		"another member": {func(e *importEnv, id, team int64) {
+			other := e.addAccount("other@example.com", "a long test password", false)
+			if _, err := e.store.db.Exec(`UPDATE memberships SET team_id = ?, role = 'contributor' WHERE account_id = ?`, team, other); err != nil {
+				t.Fatal(err)
+			}
+		}, "that team has other members"},
+		"not admin": {func(e *importEnv, id, team int64) {
+			if _, err := e.store.db.Exec(`UPDATE memberships SET role = 'developer' WHERE account_id = ?`, id); err != nil {
+				t.Fatal(err)
+			}
+		}, "they are not that team's admin"},
+		"open invite": {func(e *importEnv, id, team int64) {
+			now := e.clock.Now()
+			if err := e.store.CreateTeamInvite(hashToken("an-invite"), "", id, team, RoleDeveloper, 0, now, now.Add(inviteLife)); err != nil {
+				t.Fatal(err)
+			}
+		}, "that team has open invites"},
+		"another company": {func(e *importEnv, id, team int64) {
+			if _, err := e.store.db.Exec(`INSERT INTO company_teams (company_id, team_id, created_at) VALUES ('c-9', ?, ?)`, team, ts(e.clock.Now())); err != nil {
+				t.Fatal(err)
+			}
+		}, "that team is already company c-9's team"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newImportEnv(t)
+			id, team := e.soloAccount("owner@example.com")
+			tc.setup(e, id, team)
+			before := e.counts()
+			rep := e.run(importFile("c-1,Acme Bakery,acme,owner@example.com,,,,admin"))
+			if strings.Join(rep.Refused, "\n") != refusal(tc.why) {
+				t.Fatalf("refused %v", rep.Refused)
+			}
+			if rep.TeamsAdopted+rep.TeamsMade != 0 || len(rep.Answer.Teams) != 0 {
+				t.Fatalf("report %+v", rep)
+			}
+			if after := e.counts(); !mapsEqual(before, after) {
+				t.Fatalf("rows changed: %v -> %v", before, after)
+			}
+			if tm, _ := e.store.Team(team); tm.Name != "owner@example.com" {
+				t.Fatalf("team renamed: %+v", tm)
+			}
+		})
+	}
+}

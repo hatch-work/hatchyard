@@ -167,7 +167,7 @@ func importSummary(rep *console.ImportReport, opt console.ImportOptions) string 
 	if opt.DryRun {
 		return fmt.Sprintf("Dry run, nothing was changed: %d of %d rows would be imported, making %s, %s and %s; %s refused.",
 			ok, rep.Rows, plural(rep.TeamsMade, "team"), plural(rep.AccountsMade, "account"),
-			plural(rep.MembersAdded, "membership for an existing account"), plural(rep.RowsRefused, "row"))
+			plural(rep.MembersAdded, "membership for an existing account"), plural(rep.RowsRefused, "row")) + adoptedSummary(rep, "would take over")
 	}
 	mail := "no set-your-password emails sent (--no-mail)"
 	if opt.Mail != nil {
@@ -175,7 +175,16 @@ func importSummary(rep *console.ImportReport, opt console.ImportOptions) string 
 	}
 	return fmt.Sprintf("Imported %d of %d rows: made %s, %s and %s; %s refused; %s.",
 		ok, rep.Rows, plural(rep.TeamsMade, "team"), plural(rep.AccountsMade, "account"),
-		plural(rep.MembersAdded, "membership for an existing account"), plural(rep.RowsRefused, "row"), mail)
+		plural(rep.MembersAdded, "membership for an existing account"), plural(rep.RowsRefused, "row"), mail) + adoptedSummary(rep, "took over")
+}
+
+// adoptedSummary tells how many existing teams the import took over (or
+// would), or nothing when none.
+func adoptedSummary(rep *console.ImportReport, verb string) string {
+	if rep.TeamsAdopted == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" It %s %s that already existed, for their companies.", verb, plural(rep.TeamsAdopted, "team"))
 }
 
 func plural(n int, one string) string {
