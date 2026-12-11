@@ -72,6 +72,7 @@ type Server struct {
 	products      map[string]map[string]any
 	webhooks      map[string]map[string]any
 	webhookOrder  []string
+	stale         map[string]bool
 }
 
 // New starts a fake that accepts key, and closes it when the test ends.
@@ -166,6 +167,27 @@ func (s *Server) AddWebhookEndpoint(url, apiVersion string, events []string) str
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.addWebhook(url, apiVersion, events)
+}
+
+// DeleteWebhookEndpoint removes an endpoint, as deleting it in the Stripe
+// dashboard does.
+func (s *Server) DeleteWebhookEndpoint(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deleteWebhook(id)
+}
+
+// ReplayStaleNext makes the next POST to path ("/v1/prices" or
+// "/v1/webhook_endpoints") answer 200 with a well-formed object that is not
+// in the account, as Stripe does when it replays a stored answer for an
+// idempotency key whose object was deleted or archived since.
+func (s *Server) ReplayStaleNext(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stale == nil {
+		s.stale = map[string]bool{}
+	}
+	s.stale[path] = true
 }
 
 // CompleteCheckout marks a session paid and complete, as if the customer
@@ -744,6 +766,13 @@ func (s *Server) createPrice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid", "Invalid recurring[interval].")
 		return
 	}
+	if s.takeStale("/v1/prices") {
+		writeJSON(w, map[string]any{
+			"id": s.newID("price"), "object": "price", "active": false, "currency": f.Get("currency"),
+			"unit_amount": amount, "lookup_key": nil, "product": product, "recurring": recurring,
+		})
+		return
+	}
 	var lookup any
 	if k := f.Get("lookup_key"); k != "" {
 		lookup = k
@@ -814,5 +843,26 @@ func (s *Server) createWebhook(w http.ResponseWriter, r *http.Request) {
 		out[k] = v
 	}
 	out["secret"] = fmt.Sprintf("whsec_fake%d", s.seq)
+	if s.takeStale("/v1/webhook_endpoints") {
+		s.deleteWebhook(id)
+	}
 	writeJSON(w, out)
+}
+
+func (s *Server) deleteWebhook(id string) {
+	delete(s.webhooks, id)
+	for i, w := range s.webhookOrder {
+		if w == id {
+			s.webhookOrder = append(s.webhookOrder[:i], s.webhookOrder[i+1:]...)
+			break
+		}
+	}
+}
+
+func (s *Server) takeStale(path string) bool {
+	if !s.stale[path] {
+		return false
+	}
+	delete(s.stale, path)
+	return true
 }

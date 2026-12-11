@@ -240,3 +240,86 @@ func TestBillingSetupNeedsItsSettings(t *testing.T) {
 		t.Fatal("an argument was accepted")
 	}
 }
+
+func TestBillingSetupNoticesStaleWebhookReplay(t *testing.T) {
+	fake, secretPath := billingSetupEnv(t, "sk_test_fakeBillingSetup1")
+	fake.ReplayStaleNext("/v1/webhook_endpoints")
+	code, out, stderr := runCLI("console", "billing-setup")
+	if code != 1 || !strings.Contains(stderr, "was made, but it is not in the account") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	if strings.Contains(out, "Webhook endpoint "+billingSetupHookURL+": created") {
+		t.Fatal("a stale answer was reported as created")
+	}
+	if _, err := os.Stat(secretPath); !os.IsNotExist(err) {
+		t.Fatal("a stale secret was written")
+	}
+	if strings.Contains(out+stderr, "whsec_") {
+		t.Fatal("a secret was printed")
+	}
+	// The next run makes the endpoint for real.
+	if code, out, stderr := runCLI("console", "billing-setup"); code != 0 || !strings.Contains(out, ": created.") {
+		t.Fatalf("rerun: exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+}
+
+func TestBillingSetupNoticesStalePriceReplay(t *testing.T) {
+	fake, _ := billingSetupEnv(t, "sk_test_fakeBillingSetup1")
+	fake.ReplayStaleNext("/v1/prices")
+	code, out, stderr := runCLI("console", "billing-setup")
+	if code != 1 || !strings.Contains(stderr, "Stripe answered that the price hatchyard_standard_month was made, but its lookup key does not name it") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	if len(posted(fake, "/v1/webhook_endpoints")) != 0 {
+		t.Fatal("it went on after a price it could not find")
+	}
+}
+
+func TestBillingSetupRemakesDeletedEndpoint(t *testing.T) {
+	fake, secretPath := billingSetupEnv(t, "sk_test_fakeBillingSetup1")
+	if code, _, stderr := runCLI("console", "billing-setup"); code != 0 {
+		t.Fatalf("first run: %q", stderr)
+	}
+	first := posted(fake, "/v1/webhook_endpoints")[0]
+	for _, id := range webhookIDs(t, fake) {
+		fake.DeleteWebhookEndpoint(id)
+	}
+	if err := os.Remove(secretPath); err != nil {
+		t.Fatal(err)
+	}
+	// Within Stripe's 24 hours: a reused key would replay the deleted endpoint.
+	code, out, stderr := runCLI("console", "billing-setup")
+	if code != 0 || !strings.Contains(out, ": created.") {
+		t.Fatalf("rerun: exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	hooks := posted(fake, "/v1/webhook_endpoints")
+	if len(hooks) != 2 || hooks[1].IdempotencyKey == first.IdempotencyKey {
+		t.Fatalf("the rerun reused idempotency key %q", first.IdempotencyKey)
+	}
+	if len(webhookIDs(t, fake)) != 1 {
+		t.Fatal("the endpoint is not in the account")
+	}
+}
+
+// webhookIDs lists the fake's endpoints through the client.
+func webhookIDs(t *testing.T, fake *stripetest.Server) []string {
+	t.Helper()
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "k")
+	if err := os.WriteFile(keyPath, []byte(fake.Key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := stripe.New(stripe.Config{KeyFile: keyPath, BaseURL: fake.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eps, err := c.ListWebhookEndpoints(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, e := range eps {
+		ids = append(ids, e.ID)
+	}
+	return ids
+}

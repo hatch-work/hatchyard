@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -81,6 +83,14 @@ func runConsoleBillingSetup(ctx context.Context, args []string, io IO) int {
 		mode = "live mode"
 	}
 	fmt.Fprintf(io.Stdout, "Setting up billing in Stripe (%s).\n", mode)
+	// Every key this run sends ends in a nonce of its own. Stripe keeps a
+	// key's answer for 24 hours, so a key reused by a later run would get
+	// back an object deleted since, and nothing would be made. Runs never
+	// need to share keys: each reads what Stripe has before making anything.
+	run, err := runNonce()
+	if err != nil {
+		return fail(io, err)
+	}
 
 	// Read the webhook endpoint first, so a refusal changes nothing.
 	hookURL := strings.TrimRight(publicURL, "/") + console.StripeWebhookPath
@@ -103,7 +113,7 @@ func runConsoleBillingSetup(ctx context.Context, args []string, io IO) int {
 		return fail(io, fmt.Errorf("The webhook endpoint uses API version %s; this console needs %s. Delete that endpoint in Stripe, then run billing-setup again.", version, stripe.APIVersion))
 	}
 
-	if err := setUpPrices(ctx, client, io); err != nil {
+	if err := setUpPrices(ctx, client, io, run); err != nil {
 		return fail(io, err)
 	}
 
@@ -123,9 +133,18 @@ func runConsoleBillingSetup(ctx context.Context, args []string, io IO) int {
 			fmt.Fprintf(io.Stdout, "It is %s in Stripe. Turn it on in the Stripe dashboard, or Stripe sends the console nothing.\n", existing.Status)
 		}
 	} else {
-		ep, err := client.CreateWebhookEndpoint(ctx, hookURL, events, "webhook:"+hookURL)
+		ep, err := client.CreateWebhookEndpoint(ctx, hookURL, events, "webhook:"+hookURL+":"+run)
 		if err != nil {
 			return fail(io, fmt.Errorf("the webhook endpoint could not be made in Stripe: %w", err))
+		}
+		// Believe the account, not the answer: only an endpoint the account
+		// lists sends events.
+		after, err := client.ListWebhookEndpoints(ctx)
+		if err != nil {
+			return fail(io, fmt.Errorf("the webhook endpoint was made, but the endpoints could not be read back from Stripe to check it: %w. Run billing-setup again.", err))
+		}
+		if !slices.ContainsFunc(after, func(e stripe.WebhookEndpoint) bool { return e.ID == ep.ID && e.URL == hookURL }) {
+			return fail(io, fmt.Errorf("Stripe answered that the webhook endpoint %s was made, but it is not in the account. Nothing was written to the webhook secret file. Run billing-setup again.", hookURL))
 		}
 		fmt.Fprintf(io.Stdout, "Webhook endpoint %s: created.\n", hookURL)
 		switch err := writeNewSecretFile(secretFile, ep.SigningSecret()); {
@@ -143,7 +162,7 @@ func runConsoleBillingSetup(ctx context.Context, args []string, io IO) int {
 
 // setUpPrices makes Stripe hold every price of the catalogue under its
 // lookup key, and prints what it did with each.
-func setUpPrices(ctx context.Context, c *stripe.Client, io IO) error {
+func setUpPrices(ctx context.Context, c *stripe.Client, io IO, run string) error {
 	prices := console.StripePrices()
 	found := make([]*stripe.Price, len(prices))
 	// The product of each plan: the one its prices already name, if any.
@@ -170,18 +189,27 @@ func setUpPrices(ctx context.Context, c *stripe.Client, io IO) error {
 			continue
 		}
 		if products[p.PlanID] == "" {
-			prod, err := c.CreateProduct(ctx, stripe.ProductParams{Name: p.PlanName, Metadata: map[string]string{"hatchyard_plan": p.PlanID}}, "product:"+p.PlanID)
+			prod, err := c.CreateProduct(ctx, stripe.ProductParams{Name: p.PlanName, Metadata: map[string]string{"hatchyard_plan": p.PlanID}}, "product:"+p.PlanID+":"+run)
 			if err != nil {
 				return fmt.Errorf("the product for the %s plan could not be made in Stripe: %w", p.PlanName, err)
 			}
 			products[p.PlanID] = prod.ID
 		}
-		_, err := c.CreatePrice(ctx, stripe.PriceParams{
+		made, err := c.CreatePrice(ctx, stripe.PriceParams{
 			Product: products[p.PlanID], Currency: "usd", UnitAmount: p.Cents, Interval: p.Interval,
 			LookupKey: p.LookupKey, TransferLookupKey: pr != nil,
-		}, fmt.Sprintf("price:%s:%d", p.LookupKey, p.Cents))
+		}, fmt.Sprintf("price:%s:%d:%s", p.LookupKey, p.Cents, run))
 		if err != nil {
 			return fmt.Errorf("the price %s could not be made in Stripe: %w", p.LookupKey, err)
+		}
+		// Checkout finds the price by its lookup key, so check that the key
+		// now names the price just made.
+		now, err := c.PriceByLookupKey(ctx, p.LookupKey)
+		if err != nil && !errors.Is(err, stripe.ErrPriceNotFound) {
+			return fmt.Errorf("the price %s was made, but could not be read back from Stripe to check it: %w. Run billing-setup again.", p.LookupKey, err)
+		}
+		if err != nil || now.ID != made.ID {
+			return fmt.Errorf("Stripe answered that the price %s was made, but its lookup key does not name it. Run billing-setup again.", p.LookupKey)
 		}
 		if pr == nil {
 			fmt.Fprintf(tw, "%s\t%s\t%s\tcreated\n", p.LookupKey, p.PlanName, dollars(p.Cents, p.Interval))
@@ -190,6 +218,15 @@ func setUpPrices(ctx context.Context, c *stripe.Client, io IO) error {
 		}
 	}
 	return nil
+}
+
+// runNonce is a random word that ends every idempotency key of one run.
+func runNonce() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("no random run number could be made: %w", err)
+	}
+	return hex.EncodeToString(b), nil
 }
 
 // samePrice reports whether Stripe's price is the catalogue's: the same
