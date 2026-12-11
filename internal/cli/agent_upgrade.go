@@ -150,7 +150,7 @@ func (a *agent) runUpgradeRequest(ctx context.Context, io IO, req gateway.Instal
 		// The release that runs: nothing to download or replace, and the
 		// program kept from before stays as it is. Its upgrade runs again.
 		fmt.Fprintf(io.Stdout, "This server already runs hatchyard %s; running its hatchyard upgrade again…\n", v)
-		if err := agentUpgradeDeps.run(ctx, exe, []string{"upgrade", "--config-dir", a.dir}, childUpgradeEnv(), io.Stdout, io.Stderr); err != nil {
+		if err := agentUpgradeDeps.run(ctx, exe, []string{"upgrade", "--config-dir", a.dir}, childUpgradeEnv(false), io.Stdout, io.Stderr); err != nil {
 			return "", &requestFailure{tail: true, msg: fmt.Sprintf("hatchyard upgrade with %s failed (%v). The program was not changed. Fix the cause shown below, then send the upgrade again.", v, err)}
 		}
 		msg := fmt.Sprintf("Hatchyard on this server runs %s; its hatchyard upgrade ran again.", v)
@@ -248,7 +248,7 @@ func (a *agent) runUpgradeRequest(ctx context.Context, io IO, req gateway.Instal
 	unlock()
 	locked = false
 	fmt.Fprintf(io.Stdout, "Running hatchyard upgrade with %s…\n", v)
-	err = agentUpgradeDeps.run(ctx, exe, []string{"upgrade", "--config-dir", a.dir}, childUpgradeEnv(), io.Stdout, io.Stderr)
+	err = agentUpgradeDeps.run(ctx, exe, []string{"upgrade", "--config-dir", a.dir}, childUpgradeEnv(true), io.Stdout, io.Stderr)
 	if err != nil {
 		if rerr := os.Rename(backup, exe); rerr != nil {
 			return "", &requestFailure{tail: true, msg: fmt.Sprintf("hatchyard upgrade with %s failed (%v), and the hatchyard from before could not be put back (%v): %s is still %s, and the one before is in %s. On the server, move it back with: sudo mv %s %s. Then fix the cause shown below and send the upgrade again.", v, err, rerr, exe, v, backup, backup, exe)}
@@ -264,16 +264,21 @@ func (a *agent) runUpgradeRequest(ctx context.Context, io IO, req gateway.Instal
 
 // childUpgradeEnv is the agent's environment for the new hatchyard's
 // upgrade, without HATCHYARD_SENTRY_DSN: the agent's error reporting
-// address is its own, and upgrade without it keeps the gateway's.
-func childUpgradeEnv() []string {
+// address is its own, and upgrade without it keeps the gateway's. It sets
+// agentSwappedVar to say whether the agent put a new program in place
+// (swapped) and so restarts into it once it has reported the request.
+func childUpgradeEnv(swapped bool) []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, agentDSNVar+"=") {
+		if strings.HasPrefix(kv, agentDSNVar+"=") || strings.HasPrefix(kv, agentSwappedVar+"=") {
 			continue
 		}
 		env = append(env, kv)
 	}
-	return env
+	if swapped {
+		return append(env, agentSwappedVar+"=1")
+	}
+	return append(env, agentSwappedVar+"=0")
 }
 
 // releaseURL is the address of a release file. version and file were
@@ -393,7 +398,7 @@ func programVersion(ctx context.Context, path string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, releaseVersionTimeout)
 	defer cancel()
 	out := &cappedBuffer{max: maxVersionOutput}
-	if err := agentUpgradeDeps.run(ctx, path, []string{"version"}, childUpgradeEnv(), out, io.Discard); err != nil {
+	if err := agentUpgradeDeps.run(ctx, path, []string{"version"}, childUpgradeEnv(false), out, io.Discard); err != nil {
 		return "", err
 	}
 	first, _, _ := strings.Cut(out.buf.String(), "\n")

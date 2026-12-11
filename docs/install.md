@@ -542,6 +542,18 @@ the release that worked; `journalctl -u hatchyard-agent` says so and why.
 This protects upgrades from this release on: an older `hatchyard-previous`
 does not have the check, and the start goes on without it.
 
+After such a rollback there is no `hatchyard-previous` any more: it was
+renamed back into place as the program. The next upgrade keeps the program it
+runs as a new `hatchyard-previous`. Until then the check before each start
+has no program to run, and the agent still starts: the unit's line is
+`ExecStartPre=-...`, and the `-` tells systemd to go on when that command is
+missing or fails.
+
+When an upgrade request is for the release the server already runs, the
+`hatchyard upgrade` it runs says the agent keeps running; only after the
+program was replaced does it say the agent restarts itself into the new
+release.
+
 A server set up by an older hatchyard keeps the program in `/usr/local/bin`,
 which the agent's service may not write, so an upgrade request fails and
 says so. Run `sudo hatchyard upgrade` by hand once, with this release or a

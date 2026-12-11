@@ -215,6 +215,17 @@ func (h *upgradeHarness) assertNothingChanged(t *testing.T) {
 	}
 }
 
+// swappedSays is the agentSwappedVar values env carries.
+func swappedSays(env []string) []string {
+	var got []string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, agentSwappedVar+"="); ok {
+			got = append(got, v)
+		}
+	}
+	return got
+}
+
 func noDSN(t *testing.T, what string, env []string) {
 	t.Helper()
 	for _, kv := range env {
@@ -261,6 +272,10 @@ func TestAgentUpgradeSucceeds(t *testing.T) {
 	}
 	noDSN(t, "the upgrade", h.upgradeEnv)
 	noDSN(t, "version", h.versionEnv)
+	// The upgrade is told the agent swapped its program and restarts.
+	if got := swappedSays(h.upgradeEnv); !slices.Equal(got, []string{"1"}) {
+		t.Fatalf("the upgrade got %s=%v", agentSwappedVar, got)
+	}
 	// Reported done first, then restarted into the new program with the
 	// agent's own arguments. Run by hand, no start check is set up.
 	if len(h.reexecs) != 1 || strings.Join(h.reexecs[0], " ") != h.exe+" "+h.exe+" agent --config-dir "+h.dir {
@@ -295,6 +310,7 @@ func TestAgentUpgradeSucceeds(t *testing.T) {
 // the upgrade runs again. The agent does not restart.
 func TestAgentUpgradeSameVersionOnlyRunsTheUpgradeAgain(t *testing.T) {
 	h := newUpgradeHarness(t)
+	t.Setenv(agentSwappedVar, "1")
 	Version = testUpgradeTo
 	if err := os.WriteFile(h.exe, []byte(testNewProgram), 0o755); err != nil {
 		t.Fatal(err)
@@ -311,6 +327,11 @@ func TestAgentUpgradeSameVersionOnlyRunsTheUpgradeAgain(t *testing.T) {
 	}
 	if len(h.runs) != 1 || h.runs[0] != "hatchyard upgrade --config-dir "+h.dir || len(h.verified) != 0 || len(h.reexecs) != 0 {
 		t.Fatalf("runs %v signature checks %d restarts %v", h.runs, len(h.verified), h.reexecs)
+	}
+	// The upgrade is told the program was not swapped, even when the
+	// agent itself was started with the variable set.
+	if got := swappedSays(h.upgradeEnv); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("the upgrade got %s=%v", agentSwappedVar, got)
 	}
 
 	// When that upgrade fails, the program stays as it is.
@@ -614,28 +635,57 @@ func TestChecksumFor(t *testing.T) {
 }
 
 // The upgrade an upgrade request runs does not restart the agent itself:
-// the agent is its parent and restarts once it has reported.
+// the agent is its parent. It says the agent restarts only when the agent
+// swapped its program first (agentSwappedVar=1); on a same-version upgrade
+// (agentSwappedVar=0) the agent keeps running, and it says so. An older
+// agent sets no variable: then a stale agent has swapped its program.
 func TestAgentRestartLeftToTheAgentThatAskedForTheUpgrade(t *testing.T) {
-	svc := &fakeAgentService{state: runningAgent(), stale: true}
+	const restarts = "The installer agent started this upgrade; it restarts itself into v0.3.12 once it has reported it.\n"
+	const keeps = "The installer agent started this upgrade with the program it already runs, so it keeps running and is not restarted.\n"
+	const keepsUnit = "The installer agent started this upgrade with the program it already runs, so it keeps running and is not restarted. Its service settings changed; to use them, once the upgrade has been reported run: sudo systemctl restart " + agentUnitName + "\n"
 	saved := agentRestartDeps
 	t.Cleanup(func() { agentRestartDeps = saved })
 	savedVersion := Version
 	Version = "v0.3.12"
 	t.Cleanup(func() { Version = savedVersion })
-	agentRestartDeps.service = svc
-	agentRestartDeps.ppid = func() int { return 4242 }
-	agentRestartDeps.tryLock = func(string) (func(), error) {
-		t.Fatal("the lock was taken")
-		return nil, nil
+	for _, c := range []struct {
+		name        string
+		swapped     string
+		stale       bool
+		unitChanged bool
+		want        string
+	}{
+		{"swapped", "1", false, false, restarts},
+		{"same version", "0", true, false, keeps},
+		{"same version, unit changed", "0", false, true, keepsUnit},
+		{"older agent, swapped", "", true, false, restarts},
+		{"older agent, same version", "", false, false, keeps},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			svc := &fakeAgentService{state: runningAgent(), stale: c.stale}
+			agentRestartDeps.service = svc
+			agentRestartDeps.ppid = func() int { return 4242 }
+			agentRestartDeps.getenv = func(k string) string {
+				if k == agentSwappedVar {
+					return c.swapped
+				}
+				return ""
+			}
+			agentRestartDeps.tryLock = func(string) (func(), error) {
+				t.Fatal("the lock was taken")
+				return nil, nil
+			}
+			if !upgradeStartedByAgent() {
+				t.Fatal("not seen as started by the agent")
+			}
+			var stdout bytes.Buffer
+			restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: io.Discard}, t.TempDir(), func(string) {}, c.unitChanged)
+			if svc.restarts != 0 || stdout.String() != c.want {
+				t.Fatalf("restarts %d stdout %q", svc.restarts, stdout.String())
+			}
+		})
 	}
-	if !upgradeStartedByAgent() {
-		t.Fatal("not seen as started by the agent")
-	}
-	var stdout bytes.Buffer
-	restartAgentAfterUpgrade(IO{Stdout: &stdout, Stderr: io.Discard}, t.TempDir(), func(string) {}, false)
-	if svc.restarts != 0 || stdout.String() != "The installer agent started this upgrade; it restarts itself into v0.3.12 once it has reported it.\n" {
-		t.Fatalf("restarts %d stdout %q", svc.restarts, stdout.String())
-	}
+	agentRestartDeps.service = &fakeAgentService{state: runningAgent()}
 	agentRestartDeps.ppid = func() int { return 1 }
 	if upgradeStartedByAgent() {
 		t.Fatal("an upgrade run by hand was seen as started by the agent")

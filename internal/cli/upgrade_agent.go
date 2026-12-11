@@ -59,6 +59,9 @@ var agentRestartDeps = struct {
 	// ppid is this process's parent: the agent, when an upgrade request
 	// runs this upgrade.
 	ppid func() int
+	// getenv reads agentSwappedVar, which the agent sets for the upgrade
+	// it runs.
+	getenv func(string) string
 }{
 	service: systemdAgent{},
 	tryLock: func(dir string) (func(), error) { return fileLock(dir)(bundles.InstallLock) },
@@ -67,6 +70,7 @@ var agentRestartDeps = struct {
 	wait:    agentRestartWait,
 	poll:    agentRestartPoll,
 	ppid:    os.Getppid,
+	getenv:  os.Getenv,
 }
 
 // restartAgentAfterUpgrade restarts the installer agent service when it
@@ -94,10 +98,18 @@ func restartAgentAfterUpgrade(io IO, dir string, log func(string), unitChanged b
 		fmt.Fprintf(io.Stdout, "The installer agent service is not running; it runs %s when it next starts.\n", Version)
 		return
 	case d.ppid != nil && st.PID == d.ppid():
-		// An upgrade request: the agent waits for this run, reports it,
-		// then restarts itself. Restarting it from here would stop this
-		// run with it.
-		fmt.Fprintf(io.Stdout, "The installer agent started this upgrade; it restarts itself into %s once it has reported it.\n", Version)
+		// An upgrade request: the agent waits for this run and reports it.
+		// Restarting it from here would stop this run with it. It restarts
+		// itself only when it put a new program in place first.
+		if agentSwappedProgram(d.service, st.PID) {
+			fmt.Fprintf(io.Stdout, "The installer agent started this upgrade; it restarts itself into %s once it has reported it.\n", Version)
+			return
+		}
+		msg := "The installer agent started this upgrade with the program it already runs, so it keeps running and is not restarted."
+		if unitChanged {
+			msg += " Its service settings changed; to use them, once the upgrade has been reported run: " + later
+		}
+		fmt.Fprintln(io.Stdout, msg)
 		return
 	}
 	stale, err := d.service.Stale(st.PID)
@@ -216,6 +228,31 @@ func (systemdAgent) Restart() error {
 		return err
 	}
 	return nil
+}
+
+// agentSwappedVar is set by the installer agent for the hatchyard upgrade
+// an upgrade request runs: "1" when the agent put a new hatchyard in place
+// first and restarts into it once it has reported the request, "0" when
+// the program stayed as it was and the agent keeps running.
+const agentSwappedVar = "HATCHYARD_AGENT_SWAPPED"
+
+// agentSwappedProgram reports whether the agent with pid, which runs this
+// upgrade, put a new program in place first and so restarts itself. An
+// agent from before agentSwappedVar does not set it; then the agent swapped
+// its program if it no longer runs the file on disk.
+func agentSwappedProgram(svc agentService, pid int) bool {
+	getenv := agentRestartDeps.getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	switch getenv(agentSwappedVar) {
+	case "1":
+		return true
+	case "0":
+		return false
+	}
+	stale, err := svc.Stale(pid)
+	return err == nil && stale
 }
 
 // upgradeStartedByAgent says the installer agent runs this upgrade: the
