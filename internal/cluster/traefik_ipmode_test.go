@@ -34,8 +34,11 @@ func TestTraefikIPModeMakesTheServiceAClusterIP(t *testing.T) {
 	if err := sigsyaml.Unmarshal([]byte(doc.Spec.ValuesContent), &values); err != nil {
 		t.Fatal(err)
 	}
+	// The chart k3s K3sVersion ships reads service.spec.type and ignores
+	// service.type; older charts read service.type. Both are set.
 	svc, _ := values["service"].(map[string]any)
-	if len(values) != 1 || svc["type"] != "ClusterIP" {
+	spec, _ := svc["spec"].(map[string]any)
+	if len(values) != 1 || len(svc) != 2 || svc["type"] != "ClusterIP" || len(spec) != 1 || spec["type"] != "ClusterIP" {
 		t.Fatalf("values %v", values)
 	}
 	// IP mode asks for no certificates.
@@ -75,8 +78,8 @@ func TestApplyTraefikIPModeWaitsForThePortsToBeFree(t *testing.T) {
 	if err := ApplyTraefikIPMode(ctx, h.kube, func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
 	}
-	if held, err := h.kube.traefikHoldsHostPorts(ctx); err != nil || held {
-		t.Fatalf("returned while Traefik still held the ports (%v)", err)
+	if state, err := h.kube.traefikPortState(ctx); err != nil || state != traefikOffHostPorts {
+		t.Fatalf("returned while Traefik still held the ports (%v, %v)", state, err)
 	}
 	got := h.applies()
 	if len(got) != 1 || got[0].Resource != "helmchartconfigs" || got[0].Name != "traefik" {
@@ -107,9 +110,86 @@ func TestApplyTraefikIPModeGivesUpPlainly(t *testing.T) {
 	}
 }
 
+// On a fresh k3s the Traefik Service appears after the settings are
+// applied, first as a LoadBalancer. A missing Service is not done: the wait
+// goes on through not-found, then LoadBalancer with svclb, until ClusterIP
+// with svclb gone.
+func TestApplyTraefikIPModeWaitsForTheServiceToAppear(t *testing.T) {
+	h := traefikHarness(t, true)
+	ctx := context.Background()
+	h.kube.poll, h.kube.rolloutWait = 5*time.Millisecond, 10*time.Second
+	done := make(chan error, 1)
+	go func() { done <- ApplyTraefikIPMode(ctx, h.kube, nil) }()
+	steps := []func(){
+		func() {
+			_, _ = h.typed.CoreV1().Services("kube-system").Create(ctx, traefikSvc(corev1.ServiceTypeLoadBalancer), metav1.CreateOptions{})
+			_, _ = h.typed.AppsV1().DaemonSets("kube-system").Create(ctx, svclbDaemonSet(), metav1.CreateOptions{})
+		},
+		func() {
+			_, _ = h.typed.CoreV1().Services("kube-system").Update(ctx, traefikSvc(corev1.ServiceTypeClusterIP), metav1.UpdateOptions{})
+		},
+		func() {
+			_ = h.typed.AppsV1().DaemonSets("kube-system").Delete(ctx, "svclb-traefik-0a1b2c3d", metav1.DeleteOptions{})
+		},
+	}
+	for i, step := range steps {
+		select {
+		case err := <-done:
+			t.Fatalf("returned before step %d: %v", i, err)
+		case <-time.After(40 * time.Millisecond):
+		}
+		step()
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not return once Traefik was a ClusterIP with no svclb")
+	}
+}
+
+func TestTraefikPortState(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		svc   *corev1.Service
+		svclb bool
+		want  traefikPortStatus
+	}{
+		{"no service", nil, false, traefikNoService},
+		{"load balancer", traefikSvc(corev1.ServiceTypeLoadBalancer), true, traefikOnHostPorts},
+		{"node port", traefikSvc(corev1.ServiceTypeNodePort), false, traefikOnHostPorts},
+		{"cluster IP, svclb left", traefikSvc(corev1.ServiceTypeClusterIP), true, traefikOnHostPorts},
+		{"cluster IP", traefikSvc(corev1.ServiceTypeClusterIP), false, traefikOffHostPorts},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := traefikHarness(t, true)
+			ctx := context.Background()
+			if tc.svc != nil {
+				if _, err := h.typed.CoreV1().Services("kube-system").Create(ctx, tc.svc, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.svclb {
+				if _, err := h.typed.AppsV1().DaemonSets("kube-system").Create(ctx, svclbDaemonSet(), metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := h.kube.traefikPortState(ctx); err != nil || got != tc.want {
+				t.Fatalf("state %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// With no Traefik Service at all the wait does not pass as done: it gives
+// up, bounded, and says what to check.
 func TestApplyTraefikIPModeWithoutTraefik(t *testing.T) {
 	h := traefikHarness(t, true)
-	if err := ApplyTraefikIPMode(context.Background(), h.kube, nil); err != nil {
+	h.kube.poll, h.kube.rolloutWait = 5*time.Millisecond, 30*time.Millisecond
+	err := ApplyTraefikIPMode(context.Background(), h.kube, nil)
+	if err == nil || !strings.Contains(err.Error(), "Traefik's Service did not appear") || !strings.Contains(err.Error(), "kubectl -n kube-system get service traefik") {
 		t.Fatal(err)
 	}
 }
