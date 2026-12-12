@@ -35,6 +35,9 @@ const (
 	agentCheckinEvery  = 5 * time.Minute
 	agentCheckinJitter = 30 * time.Second
 	agentCheckinRetry  = time.Minute
+	// agentCheckinTimeout bounds one check-in: the console may check a new
+	// address with the gateway before it answers.
+	agentCheckinTimeout = time.Minute
 )
 
 // agentCheckinDeps is how the agent reads its console link and sends a
@@ -107,7 +110,7 @@ func (a *agent) checkIn(ctx context.Context, now time.Time) (string, error) {
 		return "", err
 	}
 	host := reportHostOf(l.CheckinURL)
-	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentReportTimeout)
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentCheckinTimeout)
 	defer cancel()
 	code, err := agentCheckinDeps.post(pctx, l.CheckinURL, body, gateway.SignCheckin(a.key, body))
 	if err != nil {

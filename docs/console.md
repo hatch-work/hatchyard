@@ -233,6 +233,46 @@ says the upgrade is in progress. A gateway older than v0.3.14, or a local
 build, cannot take the request: the page gives the steps to run on the server
 instead. A console that is not a release build offers no button.
 
+### Servers check in
+
+Every server's agent checks in with the console, so a server moved to a
+new domain (`hatchyard move --domain`) is found again on its own, whether
+the console ordered it or a team added it by hand.
+
+- **The link.** Right after a workspace is added, and after an ordered
+  server registers, the console tells its gateway where to check in
+  (`PUT /api/admin/console-link`, with the operator key it keeps; see
+  [Check-ins](install.md#check-ins)). Every 10 minutes the link sweep does
+  the same for each server that has not checked in for 15 minutes and whose
+  gateway answers without the link. A gateway older than the route (404) is
+  skipped. A workspace added by hand whose gateway already checks in with
+  another console is left alone; an ordered server is always linked to this
+  console. When two teams added the same gateway, one link serves both.
+- **The check-in.** The agent POSTs to `/api/servers/checkin` every 5
+  minutes and as soon as it starts. It needs no session: its signature with
+  the server's operator key is the only credential. An unknown workspace
+  and a bad signature get the same answer (403). A check-in for another
+  gateway is refused too, and one whose time is more than 10 minutes from
+  the console's clock is answered 400. A good one records when the server
+  last checked in and the release it runs, on every row of that gateway.
+- **A new address.** When a check-in names another gateway address than the
+  console has, the console does not take it on its word: it must be https
+  and a name of its own that starts with `yard.` (never one made from the
+  server's IP), and the gateway there must answer with the stored operator
+  key and the same install id. Only then does the console use the new
+  address, as the move form below would, and the audit log has
+  `gateway_address_updated` (`gateway_address_refused` when the check
+  failed). At most 6 address changes are tried per workspace in an hour.
+- **What people see.** Customers still read only that the workspace is
+  setting up while the console cannot reach it. Site admins read, under
+  that note and on the Health page's "Servers the console cannot reach",
+  when the server last checked in and its release, so a server that is
+  alive but out of reach is told apart from one that is down.
+
+The site admins' **This workspace moved** form in a workspace's settings is
+now only a fallback, for a server whose agent does not run or that is older
+than check-ins.
+
 ## Order a server
 
 When the console has a DigitalOcean token (`HATCHYARD_CONSOLE_DO_TOKEN_FILE`)

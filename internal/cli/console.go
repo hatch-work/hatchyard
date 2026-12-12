@@ -545,6 +545,9 @@ their owner (chmod 600); a variable below overrides its default file.
 	// The issuer sweep tells every hosted server to accept this console's
 	// sign-in tokens, every 10 minutes, and removes old MCP sign-ins.
 	go srv.RunIssuerSweep(ctx)
+	// The link sweep tells every server where to check in, so a server
+	// moved to a new domain is found again (console/checkin.go).
+	go srv.RunLinkSweep(ctx)
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
 	select {

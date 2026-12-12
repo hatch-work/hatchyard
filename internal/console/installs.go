@@ -367,6 +367,10 @@ func (s *Server) installAdd(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	s.audit(st.account.ID, "install_added", "install "+id)
+	// Its server checks in here from now on (checkin.go).
+	if in, err := s.store.Install(st.member.TeamID, id); err == nil {
+		s.pushLinkNow(r.Context(), in, false)
+	}
 	http.Redirect(w, r, "/installs/"+id, http.StatusSeeOther)
 }
 
@@ -432,6 +436,11 @@ func (s *Server) reachNoteOf(r *http.Request, in *Install, errs ...error) *reach
 			}
 		}
 		s.log.WarnContext(r.Context(), "a workspace could not be read; the customer sees a calm note", "install_id", in.ID, "err", err)
+	}
+	if len(details) > 0 {
+		if line := s.checkinNote(in.ID); line != "" {
+			details = append(details, line)
+		}
 	}
 	n.Detail = strings.Join(slices.Compact(slices.Sorted(slices.Values(details))), "; ") + "."
 	// A server stopped on purpose does not answer: the customer reads

@@ -1033,6 +1033,14 @@ CREATE INDEX orders_park_request ON orders(park_request_id) WHERE park_request_i
 -- has sign-in whatever this says.
 ALTER TABLE installs ADD COLUMN mcp_signin INTEGER NOT NULL DEFAULT 0;
 `,
+	`
+-- Check-ins (checkin.go): last_checkin_at is when the server's installer
+-- agent last checked in with a good signature, NULL before; it is set on
+-- every row of the same gateway. checkin_version is the hatchyard release
+-- the agent said it runs.
+ALTER TABLE installs ADD COLUMN last_checkin_at TEXT;
+ALTER TABLE installs ADD COLUMN checkin_version TEXT NOT NULL DEFAULT '';
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

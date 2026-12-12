@@ -219,11 +219,14 @@ func parkForRequest(ctx context.Context, dir, id string, log func(string)) parkR
 	return r
 }
 
-// parkReportClient sends park reports: no redirects (a report goes to the
-// address the request named, or nowhere), certificates checked, and only
-// to public addresses: the agent sends from the server's own network.
+// parkReportClient sends park reports and check-ins: no redirects (a
+// report goes to the address it was given, or nowhere), certificates
+// checked, and only to public addresses: the agent sends from the
+// server's own network.
 var parkReportClient = &http.Client{
-	Timeout:       agentReportTimeout,
+	// Each send is bounded by its context too: a park report by
+	// agentReportTimeout, a check-in by agentCheckinTimeout.
+	Timeout:       agentCheckinTimeout,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	Transport: &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, Control: publicOnly}).DialContext,

@@ -92,6 +92,9 @@ type gatewayRow struct {
 	// LastReached is when the console last read it, or empty when it has
 	// not since the console started.
 	LastReached string
+	// LastCheckin says when its server last checked in (checkin.go), or
+	// is empty when it never has.
+	LastCheckin string
 }
 
 // backupsDue is how long after its server is ready a hosted workspace may
@@ -469,6 +472,7 @@ func (s *Server) healthReportLogs(ctx context.Context, now time.Time, deadline t
 		if t, ok := s.health.lastOK[ai.ID]; ok {
 			g.LastReached = day(t)
 		}
+		g.LastCheckin = s.checkinNote(ai.ID)
 		rep.Unreachable = append(rep.Unreachable, g)
 	}
 	// Forget installs that were removed.

@@ -71,7 +71,7 @@
     {{template "health-state" (healthStat (len .Unreachable) "unreachable")}}</div>
   {{if .Unreachable}}<div class="table-wrap"><table>
     <tr><th>Stack</th><th>Account</th><th>Problem</th><th>Last answer</th></tr>
-    {{range .Unreachable}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Email}}</td><td>{{.Problem}}</td><td>{{if .LastReached}}Last reached {{.LastReached}}{{else}}Not reached since the console started{{end}}</td></tr>
+    {{range .Unreachable}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Email}}</td><td>{{.Problem}}</td><td>{{if .LastReached}}Last reached {{.LastReached}}{{else}}Not reached since the console started{{end}}{{if .LastCheckin}}<br><small class="hint">Not reachable from the console, but {{.LastCheckin}}.</small>{{end}}</td></tr>
     {{end}}
   </table></div>{{else}}<p class="hint">The console reached every server.</p>{{end}}
 </section>

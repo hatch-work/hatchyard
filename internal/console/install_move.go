@@ -68,29 +68,18 @@ func (s *Server) installMove(w http.ResponseWriter, r *http.Request, in *Install
 		again(http.StatusConflict, "The console could not open this workspace's stored operator key, so it cannot check the new address.")
 		return
 	}
-	moved := *in
-	moved.URL = gwURL
-	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
-	defer cancel()
-	gwID, cp := checkGatewayWith(ctx, s.installGateway(&moved, string(key)))
+	cp, other := s.checkMovedGateway(r.Context(), in, string(key), gwURL)
 	if cp != nil {
 		s.audit(st.account.ID, "install_move_check_failed", "install "+in.ID)
 		again(cp.status, cp.msg)
 		return
 	}
-	if gwID != in.InstallID {
+	if other {
 		s.audit(st.account.ID, "install_move_refused", "install "+in.ID+": another gateway answers at the new address")
 		again(http.StatusConflict, "A different workspace answers at that address: its install id is not this workspace's.")
 		return
 	}
-	// The old address's domain, when it was a name of its own: a base
-	// domain under it, or one made from an IP, is cleared.
-	oldDomain, oldIPBased := stackDomainOf(in.URL)
-	if oldIPBased {
-		oldDomain = ""
-	}
-	clearBase := in.BaseDomain != "" && ipBasedHost(in.BaseDomain)
-	err = s.store.MoveInstall(st.account.ID, in.TeamID, in.ID, in.InstallID, in.URL, gwURL, oldDomain, domain, clearBase, s.now())
+	err = s.recordMove(st.account.ID, in, gwURL, domain)
 	if errors.Is(err, ErrNotFound) {
 		again(http.StatusConflict, "The workspace changed while its new address was checked. Open its settings again and retry.")
 		return
@@ -103,4 +92,33 @@ func (s *Server) installMove(w http.ResponseWriter, r *http.Request, in *Install
 		panic(err)
 	}
 	s.renderInstallEditNotice(w, r, &fresh, "The workspace now uses "+domain+".")
+}
+
+// checkMovedGateway checks the gateway at in's new address gwURL with the
+// install's operator key: cp says why it could not be read, and other
+// that it answers with another install id. Both nil and false: it is the
+// same gateway. Shared by the move form and check-ins (checkin.go).
+func (s *Server) checkMovedGateway(ctx context.Context, in *Install, key, gwURL string) (cp *checkProblem, other bool) {
+	moved := *in
+	moved.URL = gwURL
+	ctx, cancel := context.WithTimeout(ctx, 3*gatewayTimeout)
+	defer cancel()
+	gwID, cp := checkGatewayWith(ctx, s.installGateway(&moved, key))
+	if cp != nil {
+		return cp, false
+	}
+	return nil, gwID != in.InstallID
+}
+
+// recordMove saves in's new, checked address gwURL (domain is the part
+// after "yard."). The old address's domain, when it was a name of its own,
+// is cleared from what is kept under it; a base domain made from an IP is
+// cleared. ErrNotFound: the install changed meanwhile.
+func (s *Server) recordMove(accountID int64, in *Install, gwURL, domain string) error {
+	oldDomain, oldIPBased := stackDomainOf(in.URL)
+	if oldIPBased {
+		oldDomain = ""
+	}
+	clearBase := in.BaseDomain != "" && ipBasedHost(in.BaseDomain)
+	return s.store.MoveInstall(accountID, in.TeamID, in.ID, in.InstallID, in.URL, gwURL, oldDomain, domain, clearBase, s.now())
 }

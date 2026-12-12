@@ -413,6 +413,8 @@ type Server struct {
 	// the sweep's pushes and a team admin turning sign-in on or off
 	// (mcp_signin.go), so a sweep cannot put back a policy just cleared.
 	issuerMu sync.Mutex
+	// checkins is the servers' check-ins and console links (checkin.go).
+	checkins checkinState
 	// mail is Config.Mail (nil: no email); resets holds the forgotten-
 	// password limits and background sends (reset.go).
 	mail   mail.Sender
@@ -978,6 +980,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// A park's report (stopstart.go): its signature with the server's own
 	// operator key is the only credential.
 	handle("POST "+parkReportPath, s.apiParkReport)
+	// A server's check-in (checkin.go): signed with its operator key, as
+	// a park's report.
+	handle("POST "+checkinPath, s.apiCheckin)
 	if s.billingOn() {
 		// Billing (billing.go): team admins only; everyone else gets the
 		// catch-all's 404. Stripe sends the browser back to the three GET

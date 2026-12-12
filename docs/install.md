@@ -1631,7 +1631,10 @@ The old addresses stop answering. Change the address in:
 - every AI client: the new MCP address is `https://yard.example.com/mcp`
   (keys do not change);
 - `HATCHYARD_GATEWAY` in your shell, if you set it;
-- the console, if this server is connected to one;
+- the console, only if this server's installer agent does not run, or the
+  server or the console is older than check-ins: otherwise the agent tells
+  the console the new address as soon as it restarts (see
+  [Check-ins](#check-ins));
 - your Git checkouts of Gitea repositories:
   `git remote set-url origin https://gitea.example.com/<owner>/<repo>.git`.
 
@@ -1754,6 +1757,42 @@ the apps itself, one by one, with `POST /api/apps/{id}/stop`. A visit to a
 sleeping or stopped app starts nothing and shows the same sentence. Clear
 the hold with `{"hold": ""}`; the apps stay stopped until someone starts
 them.
+
+### Check-ins
+
+The console tells the gateway where the agent should check in, with an
+operator-key route:
+
+| Route | What it does |
+|---|---|
+| `PUT /api/admin/console-link` | sets the link: `{"checkin_url": "https://console.example.com/api/servers/checkin", "console_install": "<the console's 32-character id for this install>"}`. `checkin_url` must be https with a domain name, with no user, query or `#fragment`, at most 512 characters (plain http is taken only to the machine itself, for tests); unknown fields are refused. Saved in the gateway's database and audited as `console_link.set`. |
+| `GET /api/admin/console-link` | reads it; both fields are `""` when none is set. A gateway older than the route answers 404. |
+| `DELETE /api/admin/console-link` | clears it (`console_link.clear`): the agent checks in nowhere. |
+
+When a link is set, the agent POSTs a check-in to `checkin_url` as soon as
+it starts and then every 5 minutes (give or take 30 seconds); one that does
+not get through is tried again a minute later. `hatchyard move` restarts the
+agent once the gateway answers at its new address, and an upgrade the agent
+runs restarts it into the new release, so the console hears of both at
+once. The body is:
+
+```json
+{
+  "install_id": "<the gateway's install id>",
+  "console_install": "<console_install from the link>",
+  "gateway_url": "https://yard.example.com",
+  "version": "v0.4.0",
+  "at": "2026-12-12T10:00:00Z"
+}
+```
+
+`gateway_url` is the gateway's address from `hatchyard.yaml` when the agent
+started. The request carries `X-Hatchyard-Signature: sha256=<hex>`, the
+HMAC-SHA256, keyed with the operator key, of the text
+`hatchyard-checkin-v1` and a newline followed by the body; the key itself is
+never sent. A park report is signed without that prefix, so neither passes
+for the other. The agent sends check-ins only to public addresses, and no
+redirect is followed.
 
 To run a console yourself, see [The Hatchyard console](console.md).
 

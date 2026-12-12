@@ -259,6 +259,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"POST /api/register/progress":   http.StatusUnsupportedMediaType,
 		"POST /api/orders/recovery-key": http.StatusUnsupportedMediaType,
 		"POST /api/orders/park-report":  http.StatusUnsupportedMediaType,
+		"POST /api/servers/checkin":     http.StatusUnsupportedMediaType,
 		// Marketplace icons, the same for everyone.
 		"GET /marketplace/assets/{recipe}/{file}":             http.StatusOK,
 		"GET /marketplace/assets/tools/{bundle}/{file}":       http.StatusOK,
@@ -322,7 +323,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"GET /{$}": true, "GET /workspaces": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
 		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,
 		"GET /apps": true, "GET /map": true, "GET /marketplace": true, "GET /connect": true, "GET /activity": true, "GET /builds": true, "GET /backups": true, "GET /search": true,
-		"POST /api/register": true, "POST /api/register/progress": true, "POST /api/orders/recovery-key": true, "POST /api/orders/park-report": true,
+		"POST /api/register": true, "POST /api/register/progress": true, "POST /api/orders/recovery-key": true, "POST /api/orders/park-report": true, "POST /api/servers/checkin": true,
 		"GET /marketplace/assets/{recipe}/{file}": true, "GET /marketplace/assets/tools/{bundle}/{file}": true,
 		"GET /marketplace/assets/templates/{template}/{file}": true,
 		"GET /marketplace/templates/{name}":                   true, "GET /marketplace/apps/{name}": true, "GET /marketplace/tools/{name}": true,
