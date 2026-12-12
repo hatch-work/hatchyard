@@ -916,6 +916,9 @@ It goes step by step, and says what it does:
    read-only, writes `/etc/fstab`, and binds the disk's folder in its place.
    The path every volume uses does not change, so no app's settings change.
 8. Starts k3s, lets the apps run again, and waits until every one runs.
+9. Makes the server's recovery key when it has none, and shows it once (keep
+   a copy somewhere other than the server), then writes the setup record to
+   the disk (see [The setup record and the recovery key](#the-setup-record-and-the-recovery-key)).
 
 At the end it prints the command that undoes the move. A lost connection
 does not stop it: `move-data` carries on to the end without the session
@@ -923,7 +926,9 @@ does not stop it: `move-data` carries on to the end without the session
 when a move has not finished). Ctrl-C stops it, and stops the copy with it.
 If it is cut off (Ctrl-C, a reboot), run the same command again: it looks
 at what is done and picks up from there. A second run after it finished
-says there is nothing to move, and starts k3s if it is stopped.
+says there is nothing to move, and starts k3s if it is stopped; it also
+makes the recovery key and writes the setup record when they are missing
+(a server moved by an older Hatchyard has neither).
 
 How long the apps stop: about two minutes to stop and start them, plus the
 copy. A cloud block disk copies roughly 100 MiB a second, so about 10 seconds
@@ -1005,16 +1010,22 @@ gateway's database is on the disk already, in its volume.
 
 The record is sealed (AES-256-GCM) with the server's recovery key, which is
 not on the disk: someone with only the disk cannot read the Secrets and keys
-in it. `up` makes the key when it sets the disk up, shows it once, and saves
-it, readable only by root, at `/etc/hatchyard/recovery.key`, so the record
-can be written again without asking. Keep a copy somewhere other than the
-server: without it, the record cannot be opened. (A server that had a data
-disk before the setup record existed gets its key, shown once, at its next
-`hatchyard upgrade`.) To use a key you already have instead of a new one,
-give it at install with `--recovery-key-file <file>`.
+in it. `up` makes the key when it sets the disk up, and `move-data` when it
+moves the data to one; each shows it once and saves it, readable only by
+root, at `/etc/hatchyard/recovery.key`, so the record can be written again
+without asking. Keep a copy somewhere other than the server: without it,
+the record cannot be opened. (A server that had a data disk before the
+setup record existed gets its key, shown once, at its next `hatchyard
+upgrade`.) To use a key you already have instead of a new one, give it at
+install with `--recovery-key-file <file>`.
 
-The record is written again after `up` and `upgrade`, by the agent after
-each request it runs and every hour, and by `park`. A server lost without a
+`hatchyard status` says, in a line that starts with `Recovery:`, when a
+server with a data disk has no recovery key or no setup record yet, so it
+could not be brought back from its disk; `sudo hatchyard upgrade` makes
+the key (shown once) and writes the record.
+
+The record is written again after `up`, `move-data` and `upgrade`, by the
+agent after each request it runs and every hour, and by `park`. A server lost without a
 park therefore comes back with its apps and settings as they were at most an
 hour before; the apps' data on the disk is as it was when the server went
 away.
@@ -1030,9 +1041,9 @@ To stop paying for a server while keeping everything on it:
 sudo hatchyard park
 ```
 
-It stops the installer agent, then every app gently (as a drain does) and
-k3s, writes the setup record with k3s stopped, flushes the disk and
-unmounts it. Nothing is deleted. When it says so, it is safe to delete the
+It stops the installer agent's service (on a server that runs one), then
+every app gently (as a drain does) and k3s, writes the setup record with
+k3s stopped, flushes the disk and unmounts it. Nothing is deleted. When it says so, it is safe to delete the
 server at your provider and keep the disk. Running `park` again on a parked
 server says it is parked and does nothing. When the disk is unmounted for
 another reason (it did not mount at boot), `park` says not to delete the
@@ -1193,7 +1204,11 @@ sudo hatchyard up --data-disk auto
 ```
 
 It finds the setup record on the disk and asks for the recovery key (it is
-not shown as you type). In a script, give it on standard input or in a file,
+not shown as you type). Before it changes anything on the server or the
+disk, it reads the record through a temporary read-only mount of the disk
+(at `/run/hatchyard-peek`, taken off again) and checks it and the key;
+only then does it mount the disk in its place, write `/etc/fstab` and k3s's
+drop-in, and put the files back. In a script, give it on standard input or in a file,
 never on the command line:
 
 ```sh
@@ -1210,9 +1225,12 @@ If the record was written by an older Hatchyard, the server runs that
 version's setup until you run `sudo hatchyard upgrade`. If the run stops
 part way, run the same command again.
 
-It refuses, and changes nothing, when:
+It refuses, and changes nothing on the server or the disk ("Nothing on
+this server or its data disk was changed."), when:
 
-- the key is not the disk's recovery key;
+- the key is not the disk's recovery key ("This is not this data disk's
+  recovery key.");
+- the disk holds no setup record;
 - the record was written by a newer Hatchyard, or with a newer k3s, than the
   one installed: install that version or a newer one;
 - the server already has a k3s of its own;

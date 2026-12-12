@@ -104,6 +104,8 @@ One file on the disk: `/var/lib/hatchyard/data/setup/record`.
 ### When it is written
 
 - `up` with a data disk, at the end of the install.
+- `move-data`, at the end of the move, and on a run that finds the data
+  moved already (a server moved before this had no record).
 - `upgrade` on a server with a data disk.
 - The installer agent: after every request it runs, and every hour (the
   datastore copy is cheap: tens of MB for a busy server).
@@ -119,9 +121,9 @@ way.
 A recovery key, 32 random bytes shown as `hyrk_` and 43 base64url
 characters.
 
-- It is made once, by `up` (or by the first `upgrade` or `park` on a server
-  set up before this), and shown once on the terminal, like the operator
-  key. The console, which provisions hosted servers, makes it and hands it
+- It is made once, by `up` or `move-data` (or by the first `upgrade` or
+  `park` on a server set up before this), and shown once on the terminal,
+  like the operator key. The console, which provisions hosted servers, makes it and hands it
   to `up --recovery-key-file`, so it already holds it; `up` then does not
   print it.
 - The server keeps it in `/etc/hatchyard/recovery.key` (root only) on the
@@ -132,6 +134,10 @@ characters.
   the gateway's master key, the operator and agent keys or k3s's
   certificates. Without the master key, the credentials sealed in
   `gateway.db` stay sealed.
+
+`hatchyard status` says when a server with a data disk has no recovery key
+or no setup record (a line starting `Recovery:`), and that `sudo hatchyard
+upgrade` makes them.
 
 Limit, stated plainly: the apps' own data is on the disk as the apps wrote
 it (databases, Gitea's repositories and its `app.ini`). Making the disk
@@ -149,7 +155,8 @@ no protection there, and one key is simpler to hand over.
 1. Checks: Linux, root, installed on this server's k3s, a data disk set up
    and ready, k3s on SQLite, one machine. Makes the recovery key if there
    is none (and shows it).
-2. Stops the installer agent (it takes no request while parking).
+2. Stops the installer agent's service, when the server runs one (it takes
+   no request while parking).
 3. Stops every app gently (`kubectl drain`, as move-data does), then k3s and
    its containers (`k3s-killall.sh`).
 4. Writes the setup record, marked parked.
@@ -182,6 +189,15 @@ writes the record. It needs no key.
 
 On a new server, when the disk holds a setup record:
 
+Steps 1 to 3 run on a look at the disk before anything on the server or the
+disk changes: the disk is mounted read-only at a temporary folder
+(`/run/hatchyard-peek`, `ro,noexec,nosuid,nodev`, taken off again), or read
+where it is when it is mounted already. Only after they pass is it mounted
+in its place, written to `/etc/fstab`, guarded and bound, and k3s's drop-in
+written. So every refusal leaves both as they were, and says "Nothing on
+this server or its data disk was changed." A disk with no record and no
+`--domain` is refused the same way.
+
 1. Refuses, in plain words, before anything is written: a record from a
    newer Hatchyard (or a newer k3s than this Hatchyard installs), a record
    of a server with no domain (IP mode; not handled yet), `--domain` given
@@ -190,9 +206,10 @@ On a new server, when the disk holds a setup record:
 2. Takes the recovery key from `--recovery-key-file <file>` (or `-` for
    standard input), or asks for it on the terminal without echo. Never from
    the command line, so it is not in shell history or process lists.
-3. Opens the record. A key of another disk: "this is not the recovery key
-   of this disk"; the right key that does not open it: the record is
-   damaged.
+3. Opens the record. A key that is not the record's (its id differs): "This
+   is not this data disk's recovery key." It says only that: a random key
+   and another server's key look the same. The right key that does not
+   open it: the record is damaged.
 4. Puts the files back: k3s's token, certificates and datastore, the node
    password and node name, the registry and k3s settings, the DNS token,
    then `/etc/hatchyard` with the recovery key, the install config last,
@@ -222,7 +239,14 @@ after 7 days. The agent's daily sweep is gone; the volumes and the namespace
 are labelled as kept, without a day, until someone removes the app again
 with purge (console, MCP `apps.remove` with `purge`, or the gateway API).
 A new app with the same name cannot take another app's kept volumes; it is
-refused until the old one is purged.
+refused until the old one is purged. The refusal says how to install the
+removed app itself again over its data: on the server, `hatchyard app
+install <recipe> --name <name> --use-kept-data`, which queues
+`{"kind":"recipe","action":"add","app":"<id>"}` for the removed app's own
+record (so its volumes, settings and size); over MCP, `apps.install` with
+the same recipe and name. `hatchyard app list` shows such an app as
+`removed, data kept`, and one removed with its data as `removed, no data
+kept`: its record stays, holding its name, until the console forgets it.
 
 ## Not in this change
 
