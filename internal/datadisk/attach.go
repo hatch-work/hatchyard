@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"strings"
 )
 
@@ -84,7 +85,11 @@ func (m *Manager) Status() (State, error) {
 // the mount point, and puts the marker and the storage folder on it. A
 // disk that already carries Hatchyard's file system is only mounted. It
 // returns the disk with its UUID.
-func (m *Manager) Prepare(ctx context.Context, d Disk) (Disk, error) {
+//
+// check, when not nil, looks at the mounted disk before anything is
+// written to it. When it refuses, the disk is unmounted again, left
+// exactly as it was, and its refusal is returned.
+func (m *Manager) Prepare(ctx context.Context, d Disk, check func(Disk) error) (Disk, error) {
 	if d.Blank {
 		if err := m.stillBlank(ctx, d); err != nil {
 			return d, err
@@ -123,9 +128,16 @@ func (m *Manager) Prepare(ctx context.Context, d Disk) (Disk, error) {
 		}
 		d.MountedAt = m.Layout.MountPoint
 	}
+	if check != nil {
+		if err := check(d); err != nil {
+			if rerr := m.release(ctx); rerr != nil {
+				return d, fmt.Errorf("%w. Also, %v", err, rerr)
+			}
+			return d, err
+		}
+	}
 	if !m.Host.Exists(m.Layout.Marker()) {
-		text := fmt.Sprintf("This disk holds a Hatchyard server's app data (filesystem %s).\nDo not remove this file: k3s does not start without it.\n", d.UUID)
-		if err := m.Host.WriteFile(m.Layout.Marker(), []byte(text), 0o644); err != nil {
+		if err := m.Host.WriteFile(m.Layout.Marker(), []byte(markerText(d.UUID)), 0o644); err != nil {
 			return d, fmt.Errorf("could not write the marker %s: %v", m.Layout.Marker(), err)
 		}
 	}
@@ -133,6 +145,118 @@ func (m *Manager) Prepare(ctx context.Context, d Disk) (Disk, error) {
 		return d, fmt.Errorf("could not make %s: %v", m.Layout.DiskStorage(), err)
 	}
 	return d, nil
+}
+
+// markerText is what the marker file says on the disk with this UUID.
+func markerText(uuid string) string {
+	return fmt.Sprintf("This disk holds a Hatchyard server's app data (filesystem %s).\nDo not remove this file: k3s does not start without it.\n", uuid)
+}
+
+// release unmounts the disk from the mount point again, unless k3s's
+// storage is bound to it, and takes the guard off the empty mount point
+// when no boot setting expects the disk there. Nothing on the disk is
+// touched.
+func (m *Manager) release(ctx context.Context) error {
+	ms, err := m.mounts()
+	if err != nil {
+		return err
+	}
+	if _, ok := mountAt(ms, m.Layout.StorageDir); ok {
+		return nil
+	}
+	if _, ok := mountAt(ms, m.Layout.MountPoint); ok {
+		if _, err := m.Host.Run(ctx, "umount", m.Layout.MountPoint); err != nil {
+			return fmt.Errorf("could not unmount the disk from %s again (%v); unmount it with: sudo umount %s", m.Layout.MountPoint, err, m.Layout.MountPoint)
+		}
+		m.log("Unmounted the disk from %s again.", m.Layout.MountPoint)
+	}
+	if !m.Host.Exists(m.Layout.DropIn) {
+		m.unguard(ctx, m.Layout.MountPoint)
+	}
+	return nil
+}
+
+// diskLook is what is at the root of the mounted disk.
+type diskLook struct {
+	// others are the names that are not Hatchyard's: anything but
+	// lost+found, the storage folder and the marker.
+	others []string
+	// storageData: the storage folder holds something.
+	storageData bool
+	// marker: the marker file is there; markerOurs: it names this disk's
+	// file system.
+	marker, markerOurs bool
+}
+
+// look reads what is at the root of the disk mounted at the mount point.
+func (m *Manager) look(d Disk) (diskLook, error) {
+	var l diskLook
+	names, err := m.Host.Entries(m.Layout.MountPoint)
+	if err != nil {
+		return l, fmt.Errorf("could not read what is on %s: %v", d.Name(), err)
+	}
+	for _, n := range names {
+		switch n {
+		case "lost+found":
+		case "storage":
+			in, err := m.Host.Entries(m.Layout.DiskStorage())
+			if err != nil {
+				return l, fmt.Errorf("could not read %s: %v", m.Layout.DiskStorage(), err)
+			}
+			l.storageData = len(in) > 0
+		case MarkerName:
+			l.marker = true
+			text, err := m.Host.ReadFile(m.Layout.Marker())
+			l.markerOurs = err == nil && d.UUID != "" && strings.Contains(string(text), "(filesystem "+d.UUID+")")
+		default:
+			l.others = append(l.others, n)
+		}
+	}
+	return l, nil
+}
+
+// empty says the disk holds nothing but lost+found, an empty storage
+// folder, and the marker of its own file system.
+func (l diskLook) empty() bool {
+	return len(l.others) == 0 && !l.storageData && (!l.marker || l.markerOurs)
+}
+
+// what names what the disk holds that is not Hatchyard's, for a refusal.
+func (l diskLook) what() string {
+	var parts []string
+	if len(l.others) > 0 {
+		names := l.others
+		if len(names) > 5 {
+			names = append(append([]string(nil), names[:5]...), "…")
+		}
+		parts = append(parts, strings.Join(names, ", "))
+	}
+	if l.storageData {
+		parts = append(parts, "app data in its storage folder")
+	}
+	if l.marker && !l.markerOurs {
+		parts = append(parts, "the marker of another disk")
+	}
+	return strings.Join(parts, "; ")
+}
+
+// ErrDiskHoldsData is a disk labelled hatchyard-data that holds files
+// Hatchyard did not put there.
+var ErrDiskHoldsData = errors.New("holds files that Hatchyard did not put there")
+
+// setupCheck is up's and upgrade's check of a disk labelled hatchyard-data:
+// a disk this server or another one set up (it carries the marker that
+// names its file system) is used as it is, with its data; any other disk
+// must hold nothing but lost+found and an empty storage folder.
+func (m *Manager) setupCheck(d Disk) error {
+	l, err := m.look(d)
+	if err != nil {
+		return err
+	}
+	if l.markerOurs || l.empty() {
+		return nil
+	}
+	return fmt.Errorf("%s is labelled %s but %w (%s), so Hatchyard did not use it. Nothing on it was changed, and it was unmounted again. Use an empty disk; or, if nothing on this one is needed, erase it yourself (wipefs -a %s) and run again", d.Name(), Label, ErrDiskHoldsData, l.what(), d.Device)
 }
 
 // stillBlank looks at the disk again right before it is formatted: its
@@ -200,6 +324,59 @@ func (m *Manager) emptyGuardedDir(ctx context.Context, dir string, perm fs.FileM
 	return nil
 }
 
+// guardView is where guardBelow looks at a folder a mount hides.
+const guardView = "/run/hatchyard-guard"
+
+// guardBelow makes sure the folder on the root disk that a mount at dir
+// hides is still empty and immutable, as emptyGuardedDir left it: a move
+// cut off part way, or an older Hatchyard, may have left it unguarded. It
+// looks through a private, non-recursive bind of dir's parent folder,
+// which shows the folder without the mount on it. It only logs what it
+// cannot do: the guard is an extra.
+func (m *Manager) guardBelow(ctx context.Context, dir string) {
+	view := m.Layout.GuardView
+	if view == "" {
+		view = guardView
+	}
+	if err := m.Host.MkdirAll(view, 0o700); err != nil {
+		m.log("Could not check that the folder under %s is guarded (%v).", dir, err)
+		return
+	}
+	defer func() { _ = m.Host.Remove(view) }()
+	if _, err := m.Host.Run(ctx, "mount", "--bind", "--make-private", parentDir(dir), view); err != nil {
+		m.log("Could not check that the folder under %s is guarded (%v).", dir, err)
+		return
+	}
+	defer func() {
+		if _, err := m.Host.Run(ctx, "umount", view); err != nil {
+			m.log("Could not unmount %s (%v); unmount it with: sudo umount %s", view, err, view)
+		}
+	}()
+	under := path.Join(view, path.Base(dir))
+	if !m.Host.Exists(under) {
+		return
+	}
+	if out, err := m.Host.Run(ctx, "lsattr", "-d", under); err == nil {
+		if f := strings.Fields(string(out)); len(f) > 0 && strings.Contains(f[0], "i") {
+			return
+		}
+	}
+	names, err := m.Host.Entries(under)
+	if err != nil {
+		m.log("Could not check that the folder under %s is guarded (%v).", dir, err)
+		return
+	}
+	if len(names) > 0 {
+		m.log("The folder %s on the root disk, under the data disk's mount, is not empty, so it was not guarded. Nothing in it is used while the disk is mounted.", dir)
+		return
+	}
+	if _, err := m.Host.Run(ctx, "chattr", "+i", under); err != nil {
+		m.log("Could not mark the empty %s under the data disk's mount immutable (%v); it is not guarded while the data disk is away.", dir, err)
+		return
+	}
+	m.log("Guarded the empty folder %s under the data disk's mount, so nothing writes to the root disk while the disk is away.", dir)
+}
+
 // unguard takes the immutable mark off dir again (undo).
 func (m *Manager) unguard(ctx context.Context, dir string) {
 	if m.Host.Exists(dir) {
@@ -218,6 +395,8 @@ func (m *Manager) Bind(ctx context.Context) error {
 		return errors.New(s.Problem(m.Layout))
 	}
 	if s.Bound {
+		m.guardBelow(ctx, m.Layout.MountPoint)
+		m.guardBelow(ctx, m.Layout.StorageDir)
 		return nil
 	}
 	ms, err := m.mounts()
@@ -255,7 +434,22 @@ func (m *Manager) Ensure(ctx context.Context, spec, wantUUID string) (Disk, erro
 	if wantUUID != "" && d.UUID != wantUUID {
 		return Disk{}, fmt.Errorf("%s is not this server's data disk (its file system is %s, this server's is %s). Attach the data disk this server was set up with", d.Name(), orNone(d.UUID), wantUUID)
 	}
-	if d, err = m.Prepare(ctx, d); err != nil {
+	// Data already in k3s's storage is move-data's: refused before the
+	// disk is touched.
+	ms, err := m.mounts()
+	if err != nil {
+		return Disk{}, err
+	}
+	if _, bound := mountAt(ms, m.Layout.StorageDir); !bound {
+		names, err := m.Host.Entries(m.Layout.StorageDir)
+		if err != nil {
+			return Disk{}, fmt.Errorf("could not read %s: %v", m.Layout.StorageDir, err)
+		}
+		if len(names) > 0 {
+			return Disk{}, ErrStorageHasData
+		}
+	}
+	if d, err = m.Prepare(ctx, d, m.setupCheck); err != nil {
 		return d, err
 	}
 	if err := m.Bind(ctx); err != nil {
@@ -275,12 +469,12 @@ func orNone(s string) string {
 // bigger outside, while the apps run (resize2fs online). A file system
 // that already fills it is left as it is.
 func (m *Manager) Grow(ctx context.Context, uuid string) error {
-	dev, err := m.deviceByUUID(ctx, uuid)
+	dev, err := m.mountedDevice(ctx, uuid)
 	if err != nil {
 		return err
 	}
 	before, _, _ := m.Host.Usage(m.Layout.MountPoint)
-	if _, err := m.Host.Run(ctx, "resize2fs", dev.Path); err != nil {
+	if _, err := m.Host.Run(ctx, "resize2fs", dev); err != nil {
 		return fmt.Errorf("could not grow the data disk's file system: %w", err)
 	}
 	after, _, _ := m.Host.Usage(m.Layout.MountPoint)

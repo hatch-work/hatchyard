@@ -58,6 +58,10 @@ func runStatus(args []string, io IO) int {
 		fmt.Fprintln(io.Stdout, line+"\n")
 		ok = ok && well
 	}
+	if line := unfinishedMoveLine(env.dir); line != "" {
+		fmt.Fprintln(io.Stdout, line+"\n")
+		ok = false
+	}
 
 	// The tools, checked side by side.
 	names := env.installed()

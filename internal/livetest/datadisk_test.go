@@ -13,6 +13,7 @@ package livetest
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,6 +54,7 @@ func TestLiveDataDisk(t *testing.T) {
 		ByIDDir:    filepath.Join(tmp, "by-id"),
 		K3sUnit:    "hatchyard-live-test-no-such-unit",
 		AllowLoop:  true,
+		GuardView:  filepath.Join(tmp, "guard-view"),
 	}
 	t.Cleanup(func() {
 		for _, p := range []string{l.StorageDir, l.MountPoint} {
@@ -137,10 +139,20 @@ func TestLiveDataDisk(t *testing.T) {
 	if !os.SameFile(a, b) {
 		t.Fatal("the hard link was copied as two files")
 	}
-	// Run again: nothing to move.
+	// Run again: the start is left (this test leaves it out, so the move
+	// is still recorded).
 	o, _ := mv.Observe(ctx)
+	o.Saved = true
 	if steps, err := datadisk.PlanMove(o); err != nil || len(steps) != 1 || steps[0] != datadisk.StepStart {
 		t.Fatalf("a second run plans %v %v", steps, err)
+	}
+	// The storage folder under the bind is empty and immutable on the
+	// "root disk"; Bind on the bound server checks it through a view.
+	if err := m.Bind(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if exec.Command("mountpoint", "-q", l.GuardView).Run() == nil {
+		t.Fatal("the guard view is still mounted")
 	}
 
 	// Grow: the disk gets 1 GiB more.
@@ -167,5 +179,19 @@ func TestLiveDataDisk(t *testing.T) {
 	fstab, _ = os.ReadFile(l.Fstab)
 	if string(fstab) != "# test fstab\n" {
 		t.Fatalf("fstab after the undo:\n%s", fstab)
+	}
+
+	// The disk still holds the moved data, which no move records now: a
+	// new move refuses it before writing to it, and leaves it unmounted.
+	d, err = m.Choose(ctx, dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = mv.Move(ctx, d, []datadisk.Step{datadisk.StepPrepare, datadisk.StepCopy, datadisk.StepVerify, datadisk.StepSwitch})
+	if !errors.Is(err, datadisk.ErrDiskHoldsData) {
+		t.Fatalf("a disk with another move's data: %v", err)
+	}
+	if st, _ := m.Status(); st.Mounted {
+		t.Fatal("the refused disk is still mounted")
 	}
 }

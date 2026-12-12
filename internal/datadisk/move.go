@@ -35,14 +35,28 @@ const (
 	// StepUnboot takes the boot settings out again, for a move cut off
 	// before the old folder was renamed (undo).
 	StepUnboot Step = "unboot"
+	// StepUnmount unmounts the disk again, for a move cut off before the
+	// old folder was renamed (undo). What is on the disk stays.
+	StepUnmount Step = "unmount"
 )
+
+// StartAppsCommand starts k3s and lets the apps run on this machine again
+// after a drain.
+const StartAppsCommand = "sudo systemctl start k3s && sudo k3s kubectl uncordon -l kubernetes.io/os"
 
 // Observed is what a move finds on the machine before it plans.
 type Observed struct {
 	// Bound: k3s's storage is bound to the disk.
 	Bound bool
+	// Mounted: a disk is mounted at the data disk's mount point.
+	Mounted bool
 	// OldExists: the folder from before a move is there.
 	OldExists bool
+	// Started: a move was started and has not finished or been undone
+	// (its record is in the state file).
+	Started bool
+	// Saved: the server's settings name a data disk.
+	Saved bool
 	// Snapshot: the snapshot before this move was already taken.
 	Snapshot bool
 	// SkipBackup: the person said to move without one.
@@ -65,12 +79,19 @@ var ErrAlreadyMoved = errors.New("This server's app data already lives on the da
 // leaves the apps' containers running, and a database that still writes
 // while it is copied is a broken copy. The stop then only stops the
 // containers.
+//
+// Once bound, a move that is still recorded, or not yet saved in the
+// settings, only has the start left (it saves the disk, starts k3s and
+// lets the apps run again). A finished move has nothing left, but k3s is
+// started when it is down.
 func PlanMove(o Observed) ([]Step, error) {
 	switch {
-	case o.Bound && !o.OldExists:
-		return nil, ErrAlreadyMoved
-	case o.Bound:
+	case o.Bound && (o.Started || (o.OldExists && !o.Saved)):
 		return []Step{StepStart}, nil
+	case o.Bound && o.OldExists && !o.K3sActive:
+		return []Step{StepStart}, nil
+	case o.Bound:
+		return nil, ErrAlreadyMoved
 	case o.OldExists:
 		return []Step{StepStop, StepPrepare, StepSwitch, StepStart}, nil
 	}
@@ -83,13 +104,23 @@ func PlanMove(o Observed) ([]Step, error) {
 
 // PlanUndo is the steps that put the data back where it was before a move.
 func (m *Manager) PlanUndo(o Observed) ([]Step, error) {
-	if !o.OldExists && !o.Bound && o.BootSet {
-		// Cut off before the rename: the data never left its folder;
-		// only the boot settings that hold k3s come out.
-		return []Step{StepUnboot, StepStart}, nil
+	if !o.OldExists && !o.Bound {
+		// Cut off before the rename: the data never left its folder. The
+		// boot settings that hold k3s come out, the disk is unmounted, and
+		// the apps start again (k3s may be stopped, the machine drained).
+		var steps []Step
+		if o.BootSet {
+			steps = append(steps, StepUnboot)
+		}
+		if o.Mounted {
+			steps = append(steps, StepUnmount)
+		}
+		if len(steps) > 0 || o.Started {
+			return append(steps, StepStart), nil
+		}
 	}
 	if !o.OldExists {
-		return nil, fmt.Errorf("There is no data from before a move at %s, so there is nothing to undo. If k3s is stopped, start it with: sudo systemctl start k3s", m.Layout.OldStorage())
+		return nil, fmt.Errorf("There is no data from before a move at %s, so there is nothing to undo. If the apps are stopped, start them with: %s", m.Layout.OldStorage(), StartAppsCommand)
 	}
 	return []Step{StepStop, StepUnbind, StepRestore, StepStart}, nil
 }
@@ -99,6 +130,33 @@ type moveState struct {
 	Device   string `json:"device"`
 	UUID     string `json:"uuid,omitempty"`
 	Snapshot bool   `json:"snapshot"`
+	// Undone: the move was undone before the switch. The record is kept
+	// so that a later move to the same disk knows the copy on it is this
+	// server's.
+	Undone bool `json:"undone,omitempty"`
+}
+
+// MoveUnfinished says whether a move's state file (data) records a move
+// that was started and has neither finished nor been undone.
+func MoveUnfinished(data []byte) bool {
+	var st moveState
+	if err := json.Unmarshal(data, &st); err != nil {
+		// A record Hatchyard cannot read is a move it cannot rule out.
+		return true
+	}
+	return !st.Undone
+}
+
+// completeError is an error whose message already says what to do next,
+// so the command prints it without its own advice.
+type completeError struct{ error }
+
+func (e completeError) Unwrap() error { return e.error }
+
+// Complete says whether err's message already says what to do next.
+func Complete(err error) bool {
+	var c completeError
+	return errors.As(err, &c)
 }
 
 // Mover moves a server's app data from the root disk to the data disk, and
@@ -120,21 +178,33 @@ type Mover struct {
 	// Saved records the disk in the server's settings; Forgot takes it out.
 	Saved  func(d Disk) error
 	Forgot func() error
+	// UndoCommand is the command that undoes the move, for messages; ""
+	// is sudo hatchyard move-data --undo.
+	UndoCommand string
 	// now is the clock, for the copy's speed.
 	now func() time.Time
 }
 
-// Observe reads the machine.
+func (mv *Mover) undoCommand() string {
+	if mv.UndoCommand != "" {
+		return mv.UndoCommand
+	}
+	return "sudo hatchyard move-data --undo"
+}
+
+// Observe reads the machine. Saved is the caller's to fill in.
 func (mv *Mover) Observe(ctx context.Context) (Observed, error) {
 	s, err := mv.Status()
 	if err != nil {
 		return Observed{}, err
 	}
-	st := mv.loadState()
+	st, recorded := mv.loadState()
 	return Observed{
 		Bound:     s.Bound,
+		Mounted:   s.Mounted,
 		OldExists: mv.Host.Exists(mv.Layout.OldStorage()),
-		Snapshot:  st.Snapshot,
+		Started:   recorded && !st.Undone,
+		Snapshot:  st.Snapshot && !st.Undone,
 		K3sActive: mv.k3sActive(ctx),
 		BootSet:   mv.Host.Exists(mv.Layout.DropIn),
 	}, nil
@@ -145,12 +215,15 @@ func (mv *Mover) k3sActive(ctx context.Context) bool {
 	return err == nil
 }
 
-func (mv *Mover) loadState() moveState {
+// loadState reads the move's record, and whether there is one.
+func (mv *Mover) loadState() (moveState, bool) {
 	var st moveState
-	if data, err := mv.Host.ReadFile(mv.StatePath); err == nil {
-		_ = json.Unmarshal(data, &st)
+	data, err := mv.Host.ReadFile(mv.StatePath)
+	if err != nil {
+		return st, false
 	}
-	return st
+	_ = json.Unmarshal(data, &st)
+	return st, true
 }
 
 func (mv *Mover) saveState(st moveState) error {
@@ -164,23 +237,47 @@ func (mv *Mover) saveState(st moveState) error {
 	return nil
 }
 
-// ErrDiskHoldsData is a disk that already holds app data in its storage
-// folder that this move did not copy there: the copy would delete it.
-var ErrDiskHoldsData = errors.New("already holds app data that this move did not copy there (from another server, or an earlier setup). The copy makes the disk's storage folder the same as this server's, which would delete that data, so nothing was copied. Use an empty disk, or look at what is on this one first")
+// notMovedAdvice says, for a move refused before the switch, where the
+// apps stand and how to start them when they are stopped.
+func (mv *Mover) notMovedAdvice(ctx context.Context) string {
+	switch {
+	case mv.k3sActive(ctx):
+		return "Nothing else was changed: the apps still run, with their data on the root disk."
+	case mv.Host.Exists(mv.Layout.DropIn):
+		return "The apps' data is still on the root disk, untouched. To start the apps as they were: " + mv.undoCommand() + "."
+	}
+	return "The apps' data is still on the root disk, untouched. k3s is stopped; start the apps as they were with: " + StartAppsCommand + "."
+}
+
+// moveCheck is move-data's check of a disk this move did not record: it
+// must hold nothing but lost+found, an empty storage folder and its own
+// marker, as the copy makes the storage folder the same as this server's.
+func (mv *Mover) moveCheck(ctx context.Context) func(Disk) error {
+	return func(d Disk) error {
+		l, err := mv.look(d)
+		if err != nil {
+			return err
+		}
+		if l.empty() {
+			return nil
+		}
+		return completeError{fmt.Errorf("%s %w (%s). The copy could delete them or mix with them, so Hatchyard did not use this disk: it was unmounted again, and nothing on it was changed. %s Use an empty disk; or, if nothing on this one is needed, erase it yourself (wipefs -a %s) and run again", d.Name(), ErrDiskHoldsData, l.what(), mv.notMovedAdvice(ctx), d.Device)}
+	}
+}
 
 // Move runs the steps of the plan, in order. d is the disk Choose found.
 func (mv *Mover) Move(ctx context.Context, d Disk, steps []Step) error {
-	st := mv.loadState()
+	st, _ := mv.loadState()
 	copies := hasStep(steps, StepCopy)
 	switch {
-	case !copies && hasStep(steps, StepSwitch) && st.UUID == "":
+	case !copies && hasStep(steps, StepSwitch) && (st.UUID == "" || st.Undone):
 		// The switch without a copy binds the copy an earlier run checked:
 		// without the record of that run, no disk is trusted to hold it.
-		return fmt.Errorf("The data was copied by an earlier run, but its record (%s) is missing, so Hatchyard cannot tell which disk holds the checked copy. Nothing was changed. Put the data back as it was with: sudo hatchyard move-data --undo", mv.StatePath)
+		return completeError{fmt.Errorf("The data was copied by an earlier run, but its record (%s) is missing, so Hatchyard cannot tell which disk holds the checked copy. Nothing was changed. Put the data back as it was with: %s", mv.StatePath, mv.undoCommand())}
 	case !copies && st.UUID != "" && d.UUID != st.UUID:
 		// A blank or other disk holds none of the data: switching to it
 		// would start every app empty.
-		return fmt.Errorf("The data was copied to the disk with file system %s, and %s is not that disk, so nothing was changed. Attach that disk and run again, or put the data back as it was with: sudo hatchyard move-data --undo", st.UUID, d.Name())
+		return completeError{fmt.Errorf("The data was copied to the disk with file system %s, and %s is not that disk, so nothing was changed. Attach that disk and run again, or put the data back as it was with: %s", st.UUID, d.Name(), mv.undoCommand())}
 	case copies && st.UUID != "" && d.UUID != st.UUID:
 		// Nothing was switched yet: the earlier disk's partial copy is
 		// not used, and the move starts over on this one.
@@ -196,14 +293,12 @@ func (mv *Mover) Move(ctx context.Context, d Disk, steps []Step) error {
 		var err error
 		switch s {
 		case StepPrepare:
-			if d, err = mv.Prepare(ctx, d); err == nil && copies && !ownCopy {
-				var names []string
-				if names, err = mv.Host.Entries(mv.Layout.DiskStorage()); err == nil && len(names) > 0 {
-					err = fmt.Errorf("%s %w", d.Name(), ErrDiskHoldsData)
-				}
+			var check func(Disk) error
+			if copies && !ownCopy {
+				check = mv.moveCheck(ctx)
 			}
-			if err == nil {
-				st.UUID = d.UUID
+			if d, err = mv.Prepare(ctx, d, check); err == nil {
+				st.UUID, st.Undone = d.UUID, false
 				err = mv.saveState(st)
 			}
 		case StepSnapshot:
@@ -236,12 +331,22 @@ func (mv *Mover) Move(ctx context.Context, d Disk, steps []Step) error {
 			return err
 		}
 	}
+	if hasStep(steps, StepStart) && mv.Host.Exists(mv.StatePath) {
+		// Finished: the record is no longer needed.
+		if err := mv.Host.Remove(mv.StatePath); err != nil {
+			mv.log("Could not remove the finished move's record %s (%v); remove it with: sudo rm %s", mv.StatePath, err, mv.StatePath)
+		}
+	}
 	return nil
 }
 
 // stop stops every app gently, then k3s and its containers.
 func (mv *Mover) stop(ctx context.Context) error {
-	if mv.k3sActive(ctx) {
+	if !mv.k3sActive(ctx) {
+		if mv.Layout.KillAll != "" {
+			mv.log("k3s is already stopped; stopping the containers it left running (%s)…", mv.Layout.KillAll)
+		}
+	} else {
 		mv.log("Stopping every app (each gets its usual time to shut down)…")
 		if err := mv.Drain(ctx); err != nil {
 			return fmt.Errorf("%v. Nothing was moved; run again, or let the apps run again with: sudo k3s kubectl uncordon -l kubernetes.io/os", err)
@@ -332,8 +437,9 @@ func (mv *Mover) verify(ctx context.Context) error {
 // empty, on the root disk, and start every app with no data. fstab comes
 // after the rename: before it, the boot would bind the disk over the old
 // folder, so the old data would be hidden under the mount and the move
-// could not be undone (k3s-killall.sh also deletes what is under a
-// folder it unmounts there).
+// could not be undone. Right after the rename, the empty storage folder is
+// made again and marked immutable, so a run cut off before the bind leaves
+// it guarded, as a server set up with the disk has it.
 func (mv *Mover) switchOver(ctx context.Context, d Disk) error {
 	if err := mv.writeDropIn(ctx); err != nil {
 		return err
@@ -346,6 +452,9 @@ func (mv *Mover) switchOver(ctx context.Context, d Disk) error {
 		mv.log("Kept the data from before the move, untouched, in %s.", old)
 	} else if names, _ := mv.Host.Entries(mv.Layout.StorageDir); len(names) > 0 {
 		return fmt.Errorf("both %s and %s hold data, so Hatchyard stopped rather than guess which is current. k3s is stopped; look at both folders before going on", old, mv.Layout.StorageDir)
+	}
+	if err := mv.emptyGuardedDir(ctx, mv.Layout.StorageDir, 0o700); err != nil {
+		return err
 	}
 	if err := mv.writeFstab(ctx, d.UUID); err != nil {
 		return err
@@ -391,6 +500,8 @@ func (mv *Mover) Undo(ctx context.Context, steps []Step) error {
 			err = mv.restore(ctx)
 		case StepUnboot:
 			err = mv.RemoveBoot(ctx)
+		case StepUnmount:
+			err = mv.release(ctx)
 		case StepStart:
 			err = mv.start(ctx)
 		default:
@@ -400,8 +511,18 @@ func (mv *Mover) Undo(ctx context.Context, steps []Step) error {
 			return err
 		}
 	}
-	if mv.Host.Exists(mv.StatePath) {
+	st, recorded := mv.loadState()
+	switch {
+	case !recorded:
+	case hasStep(steps, StepRestore):
 		_ = mv.Host.Remove(mv.StatePath)
+	default:
+		// Undone before the switch: the disk's copy is this server's, and
+		// a later move to the same disk may copy over it again.
+		st.Undone, st.Snapshot = true, false
+		if err := mv.saveState(st); err != nil {
+			return err
+		}
 	}
 	return nil
 }

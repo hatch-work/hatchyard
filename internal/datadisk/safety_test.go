@@ -81,7 +81,7 @@ func TestPrepareLooksAgainBeforeFormatting(t *testing.T) {
 			t.Fatalf("%s: chose %+v %v", c.name, d, err)
 		}
 		c.change(h)
-		_, err = m.Prepare(ctx, d)
+		_, err = m.Prepare(ctx, d, nil)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: got %v, want a refusal that says %q", c.name, err, c.want)
 		}

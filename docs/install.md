@@ -705,9 +705,19 @@ why, when:
   one with `--data-disk /dev/disk/by-id/<name>`;
 - something in `/etc/fstab` already mounts something at
   `/var/lib/hatchyard/data` or `/var/lib/rancher/k3s/storage`;
-- for `move-data`, the disk is labelled `hatchyard-data` and its storage
-  folder already holds app data this move did not copy there (another
-  server's, for example): the copy would delete it.
+- the disk is labelled `hatchyard-data` but holds files Hatchyard did not
+  put there: anything at its root but `lost+found`, the `storage` folder and
+  the marker. `up` and `upgrade` take a labelled disk with data only when it
+  carries the marker of its own file system (a disk another Hatchyard server
+  set up, see [When the server is replaced](#when-the-server-is-replaced));
+- for `move-data`, the disk is labelled `hatchyard-data` and holds anything
+  but `lost+found`, an empty `storage` folder and its own marker (another
+  server's app data, for example), unless it is the disk this move already
+  copied to: the copy would delete it or mix with it.
+
+Hatchyard looks at a labelled disk right after it mounts it, before it
+writes anything to it. When it refuses the disk, it unmounts it again and
+leaves it exactly as it was.
 
 To use a disk that holds something you do not need, erase it yourself first
 (`wipefs -a /dev/sdb`, with the right device), then run `up` again.
@@ -728,9 +738,12 @@ sudo systemctl restart k3s
 ```
 
 Do not mount the storage folder by hand while it may still be bound: a
-second bind on top of the first one is dangerous, because
-`k3s-killall.sh` unmounts each mount under `/var/lib/rancher/k3s` once and
-then deletes what is under it.
+second bind on top of the first one hides it, and Hatchyard's own steps
+(and `umount`) take off only the top one, so the folder can still be on
+the disk when you expect it not to be.
+
+`hatchyard upgrade` also checks that the empty folders under the two mounts
+are still read-only, and marks them again when they are not.
 
 While the gateway runs, the installer agent checks the disk every minute.
 The operators' health list (`GET /api/health/problems`, and the console's
@@ -768,15 +781,18 @@ It goes step by step, and says what it does:
    move, and the data stays where it was.
 7. Switches: writes the k3s drop-in (k3s now waits for the disk), renames the
    old folder to `/var/lib/rancher/k3s/storage.before-data-disk` (kept as it
-   is, not touched), writes `/etc/fstab`, and binds the disk's folder in its
-   place. The path every volume uses does not change, so no app's settings
-   change.
+   is, not touched), makes the empty storage folder again and marks it
+   read-only, writes `/etc/fstab`, and binds the disk's folder in its place.
+   The path every volume uses does not change, so no app's settings change.
 8. Starts k3s, lets the apps run again, and waits until every one runs.
 
-At the end it prints the command that undoes the move. If it is cut off (a
-lost connection, a reboot), run the same command again: it looks at what is
-done and picks up from there. A second run after it finished says there is
-nothing to move.
+At the end it prints the command that undoes the move. A lost connection
+does not stop it: `move-data` carries on to the end without the session
+(run it in `tmux` or `screen` to see how it ends; `hatchyard status` says
+when a move has not finished). Ctrl-C stops it, and stops the copy with it.
+If it is cut off (Ctrl-C, a reboot), run the same command again: it looks
+at what is done and picks up from there. A second run after it finished
+says there is nothing to move, and starts k3s if it is stopped.
 
 How long the apps stop: about two minutes to stop and start them, plus the
 copy. A cloud block disk copies roughly 100 MiB a second, so about 10 seconds
@@ -800,6 +816,34 @@ back in its place, takes the disk out of `/etc/fstab` and removes the k3s
 drop-in, unmounts the disk (its contents are left as they are), and starts
 the apps again. Anything the apps wrote after the move is only on the disk.
 It works as long as the old folder is still there.
+
+A move cut off before the switch (while it copied, for example) left the
+data where it was, but the apps stopped. `--undo` then takes out the k3s
+drop-in if it was written, unmounts the disk, starts k3s and lets the apps
+run again. What was copied stays on the disk, and a later `move-data` to
+the same disk copies over it.
+
+### Remove k3s from a server with a data disk
+
+Hatchyard has no command that removes k3s. If you remove it yourself, unmount
+the data disk first: k3s's own uninstall script
+(`/usr/local/bin/k3s-uninstall.sh`) deletes every volume's folder under
+`/var/lib/rancher/k3s/storage`, and with a data disk that folder is the
+disk, so it would delete all the apps' data on it.
+
+```sh
+sudo systemctl stop k3s
+sudo /usr/local/bin/k3s-killall.sh
+sudo umount /var/lib/rancher/k3s/storage
+sudo umount /var/lib/hatchyard/data
+mountpoint /var/lib/rancher/k3s/storage   # must say: is not a mountpoint
+sudo chattr -i /var/lib/rancher/k3s/storage /var/lib/hatchyard/data
+sudo /usr/local/bin/k3s-uninstall.sh
+```
+
+Then take Hatchyard's lines out of `/etc/fstab` (each comes after a
+`# hatchyard data disk` comment), so the next boot does not bind the disk
+there again.
 
 ### Grow the disk
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 )
 
 // hostPath is the PATH the programs run with: the system's own folders
@@ -22,6 +23,13 @@ type realHost struct{}
 func (realHost) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = []string{"PATH=" + hostPath, "LC_ALL=C"}
+	if cmd.SysProcAttr = procAttr(name); cmd.SysProcAttr != nil {
+		// The parent-death signal follows the thread that started the
+		// program: kept on one thread until it ends, it fires only when
+		// hatchyard does.
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()

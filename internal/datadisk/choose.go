@@ -427,16 +427,29 @@ func (m *Manager) ourMount(mp string) bool {
 	return mp == m.Layout.MountPoint || mp == m.Layout.StorageDir
 }
 
-// deviceByUUID finds the device of the file system with this UUID.
-func (m *Manager) deviceByUUID(ctx context.Context, uuid string) (*blockDev, error) {
-	devs, err := m.listDevices(ctx)
+// mountedDevice is the device mounted at the mount point, as the kernel
+// says (/proc/self/mountinfo), once blkid confirms it carries the file
+// system with this UUID. A UUID alone can name several devices (a clone,
+// a loop or device-mapper device over the disk); the mount names the one
+// in use.
+func (m *Manager) mountedDevice(ctx context.Context, uuid string) (string, error) {
+	ms, err := m.mounts()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	for _, d := range devs {
-		if d.UUID != "" && d.UUID == uuid {
-			return d, nil
-		}
+	e, ok := mountAt(ms, m.Layout.MountPoint)
+	if !ok {
+		return "", fmt.Errorf("The data disk is not mounted at %s, so it was not grown. Check that the disk is attached; k3s mounts it when it starts (to try at once: sudo systemctl restart k3s), then run again", m.Layout.MountPoint)
 	}
-	return nil, fmt.Errorf("the data disk (file system %s) is not attached to this server", uuid)
+	if !strings.HasPrefix(e.Source, "/dev/") {
+		return "", fmt.Errorf("%s is mounted from %q, not a disk, so it was not grown", m.Layout.MountPoint, e.Source)
+	}
+	p, err := m.probeDevice(ctx, e.Source)
+	if err != nil {
+		return "", err
+	}
+	if p.UUID != uuid {
+		return "", fmt.Errorf("The disk mounted at %s (%s, file system %s) is not this server's data disk (file system %s), so it was not grown. Check which disk is attached", m.Layout.MountPoint, e.Source, orNone(p.UUID), uuid)
+	}
+	return e.Source, nil
 }

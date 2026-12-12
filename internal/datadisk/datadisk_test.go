@@ -331,7 +331,7 @@ func TestEnsureSetsUpABlankDisk(t *testing.T) {
 	if _, err := m.Ensure(context.Background(), "/dev/sda", "new-uuid"); err != nil {
 		t.Fatal(err)
 	}
-	for _, not := range []string{"mkfs", "mount", "daemon-reload"} {
+	for _, not := range []string{"mkfs", "mount -t", "mount --bind /var", "daemon-reload"} {
 		if strings.Contains(h.ranAll(), not) {
 			t.Errorf("a second ensure ran %q:\n%s", not, h.ranAll())
 		}
@@ -395,7 +395,11 @@ func TestPlanMove(t *testing.T) {
 		{"cut off after the rename", Observed{OldExists: true}, []Step{StepStop, StepPrepare, StepSwitch, StepStart}, nil},
 		{"rebooted after the rename", Observed{OldExists: true, K3sActive: true}, []Step{StepStop, StepPrepare, StepSwitch, StepStart}, nil},
 		{"cut off before the apps ran", Observed{OldExists: true, Bound: true}, []Step{StepStart}, nil},
+		{"cut off before the uncordon", Observed{OldExists: true, Bound: true, Saved: true, Started: true, K3sActive: true}, []Step{StepStart}, nil},
 		{"already on the disk", Observed{Bound: true, K3sActive: true}, nil, ErrAlreadyMoved},
+		{"moved, run again", Observed{Bound: true, OldExists: true, Saved: true, K3sActive: true}, nil, ErrAlreadyMoved},
+		// Finished, but k3s is down: it is started.
+		{"moved, k3s down", Observed{Bound: true, OldExists: true, Saved: true}, []Step{StepStart}, nil},
 	} {
 		got, err := PlanMove(c.o)
 		if !errors.Is(err, c.err) || !reflect.DeepEqual(got, c.want) {
@@ -422,6 +426,21 @@ func TestPlanUndo(t *testing.T) {
 	got, err := m.PlanUndo(Observed{BootSet: true})
 	if err != nil || !reflect.DeepEqual(got, []Step{StepUnboot, StepStart}) {
 		t.Fatalf("drop-in only: got %v %v", got, err)
+	}
+	// Cut off while copying: the disk is mounted, the apps stopped and
+	// the machine drained.
+	got, err = m.PlanUndo(Observed{Mounted: true, Started: true})
+	if err != nil || !reflect.DeepEqual(got, []Step{StepUnmount, StepStart}) {
+		t.Fatalf("cut-off copy: got %v %v", got, err)
+	}
+	got, err = m.PlanUndo(Observed{BootSet: true, Mounted: true, Started: true})
+	if err != nil || !reflect.DeepEqual(got, []Step{StepUnboot, StepUnmount, StepStart}) {
+		t.Fatalf("cut off before the rename: got %v %v", got, err)
+	}
+	// Nothing to undo: the advice starts the apps and lets them run.
+	_, err = m.PlanUndo(Observed{})
+	if err == nil || !strings.Contains(err.Error(), StartAppsCommand) {
+		t.Fatalf("nothing: %v", err)
 	}
 }
 
@@ -607,8 +626,15 @@ func TestMoveResumesAfterTheRename(t *testing.T) {
 	}
 }
 
-func TestGrowRunsResize2fs(t *testing.T) {
-	h := cloudHost(strings.Replace(lsblkCloud, `"uuid":null,"mountpoint":null}`, `"uuid":"data-uuid","mountpoint":"/var/lib/hatchyard/data"}`, 1), nil)
+func TestGrowRunsResize2fsOnTheMountedDevice(t *testing.T) {
+	// lsblk lists a clone of the disk (same UUID) first: grow-data must
+	// take the device the kernel has mounted, not the first with the UUID.
+	clone := strings.Replace(lsblkCloud, `"uuid":null,"mountpoint":null}`, `"uuid":"data-uuid","mountpoint":null}`, 1)
+	h := cloudHost(clone, map[string]string{
+		"/dev/sda": "TYPE=ext4\nLABEL=hatchyard-data\nUUID=data-uuid\n",
+		"/dev/sdb": "TYPE=ext4\nLABEL=hatchyard-data\nUUID=data-uuid\n",
+	})
+	h.mounts = append(h.mounts, mountEntry{Dev: "8:16", Root: "/", Point: "/var/lib/hatchyard/data", FSType: "ext4", Source: "/dev/sdb"})
 	h.usage["/var/lib/hatchyard/data"] = [2]uint64{50 << 30, 1 << 30}
 	var logs []string
 	m := testManager(h)
@@ -616,13 +642,18 @@ func TestGrowRunsResize2fs(t *testing.T) {
 	if err := m.Grow(context.Background(), "data-uuid"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(h.ranAll(), "resize2fs /dev/sda") {
+	if !strings.Contains(h.ranAll(), "resize2fs /dev/sdb") || strings.Contains(h.ranAll(), "resize2fs /dev/sda") {
 		t.Fatalf("ran %s", h.ranAll())
-	}
-	if err := m.Grow(context.Background(), "other"); err == nil || !strings.Contains(err.Error(), "not attached") {
-		t.Fatalf("a missing disk: %v", err)
 	}
 	if len(logs) == 0 || !strings.Contains(logs[0], "already fills") {
 		t.Fatalf("logs %v", logs)
+	}
+	h.ran = nil
+	if err := m.Grow(context.Background(), "other"); err == nil || !strings.Contains(err.Error(), "not this server's data disk") || strings.Contains(h.ranAll(), "resize2fs") {
+		t.Fatalf("another disk: %v", err)
+	}
+	h.mounts = h.mounts[:1]
+	if err := m.Grow(context.Background(), "data-uuid"); err == nil || !strings.Contains(err.Error(), "not mounted") {
+		t.Fatalf("a missing disk: %v", err)
 	}
 }

@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -156,6 +158,29 @@ func TestDataDiskLine(t *testing.T) {
 	}
 	if line, ok := dataDiskLine(&config.Install{}); !ok || line != "" {
 		t.Fatalf("no disk: %v %q", ok, line)
+	}
+}
+
+func TestUnfinishedMoveLine(t *testing.T) {
+	dir := t.TempDir()
+	if line := unfinishedMoveLine(dir); line != "" {
+		t.Fatalf("no move: %q", line)
+	}
+	state := filepath.Join(dir, moveStateFile)
+	if err := os.WriteFile(state, []byte(`{"device":"x","uuid":"u","snapshot":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	line := unfinishedMoveLine(dir)
+	for _, s := range []string{"has not finished", "move-data --data-disk auto --config-dir", "move-data --undo --config-dir"} {
+		if !strings.Contains(line, s) {
+			t.Errorf("the line does not say %q: %q", s, line)
+		}
+	}
+	if err := os.WriteFile(state, []byte(`{"device":"x","uuid":"u","undone":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if line := unfinishedMoveLine(dir); line != "" {
+		t.Fatalf("an undone move: %q", line)
 	}
 }
 

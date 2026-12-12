@@ -9,9 +9,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/backup"
@@ -129,6 +132,21 @@ func undoCommand(dir string) string {
 	return cmd
 }
 
+// ignoreHangup makes this process, and the programs it starts, carry on
+// when the session that started it ends. Tests replace it.
+var ignoreHangup = func() { signal.Ignore(syscall.SIGHUP) }
+
+// unfinishedMoveLine is status's line about a move-data run that started
+// and has neither finished nor been undone, whether or not the settings
+// name a data disk yet; "" when there is none.
+func unfinishedMoveLine(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, moveStateFile))
+	if err != nil || !datadisk.MoveUnfinished(data) {
+		return ""
+	}
+	return fmt.Sprintf("Moving the apps' data to the data disk has not finished (it was cut off, or it is running now). To finish it: %s. To put everything back as it was: %s", moveDataCommand(dir, datadisk.Auto), undoCommand(dir))
+}
+
 // dataDiskLine is status's line about the data disk, and whether it is
 // well.
 func dataDiskLine(cfg *config.Install) (string, bool) {
@@ -153,7 +171,7 @@ func dataDiskLine(cfg *config.Install) (string, bool) {
 // and the cluster around them. Tests replace it.
 var newMover = func(dir string, log func(string)) (*datadisk.Mover, error) {
 	m := datadisk.New(log)
-	mv := &datadisk.Mover{Manager: m, StatePath: filepath.Join(dir, moveStateFile)}
+	mv := &datadisk.Mover{Manager: m, StatePath: filepath.Join(dir, moveStateFile), UndoCommand: undoCommand(dir)}
 	mv.Snapshot = func(ctx context.Context) error {
 		env, err := newBackupEnv(dir, log)
 		if err != nil {
@@ -329,6 +347,11 @@ func runMoveData(args []string, io IO) int {
 	if err := checkDataDiskFlag(datadisk.Auto, cfg.Kubeconfig == cluster.K3sKubeconfig); err != nil {
 		return fail2(io, strings.Replace(err.Error(), "--data-disk", "move-data", 1))
 	}
+	// A lost session does not cut the move off: with the apps stopped, a
+	// move that goes on to the end is better than one stopped part way
+	// (rsync and kubectl inherit this). Ctrl-C still stops it, and a kill
+	// ends rsync with hatchyard (datadisk's procAttr).
+	ignoreHangup()
 	unlock, err := fileLock(dir)(bundles.InstallLock)
 	if err != nil {
 		return fail(io, err)
@@ -368,6 +391,7 @@ func runMoveData(args []string, io IO) int {
 		return fail2(io, err.Error())
 	}
 	o.SkipBackup = *skipBackup
+	o.Saved = cfg.DataDisk != nil
 	steps, err := datadisk.PlanMove(o)
 	if errors.Is(err, datadisk.ErrAlreadyMoved) {
 		fmt.Fprintln(io.Stdout, err.Error())
@@ -386,6 +410,9 @@ func runMoveData(args []string, io IO) int {
 		}
 	}
 	if err := mv.Move(ctx, d, steps); err != nil {
+		if datadisk.Complete(err) {
+			return fail(io, err)
+		}
 		return fail(io, fmt.Errorf("%s When it is fixed, run the same command again: it picks up where it stopped. To put everything back as it was: %s", sentence(err), undoCommand(dir)))
 	}
 	fmt.Fprintf(io.Stdout, "\nDone: every app's data now lives on the data disk (%s).\n", d.Name())

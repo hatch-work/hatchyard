@@ -80,6 +80,9 @@ type Layout struct {
 	KillAll string
 	// AllowLoop lets a loop device be the disk: only the live test's.
 	AllowLoop bool
+	// GuardView is an empty folder where the folders hidden under the
+	// mounts are looked at; "" is /run/hatchyard-guard.
+	GuardView string
 }
 
 // DefaultLayout is the layout of every Hatchyard server.
