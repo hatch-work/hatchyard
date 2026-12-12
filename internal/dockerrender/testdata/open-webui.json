@@ -1,0 +1,239 @@
+{
+  "network": {
+    "name": "hy-a-0123456789abcdef0123456789abcdef",
+    "labels": {
+      "work.hatch.app": "0123456789abcdef0123456789abcdef",
+      "work.hatch.managed": "1",
+      "work.hatch.role": "network"
+    }
+  },
+  "volumes": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-v-data",
+      "node": "open-webui",
+      "volume": "data",
+      "size": "2Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "open-webui",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "data"
+      }
+    }
+  ],
+  "prepare": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "open-webui",
+      "volumes": [
+        "hy-0123456789abcdef0123456789abcdef-v-data"
+      ],
+      "uid": 1000
+    }
+  ],
+  "containers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef",
+      "node": "open-webui",
+      "spec": {
+        "User": "1000:1000",
+        "Env": [
+          "DATABASE_POOL_MAX_OVERFLOW=2",
+          "DATABASE_POOL_SIZE=3",
+          "DATABASE_URL=postgres://hy4e78b1307a344b05fa059d8ab3:PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP@postgres.hatchyard-data.svc:5432/hy4e78b1307a344b05fa059d8ab3?sslmode=disable",
+          "DEFAULT_MODELS=gpt-4.1-mini",
+          "ENABLE_INITIAL_ADMIN_SIGNUP=true",
+          "ENABLE_OLLAMA_API=false",
+          "ENABLE_SIGNUP=false",
+          "HOME=/app/backend/data",
+          "OPENAI_API_BASE_URL=https://api.openai.com/v1",
+          "OPENAI_API_KEY=placeholder-key",
+          "STATIC_DIR=/tmp/static",
+          "WEBUI_SECRET_KEY=generated-session_key",
+          "WEBUI_URL=https://open-webui.example.com"
+        ],
+        "Image": "ghcr.io/open-webui/open-webui:v0.13.5@sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "open-webui",
+          "work.hatch.recipe": "open-webui",
+          "work.hatch.role": "app"
+        },
+        "ExposedPorts": {
+          "8080/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "/.hatchyard/probe/hy-probe",
+            "http",
+            "8080",
+            "/health",
+            "open-webui"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 300000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-data",
+              "Target": "/app/backend/data"
+            },
+            {
+              "Type": "volume",
+              "Source": "hatchyard-probe",
+              "Target": "/.hatchyard/probe",
+              "ReadOnly": true
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 2147483648,
+          "MemoryReservation": 1409286144,
+          "MemorySwap": 2147483648,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "open-webui",
+                "open-webui.open-webui.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-data"
+        ],
+        "Images": [
+          "ghcr.io/open-webui/open-webui:v0.13.5@sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22"
+        ],
+        "User": "1000:1000",
+        "BindService": false
+      },
+      "waitSeconds": 300
+    }
+  ],
+  "shared": [
+    {
+      "instance": "postgres",
+      "container": "hy-shared-postgres",
+      "aliases": [
+        "postgres.hatchyard-data.svc"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "host": "open-webui.example.com",
+      "upstream": "hy-0123456789abcdef0123456789abcdef:8080"
+    }
+  ],
+  "prepareContainers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "open-webui",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "1000",
+          "--gid",
+          "1000",
+          "/v/hy-0123456789abcdef0123456789abcdef-v-data"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "open-webui",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-data",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-v-data"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-data"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    }
+  ]
+}

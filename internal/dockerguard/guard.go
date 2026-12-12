@@ -36,6 +36,9 @@ func (k Kind) String() string {
 	return "unknown"
 }
 
+// MarshalText writes the kind by name.
+func (k Kind) MarshalText() ([]byte, error) { return []byte(k.String()), nil }
+
 // Profile is what one container may be. The renderer fills it from the
 // verified recipe and the plan, never from the spec it checks.
 type Profile struct {

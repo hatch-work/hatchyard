@@ -1,0 +1,246 @@
+{
+  "network": {
+    "name": "hy-a-0123456789abcdef0123456789abcdef",
+    "labels": {
+      "work.hatch.app": "0123456789abcdef0123456789abcdef",
+      "work.hatch.managed": "1",
+      "work.hatch.role": "network"
+    }
+  },
+  "volumes": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-v-content",
+      "node": "ghost",
+      "volume": "content",
+      "size": "2Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "ghost",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "content"
+      }
+    }
+  ],
+  "prepare": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "ghost",
+      "volumes": [
+        "hy-0123456789abcdef0123456789abcdef-v-content"
+      ],
+      "uid": 1000
+    }
+  ],
+  "containers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef",
+      "node": "ghost",
+      "spec": {
+        "User": "1000:1000",
+        "Env": [
+          "database__client=mysql",
+          "database__connection__database=hy4e78b1307a344b05fa059d8ab3",
+          "database__connection__host=mysql.hatchyard-data.svc",
+          "database__connection__password=PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
+          "database__connection__port=3306",
+          "database__connection__user=hy4e78b1307a344b05fa059d8ab3",
+          "database__pool__max=5",
+          "database__pool__min=0",
+          "logging__transports=[\"stdout\"]",
+          "mail__from=placeholder-from",
+          "mail__options__auth__pass=placeholder-password",
+          "mail__options__auth__user=placeholder-username",
+          "mail__options__host=placeholder-host",
+          "mail__options__port=placeholder-port",
+          "mail__options__secure=false",
+          "mail__transport=SMTP",
+          "privacy__useGravatar=false",
+          "privacy__useUpdateCheck=false",
+          "security__staffDeviceVerification=false",
+          "url=https://blog.example.com"
+        ],
+        "Image": "docker.io/library/ghost:6.81.2@sha256:887997f410d2faed15c941ce4d6bea3c44567aedd705b3b71bd8d39f9070c4ae",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "ghost",
+          "work.hatch.recipe": "ghost",
+          "work.hatch.role": "app"
+        },
+        "ExposedPorts": {
+          "2368/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "/.hatchyard/probe/hy-probe",
+            "http",
+            "2368",
+            "/ghost/api/admin/site/",
+            "ghost"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 300000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-content",
+              "Target": "/var/lib/ghost/content"
+            },
+            {
+              "Type": "volume",
+              "Source": "hatchyard-probe",
+              "Target": "/.hatchyard/probe",
+              "ReadOnly": true
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 1073741824,
+          "MemoryReservation": 268435456,
+          "MemorySwap": 1073741824,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "ghost",
+                "ghost.ghost.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-content"
+        ],
+        "Images": [
+          "docker.io/library/ghost:6.81.2@sha256:887997f410d2faed15c941ce4d6bea3c44567aedd705b3b71bd8d39f9070c4ae"
+        ],
+        "User": "1000:1000",
+        "BindService": false
+      },
+      "waitSeconds": 300
+    }
+  ],
+  "shared": [
+    {
+      "instance": "mysql",
+      "container": "hy-shared-mysql",
+      "aliases": [
+        "mysql.hatchyard-data.svc"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "host": "blog.example.com",
+      "upstream": "hy-0123456789abcdef0123456789abcdef:2368"
+    }
+  ],
+  "prepareContainers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "ghost",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "1000",
+          "--gid",
+          "1000",
+          "/v/hy-0123456789abcdef0123456789abcdef-v-content"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "ghost",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-content",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-v-content"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-content"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    }
+  ]
+}

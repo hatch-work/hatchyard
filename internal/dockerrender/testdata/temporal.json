@@ -1,0 +1,309 @@
+{
+  "network": {
+    "name": "hy-a-0123456789abcdef0123456789abcdef",
+    "labels": {
+      "work.hatch.app": "0123456789abcdef0123456789abcdef",
+      "work.hatch.managed": "1",
+      "work.hatch.role": "network"
+    }
+  },
+  "volumes": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-db-v-data",
+      "node": "temporal-d-db",
+      "volume": "data",
+      "size": "2Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "temporal-d-db",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "data"
+      }
+    }
+  ],
+  "prepare": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-db-prepare",
+      "node": "temporal-d-db",
+      "volumes": [
+        "hy-0123456789abcdef0123456789abcdef-d-db-v-data"
+      ],
+      "uid": 999
+    }
+  ],
+  "containers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-db",
+      "node": "temporal-d-db",
+      "spec": {
+        "User": "999:999",
+        "Env": [
+          "PGDATA=/var/lib/postgresql/data/pgdata",
+          "POSTGRES_DB=app",
+          "POSTGRES_PASSWORD=generated-password",
+          "POSTGRES_USER=app"
+        ],
+        "Image": "docker.io/library/postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "temporal-d-db",
+          "work.hatch.recipe": "postgres",
+          "work.hatch.role": "dependency"
+        },
+        "ExposedPorts": {
+          "5432/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "/.hatchyard/probe/hy-probe",
+            "tcp",
+            "5432"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 60000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-d-db-v-data",
+              "Target": "/var/lib/postgresql/data"
+            },
+            {
+              "Type": "volume",
+              "Source": "hatchyard-probe",
+              "Target": "/.hatchyard/probe",
+              "ReadOnly": true
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777",
+            "/var/run/postgresql": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 250000000,
+          "Memory": 268435456,
+          "MemoryReservation": 201326592,
+          "MemorySwap": 268435456,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "temporal-d-db",
+                "temporal-d-db.temporal.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-d-db-v-data"
+        ],
+        "Images": [
+          "docker.io/library/postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
+        ],
+        "User": "999:999",
+        "BindService": false
+      },
+      "waitSeconds": 60
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef",
+      "node": "temporal",
+      "spec": {
+        "User": "1000:1000",
+        "Env": [
+          "BIND_ON_IP=0.0.0.0",
+          "DB=postgres12",
+          "DB_PORT=5432",
+          "DEFAULT_NAMESPACE=default",
+          "DEFAULT_NAMESPACE_RETENTION=72h",
+          "ENABLE_ES=false",
+          "LOG_LEVEL=warn",
+          "NUM_HISTORY_SHARDS=4",
+          "POSTGRES_PWD=generated-password",
+          "POSTGRES_SEEDS=temporal-d-db.temporal.svc",
+          "POSTGRES_USER=app",
+          "SKIP_ADD_CUSTOM_SEARCH_ATTRIBUTES=true",
+          "TEMPORAL_ADDRESS=127.0.0.1:7233"
+        ],
+        "Image": "docker.io/temporalio/auto-setup:1.29.7@sha256:f14912b699cf73015ad5c4fc18d522d4b014db90e794039214dfb7c022c2644f",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "temporal",
+          "work.hatch.recipe": "temporal",
+          "work.hatch.role": "app"
+        },
+        "ExposedPorts": {
+          "7233/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "sh",
+            "-c",
+            "temporal operator cluster health --address 127.0.0.1:7233 | grep -q SERVING"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 300000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "CapDrop": [
+            "ALL"
+          ],
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 536870912,
+          "MemoryReservation": 201326592,
+          "MemorySwap": 536870912,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "temporal",
+                "temporal.temporal.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": null,
+        "Images": [
+          "docker.io/temporalio/auto-setup:1.29.7@sha256:f14912b699cf73015ad5c4fc18d522d4b014db90e794039214dfb7c022c2644f"
+        ],
+        "User": "1000:1000",
+        "BindService": false
+      },
+      "waitSeconds": 300
+    }
+  ],
+  "prepareContainers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-db-prepare",
+      "node": "temporal-d-db",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "999",
+          "--gid",
+          "999",
+          "/v/hy-0123456789abcdef0123456789abcdef-d-db-v-data"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "temporal-d-db",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-d-db-v-data",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-d-db-v-data"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-d-db-v-data"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    }
+  ]
+}

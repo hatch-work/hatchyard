@@ -1,0 +1,219 @@
+{
+  "network": {
+    "name": "hy-shared-postgres",
+    "labels": {
+      "work.hatch.app": "shared-postgres",
+      "work.hatch.managed": "1",
+      "work.hatch.role": "network"
+    }
+  },
+  "volumes": [
+    {
+      "name": "hy-shared-postgres-data",
+      "node": "postgres",
+      "volume": "data",
+      "size": "10Gi",
+      "labels": {
+        "work.hatch.app": "shared-postgres",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "postgres",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "data"
+      }
+    }
+  ],
+  "prepare": [
+    {
+      "name": "hy-shared-postgres-prepare",
+      "node": "postgres",
+      "volumes": [
+        "hy-shared-postgres-data"
+      ],
+      "uid": 999
+    }
+  ],
+  "containers": [
+    {
+      "name": "hy-shared-postgres",
+      "node": "postgres",
+      "spec": {
+        "User": "999:999",
+        "Env": [
+          "PGDATA=/var/lib/postgresql/data/pgdata",
+          "POSTGRES_DB=postgres",
+          "POSTGRES_PASSWORD=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "POSTGRES_USER=postgres"
+        ],
+        "Cmd": [
+          "-c",
+          "max_connections=200"
+        ],
+        "Image": "docker.io/library/postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9",
+        "Labels": {
+          "work.hatch.app": "shared-postgres",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "postgres",
+          "work.hatch.recipe": "postgres",
+          "work.hatch.role": "shared"
+        },
+        "ExposedPorts": {
+          "5432/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "/.hatchyard/probe/hy-probe",
+            "tcp",
+            "5432"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 60000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-shared-postgres",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-shared-postgres-data",
+              "Target": "/var/lib/postgresql/data"
+            },
+            {
+              "Type": "volume",
+              "Source": "hatchyard-probe",
+              "Target": "/.hatchyard/probe",
+              "ReadOnly": true
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=2147483648,mode=1777",
+            "/var/run/postgresql": "rw,exec,nosuid,nodev,size=2147483648,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 1000000000,
+          "Memory": 1073741824,
+          "MemoryReservation": 536870912,
+          "MemorySwap": 1073741824,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-shared-postgres": {
+              "Aliases": [
+                "postgres",
+                "postgres.hatchyard-data.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "shared-postgres",
+        "Network": "hy-shared-postgres",
+        "Volumes": [
+          "hy-shared-postgres-data"
+        ],
+        "Images": [
+          "docker.io/library/postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
+        ],
+        "User": "999:999",
+        "BindService": false
+      },
+      "waitSeconds": 60
+    }
+  ],
+  "prepareContainers": [
+    {
+      "name": "hy-shared-postgres-prepare",
+      "node": "postgres",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "999",
+          "--gid",
+          "999",
+          "/v/hy-shared-postgres-data"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "shared-postgres",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "postgres",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-shared-postgres-data",
+              "Target": "/v/hy-shared-postgres-data"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "shared-postgres",
+        "Network": "",
+        "Volumes": [
+          "hy-shared-postgres-data"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    }
+  ]
+}

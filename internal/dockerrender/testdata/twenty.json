@@ -1,0 +1,435 @@
+{
+  "network": {
+    "name": "hy-a-0123456789abcdef0123456789abcdef",
+    "labels": {
+      "work.hatch.app": "0123456789abcdef0123456789abcdef",
+      "work.hatch.managed": "1",
+      "work.hatch.role": "network"
+    }
+  },
+  "volumes": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-queue-v-data",
+      "node": "twenty-d-queue",
+      "volume": "data",
+      "size": "1Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "twenty-d-queue",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "data"
+      }
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-v-files",
+      "node": "twenty",
+      "volume": "files",
+      "size": "5Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "twenty",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "files"
+      }
+    }
+  ],
+  "prepare": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-queue-prepare",
+      "node": "twenty-d-queue",
+      "volumes": [
+        "hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+      ],
+      "uid": 999
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "twenty",
+      "volumes": [
+        "hy-0123456789abcdef0123456789abcdef-v-files"
+      ],
+      "uid": 1000
+    }
+  ],
+  "containers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-queue",
+      "node": "twenty-d-queue",
+      "spec": {
+        "User": "999:999",
+        "Env": [
+          "REDISCLI_AUTH=generated-password",
+          "VALKEY_EXTRA_FLAGS=--requirepass generated-password"
+        ],
+        "Image": "docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "twenty-d-queue",
+          "work.hatch.recipe": "valkey",
+          "work.hatch.role": "dependency"
+        },
+        "ExposedPorts": {
+          "6379/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "sh",
+            "-c",
+            "valkey-cli ping | grep -q PONG"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 30000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-d-queue-v-data",
+              "Target": "/data"
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 100000000,
+          "Memory": 134217728,
+          "MemoryReservation": 33554432,
+          "MemorySwap": 134217728,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "twenty-d-queue",
+                "twenty-d-queue.twenty.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+        ],
+        "Images": [
+          "docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70"
+        ],
+        "User": "999:999",
+        "BindService": false
+      },
+      "waitSeconds": 30
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef",
+      "node": "twenty",
+      "spec": {
+        "User": "1000:1000",
+        "Env": [
+          "APP_SECRET=generated-app_secret",
+          "EMAIL_DRIVER=logger",
+          "EMAIL_FROM_ADDRESS=placeholder-from",
+          "EMAIL_SMTP_HOST=placeholder-host",
+          "EMAIL_SMTP_PASSWORD=placeholder-password",
+          "EMAIL_SMTP_PORT=placeholder-port",
+          "EMAIL_SMTP_USER=placeholder-username",
+          "ENCRYPTION_KEY=generated-encryption_key",
+          "NODE_PORT=3000",
+          "PG_DATABASE_URL=postgres://hy4e78b1307a344b05fa059d8ab3:PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP@postgres.hatchyard-data.svc:5432/hy4e78b1307a344b05fa059d8ab3?sslmode=disable",
+          "PG_POOL_IDLE_TIMEOUT_MS=30000",
+          "PG_POOL_MAX_CONNECTIONS=4",
+          "REDIS_URL=redis://:generated-password@twenty-d-queue.twenty.svc:6379",
+          "SERVER_URL=https://crm.example.com",
+          "STORAGE_TYPE=local",
+          "TELEMETRY_ENABLED=false"
+        ],
+        "Cmd": [
+          "sh",
+          "-c",
+          "(while true; do node dist/queue-worker/queue-worker; echo 'worker stopped; starting it again in 5s'; sleep 5; done) \u0026 exec node dist/main"
+        ],
+        "Image": "docker.io/twentycrm/twenty:v2.67.0@sha256:7e65ad8af74b3ede622595d68c180519ad3152054854a47bcefd2bfb7ce0fb29",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "twenty",
+          "work.hatch.recipe": "twenty",
+          "work.hatch.role": "app"
+        },
+        "ExposedPorts": {
+          "3000/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "/.hatchyard/probe/hy-probe",
+            "http",
+            "3000",
+            "/healthz",
+            "twenty"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 600000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-files",
+              "Target": "/app/packages/twenty-server/.local-storage"
+            },
+            {
+              "Type": "volume",
+              "Source": "hatchyard-probe",
+              "Target": "/.hatchyard/probe",
+              "ReadOnly": true
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 1000000000,
+          "Memory": 3221225472,
+          "MemoryReservation": 2785017856,
+          "MemorySwap": 3221225472,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "twenty",
+                "twenty.twenty.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-files"
+        ],
+        "Images": [
+          "docker.io/twentycrm/twenty:v2.67.0@sha256:7e65ad8af74b3ede622595d68c180519ad3152054854a47bcefd2bfb7ce0fb29"
+        ],
+        "User": "1000:1000",
+        "BindService": false
+      },
+      "waitSeconds": 600
+    }
+  ],
+  "shared": [
+    {
+      "instance": "postgres",
+      "container": "hy-shared-postgres",
+      "aliases": [
+        "postgres.hatchyard-data.svc"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "host": "crm.example.com",
+      "upstream": "hy-0123456789abcdef0123456789abcdef:3000"
+    }
+  ],
+  "prepareContainers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-queue-prepare",
+      "node": "twenty-d-queue",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "999",
+          "--gid",
+          "999",
+          "/v/hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "twenty-d-queue",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-d-queue-v-data",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "twenty",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "1000",
+          "--gid",
+          "1000",
+          "/v/hy-0123456789abcdef0123456789abcdef-v-files"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "twenty",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-files",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-v-files"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-files"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    }
+  ]
+}

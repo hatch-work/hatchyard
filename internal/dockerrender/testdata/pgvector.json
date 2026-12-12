@@ -1,0 +1,215 @@
+{
+  "network": {
+    "name": "hy-a-0123456789abcdef0123456789abcdef",
+    "labels": {
+      "work.hatch.app": "0123456789abcdef0123456789abcdef",
+      "work.hatch.managed": "1",
+      "work.hatch.role": "network"
+    }
+  },
+  "volumes": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-v-data",
+      "node": "pgvector",
+      "volume": "data",
+      "size": "2Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "pgvector",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "data"
+      }
+    }
+  ],
+  "prepare": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "pgvector",
+      "volumes": [
+        "hy-0123456789abcdef0123456789abcdef-v-data"
+      ],
+      "uid": 999
+    }
+  ],
+  "containers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef",
+      "node": "pgvector",
+      "spec": {
+        "User": "999:999",
+        "Env": [
+          "PGDATA=/var/lib/postgresql/data/pgdata",
+          "POSTGRES_DB=app",
+          "POSTGRES_PASSWORD=generated-password",
+          "POSTGRES_USER=app"
+        ],
+        "Image": "docker.io/pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "pgvector",
+          "work.hatch.recipe": "pgvector",
+          "work.hatch.role": "app"
+        },
+        "ExposedPorts": {
+          "5432/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "/.hatchyard/probe/hy-probe",
+            "tcp",
+            "5432"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 60000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-data",
+              "Target": "/var/lib/postgresql/data"
+            },
+            {
+              "Type": "volume",
+              "Source": "hatchyard-probe",
+              "Target": "/.hatchyard/probe",
+              "ReadOnly": true
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777",
+            "/var/run/postgresql": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 250000000,
+          "Memory": 536870912,
+          "MemoryReservation": 301989888,
+          "MemorySwap": 536870912,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "pgvector",
+                "pgvector.pgvector.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-data"
+        ],
+        "Images": [
+          "docker.io/pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd"
+        ],
+        "User": "999:999",
+        "BindService": false
+      },
+      "waitSeconds": 60
+    }
+  ],
+  "prepareContainers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "pgvector",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "999",
+          "--gid",
+          "999",
+          "/v/hy-0123456789abcdef0123456789abcdef-v-data"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "pgvector",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-data",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-v-data"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-data"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    }
+  ]
+}

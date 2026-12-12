@@ -1,0 +1,243 @@
+{
+  "network": {
+    "name": "hy-a-0123456789abcdef0123456789abcdef",
+    "labels": {
+      "work.hatch.app": "0123456789abcdef0123456789abcdef",
+      "work.hatch.managed": "1",
+      "work.hatch.role": "network"
+    }
+  },
+  "volumes": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-v-data",
+      "node": "vaultwarden",
+      "volume": "data",
+      "size": "1Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "vaultwarden",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "data"
+      }
+    }
+  ],
+  "prepare": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "vaultwarden",
+      "volumes": [
+        "hy-0123456789abcdef0123456789abcdef-v-data"
+      ],
+      "uid": 1000
+    }
+  ],
+  "containers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef",
+      "node": "vaultwarden",
+      "spec": {
+        "User": "1000:1000",
+        "Env": [
+          "ADMIN_TOKEN=placeholder-setting-admin_token",
+          "DATABASE_MAX_CONNS=5",
+          "DATABASE_MIN_CONNS=1",
+          "DATABASE_URL=postgresql://hy4e78b1307a344b05fa059d8ab3:PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP@postgres.hatchyard-data.svc:5432/hy4e78b1307a344b05fa059d8ab3",
+          "DATA_FOLDER=/data",
+          "DOMAIN=https://vault.example.com",
+          "INVITATIONS_ALLOWED=true",
+          "ROCKET_PORT=8080",
+          "SHOW_PASSWORD_HINT=false",
+          "SIGNUPS_ALLOWED=false",
+          "SMTP_FROM=placeholder-from",
+          "SMTP_HOST=placeholder-host",
+          "SMTP_PASSWORD=placeholder-password",
+          "SMTP_PORT=placeholder-port",
+          "SMTP_SECURITY=starttls",
+          "SMTP_USERNAME=placeholder-username"
+        ],
+        "Image": "docker.io/vaultwarden/server:1.37.5@sha256:4fe17f415f90087377d37c755e0ea3cf189dcc6794e49cdd2a9adbb4937d9e1f",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "vaultwarden",
+          "work.hatch.recipe": "vaultwarden",
+          "work.hatch.role": "app"
+        },
+        "ExposedPorts": {
+          "8080/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "/.hatchyard/probe/hy-probe",
+            "http",
+            "8080",
+            "/alive",
+            "vaultwarden"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 90000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-data",
+              "Target": "/data"
+            },
+            {
+              "Type": "volume",
+              "Source": "hatchyard-probe",
+              "Target": "/.hatchyard/probe",
+              "ReadOnly": true
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 250000000,
+          "Memory": 268435456,
+          "MemoryReservation": 67108864,
+          "MemorySwap": 268435456,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "vaultwarden",
+                "vaultwarden.vaultwarden.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-data"
+        ],
+        "Images": [
+          "docker.io/vaultwarden/server:1.37.5@sha256:4fe17f415f90087377d37c755e0ea3cf189dcc6794e49cdd2a9adbb4937d9e1f"
+        ],
+        "User": "1000:1000",
+        "BindService": false
+      },
+      "waitSeconds": 90
+    }
+  ],
+  "shared": [
+    {
+      "instance": "postgres",
+      "container": "hy-shared-postgres",
+      "aliases": [
+        "postgres.hatchyard-data.svc"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "host": "vault.example.com",
+      "upstream": "hy-0123456789abcdef0123456789abcdef:8080"
+    }
+  ],
+  "prepareContainers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "vaultwarden",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "1000",
+          "--gid",
+          "1000",
+          "/v/hy-0123456789abcdef0123456789abcdef-v-data"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "vaultwarden",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-data",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-v-data"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-data"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    }
+  ]
+}

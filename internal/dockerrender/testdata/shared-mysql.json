@@ -1,0 +1,220 @@
+{
+  "network": {
+    "name": "hy-shared-mysql",
+    "labels": {
+      "work.hatch.app": "shared-mysql",
+      "work.hatch.managed": "1",
+      "work.hatch.role": "network"
+    }
+  },
+  "volumes": [
+    {
+      "name": "hy-shared-mysql-data",
+      "node": "mysql",
+      "volume": "data",
+      "size": "10Gi",
+      "labels": {
+        "work.hatch.app": "shared-mysql",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "mysql",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "data"
+      }
+    }
+  ],
+  "prepare": [
+    {
+      "name": "hy-shared-mysql-prepare",
+      "node": "mysql",
+      "volumes": [
+        "hy-shared-mysql-data"
+      ],
+      "uid": 999
+    }
+  ],
+  "containers": [
+    {
+      "name": "hy-shared-mysql",
+      "node": "mysql",
+      "spec": {
+        "User": "999:999",
+        "Env": [
+          "MYSQL_ROOT_HOST=127.0.0.1",
+          "MYSQL_ROOT_PASSWORD=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        ],
+        "Cmd": [
+          "mysqld",
+          "--datadir=/var/lib/mysql/data",
+          "--performance-schema=OFF",
+          "--disable-log-bin",
+          "--innodb-buffer-pool-size=384M"
+        ],
+        "Image": "docker.io/library/mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378",
+        "Labels": {
+          "work.hatch.app": "shared-mysql",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "mysql",
+          "work.hatch.recipe": "mysql",
+          "work.hatch.role": "shared"
+        },
+        "ExposedPorts": {
+          "3306/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "/.hatchyard/probe/hy-probe",
+            "tcp",
+            "3306"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 180000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-shared-mysql",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-shared-mysql-data",
+              "Target": "/var/lib/mysql"
+            },
+            {
+              "Type": "volume",
+              "Source": "hatchyard-probe",
+              "Target": "/.hatchyard/probe",
+              "ReadOnly": true
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=2147483648,mode=1777",
+            "/var/run/mysqld": "rw,exec,nosuid,nodev,size=2147483648,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 1000000000,
+          "Memory": 1073741824,
+          "MemoryReservation": 536870912,
+          "MemorySwap": 1073741824,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-shared-mysql": {
+              "Aliases": [
+                "mysql",
+                "mysql.hatchyard-data.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "shared-mysql",
+        "Network": "hy-shared-mysql",
+        "Volumes": [
+          "hy-shared-mysql-data"
+        ],
+        "Images": [
+          "docker.io/library/mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378"
+        ],
+        "User": "999:999",
+        "BindService": false
+      },
+      "waitSeconds": 180
+    }
+  ],
+  "prepareContainers": [
+    {
+      "name": "hy-shared-mysql-prepare",
+      "node": "mysql",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "999",
+          "--gid",
+          "999",
+          "/v/hy-shared-mysql-data"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "shared-mysql",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "mysql",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-shared-mysql-data",
+              "Target": "/v/hy-shared-mysql-data"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "shared-mysql",
+        "Network": "",
+        "Volumes": [
+          "hy-shared-mysql-data"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    }
+  ]
+}

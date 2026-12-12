@@ -1,0 +1,483 @@
+{
+  "network": {
+    "name": "hy-a-0123456789abcdef0123456789abcdef",
+    "labels": {
+      "work.hatch.app": "0123456789abcdef0123456789abcdef",
+      "work.hatch.managed": "1",
+      "work.hatch.role": "network"
+    }
+  },
+  "volumes": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-queue-v-data",
+      "node": "paperless-ngx-d-queue",
+      "volume": "data",
+      "size": "1Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "paperless-ngx-d-queue",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "data"
+      }
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-v-media",
+      "node": "paperless-ngx",
+      "volume": "media",
+      "size": "10Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "paperless-ngx",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "media"
+      }
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-v-data",
+      "node": "paperless-ngx",
+      "volume": "data",
+      "size": "2Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "paperless-ngx",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "data"
+      }
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-v-consume",
+      "node": "paperless-ngx",
+      "volume": "consume",
+      "size": "2Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "paperless-ngx",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "consume"
+      }
+    }
+  ],
+  "prepare": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-queue-prepare",
+      "node": "paperless-ngx-d-queue",
+      "volumes": [
+        "hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+      ],
+      "uid": 999
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "paperless-ngx",
+      "volumes": [
+        "hy-0123456789abcdef0123456789abcdef-v-media",
+        "hy-0123456789abcdef0123456789abcdef-v-data",
+        "hy-0123456789abcdef0123456789abcdef-v-consume"
+      ],
+      "uid": 1000
+    }
+  ],
+  "containers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-queue",
+      "node": "paperless-ngx-d-queue",
+      "spec": {
+        "User": "999:999",
+        "Env": [
+          "REDISCLI_AUTH=generated-password",
+          "VALKEY_EXTRA_FLAGS=--requirepass generated-password"
+        ],
+        "Image": "docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "paperless-ngx-d-queue",
+          "work.hatch.recipe": "valkey",
+          "work.hatch.role": "dependency"
+        },
+        "ExposedPorts": {
+          "6379/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "sh",
+            "-c",
+            "valkey-cli ping | grep -q PONG"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 30000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-d-queue-v-data",
+              "Target": "/data"
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 100000000,
+          "Memory": 134217728,
+          "MemoryReservation": 33554432,
+          "MemorySwap": 134217728,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "paperless-ngx-d-queue",
+                "paperless-ngx-d-queue.paperless-ngx.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+        ],
+        "Images": [
+          "docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70"
+        ],
+        "User": "999:999",
+        "BindService": false
+      },
+      "waitSeconds": 30
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef",
+      "node": "paperless-ngx",
+      "spec": {
+        "User": "1000:1000",
+        "Env": [
+          "PAPERLESS_ADMIN_PASSWORD=generated-first_password",
+          "PAPERLESS_ADMIN_USER=admin",
+          "PAPERLESS_ALLOWED_HOSTS=docs.example.com,paperless-ngx,localhost",
+          "PAPERLESS_DBENGINE=postgresql",
+          "PAPERLESS_DBHOST=postgres.hatchyard-data.svc",
+          "PAPERLESS_DBNAME=hy4e78b1307a344b05fa059d8ab3",
+          "PAPERLESS_DBPASS=PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
+          "PAPERLESS_DBPORT=5432",
+          "PAPERLESS_DBUSER=hy4e78b1307a344b05fa059d8ab3",
+          "PAPERLESS_OCR_LANGUAGE=eng",
+          "PAPERLESS_PORT=8000",
+          "PAPERLESS_REDIS=redis://:generated-password@paperless-ngx-d-queue.paperless-ngx.svc:6379",
+          "PAPERLESS_SECRET_KEY=generated-secret_key",
+          "PAPERLESS_TIME_ZONE=UTC",
+          "PAPERLESS_URL=https://docs.example.com"
+        ],
+        "Image": "ghcr.io/paperless-ngx/paperless-ngx:3.5.1@sha256:8508853b8a0f8394074260957d0be186c8c64f346973b24a7583de4580f306b9",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "paperless-ngx",
+          "work.hatch.recipe": "paperless-ngx",
+          "work.hatch.role": "app"
+        },
+        "ExposedPorts": {
+          "8000/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "/.hatchyard/probe/hy-probe",
+            "http",
+            "8000",
+            "/",
+            "paperless-ngx"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 300000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-media",
+              "Target": "/usr/src/paperless/media"
+            },
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-data",
+              "Target": "/usr/src/paperless/data"
+            },
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-consume",
+              "Target": "/usr/src/paperless/consume"
+            },
+            {
+              "Type": "volume",
+              "Source": "hatchyard-probe",
+              "Target": "/.hatchyard/probe",
+              "ReadOnly": true
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 1000000000,
+          "Memory": 2147483648,
+          "MemoryReservation": 838860800,
+          "MemorySwap": 2147483648,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "paperless-ngx",
+                "paperless-ngx.paperless-ngx.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-media",
+          "hy-0123456789abcdef0123456789abcdef-v-data",
+          "hy-0123456789abcdef0123456789abcdef-v-consume"
+        ],
+        "Images": [
+          "ghcr.io/paperless-ngx/paperless-ngx:3.5.1@sha256:8508853b8a0f8394074260957d0be186c8c64f346973b24a7583de4580f306b9"
+        ],
+        "User": "1000:1000",
+        "BindService": false
+      },
+      "waitSeconds": 300
+    }
+  ],
+  "shared": [
+    {
+      "instance": "postgres",
+      "container": "hy-shared-postgres",
+      "aliases": [
+        "postgres.hatchyard-data.svc"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "host": "docs.example.com",
+      "upstream": "hy-0123456789abcdef0123456789abcdef:8000"
+    }
+  ],
+  "prepareContainers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-queue-prepare",
+      "node": "paperless-ngx-d-queue",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "999",
+          "--gid",
+          "999",
+          "/v/hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "paperless-ngx-d-queue",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-d-queue-v-data",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "paperless-ngx",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "1000",
+          "--gid",
+          "1000",
+          "/v/hy-0123456789abcdef0123456789abcdef-v-media",
+          "/v/hy-0123456789abcdef0123456789abcdef-v-data",
+          "/v/hy-0123456789abcdef0123456789abcdef-v-consume"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "paperless-ngx",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-media",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-v-media"
+            },
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-data",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-v-data"
+            },
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-consume",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-v-consume"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-media",
+          "hy-0123456789abcdef0123456789abcdef-v-data",
+          "hy-0123456789abcdef0123456789abcdef-v-consume"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    }
+  ]
+}

@@ -1,0 +1,780 @@
+{
+  "network": {
+    "name": "hy-a-0123456789abcdef0123456789abcdef",
+    "labels": {
+      "work.hatch.app": "0123456789abcdef0123456789abcdef",
+      "work.hatch.managed": "1",
+      "work.hatch.role": "network"
+    }
+  },
+  "volumes": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-queue-v-data",
+      "node": "postiz-d-queue",
+      "volume": "data",
+      "size": "1Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "postiz-d-queue",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "data"
+      }
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-flow-d-db-v-data",
+      "node": "postiz-d-flow-d-db",
+      "volume": "data",
+      "size": "2Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "postiz-d-flow-d-db",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "data"
+      }
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-v-uploads",
+      "node": "postiz",
+      "volume": "uploads",
+      "size": "5Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "postiz",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "uploads"
+      }
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-v-tools",
+      "node": "postiz",
+      "volume": "tools",
+      "size": "1Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "postiz",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "tools"
+      }
+    }
+  ],
+  "prepare": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-queue-prepare",
+      "node": "postiz-d-queue",
+      "volumes": [
+        "hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+      ],
+      "uid": 999
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-flow-d-db-prepare",
+      "node": "postiz-d-flow-d-db",
+      "volumes": [
+        "hy-0123456789abcdef0123456789abcdef-d-flow-d-db-v-data"
+      ],
+      "uid": 999
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "postiz",
+      "volumes": [
+        "hy-0123456789abcdef0123456789abcdef-v-uploads",
+        "hy-0123456789abcdef0123456789abcdef-v-tools"
+      ],
+      "uid": 100
+    }
+  ],
+  "containers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-queue",
+      "node": "postiz-d-queue",
+      "spec": {
+        "User": "999:999",
+        "Env": [
+          "REDISCLI_AUTH=generated-password",
+          "VALKEY_EXTRA_FLAGS=--requirepass generated-password"
+        ],
+        "Image": "docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "postiz-d-queue",
+          "work.hatch.recipe": "valkey",
+          "work.hatch.role": "dependency"
+        },
+        "ExposedPorts": {
+          "6379/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "sh",
+            "-c",
+            "valkey-cli ping | grep -q PONG"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 30000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-d-queue-v-data",
+              "Target": "/data"
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 100000000,
+          "Memory": 134217728,
+          "MemoryReservation": 33554432,
+          "MemorySwap": 134217728,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "postiz-d-queue",
+                "postiz-d-queue.postiz.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+        ],
+        "Images": [
+          "docker.io/valkey/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70"
+        ],
+        "User": "999:999",
+        "BindService": false
+      },
+      "waitSeconds": 30
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-flow-d-db",
+      "node": "postiz-d-flow-d-db",
+      "spec": {
+        "User": "999:999",
+        "Env": [
+          "PGDATA=/var/lib/postgresql/data/pgdata",
+          "POSTGRES_DB=app",
+          "POSTGRES_PASSWORD=generated-password",
+          "POSTGRES_USER=app"
+        ],
+        "Image": "docker.io/library/postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "postiz-d-flow-d-db",
+          "work.hatch.recipe": "postgres",
+          "work.hatch.role": "dependency"
+        },
+        "ExposedPorts": {
+          "5432/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "/.hatchyard/probe/hy-probe",
+            "tcp",
+            "5432"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 60000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-d-flow-d-db-v-data",
+              "Target": "/var/lib/postgresql/data"
+            },
+            {
+              "Type": "volume",
+              "Source": "hatchyard-probe",
+              "Target": "/.hatchyard/probe",
+              "ReadOnly": true
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777",
+            "/var/run/postgresql": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 250000000,
+          "Memory": 268435456,
+          "MemoryReservation": 201326592,
+          "MemorySwap": 268435456,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "postiz-d-flow-d-db",
+                "postiz-d-flow-d-db.postiz.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-d-flow-d-db-v-data"
+        ],
+        "Images": [
+          "docker.io/library/postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
+        ],
+        "User": "999:999",
+        "BindService": false
+      },
+      "waitSeconds": 60
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-flow",
+      "node": "postiz-d-flow",
+      "spec": {
+        "User": "1000:1000",
+        "Env": [
+          "BIND_ON_IP=0.0.0.0",
+          "DB=postgres12",
+          "DB_PORT=5432",
+          "DEFAULT_NAMESPACE=default",
+          "DEFAULT_NAMESPACE_RETENTION=72h",
+          "ENABLE_ES=false",
+          "LOG_LEVEL=warn",
+          "NUM_HISTORY_SHARDS=4",
+          "POSTGRES_PWD=generated-password",
+          "POSTGRES_SEEDS=postiz-d-flow-d-db.postiz.svc",
+          "POSTGRES_USER=app",
+          "SKIP_ADD_CUSTOM_SEARCH_ATTRIBUTES=true",
+          "TEMPORAL_ADDRESS=127.0.0.1:7233"
+        ],
+        "Image": "docker.io/temporalio/auto-setup:1.29.7@sha256:f14912b699cf73015ad5c4fc18d522d4b014db90e794039214dfb7c022c2644f",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "postiz-d-flow",
+          "work.hatch.recipe": "temporal",
+          "work.hatch.role": "dependency"
+        },
+        "ExposedPorts": {
+          "7233/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "sh",
+            "-c",
+            "temporal operator cluster health --address 127.0.0.1:7233 | grep -q SERVING"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 300000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "CapDrop": [
+            "ALL"
+          ],
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 536870912,
+          "MemoryReservation": 201326592,
+          "MemorySwap": 536870912,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "postiz-d-flow",
+                "postiz-d-flow.postiz.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": null,
+        "Images": [
+          "docker.io/temporalio/auto-setup:1.29.7@sha256:f14912b699cf73015ad5c4fc18d522d4b014db90e794039214dfb7c022c2644f"
+        ],
+        "User": "1000:1000",
+        "BindService": false
+      },
+      "waitSeconds": 300
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef",
+      "node": "postiz",
+      "spec": {
+        "User": "100:100",
+        "Env": [
+          "API_LIMIT=30",
+          "BACKEND_INTERNAL_URL=http://localhost:3000",
+          "DATABASE_URL=postgres://hy4e78b1307a344b05fa059d8ab3:PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP@postgres.hatchyard-data.svc:5432/hy4e78b1307a344b05fa059d8ab3?sslmode=disable\u0026connection_limit=5",
+          "DISABLE_REGISTRATION=true",
+          "FACEBOOK_APP_ID=placeholder-app_id",
+          "FACEBOOK_APP_SECRET=placeholder-app_secret",
+          "FRONTEND_URL=https://social.example.com",
+          "HOME=/www",
+          "INSTAGRAM_APP_ID=placeholder-app_id",
+          "INSTAGRAM_APP_SECRET=placeholder-app_secret",
+          "IS_GENERAL=true",
+          "JWT_SECRET=generated-jwt_secret",
+          "LINKEDIN_CLIENT_ID=placeholder-client_id",
+          "LINKEDIN_CLIENT_SECRET=placeholder-client_secret",
+          "MAIN_URL=https://social.example.com",
+          "MASTODON_CLIENT_ID=placeholder-client_id",
+          "MASTODON_CLIENT_SECRET=placeholder-client_secret",
+          "MASTODON_URL=placeholder-url",
+          "NEXT_PUBLIC_BACKEND_URL=https://social.example.com/api",
+          "NEXT_PUBLIC_UPLOAD_DIRECTORY=/uploads",
+          "NEXT_TELEMETRY_DISABLED=1",
+          "NX_ADD_PLUGINS=false",
+          "OPENAI_API_KEY=placeholder-key",
+          "PINTEREST_CLIENT_ID=placeholder-client_id",
+          "PINTEREST_CLIENT_SECRET=placeholder-client_secret",
+          "REDDIT_CLIENT_ID=placeholder-client_id",
+          "REDDIT_CLIENT_SECRET=placeholder-client_secret",
+          "REDIS_URL=redis://:generated-password@postiz-d-queue.postiz.svc:6379",
+          "RUN_CRON=true",
+          "STORAGE_PROVIDER=local",
+          "TEMPORAL_ADDRESS=postiz-d-flow.postiz.svc:7233",
+          "TEMPORAL_NAMESPACE=default",
+          "THREADS_APP_ID=placeholder-app_id",
+          "THREADS_APP_SECRET=placeholder-app_secret",
+          "TIKTOK_CLIENT_ID=placeholder-client_id",
+          "TIKTOK_CLIENT_SECRET=placeholder-client_secret",
+          "UPLOAD_DIRECTORY=/uploads",
+          "X_API_KEY=placeholder-api_key",
+          "X_API_SECRET=placeholder-api_secret",
+          "YOUTUBE_CLIENT_ID=placeholder-client_id",
+          "YOUTUBE_CLIENT_SECRET=placeholder-client_secret"
+        ],
+        "Cmd": [
+          "sh",
+          "-c",
+          "nginx -g 'pid /tmp/nginx.pid;' \u0026\u0026 exec pnpm run pm2"
+        ],
+        "Image": "ghcr.io/gitroomhq/postiz-app:v2.26.2@sha256:0f9082b0f6f2d64baa779b625b844b35a3a7bd31b3453f1a30db41284f091087",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "postiz",
+          "work.hatch.recipe": "postiz",
+          "work.hatch.role": "app"
+        },
+        "ExposedPorts": {
+          "5000/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "/.hatchyard/probe/hy-probe",
+            "http",
+            "5000",
+            "/api/auth/can-register",
+            "postiz"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 600000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-uploads",
+              "Target": "/uploads"
+            },
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-tools",
+              "Target": "/www/.cache"
+            },
+            {
+              "Type": "volume",
+              "Source": "hatchyard-probe",
+              "Target": "/.hatchyard/probe",
+              "ReadOnly": true
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/app/apps/frontend/.next/cache": "rw,exec,nosuid,nodev,size=2147483648,mode=1777",
+            "/tmp": "rw,exec,nosuid,nodev,size=2147483648,mode=1777",
+            "/var/log/nginx": "rw,exec,nosuid,nodev,size=2147483648,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 1000000000,
+          "Memory": 2684354560,
+          "MemoryReservation": 1979711488,
+          "MemorySwap": 2684354560,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "postiz",
+                "postiz.postiz.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-uploads",
+          "hy-0123456789abcdef0123456789abcdef-v-tools"
+        ],
+        "Images": [
+          "ghcr.io/gitroomhq/postiz-app:v2.26.2@sha256:0f9082b0f6f2d64baa779b625b844b35a3a7bd31b3453f1a30db41284f091087"
+        ],
+        "User": "100:100",
+        "BindService": false
+      },
+      "waitSeconds": 600
+    }
+  ],
+  "shared": [
+    {
+      "instance": "postgres",
+      "container": "hy-shared-postgres",
+      "aliases": [
+        "postgres.hatchyard-data.svc"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "host": "social.example.com",
+      "upstream": "hy-0123456789abcdef0123456789abcdef:5000"
+    }
+  ],
+  "prepareContainers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-queue-prepare",
+      "node": "postiz-d-queue",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "999",
+          "--gid",
+          "999",
+          "/v/hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "postiz-d-queue",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-d-queue-v-data",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-d-queue-v-data"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-d-flow-d-db-prepare",
+      "node": "postiz-d-flow-d-db",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "999",
+          "--gid",
+          "999",
+          "/v/hy-0123456789abcdef0123456789abcdef-d-flow-d-db-v-data"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "postiz-d-flow-d-db",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-d-flow-d-db-v-data",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-d-flow-d-db-v-data"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-d-flow-d-db-v-data"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    },
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "postiz",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "100",
+          "--gid",
+          "100",
+          "/v/hy-0123456789abcdef0123456789abcdef-v-uploads",
+          "/v/hy-0123456789abcdef0123456789abcdef-v-tools"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "postiz",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-uploads",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-v-uploads"
+            },
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-tools",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-v-tools"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-uploads",
+          "hy-0123456789abcdef0123456789abcdef-v-tools"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    }
+  ]
+}

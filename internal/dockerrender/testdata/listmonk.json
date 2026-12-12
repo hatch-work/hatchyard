@@ -1,0 +1,246 @@
+{
+  "network": {
+    "name": "hy-a-0123456789abcdef0123456789abcdef",
+    "labels": {
+      "work.hatch.app": "0123456789abcdef0123456789abcdef",
+      "work.hatch.managed": "1",
+      "work.hatch.role": "network"
+    }
+  },
+  "volumes": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-v-uploads",
+      "node": "listmonk",
+      "volume": "uploads",
+      "size": "2Gi",
+      "labels": {
+        "work.hatch.app": "0123456789abcdef0123456789abcdef",
+        "work.hatch.managed": "1",
+        "work.hatch.node": "listmonk",
+        "work.hatch.role": "data",
+        "work.hatch.volume": "uploads"
+      }
+    }
+  ],
+  "prepare": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "listmonk",
+      "volumes": [
+        "hy-0123456789abcdef0123456789abcdef-v-uploads"
+      ],
+      "uid": 1000
+    }
+  ],
+  "containers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef",
+      "node": "listmonk",
+      "spec": {
+        "User": "1000:1000",
+        "Env": [
+          "LISTMONK_ADMIN_PASSWORD=placeholder-setting-admin_password",
+          "LISTMONK_ADMIN_USER=admin",
+          "LISTMONK_app__address=0.0.0.0:9000",
+          "LISTMONK_db__database=hy4e78b1307a344b05fa059d8ab3",
+          "LISTMONK_db__host=postgres.hatchyard-data.svc",
+          "LISTMONK_db__max_idle=2",
+          "LISTMONK_db__max_lifetime=300s",
+          "LISTMONK_db__max_open=5",
+          "LISTMONK_db__params=connect_timeout=5",
+          "LISTMONK_db__password=PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
+          "LISTMONK_db__port=5432",
+          "LISTMONK_db__ssl_mode=disable",
+          "LISTMONK_db__user=hy4e78b1307a344b05fa059d8ab3",
+          "TZ=Etc/UTC"
+        ],
+        "Cmd": [
+          "sh",
+          "-c",
+          "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do ./listmonk --install --idempotent --yes --config '' \u0026\u0026 break; [ $i -lt 15 ] || exit 1; echo 'could not reach the database yet; trying again in 3s'; sleep 3; done \u0026\u0026 ./listmonk --upgrade --yes --config '' \u0026\u0026 exec ./listmonk --config ''"
+        ],
+        "Image": "docker.io/listmonk/listmonk:v6.2.0@sha256:f535d59e14991337a9f2d570273685378ae86b0d7698c3e00da444e3bc205286",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "listmonk",
+          "work.hatch.recipe": "listmonk",
+          "work.hatch.role": "app"
+        },
+        "ExposedPorts": {
+          "9000/tcp": {}
+        },
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "/.hatchyard/probe/hy-probe",
+            "http",
+            "9000",
+            "/health",
+            "listmonk"
+          ],
+          "Interval": 10000000000,
+          "Timeout": 5000000000,
+          "StartPeriod": 120000000000,
+          "Retries": 3
+        },
+        "HostConfig": {
+          "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
+          "RestartPolicy": {
+            "Name": "unless-stopped"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-uploads",
+              "Target": "/listmonk/uploads"
+            },
+            {
+              "Type": "volume",
+              "Source": "hatchyard-probe",
+              "Target": "/.hatchyard/probe",
+              "ReadOnly": true
+            }
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "Tmpfs": {
+            "/tmp": "rw,exec,nosuid,nodev,size=1073741824,mode=1777"
+          },
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 250000000,
+          "Memory": 268435456,
+          "MemoryReservation": 67108864,
+          "MemorySwap": 268435456,
+          "PidsLimit": 1024
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "hy-a-0123456789abcdef0123456789abcdef": {
+              "Aliases": [
+                "listmonk",
+                "listmonk.listmonk.svc"
+              ]
+            }
+          }
+        }
+      },
+      "profile": {
+        "Kind": "app",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "hy-a-0123456789abcdef0123456789abcdef",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-uploads"
+        ],
+        "Images": [
+          "docker.io/listmonk/listmonk:v6.2.0@sha256:f535d59e14991337a9f2d570273685378ae86b0d7698c3e00da444e3bc205286"
+        ],
+        "User": "1000:1000",
+        "BindService": false
+      },
+      "waitSeconds": 120
+    }
+  ],
+  "shared": [
+    {
+      "instance": "postgres",
+      "container": "hy-shared-postgres",
+      "aliases": [
+        "postgres.hatchyard-data.svc"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "host": "lists.example.com",
+      "upstream": "hy-0123456789abcdef0123456789abcdef:9000"
+    }
+  ],
+  "prepareContainers": [
+    {
+      "name": "hy-0123456789abcdef0123456789abcdef-prepare",
+      "node": "listmonk",
+      "spec": {
+        "User": "0:0",
+        "Entrypoint": [
+          "hatchyard",
+          "volume-prepare"
+        ],
+        "Cmd": [
+          "--uid",
+          "1000",
+          "--gid",
+          "1000",
+          "/v/hy-0123456789abcdef0123456789abcdef-v-uploads"
+        ],
+        "Image": "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "Labels": {
+          "work.hatch.app": "0123456789abcdef0123456789abcdef",
+          "work.hatch.managed": "1",
+          "work.hatch.node": "listmonk",
+          "work.hatch.role": "prepare"
+        },
+        "HostConfig": {
+          "NetworkMode": "none",
+          "RestartPolicy": {
+            "Name": "no"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "hy-0123456789abcdef0123456789abcdef-v-uploads",
+              "Target": "/v/hy-0123456789abcdef0123456789abcdef-v-uploads"
+            }
+          ],
+          "CapAdd": [
+            "CHOWN",
+            "FOWNER"
+          ],
+          "CapDrop": [
+            "ALL"
+          ],
+          "ReadonlyRootfs": true,
+          "SecurityOpt": [
+            "no-new-privileges:true"
+          ],
+          "LogConfig": {
+            "Type": "json-file",
+            "Config": {
+              "max-file": "3",
+              "max-size": "10m"
+            }
+          },
+          "NanoCpus": 500000000,
+          "Memory": 67108864,
+          "MemorySwap": 67108864,
+          "PidsLimit": 64
+        }
+      },
+      "profile": {
+        "Kind": "volume-prepare",
+        "App": "0123456789abcdef0123456789abcdef",
+        "Network": "",
+        "Volumes": [
+          "hy-0123456789abcdef0123456789abcdef-v-uploads"
+        ],
+        "Images": [
+          "ghcr.io/hatch-work/hatchyard-docker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ],
+        "User": "0:0",
+        "BindService": false
+      },
+      "waitSeconds": 0
+    }
+  ]
+}
