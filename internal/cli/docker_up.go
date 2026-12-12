@@ -78,7 +78,7 @@ func runUpDocker(args []string, io IO) int {
 	if *domain != "" {
 		where = "https://yard." + *domain
 	}
-	fmt.Fprintf(io.Stdout, "Hatchyard runs. The gateway answers at %s.\nYour operator key: docker compose -p hatchyard exec hatchyard cat /data/operator.key (run it in %s)\n", where, *dir)
+	fmt.Fprintf(io.Stdout, "Hatchyard runs. The gateway answers at %s.\nYour operator key: docker compose -p hatchyard exec -u 10001 hatchyard cat /data/operator.key (run it in %s)\n", where, *dir)
 	return 0
 }
 
