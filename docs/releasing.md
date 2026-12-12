@@ -141,8 +141,12 @@ not covered: they need an S3 endpoint over HTTPS that the backup pods trust.
 
 ## What the workflow publishes
 
-1. It builds, vets and tests the code, checks formatting and that the shell
-   scripts parse. If any of that fails, nothing is published.
+1. It checks that the `ci` workflow passed on the tagged commit itself (a
+   push to `main` or a manual run, waiting up to 45 minutes for one still
+   going), and that formatting and the shell scripts are fine. `ci` is where
+   the tests, the race detector, staticcheck and govulncheck run; the
+   release does not run them again. If `ci` did not run on that commit, or
+   any run of it failed, nothing is published.
 2. It builds the gateway image for amd64 and arm64, pushes it to
    `ghcr.io/hatch-work/hatchyard:vX.Y.Z`, and signs the image digest with cosign
    (keyless, through GitHub's identity). It does the same for the console

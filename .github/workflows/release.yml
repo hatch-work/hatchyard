@@ -15,6 +15,9 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -26,12 +29,47 @@ jobs:
             echo "The Jenkins image is not pinned yet. Run the jenkins-image workflow and pin its digest (docs/releasing.md), then tag again."
             exit 1
           fi
-      - name: Build
-        run: go build ./...
-      - name: Vet
-        run: go vet ./...
-      - name: Test
-        run: go test ./...
+      # The tests, race detector, staticcheck and govulncheck ran in the ci
+      # workflow on this exact commit; they are not run again here. A release
+      # is published only when a ci run on the tagged commit itself (a push
+      # or a manual run, not a pull request's merge commit) passed and none
+      # failed. Runs still going are waited for, up to 45 minutes. No run, or
+      # any failed run (re-run it to pass), stops the release.
+      - name: Check ci passed on this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          deadline=$(( $(date +%s) + 45*60 ))
+          while :; do
+            if ! runs=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&per_page=100" \
+                --jq '[.workflow_runs[] | select(.head_sha == env.SHA) | select(.event == "push" or .event == "workflow_dispatch")]'); then
+              echo "Could not ask GitHub for the ci runs of $SHA, so nothing was published. Re-run the workflow."
+              exit 1
+            fi
+            passed=$(jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length' <<<"$runs")
+            failed=$(jq '[.[] | select(.status == "completed" and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | length' <<<"$runs")
+            going=$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")
+            if [ "$failed" -gt 0 ]; then
+              echo "ci failed on $SHA, so nothing was published. Fix it on main and tag a new commit once its ci run passed, or re-run the failed ci run if it was not the code and then this workflow."
+              exit 1
+            fi
+            if [ "$going" -eq 0 ]; then
+              if [ "$passed" -gt 0 ]; then
+                echo "ci passed on $SHA."
+                break
+              fi
+              echo "ci has not passed on $SHA (it did not run, or was cancelled), so nothing was published. Tag a commit on main after its ci run passed, or start ci on it (gh workflow run ci.yml --ref <branch>) and re-run this workflow."
+              exit 1
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "ci on $SHA was still running after 45 minutes, so nothing was published. Re-run this workflow once it passed."
+              exit 1
+            fi
+            echo "ci on $SHA is still running; checking again in 30 seconds."
+            sleep 30
+          done
       - name: Check formatting
         run: |
           out=$(gofmt -l .)

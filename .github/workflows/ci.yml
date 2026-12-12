@@ -12,6 +12,8 @@ permissions:
   contents: read
 
 jobs:
+  # The two jobs run side by side. test is the long one; lint holds every
+  # check that is not a test run, so it adds nothing to the time CI takes.
   test:
     runs-on: ubuntu-24.04
     steps:
@@ -19,19 +21,30 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # One run, under the race detector: it runs the same tests as a plain
+      # go test ./... and fails on the same assertions, so there is no plain
+      # run as well. internal/console is split across three processes beside
+      # the other packages (scripts/race-tests.sh), so the runner's cores are
+      # all used; it fails if any test fails.
+      - name: Test with the race detector
+        run: bash scripts/race-tests.sh
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # Its own cache key: with the same key as test, whichever job ends
+          # first saves the cache, and the race build would start cold.
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/ci.yml
       - name: Build
         run: go build ./...
       - name: Vet
         run: go vet ./...
-      - name: Test
-        run: go test ./...
-      - name: Test with the race detector
-        env:
-          CGO_ENABLED: "1"
-        # internal/console has over 1,100 tests and none is slow, but under the
-        # race detector on a CI runner the package alone nears 10 minutes,
-        # go test's default limit.
-        run: go test -race -timeout 25m ./...
       - name: Check for known vulnerabilities
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
