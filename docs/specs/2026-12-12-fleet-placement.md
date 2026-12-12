@@ -93,8 +93,11 @@ From the owner, in force before today:
 - Site admins keep a server list in the operations panel, and one action:
   **Make a spare now**. They never pick a server for a team by hand except
   through the move action in section 7 (for support cases).
-- **Connect an install** (a self-hoster linking their own server) stays. It
-  is their machine, not ours, and is never part of the fleet.
+- **Connect an install** (a self-hoster linking their own server) leaves the
+  hosted console. Owner decision 2026-12-12: self-hosters run the Docker
+  edition instead, one package on one machine with its own console
+  (docs/specs/2026-12-12-docker-edition.md). Installs already connected keep
+  working until they are moved; none is ever part of the fleet.
 - `HATCHYARD_CONSOLE_DO_SIZE` stops deciding what a paid team gets. The
   fleet picks sizes (section 6.3).
 
