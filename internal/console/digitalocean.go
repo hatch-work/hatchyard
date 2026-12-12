@@ -86,9 +86,11 @@ type DOClient interface {
 	VolumesByName(ctx context.Context, name, region string) ([]Volume, error)
 	// CreateVolume creates one blank block storage volume.
 	CreateVolume(ctx context.Context, req VolumeRequest) (Volume, error)
-	// CheckVolumeAccess lists at most one block storage volume, only to
-	// learn whether the token may use volumes. It returns DigitalOcean's
-	// error, if any; the answer itself is thrown away.
+	// CheckVolumeAccess lists at most one block storage volume and asks
+	// for an empty volume action, only to learn whether the token may use
+	// volumes and attach them (block_storage_action:create, which a droplet
+	// create with volumes needs). It returns DigitalOcean's error, if any;
+	// the answers themselves are thrown away.
 	CheckVolumeAccess(ctx context.Context) error
 	// There is no call to detach or delete a volume: the console never
 	// deletes a data disk, and DigitalOcean detaches a volume when it
@@ -430,8 +432,28 @@ func (c *doAPI) VolumesByName(ctx context.Context, name, region string) ([]Volum
 	return out, nil
 }
 
+// CheckVolumeAccess also asks for a volume action with an empty body, since
+// a droplet create that lists volumes needs block_storage_action:create
+// too, and a token can have block_storage without it. Such a request does
+// nothing: DigitalOcean refuses it as incomplete (a 4xx) when the token
+// has the scope, and with 401 or 403 when it does not. So any other 4xx
+// means the scope is there.
 func (c *doAPI) CheckVolumeAccess(ctx context.Context) error {
-	return c.do(ctx, "list volumes", http.MethodGet, "/v2/volumes?per_page=1", nil, nil, http.StatusOK)
+	if err := c.do(ctx, "list volumes", http.MethodGet, "/v2/volumes?per_page=1", nil, nil, http.StatusOK); err != nil {
+		return err
+	}
+	err := c.do(ctx, "check volume actions", http.MethodPost, "/v2/volumes/actions", struct{}{}, nil, http.StatusOK)
+	var de *doError
+	if errors.As(err, &de) && de.status >= 400 && de.status < 500 &&
+		de.status != http.StatusUnauthorized && de.status != http.StatusForbidden && de.status != http.StatusTooManyRequests {
+		return nil
+	}
+	if err == nil {
+		// An empty action was accepted: never expected, but the scope
+		// is plainly there.
+		return nil
+	}
+	return err
 }
 
 func (c *doAPI) CreateVolume(ctx context.Context, r VolumeRequest) (Volume, error) {

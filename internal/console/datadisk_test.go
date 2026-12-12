@@ -623,6 +623,45 @@ func TestDiskAccessTakenAwayTurnsDisksOff(t *testing.T) {
 	}
 }
 
+// A token that lists and creates volumes but may not attach them
+// (block_storage_action:create) has its droplet create refused: that try
+// is refused, disks turn off, and the retry makes the server without one.
+// A 403 for another reason leaves disks on.
+func TestAttachRefusedTurnsDisksOff(t *testing.T) {
+	e := newOrderEnv(t)
+	acct, team := e.paidBuyer("buyer@example.test")
+	e.srv.SweepOrders(context.Background()) // access
+	e.do.mu.Lock()
+	e.do.createErr = &doError{op: "create droplet", status: http.StatusForbidden, msg: "You are missing the required permission block_storage_action:create."}
+	e.do.mu.Unlock()
+	o := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_attach"))
+	if got := e.anyOrder(o.ID); got.State != orderCreating || e.do.createdCount() != 0 {
+		t.Fatalf("after the refused create: %+v", got)
+	}
+	if _, open := e.noAccessProblem(); !open {
+		t.Fatal("no problem after the refused attach")
+	}
+	e.do.mu.Lock()
+	e.do.createErr = nil
+	e.do.mu.Unlock()
+	e.clock.Advance(paidRetryAfter(1))
+	e.srv.SweepBilling(context.Background())
+	if got := e.anyOrder(o.ID); got.State != orderBooting || len(e.lastCreated().Volumes) != 0 {
+		t.Fatalf("after the retry: %+v, volumes %v", got, e.lastCreated().Volumes)
+	}
+
+	e2 := newOrderEnv(t)
+	acct, team = e2.paidBuyer("other@example.test")
+	e2.srv.SweepOrders(context.Background())
+	e2.do.mu.Lock()
+	e2.do.createErr = &doError{op: "create droplet", status: http.StatusForbidden, msg: "You are missing the required permission droplet:create."}
+	e2.do.mu.Unlock()
+	e2.mustPlacePaid(paidReq(acct, team, "other@example.test", "cs_test_other403"))
+	if _, open := e2.noAccessProblem(); open {
+		t.Fatal("a 403 for another permission turned disks off")
+	}
+}
+
 // The volume list and the --data-disk flag agree for every answer and
 // release.
 func TestDataDiskFlagMatchesVolumes(t *testing.T) {

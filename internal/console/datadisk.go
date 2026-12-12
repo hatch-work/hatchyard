@@ -220,6 +220,22 @@ func (s *Server) noteDiskErr(ctx context.Context, err error) error {
 	return err
 }
 
+// noteCreateDiskErr turns data disks off when DigitalOcean refused a
+// droplet create that listed volumes for a block storage permission (401
+// or 403 naming block_storage, such as block_storage_action:create): the
+// token lists and creates volumes but may not attach them. This try is
+// still refused; the next goes without a disk, and the access check runs
+// again after diskRecheck.
+func (s *Server) noteCreateDiskErr(ctx context.Context, err error, volumes []string) {
+	var de *doError
+	if len(volumes) == 0 || !errors.As(err, &de) || !strings.Contains(de.msg, "block_storage") {
+		return
+	}
+	if diskAccessOf(err) == diskAccessNo {
+		s.setDiskAccess(ctx, diskAccessNo)
+	}
+}
+
 // orderVolumes is what the droplet of order o attaches at create: its data
 // disk, or nothing when disk is false (orderDataDisk decides it, and the
 // same answer sets --data-disk in the server's first-boot script).

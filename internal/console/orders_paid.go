@@ -214,6 +214,7 @@ func (s *Server) createPaid(ctx context.Context, o *Order, email, tok string) (i
 		Volumes: volumes,
 	})
 	if err != nil {
+		s.noteCreateDiskErr(ctx, err, volumes)
 		refused = createRefused(err)
 		s.log.ErrorContext(ctx, "paid order: DigitalOcean did not create the server", "order_id", o.ID, "attempts", o.CreateAttempts,
 			"refused", refused, "err", err)

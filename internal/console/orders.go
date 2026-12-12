@@ -516,6 +516,7 @@ func (s *Server) placeOrder(ctx context.Context, req orderRequest) (Order, error
 			Volumes: volumes,
 		})
 		cancel()
+		s.noteCreateDiskErr(ctx, err, volumes)
 	}
 	if err != nil {
 		s.log.ErrorContext(ctx, "order: DigitalOcean did not create the server", "order_id", id, "err", err)

@@ -293,23 +293,49 @@ func TestDOClientCreatesABlankVolume(t *testing.T) {
 	}
 }
 
-// The volume access check lists one volume; 401 and 403 are no access,
-// another failure is unknown.
+// The volume access check lists one volume, then asks for an empty volume
+// action (block_storage_action:create). 401 and 403 on either are no
+// access; another 4xx on the action means the scope is there; another
+// failure is unknown.
 func TestDOClientChecksVolumeAccess(t *testing.T) {
 	for _, c := range []struct {
-		status int
-		want   diskAccess
-	}{{http.StatusOK, diskAccessYes}, {http.StatusForbidden, diskAccessNo}, {http.StatusUnauthorized, diskAccessNo}, {http.StatusBadGateway, diskAccessUnknown}} {
+		list, action int
+		want         diskAccess
+		reqs         int
+	}{
+		{http.StatusOK, http.StatusUnprocessableEntity, diskAccessYes, 2},
+		{http.StatusOK, http.StatusBadRequest, diskAccessYes, 2},
+		{http.StatusOK, http.StatusForbidden, diskAccessNo, 2},
+		{http.StatusOK, http.StatusUnauthorized, diskAccessNo, 2},
+		{http.StatusOK, http.StatusTooManyRequests, diskAccessUnknown, 2},
+		{http.StatusOK, http.StatusBadGateway, diskAccessUnknown, 2},
+		{http.StatusForbidden, 0, diskAccessNo, 1},
+		{http.StatusUnauthorized, 0, diskAccessNo, 1},
+		{http.StatusBadGateway, 0, diskAccessUnknown, 1},
+	} {
 		d, cl := newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(c.status)
+			if r.Method == "POST" {
+				w.WriteHeader(c.action)
+				w.Write([]byte(`{"id":"unprocessable_entity","message":"missing type"}`))
+				return
+			}
+			w.WriteHeader(c.list)
 			w.Write([]byte(`{"volumes":[]}`))
 		})
 		err := cl.CheckVolumeAccess(context.Background())
 		if got := diskAccessOf(err); got != c.want {
-			t.Errorf("status %d: access %d (%v)", c.status, got, err)
+			t.Errorf("list %d action %d: access %d (%v)", c.list, c.action, got, err)
+		}
+		if len(d.reqs) != c.reqs {
+			t.Fatalf("list %d action %d: %d requests, want %d", c.list, c.action, len(d.reqs), c.reqs)
 		}
 		if r := d.reqs[0]; r.Method != "GET" || r.URL.Path != "/v2/volumes" || r.URL.Query().Get("per_page") != "1" {
 			t.Errorf("request %s %s", r.Method, r.URL)
+		}
+		if c.reqs == 2 {
+			if r := d.reqs[1]; r.Method != "POST" || r.URL.Path != "/v2/volumes/actions" {
+				t.Errorf("request %s %s", r.Method, r.URL)
+			}
 		}
 	}
 }
