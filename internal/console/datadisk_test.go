@@ -340,7 +340,7 @@ func TestFailedFormOrderKeepsItsDataDisk(t *testing.T) {
 // has the rule with keys).
 func TestNextServerReusesTheKeptDisk(t *testing.T) {
 	e := newOrderEnv(t)
-	e.srv.provision.Version = "v0.3.20"
+	e.srv.provision.Version = "v0.3.21"
 	acct, team := e.paidBuyer("buyer@example.test")
 	first := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_first"))
 	v, ok := e.volumeOf(first.ID)

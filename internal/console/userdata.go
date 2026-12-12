@@ -188,9 +188,9 @@ cat >/root/hatchyard-install.sh <<'` + installScriptEnd + `'
 # printed, written to a file or put on a command line.
 
 # ask sends a JSON body, read from stdin, to the console and prints the
-# answer. It fails on any answer but a success.
+# answer's body, then its HTTP status on a line of its own.
 ask() {
-  curl -fsS --proto '=https' --tlsv1.2 -m 60 \
+  curl -sS --proto '=https' --tlsv1.2 -m 60 -w '\n%{http_code}' \
     -X POST -H 'Content-Type: application/json' --data-binary @- "$CONSOLE$1"
 }
 
@@ -207,15 +207,20 @@ good_key() {
   [ "${#1}" -eq 48 ]
 }
 
+# Ask up to 5 times, 10 seconds apart; a 403, 404 or 409 is final.
 RKEY=""
 tries=0
 while [ "$tries" -lt 5 ]; do
   tries=$((tries + 1))
-  RKEY=$(printf '{"token":"%s"}' "$TOKEN" | ask /api/orders/recovery-key | sed -n 's/^.*"recovery_key":"\([^"]*\)".*$/\1/p') || RKEY=""
-  good_key "$RKEY" && break
-  RKEY=""
+  ans=$(printf '{"token":"%s"}' "$TOKEN" | ask /api/orders/recovery-key) || ans=""
+  code=$(printf '%s\n' "$ans" | tail -n 1)
+  case "$code" in
+    200) RKEY=$(printf '%s\n' "$ans" | sed -n 's/^.*"recovery_key":"\([^"]*\)".*$/\1/p'); break ;;
+    403 | 404 | 409) break ;;
+  esac
   sleep 10
 done
+ans=""
 good_key "$RKEY" || fail
 {{end}}{{if .RecoveryKeyFlag}}printf '%s\n' "$RKEY" | {{end}}{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" {{if .RetainFlag}}--retain-days {{.RetainDays}} {{end}}{{if .VisibleFlag}}--visible-days {{.VisibleDays}} {{end}}{{if .MaxSizeFlag}}--max-size {{.MaxSize}} {{end}}{{if .DataDiskFlag}}--data-disk auto {{end}}{{if .RecoveryKeyFlag}}--recovery-key-file - {{end}}|| fail
 {{if .RecoveryKeyFlag}}RKEY=""

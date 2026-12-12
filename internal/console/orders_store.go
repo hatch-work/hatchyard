@@ -409,10 +409,12 @@ func (s *Store) KeepVolume(id string, at time.Time) error {
 }
 
 // TeamKeptVolume is the order whose data disk the team's newest kept one in
-// region is, other than order except. ErrNotFound when there is none.
-func (s *Store) TeamKeptVolume(teamID int64, region, except string) (Order, error) {
+// region is, other than order except, and of workspace address slug unless
+// slug is "". ErrNotFound when there is none.
+func (s *Store) TeamKeptVolume(teamID int64, region, slug, except string) (Order, error) {
 	return scanOrder(s.db.QueryRow(`SELECT `+orderColumns+` FROM orders WHERE team_id = ? AND region = ? AND volume_state = ? AND id != ?
-		ORDER BY volume_detached_at DESC, id LIMIT 1`, teamID, region, volumeKept, except))
+		AND (? = '' OR slug = ?)
+		ORDER BY volume_detached_at DESC, id LIMIT 1`, teamID, region, volumeKept, except, slug, slug))
 }
 
 // MoveVolume gives the kept data disk of order from to order to. ErrNotFound

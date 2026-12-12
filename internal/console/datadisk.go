@@ -57,10 +57,13 @@ const dataDiskSince = "v0.3.19"
 // data disk.
 func dataDiskOn(version string) bool { return versionAtLeast(version, dataDiskSince) }
 
-// recoveryKeySince is the first release whose hatchyard up takes
-// --recovery-key-file: a server pinned to it or later, with a data disk,
-// gets a recovery key the console makes and keeps (recoverykey.go).
-const recoveryKeySince = "v0.3.21"
+// recoveryKeySince is the first release that gets a recovery key the
+// console makes and keeps (recoverykey.go), for a server with a data disk.
+// hatchyard up takes --recovery-key-file from v0.3.21, but only v0.3.22
+// keeps pods away from the metadata service. Before it, the pods of a
+// server brought back from its disk run before it registers, so they
+// could read the registration token from the user data and fetch the key.
+const recoveryKeySince = "v0.3.22"
 
 // dataDiskSize is the data disk size for a new server of teamID, whose
 // teams.plan is tier: Enterprise's, else the team's billing plan's, else
@@ -310,8 +313,23 @@ func (s *Server) volumeByName(ctx context.Context, name, region string) (Volume,
 // holds it. It returns the disk's id, or false when there is none to take;
 // then o gets a disk of its own.
 func (s *Server) takeKeptVolume(ctx context.Context, o *Order) (string, bool) {
-	kept, err := s.store.TeamKeptVolume(o.TeamID, o.Region, o.ID)
+	// A server with a recovery key looks only at kept disks of its own
+	// address (carryRecoveryKey says why).
+	slug := ""
+	if _, err := s.store.OrderRecoveryKey(o.ID); err == nil {
+		slug = o.Slug
+	} else if !errors.Is(err, ErrNotFound) {
+		s.log.ErrorContext(ctx, "order: its recovery key could not be read, so it gets a new data disk", "order_id", o.ID, "err", err)
+		return "", false
+	}
+	kept, err := s.store.TeamKeptVolume(o.TeamID, o.Region, slug, o.ID)
 	if errors.Is(err, ErrNotFound) {
+		if slug != "" {
+			if other, err := s.store.TeamKeptVolume(o.TeamID, o.Region, "", o.ID); err == nil {
+				s.log.InfoContext(ctx, "order: the team's kept data disk is not reused, so it gets a new one", "order_id", o.ID, "kept_order", other.ID,
+					"why", "the kept disk belongs to another workspace address")
+			}
+		}
 		return "", false
 	}
 	if err != nil {

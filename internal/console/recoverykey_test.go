@@ -1,8 +1,10 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,7 +12,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/hatch-work/hatchyard/deploy"
 	"github.com/hatch-work/hatchyard/internal/setuprecord"
@@ -66,11 +70,11 @@ func TestRecoveryKeyMadeForDataDiskServers(t *testing.T) {
 		noDisk        bool
 		want          bool
 	}{
-		{"v0.3.21", "v0.3.21", false, true},
+		{"v0.3.22", "v0.3.22", false, true},
 		{"later", "v1.2.3", false, true},
-		{"v0.3.20", "v0.3.20", false, false},
-		{"pre-release before", "v0.3.21-rc.1", false, false},
-		{"no disk", "v0.3.21", true, false},
+		{"v0.3.21, before the metadata block", "v0.3.21", false, false},
+		{"pre-release before", "v0.3.22-rc.1", false, false},
+		{"no disk", "v0.3.22", true, false},
 		{"before data disks", "v0.3.18", false, false},
 	}
 	for _, c := range cases {
@@ -128,7 +132,9 @@ func TestRecoveryKeyIsKeptOnce(t *testing.T) {
 
 func TestRecoveryKeyEndpoint(t *testing.T) {
 	e := newOrderEnv(t)
-	e.srv.provision.Version = "v0.3.21"
+	logs := e.captureLogs()
+	defer noKeyInLogs(t, logs)
+	e.srv.provision.Version = "v0.3.22"
 	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.91")
 	id := b.mustOrder("Team server")
 	tok := e.do.tokenOf(t, 0)
@@ -172,7 +178,15 @@ func TestRecoveryKeyEndpoint(t *testing.T) {
 	if err := e.store.db.QueryRow(`SELECT recovery_key_fetched_at FROM orders WHERE id = ?`, id).Scan(&fetched); err != nil || fetched == nil {
 		t.Fatalf("fetched_at not recorded: %v", err)
 	}
-	if rows := e.auditRows("order_recovery_key_fetched"); len(rows) != 2 || rows[0] != "order "+id {
+	// fetched_at is the last fetch; only the first is audited.
+	e.clock.Advance(time.Minute)
+	if rec := e.recoveryKey(tok); rec.Code != http.StatusOK {
+		t.Fatalf("third fetch: %d", rec.Code)
+	}
+	if err := e.store.db.QueryRow(`SELECT recovery_key_fetched_at FROM orders WHERE id = ?`, id).Scan(&fetched); err != nil || fetched == nil || *fetched != ts(e.clock.Now()) {
+		t.Fatalf("fetched_at is not the last fetch: %v %v", fetched, err)
+	}
+	if rows := e.auditRows("order_recovery_key_fetched"); len(rows) != 1 || rows[0] != "order "+id {
 		t.Fatalf("audit %q", rows)
 	}
 	e.noKeyLeaks(e.lastCreated().UserData, want)
@@ -195,7 +209,7 @@ func TestRecoveryKeyEndpoint(t *testing.T) {
 // even while its token is still on it; one without a key gets 404.
 func TestRecoveryKeyEndpointRefusals(t *testing.T) {
 	e := newOrderEnv(t)
-	e.srv.provision.Version = "v0.3.21"
+	e.srv.provision.Version = "v0.3.22"
 	b, _ := e.signedInSiteAdmin("buyer@example.test", "192.0.2.92")
 	id := b.mustOrder("Team server")
 	tok := e.do.tokenOf(t, 0)
@@ -219,7 +233,7 @@ func TestRecoveryKeyEndpointRefusals(t *testing.T) {
 	}
 
 	e2 := newOrderEnv(t)
-	e2.srv.provision.Version = "v0.3.20"
+	e2.srv.provision.Version = "v0.3.21"
 	b2, _ := e2.signedInSiteAdmin("buyer@example.test", "192.0.2.93")
 	b2.mustOrder("Team server")
 	if rec := e2.recoveryKey(e2.do.tokenOf(t, 0)); rec.Code != http.StatusNotFound {
@@ -239,11 +253,11 @@ func TestUserDataRecoveryKeyFlag(t *testing.T) {
 		disk    bool
 		want    bool
 	}{
-		{"v0.3.21", true, true},
+		{"v0.3.22", true, true},
 		{"v1.2.3", true, true},
-		{"v0.3.21-rc.2", true, false},
-		{"v0.3.20", true, false},
-		{"v0.3.21", false, false},
+		{"v0.3.22-rc.2", true, false},
+		{"v0.3.21", true, false},
+		{"v0.3.22", false, false},
 		{"", true, false},
 	} {
 		in := goldenInput
@@ -266,7 +280,7 @@ func TestUserDataRecoveryKeyFlag(t *testing.T) {
 			continue
 		}
 		for _, want := range []string{
-			`printf '{"token":"%s"}' "$TOKEN" | ask /api/orders/recovery-key | sed`,
+			`ans=$(printf '{"token":"%s"}' "$TOKEN" | ask /api/orders/recovery-key) || ans=""`,
 			`good_key "$RKEY" || fail`,
 			`printf '%s\n' "$RKEY" | HATCHYARD_VERSION='` + c.version + `' sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" --data-disk auto --recovery-key-file - || fail`,
 		} {
@@ -290,7 +304,7 @@ var goodKeyFunc = regexp.MustCompile(`(?s)\ngood_key\(\) \{\n.*?\n\}\n`)
 // real shell where one is at hand.
 func TestUserDataGoodKeyRejectsJunk(t *testing.T) {
 	in := goldenInput
-	in.Version, in.DataDisk = "v0.3.21", true
+	in.Version, in.DataDisk = "v0.3.22", true
 	got, err := renderUserData(in)
 	if err != nil {
 		t.Fatal(err)
@@ -342,7 +356,7 @@ func TestUserDataGoodKeyRejectsJunk(t *testing.T) {
 // The script with the key's fetch parses as a POSIX shell script.
 func TestUserDataWithRecoveryKeyIsValidShell(t *testing.T) {
 	in := goldenInput
-	in.Version, in.DataDisk = "v0.3.21", true
+	in.Version, in.DataDisk = "v0.3.22", true
 	got, err := renderUserData(in)
 	if err != nil {
 		t.Fatal(err)
@@ -394,7 +408,7 @@ func (e *orderEnv) sameAddress(id string) {
 // opens the disk's setup record with it.
 func TestReusedDiskCarriesItsRecoveryKey(t *testing.T) {
 	e := newOrderEnv(t)
-	acct, team, first, v := e.keptFirstServer("v0.3.21")
+	acct, team, first, v := e.keptFirstServer("v0.3.22")
 	firstKey, ok := e.storedKey(first.ID)
 	if !ok {
 		t.Fatal("the first order has no key")
@@ -432,15 +446,16 @@ func TestKeptDiskNotReusedWithoutMatchingKey(t *testing.T) {
 		var first Order
 		var v Volume
 		if c == "no key" {
-			// Made at a release before keys; the next one is pinned after.
-			acct, team, first, v = e.keptFirstServer("v0.3.20")
-			e.srv.provision.Version = "v0.3.21"
+			// Made at a release before keys (no metadata block yet); the next
+			// one is pinned after.
+			acct, team, first, v = e.keptFirstServer("v0.3.21")
+			e.srv.provision.Version = "v0.3.22"
 			if _, ok := e.storedKey(first.ID); ok {
 				t.Fatal("an order before keys has one")
 			}
 			e.sameAddress(first.ID)
 		} else {
-			acct, team, first, v = e.keptFirstServer("v0.3.21")
+			acct, team, first, v = e.keptFirstServer("v0.3.22")
 		}
 		second := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_second"))
 		got := e.anyOrder(second.ID)
@@ -453,6 +468,194 @@ func TestKeptDiskNotReusedWithoutMatchingKey(t *testing.T) {
 		}
 		if _, ok := e.storedKey(second.ID); !ok {
 			t.Fatalf("%s: the new order has no key", c)
+		}
+	}
+}
+
+// lockedBuffer is a log sink safe for the console's goroutines.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// captureLogs sends the console's log to a buffer, at every level.
+func (e *orderEnv) captureLogs() *lockedBuffer {
+	buf := &lockedBuffer{}
+	e.srv.log = slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return buf
+}
+
+// noKeyInLogs fails when the log holds any part of a recovery key.
+func noKeyInLogs(t *testing.T, logs *lockedBuffer) {
+	t.Helper()
+	if strings.Contains(logs.String(), "hyrk") {
+		t.Fatal("the log holds a recovery key")
+	}
+}
+
+// An expired token gets no key, and the route shares the API's limit per
+// address.
+func TestRecoveryKeyEndpointExpiredAndLimited(t *testing.T) {
+	e := newOrderEnv(t)
+	e.srv.provision.Version = "v0.3.22"
+	b, _ := e.signedInSiteAdmin("buyer@example.test", "192.0.2.94")
+	b.mustOrder("Team server")
+	tok := e.do.tokenOf(t, 0)
+	e.clock.Advance(orderTokenTTL + time.Minute)
+	if rec := e.recoveryKey(tok); rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "hyrk") {
+		t.Fatalf("expired: %d %s", rec.Code, rec.Body.String())
+	}
+	wrong, _ := randomToken()
+	for i := 0; i < apiPerWindow; i++ {
+		if rec := e.api("198.51.100.11", "/api/orders/recovery-key", "application/json", recoveryKeyBody{Token: wrong}); rec.Code != http.StatusForbidden {
+			t.Fatalf("call %d: %d", i, rec.Code)
+		}
+	}
+	if rec := e.api("198.51.100.11", "/api/orders/recovery-key", "application/json", recoveryKeyBody{Token: wrong}); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("over the limit: %d", rec.Code)
+	}
+}
+
+// A key that does not open gives a 500 that says nothing of it, and the
+// log holds the order id only.
+func TestRecoveryKeyEndpointUnopenableKey(t *testing.T) {
+	e := newOrderEnv(t)
+	logs := e.captureLogs()
+	e.srv.provision.Version = "v0.3.22"
+	b, _ := e.signedInSiteAdmin("buyer@example.test", "192.0.2.95")
+	id := b.mustOrder("Team server")
+	tok := e.do.tokenOf(t, 0)
+	// Sealed for another order: it does not open for this one.
+	wrong, err := e.srv.sealer.Seal(recoveryKeyAAD("0123456789abcdef0123456789abcdef"), []byte("hyrk_"+strings.Repeat("A", 43)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.db.Exec(`UPDATE orders SET recovery_key = ? WHERE id = ?`, wrong, id); err != nil {
+		t.Fatal(err)
+	}
+	rec := e.recoveryKey(tok)
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "hyrk") {
+		t.Fatalf("unopenable: %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(logs.String(), "recovery key could not be opened") || !strings.Contains(logs.String(), id) {
+		t.Fatalf("not logged: %s", logs.String())
+	}
+	noKeyInLogs(t, logs)
+	if n := len(e.auditRows("order_recovery_key_fetched")); n != 0 {
+		t.Fatalf("%d fetches audited", n)
+	}
+}
+
+// A kept disk whose key cannot be opened is not taken: the new server gets
+// a new blank disk, the error is logged without key text.
+func TestKeptDiskWithUnopenableKeyNotReused(t *testing.T) {
+	e := newOrderEnv(t)
+	logs := e.captureLogs()
+	acct, team, first, v := e.keptFirstServer("v0.3.22")
+	e.sameAddress(first.ID)
+	wrong, err := e.srv.sealer.Seal(recoveryKeyAAD("0123456789abcdef0123456789abcdef"), []byte("hyrk_"+strings.Repeat("A", 43)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.db.Exec(`UPDATE orders SET recovery_key = ? WHERE id = ?`, wrong, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	second := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_second"))
+	got := e.anyOrder(second.ID)
+	if got.VolumeID == v.ID || len(e.do.volumeList()) != 2 || e.anyOrder(first.ID).VolumeState != volumeKept {
+		t.Fatalf("the kept disk was taken: %+v", got)
+	}
+	if !strings.Contains(logs.String(), "recovery key could not be read") {
+		t.Fatalf("not logged: %s", logs.String())
+	}
+	noKeyInLogs(t, logs)
+}
+
+// Of a team's kept disks, a server with a key takes the one of its own
+// address, even when a newer one of another address is kept too.
+func TestKeptDiskOfOwnAddressFoundAmongOthers(t *testing.T) {
+	e := newOrderEnv(t)
+	logs := e.captureLogs()
+	acct, team, first, v := e.keptFirstServer("v0.3.22")
+	firstKey, _ := e.storedKey(first.ID)
+	// A newer kept disk of another address.
+	newer := e.anyOrder(first.ID)
+	newer.ID = "fedcba9876543210fedcba9876543210"
+	if _, err := e.store.db.Exec(`INSERT INTO orders (id, team_id, account_id, name, state, token_expires_at, region, size, image, created_at, updated_at, slug,
+			volume_id, volume_name, volume_gb, volume_state, volume_detached_at)
+		VALUES (?, ?, ?, 'Other', 'deleted', ?, 'nyc3', 's', 'i', ?, ?, 'other1', 'vol-other', 'other-disk', 20, ?, ?)`,
+		newer.ID, team, acct, ts(e.clock.Now()), ts(e.clock.Now()), ts(e.clock.Now()), volumeKept, ts(e.clock.Now().Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	e.sameAddress(first.ID)
+	second := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_second"))
+	if got := e.anyOrder(second.ID); got.VolumeID != v.ID {
+		t.Fatalf("the disk of its own address was not taken: %+v", got)
+	}
+	if key, _ := e.storedKey(second.ID); key != firstKey {
+		t.Fatal("the key was not carried")
+	}
+	noKeyInLogs(t, logs)
+}
+
+// fetchBlock is the rendered script's key fetch, from the loop to the check.
+var fetchBlock = regexp.MustCompile(`(?s)\nRKEY=""\ntries=0\n.*?\ngood_key "\$RKEY" \|\| fail\n`)
+
+// The script's fetch, run in a real shell against a stand-in console: a
+// good answer gives the key at once; 403, 404 and 409 fail at once; other
+// answers are tried 5 times, then fail.
+func TestUserDataFetchesTheKey(t *testing.T) {
+	in := goldenInput
+	in.Version, in.DataDisk = "v0.3.22", true
+	got, err := renderUserData(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn, block := goodKeyFunc.FindString(got), fetchBlock.FindString(got)
+	if fn == "" || block == "" {
+		t.Fatal("no key fetch in the script")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh here")
+	}
+	k, _ := setuprecord.NewKey()
+	good := k.String()
+	for _, c := range []struct {
+		name, answer, want string
+	}{
+		{"key", `{"recovery_key":"` + good + `"}` + "\n200", "OK 1"},
+		{"refused", `{"error":"that registration token is not valid"}` + "\n403", "FAIL 1"},
+		{"no key", `{"error":"that order has no recovery key"}` + "\n404", "FAIL 1"},
+		{"registered", `{"error":"that server has already registered"}` + "\n409", "FAIL 1"},
+		{"busy", `{"error":"too many requests"}` + "\n429", "FAIL 5"},
+		{"no answer", "\n000", "FAIL 5"},
+		{"junk key", `{"recovery_key":"hyrk_short"}` + "\n200", "FAIL 1"},
+	} {
+		script := fn + `
+TOKEN=t
+sleep() { :; }
+fail() { echo "FAIL $tries"; exit 1; }
+ask() { cat >/dev/null; printf '%s' "$HY_ANSWER"; }
+` + block + `[ "$RKEY" = "$HY_WANT_KEY" ] && echo "OK $tries"
+`
+		cmd := exec.Command(sh, "-c", script)
+		cmd.Env = append(os.Environ(), "HY_ANSWER="+c.answer, "HY_WANT_KEY="+good)
+		out, _ := cmd.Output()
+		if got := strings.TrimSpace(string(out)); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
 }

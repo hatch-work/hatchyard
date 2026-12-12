@@ -89,7 +89,16 @@ func (s *Store) SetOrderRecoveryKey(id string, sealed []byte) error {
 	if len(sealed) == 0 {
 		return errors.New("no sealed recovery key was given")
 	}
-	_, err := s.db.Exec(`UPDATE orders SET recovery_key = ? WHERE id = ? AND recovery_key IS NULL`, sealed, id)
+	res, err := s.db.Exec(`UPDATE orders SET recovery_key = ? WHERE id = ? AND recovery_key IS NULL`, sealed, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	// Nothing changed: fine when the order already has its key, not when
+	// there is no such order.
+	_, err = s.OrderRecoveryKey(id)
 	return err
 }
 
@@ -105,9 +114,16 @@ func (s *Store) OrderRecoveryKey(id string) ([]byte, error) {
 }
 
 // NoteRecoveryKeyFetched records that order id's server fetched its
-// recovery key at at.
-func (s *Store) NoteRecoveryKeyFetched(id string, at time.Time) error {
-	return oneRow(s.db.Exec(`UPDATE orders SET recovery_key_fetched_at = ? WHERE id = ?`, ts(at), id))
+// recovery key at at. first is true for the order's first fetch.
+func (s *Store) NoteRecoveryKeyFetched(id string, at time.Time) (first bool, err error) {
+	res, err := s.db.Exec(`UPDATE orders SET recovery_key_fetched_at = ? WHERE id = ? AND recovery_key_fetched_at IS NULL`, ts(at), id)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return true, nil
+	}
+	return false, oneRow(s.db.Exec(`UPDATE orders SET recovery_key_fetched_at = ? WHERE id = ?`, ts(at), id))
 }
 
 type recoveryKeyBody struct {
@@ -117,7 +133,8 @@ type recoveryKeyBody struct {
 // apiRecoveryKey hands an ordered server its recovery key, for its
 // registration token, while the order waits for it to register. The
 // first-boot script may fetch it again when it is run again after being
-// cut off; once the server has registered, the token is void and the key
+// cut off (recovery_key_fetched_at is the last fetch; the audit log has
+// the first); once the server has registered, the token is void and the key
 // is not handed out again.
 func (s *Server) apiRecoveryKey(w http.ResponseWriter, r *http.Request) {
 	var body recoveryKeyBody
@@ -151,10 +168,15 @@ func (s *Server) apiRecoveryKey(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusInternalServerError, "the console could not read this server's recovery key")
 		return
 	}
-	if err := s.store.NoteRecoveryKeyFetched(o.ID, s.now()); err != nil && !errors.Is(err, ErrNotFound) {
+	// Only the first fetch is audited: anyone holding the token could
+	// otherwise fill the audit log while the order waits.
+	first, err := s.store.NoteRecoveryKeyFetched(o.ID, s.now())
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		panic(err)
 	}
-	s.audit(o.AccountID, "order_recovery_key_fetched", "order "+o.ID)
+	if first {
+		s.audit(o.AccountID, "order_recovery_key_fetched", "order "+o.ID)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(map[string]string{"recovery_key": k.String()})
