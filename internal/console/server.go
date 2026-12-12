@@ -960,6 +960,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /api/ops/device/token", s.apiOpsDeviceToken)
 	handle("POST /api/ops/ssh-cert", s.apiSSHCert)
 	handle("POST /api/ops/logout", s.apiOpsLogout)
+	// The test runs, read only (ops_testruns.go).
+	handle("GET /api/ops/testruns", s.apiOpsTestRuns)
+	handle("GET /api/ops/testruns/{id}", s.apiOpsTestRun)
 	handle("GET /admin/servers", s.requireAdmin(s.adminServersPage))
 	handle("GET /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDeletePage))
 	handle("POST /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDelete))

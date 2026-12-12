@@ -271,6 +271,8 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"POST /api/ops/device/token": http.StatusUnsupportedMediaType,
 		"POST /api/ops/ssh-cert":     http.StatusUnauthorized,
 		"POST /api/ops/logout":       http.StatusUnauthorized,
+		"GET /api/ops/testruns":      http.StatusUnauthorized,
+		"GET /api/ops/testruns/{id}": http.StatusUnauthorized,
 		// Marketplace icons, the same for everyone.
 		"GET /marketplace/assets/{recipe}/{file}":             http.StatusOK,
 		"GET /marketplace/assets/tools/{bundle}/{file}":       http.StatusOK,
@@ -333,6 +335,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"GET /account": true, "POST /account/password": true, "POST /account/name": true, "POST /account/avatar/photo": true, "POST /account/avatar/photo/remove": true, "POST /account/avatar": true, "POST /signout": true, "POST /signout-everywhere": true, "POST /view-as/exit": true,
 		// Ops API calls carry no account ids; a browser session is not an ops token.
 		"POST /api/ops/device": true, "POST /api/ops/device/token": true, "POST /api/ops/ssh-cert": true, "POST /api/ops/logout": true,
+		"GET /api/ops/testruns": true, "GET /api/ops/testruns/{id}": true,
 		"GET /{$}": true, "GET /workspaces": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
 		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,
 		"GET /apps": true, "GET /map": true, "GET /marketplace": true, "GET /connect": true, "GET /activity": true, "GET /builds": true, "GET /backups": true, "GET /search": true,

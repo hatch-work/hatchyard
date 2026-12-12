@@ -5,6 +5,7 @@ package cli
 //
 //	hatchyard ops login    signs the command line in to the console
 //	hatchyard ops ssh X    opens a root shell on server X
+//	hatchyard ops testruns lists the test runs, or shows one run's apps
 //	hatchyard ops logout   ends the sign-in
 //
 // Sign-in is a device sign-in: the console gives a short code, the admin
@@ -39,6 +40,7 @@ import (
 
 const opsUsage = `Usage: hatchyard ops login [--console URL]
        hatchyard ops ssh [--console URL] WORKSPACE-OR-SERVER
+       hatchyard ops testruns [--console URL] [--limit N] [RUN-ID]
        hatchyard ops logout
 
 Tools for Hatchyard's site admins, run on your own machine.
@@ -51,6 +53,10 @@ Tools for Hatchyard's site admins, run on your own machine.
           first when needed. The certificate is good for 15 minutes, for
           that server only; every shell is recorded, and the customer sees
           it in their activity.
+  testruns
+          lists the newest test runs (10, or --limit up to 50). With a run's
+          id, or the start of it, shows that run's apps: what failed, why,
+          and the last lines of a failed app's log.
   logout  ends the sign-in.
 
 --console is the console's address, such as https://console.example.com.
@@ -58,7 +64,7 @@ It defaults to HATCHYARD_CONSOLE_URL, then to the console last signed in to.
 `
 
 func init() {
-	Register(Command{Name: "ops", Summary: "Site admin tools: support shells on Hatchyard's servers", Run: runOps})
+	Register(Command{Name: "ops", Summary: "Site admin tools: support shells on Hatchyard's servers, test run results", Run: runOps})
 }
 
 // opsDeps is how ops reaches the console, waits and runs ssh. Tests
@@ -164,14 +170,18 @@ func runOps(args []string, io IO) int {
 	fs := newFlagSet("ops "+args[0], io)
 	fs.Usage = func() { fmt.Fprint(io.Stderr, opsUsage) }
 	consoleFlag := fs.String("console", "", "")
+	limitFlag := fs.Int("limit", 0, "")
 	switch args[0] {
-	case "login", "ssh", "logout":
+	case "login", "ssh", "logout", "testruns":
 	default:
 		fmt.Fprint(io.Stderr, opsUsage)
 		return 2
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
+	}
+	if *limitFlag != 0 && args[0] != "testruns" {
+		return fail(io, errors.New("--limit is only for ops testruns"))
 	}
 	saved := loadOpsConfig()
 	base, err := opsConsole(*consoleFlag, saved)
@@ -200,6 +210,11 @@ func runOps(args []string, io IO) int {
 		}
 		fmt.Fprintln(io.Stdout, "Signed out.")
 		return 0
+	case "testruns":
+		if fs.NArg() > 1 {
+			return fail(io, errors.New("name at most one run: hatchyard ops testruns [RUN-ID]"))
+		}
+		return opsTestRuns(base, saved, *limitFlag, fs.Arg(0), io)
 	}
 	if fs.NArg() != 1 {
 		return fail(io, errors.New("name one server: hatchyard ops ssh WORKSPACE-OR-SERVER"))
@@ -211,11 +226,29 @@ func runOps(args []string, io IO) int {
 // out; any other answer is an opsError.
 func opsPost(base, path, token string, body, out any) error {
 	b, _ := json.Marshal(body)
-	req, err := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(b))
+	return opsDo(http.MethodPost, base, path, token, b, out)
+}
+
+// opsGet asks the console for path and decodes a 2xx answer into out.
+func opsGet(base, path, token string, out any) error {
+	return opsDo(http.MethodGet, base, path, token, nil, out)
+}
+
+// opsAnswerMax is the most of an answer the command line reads.
+const opsAnswerMax = 4 << 20
+
+func opsDo(method, base, path, token string, body []byte, out any) error {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(method, base+path, rd)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("User-Agent", "hatchyard-ops/"+Version)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -225,7 +258,7 @@ func opsPost(base, path, token string, body, out any) error {
 		return fmt.Errorf("could not reach the console: %w", err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, opsAnswerMax))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var e struct {
 			Error string `json:"error"`

@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/setuprecord"
 	recipesfs "github.com/hatch-work/hatchyard/recipes"
 )
@@ -386,15 +387,55 @@ func stepWords(step string) string {
 
 // finishTestRun ends a run with outcome and moves it to cleaning.
 func (s *Server) finishTestRun(ctx context.Context, id, outcome, reason string) {
-	if err := s.store.FinishTestRun(id, outcome, reason, s.now()); err != nil && !errors.Is(err, ErrNotFound) {
+	err := s.store.FinishTestRun(id, outcome, reason, s.now())
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		s.log.ErrorContext(ctx, "test run: the run could not be ended", "run", id, "err", err)
 		return
+	}
+	// ended: this call ended it, so its apps are logged once.
+	ended := err == nil
+	run, rerr := s.store.TestRunByID(id)
+	if rerr == nil {
+		// The stored outcome and reason: a run that had one keeps it.
+		outcome, reason = run.Outcome, run.Reason
 	}
 	level := s.log.InfoContext
 	if outcome != runPassed {
 		level = s.log.WarnContext
 	}
-	level(ctx, "test run: ended, its server is being deleted", "run", id, "outcome", outcome, "reason", reason)
+	if rerr != nil {
+		level(ctx, "test run: ended, its server is being deleted", "run", id, "outcome", outcome, "reason", reason)
+		return
+	}
+	level(ctx, "test run: ended, its server is being deleted", "run", id, "trigger", run.Trigger, "release", run.Release,
+		"outcome", outcome, "reason", reason, "passed", run.Passed, "failed", run.Failed, "skipped", run.Skipped)
+	if ended {
+		s.logTestRunApps(ctx, id)
+	}
+}
+
+// logTestRunApps writes one line for each app of the run that did not
+// pass: a failed one at WARN, a skipped one with its reason at INFO. So the
+// console's own log says which app failed and why, without the admin page.
+// It never writes the log excerpt; the note is a sentence the run wrote,
+// with any address hidden again.
+func (s *Server) logTestRunApps(ctx context.Context, id string) {
+	apps, err := s.store.TestRunApps(id)
+	if err != nil {
+		s.log.ErrorContext(ctx, "test run: the apps' results could not be read for the log", "run", id, "err", err)
+		return
+	}
+	for _, a := range apps {
+		note := obs.HidePII(a.Note)
+		switch a.Outcome {
+		case appPassed:
+		case appSkipped:
+			s.log.InfoContext(ctx, "test run: app skipped", "run", id, "recipe", a.Recipe, "version", a.Version, "reason", note)
+		default:
+			s.log.WarnContext(ctx, "test run: app failed", "run", id, "recipe", a.Recipe, "version", a.Version, "outcome", a.Outcome,
+				"note", note, "running_ms", a.RunningMS, "url_status", a.URLStatus)
+		}
+	}
 }
 
 // testRunEmail is the Let's Encrypt address of test servers: the console's
