@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +34,11 @@ func netEnv(t *testing.T) (*testEnv, int64) {
 	}
 	e.srv.lookupIP = func(context.Context, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("203.0.113.5")}, nil
+	}
+	// The pause between traffic calls moves the test clock instead.
+	e.srv.netSleep = func(ctx context.Context, d time.Duration) error {
+		e.clock.Advance(d)
+		return ctx.Err()
 	}
 	return e, acct
 }
@@ -602,6 +608,200 @@ func TestNetTrafficRateLimitBacksOff(t *testing.T) {
 	}
 }
 
+// pacedDO is a fake DigitalOcean that notes, by the test clock, when each
+// bandwidth call was made and for which droplet, and gives the rate limit
+// a test sets.
+type pacedDO struct {
+	*fakeDO
+	clock    *fakeClock
+	mu       sync.Mutex
+	at       []time.Time
+	droplets []int64
+	limit    doRateLimit
+	limitSet bool
+}
+
+func (p *pacedDO) DropletBandwidth(ctx context.Context, droplet int64, dir string, start, end time.Time) (float64, error) {
+	p.mu.Lock()
+	p.at = append(p.at, p.clock.Now())
+	p.droplets = append(p.droplets, droplet)
+	p.mu.Unlock()
+	return p.fakeDO.DropletBandwidth(ctx, droplet, dir, start, end)
+}
+
+func (p *pacedDO) RateLimit() (doRateLimit, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.limit, p.limitSet
+}
+
+func (p *pacedDO) setLimit(rl doRateLimit) {
+	p.mu.Lock()
+	p.limit, p.limitSet = rl, true
+	p.mu.Unlock()
+}
+
+// calls is a copy of the call times and droplets so far.
+func (p *pacedDO) calls() ([]time.Time, []int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.at), slices.Clone(p.droplets)
+}
+
+// trafficFleet is netEnv with ordering set up on a pacedDO and n ordered
+// servers: install i has row id %032x of i+1 and droplet 10000+i, so
+// their order by row id is their order by droplet.
+func trafficFleet(t *testing.T, n int) (*testEnv, *pacedDO) {
+	t.Helper()
+	e, acct := netEnv(t)
+	do := &pacedDO{fakeDO: newFakeDO(), clock: e.clock}
+	do.bandwidth = map[string]float64{"inbound": 1.25, "outbound": 12.5}
+	e.srv.provision = &ProvisionConfig{DO: do, Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64"}
+	team := teamOf(t, e, acct)
+	at := e.clock.Now().Add(-time.Hour)
+	for i := range n {
+		id := fmt.Sprintf("%032x", i+1)
+		netInstall(t, e, acct, id, "203.0.113.5")
+		orderID := fmt.Sprintf("o%031x", i+1)
+		o := Order{ID: orderID, TeamID: team, AccountID: acct, Name: "Box", State: orderReady, TokenHash: "hash-" + orderID,
+			TokenExpiresAt: at.Add(2 * time.Hour), Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64", CreatedAt: at, Slug: "seed-" + orderID}
+		if err := e.store.CreateOrder(o, orderLimits{n + 1, n + 1, n + 1, n + 1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.store.db.Exec(`UPDATE orders SET install_row = ?, droplet_id = ? WHERE id = ?`, id, 10000+i, orderID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return e, do
+}
+
+// trafficRunAt moves the test clock to at, if it is not there yet, and
+// runs the traffic loop once.
+func trafficRunAt(e *testEnv, at time.Time) {
+	if d := at.Sub(e.clock.Now()); d > 0 {
+		e.clock.Advance(d)
+	}
+	e.srv.netTrafficTick(context.Background())
+}
+
+// With 300 ordered servers, traffic calls are spread out: no minute holds
+// more than trafficCallsPerMinute of them, and a run is over before the
+// next one is due.
+func TestNetTrafficPaced(t *testing.T) {
+	e, do := trafficFleet(t, 300)
+	base := e.clock.Now()
+	for run := range 3 {
+		trafficRunAt(e, base.Add(time.Duration(run)*netTrafficEvery*netTick))
+		if end := e.clock.Now(); end.Sub(base) > time.Duration(run)*netTrafficEvery*netTick+netTrafficEvery*netTick-netTick/2 {
+			t.Fatalf("run %d ended %s after the start, past when the next is due", run, end.Sub(base))
+		}
+	}
+	at, _ := do.calls()
+	if len(at) < 3*400 {
+		t.Fatalf("only %d calls in three runs", len(at))
+	}
+	first := 0
+	for i := range at {
+		for at[i].Sub(at[first]) >= time.Minute {
+			first++
+		}
+		if n := i - first + 1; n > trafficCallsPerMinute {
+			t.Fatalf("%d traffic calls in the minute before %s", n, at[i].Sub(base))
+		}
+	}
+}
+
+// A run that cannot read every server in time stops, and the next run
+// goes on with the servers after the last one read, so all are read.
+func TestNetTrafficRoundRobin(t *testing.T) {
+	const n = 300
+	e, do := trafficFleet(t, n)
+	base := e.clock.Now()
+	trafficRunAt(e, base)
+	_, first := do.calls()
+	read := map[int64]bool{}
+	for _, d := range first {
+		read[d] = true
+	}
+	if len(read) == 0 || len(read) >= n {
+		t.Fatalf("the first run read %d of %d servers; want it cut short", len(read), n)
+	}
+	last := first[len(first)-1]
+	trafficRunAt(e, base.Add(netTrafficEvery*netTick))
+	_, all := do.calls()
+	if next := all[len(first)]; next != last+1 {
+		t.Fatalf("the second run started with droplet %d, want %d", next, last+1)
+	}
+	for _, d := range all[len(first):] {
+		read[d] = true
+	}
+	if len(read) != n {
+		t.Fatalf("two runs read %d of %d servers", len(read), n)
+	}
+	sts := e.srv.netStatuses()
+	for i := range n {
+		if tr := sts[fmt.Sprintf("%032x", i+1)].Traffic; tr.Checked.IsZero() || tr.OutMbps != 12.5 {
+			t.Fatalf("server %d traffic %+v", i, tr)
+		}
+	}
+}
+
+// While the token's hourly budget is under trafficReserve, traffic is not
+// read and each server keeps its last numbers; after DigitalOcean's reset
+// time, it is read again.
+func TestNetTrafficKeepsReserve(t *testing.T) {
+	for _, withReset := range []bool{true, false} {
+		t.Run(fmt.Sprint("reset=", withReset), func(t *testing.T) {
+			e, do := trafficFleet(t, 2)
+			id := fmt.Sprintf("%032x", 1)
+			do.setLimit(doRateLimit{Remaining: 4000, Reset: e.clock.Now().Add(time.Minute), Seen: e.clock.Now()})
+			e.srv.netTickOnce(context.Background(), 0)
+			before := e.srv.netStatuses()[id].Traffic
+			at, _ := do.calls()
+			if len(at) != 4 || before.OutMbps != 12.5 {
+				t.Fatalf("%d calls, traffic %+v", len(at), before)
+			}
+
+			wait := trafficRateLimitWait
+			rl := doRateLimit{Remaining: trafficReserve - 1, Seen: e.clock.Now()}
+			if withReset {
+				wait = 20 * time.Minute
+				rl.Reset = e.clock.Now().Add(wait)
+			}
+			do.setLimit(rl)
+			do.mu.Lock()
+			do.bandwidth = map[string]float64{"inbound": 3, "outbound": 4}
+			do.mu.Unlock()
+			e.log.Reset()
+			for n := 10; e.clock.Now().Add(netTrafficEvery * netTick).Before(rl.Seen.Add(wait)); n += 10 {
+				e.clock.Advance(netTrafficEvery * netTick)
+				e.srv.netTickOnce(context.Background(), n)
+			}
+			if got, _ := do.calls(); len(got) != 4 {
+				t.Fatalf("%d calls while the budget was low, want none after the first 4", len(got)-4)
+			}
+			if tr := e.srv.netStatuses()[id].Traffic; tr != before {
+				t.Fatalf("traffic changed while the budget was low: %+v, was %+v", tr, before)
+			}
+			if n := strings.Count(e.log.String(), "level=WARN"); n != 1 || !strings.Contains(e.log.String(), "rate limit") {
+				t.Fatalf("%d Warn lines: %s", n, e.log.String())
+			}
+			if ps, _ := e.store.OpenProblems(); len(ps) != 0 {
+				t.Fatalf("a low budget opened problems: %+v", ps)
+			}
+
+			e.clock.Advance(netTrafficEvery * netTick)
+			e.srv.netTickOnce(context.Background(), 1000)
+			if got, _ := do.calls(); len(got) != 8 {
+				t.Fatalf("%d calls after the reset, want 4 more", len(got)-4)
+			}
+			if tr := e.srv.netStatuses()[id].Traffic; tr.InMbps != 3 || tr.OutMbps != 4 || !tr.Checked.After(before.Checked) {
+				t.Fatalf("traffic after the reset %+v", tr)
+			}
+		})
+	}
+}
+
 func TestAdminServersShowsChecks(t *testing.T) {
 	e, acct := netEnv(t)
 	e.addAccount("admin@example.test", "admin-password-1", true)
@@ -766,7 +966,7 @@ func TestNetLivenessNotHeldBySlowChecks(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() {
-		e.srv.netSlowTick(context.Background(), true, false)
+		e.srv.netSlowTick(context.Background())
 		close(done)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
@@ -798,7 +998,8 @@ func TestNetDueByTime(t *testing.T) {
 	if slow, traffic := e.srv.netDue(now); !slow || !traffic {
 		t.Fatal("nothing has run, yet not due")
 	}
-	e.srv.netSlowTick(context.Background(), true, true)
+	e.srv.netSlowTick(context.Background())
+	e.srv.netTrafficTick(context.Background())
 	for _, c := range []struct {
 		after         time.Duration
 		slow, traffic bool

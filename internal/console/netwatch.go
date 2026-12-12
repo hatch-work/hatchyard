@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,8 +24,8 @@ import (
 )
 
 // The network watch checks every server from the outside, the way its
-// customers reach it. It runs two loops, each with its own pool of
-// netWorkers, so the quick liveness check never waits on the slower ones:
+// customers reach it. It runs three loops, so the quick liveness check
+// never waits on the slower ones, nor they on the traffic reads:
 //
 //   - Liveness, every netTick: it asks each gateway's open /healthz and
 //     opens TCP on the server's pinned IP at the gateway's port (443).
@@ -35,12 +36,17 @@ import (
 //     workspace's names point at that IP (server_address), its certificate
 //     is valid with more than certMinLeft left (server_cert_expiring), and
 //     the internal ports in netClosedPorts refuse connections
-//     (server_ports_open). With them, about every netTrafficEvery ticks, it
-//     reads each ordered server's public traffic in and out from
-//     DigitalOcean's monitoring, averaged over trafficWindow. Each server
-//     gets netSlowDeadline for all of it.
+//     (server_ports_open). Each server gets netSlowDeadline for them all.
+//   - Traffic, about every netTrafficEvery ticks: each ordered server's
+//     public traffic in and out from DigitalOcean's monitoring, averaged
+//     over trafficWindow. The DigitalOcean token's rate limit is shared
+//     with ordering servers, so the reads go one at a time, at most
+//     trafficCallsPerMinute a minute, and stop while the token's hourly
+//     budget is under trafficReserve. A run that cannot read every server
+//     within trafficRunFor stops, and the next one goes on from there.
 //
-// Each loop skips a run while its last one still runs, rather than stacking
+// The liveness and slow loops each check netWorkers servers at once. Each
+// loop skips a run while its last one still runs, rather than stacking
 // them, and decides what is due from when it last ran, not from a count of
 // ticks. The results are kept in memory only, like the health sweep's; a
 // restart starts them afresh, and the console_problems table records the
@@ -64,8 +70,8 @@ const (
 	// netSlowEvery is how many ticks apart the slow checks run (address,
 	// HTTPS and closed ports): about every 10 minutes.
 	netSlowEvery = 20
-	// netSlowDeadline bounds one server's slow checks and traffic read
-	// together; a check the deadline cuts short counts as not made.
+	// netSlowDeadline bounds one server's slow checks together; a check the
+	// deadline cuts short counts as not made.
 	netSlowDeadline = 15 * time.Second
 	// netPortTimeout bounds each closed-port probe. A cloud firewall drops
 	// packets silently, so a closed port often does not answer at all.
@@ -90,6 +96,21 @@ const (
 	// server, after DigitalOcean answers 429 without a usable
 	// ratelimit-reset time.
 	trafficRateLimitWait = 15 * time.Minute
+	// trafficCallsPerMinute is the most traffic calls the watch makes in
+	// any minute. DigitalOcean allows 250 a minute per token; the rest is
+	// left for ordering servers, data disks and the orphan sweep.
+	trafficCallsPerMinute = 100
+	// trafficCallGap is the least time between two traffic calls, which
+	// keeps them within trafficCallsPerMinute in any minute.
+	trafficCallGap = time.Minute / trafficCallsPerMinute
+	// trafficRunFor is how long one traffic run may read before it stops
+	// and leaves the rest to the next run: a tick less than the time
+	// between runs, so a run is over before the next is due.
+	trafficRunFor = netTrafficEvery*netTick - netTick
+	// trafficReserve is how much of the token's hourly budget (5,000
+	// requests) traffic reads leave for ordering servers: under it, they
+	// wait until DigitalOcean's ratelimit-reset time.
+	trafficReserve = 1000
 )
 
 const (
@@ -161,14 +182,22 @@ type netTraffic struct {
 	Note            string
 }
 
-// netState is the watch's memory, keyed by install row id. liveRunning and
-// slowRunning are set while a run of each loop is under way, so a run that
-// would overlap it is skipped rather than stacked.
+// netState is the watch's memory, keyed by install row id. liveRunning,
+// slowRunning and trafficRunning are set while a run of each loop is under
+// way, so a run that would overlap it is skipped rather than stacked.
 type netState struct {
-	mu          sync.Mutex
-	byID        map[string]*netStatus
-	liveRunning atomic.Bool
-	slowRunning atomic.Bool
+	mu             sync.Mutex
+	byID           map[string]*netStatus
+	liveRunning    atomic.Bool
+	slowRunning    atomic.Bool
+	trafficRunning atomic.Bool
+	// trafficAt is the earliest the next traffic call may start;
+	// trafficAfter is the install row id the last traffic run read last,
+	// so the next run starts with the one after it. reserveLow is true
+	// while traffic reads wait for the token's budget.
+	trafficAt    time.Time
+	trafficAfter string
+	reserveLow   bool
 	// lastSlow and lastTraffic are when the slow checks and traffic were
 	// last started; zero before the first.
 	lastSlow, lastTraffic time.Time
@@ -203,8 +232,12 @@ func (s *Server) SweepNetwork(ctx context.Context) {
 	defer t.Stop()
 	for {
 		go s.netLiveTick(ctx)
-		if slow, traffic := s.netDue(s.now()); slow || traffic {
-			go s.netSlowTick(ctx, slow, traffic)
+		slow, traffic := s.netDue(s.now())
+		if slow {
+			go s.netSlowTick(ctx)
+		}
+		if traffic {
+			go s.netTrafficTick(ctx)
 		}
 		select {
 		case <-ctx.Done():
@@ -231,9 +264,11 @@ func (s *Server) netDue(now time.Time) (slow, traffic bool) {
 // netTrafficEvery-th, counted from 0. The tests drive the watch with it.
 func (s *Server) netTickOnce(ctx context.Context, n int) {
 	s.netLiveTick(ctx)
-	slow, traffic := n%netSlowEvery == 0, n%netTrafficEvery == 0
-	if slow || traffic {
-		s.netSlowTick(ctx, slow, traffic)
+	if n%netSlowEvery == 0 {
+		s.netSlowTick(ctx)
+	}
+	if n%netTrafficEvery == 0 {
+		s.netTrafficTick(ctx)
 	}
 }
 
@@ -364,29 +399,19 @@ func (s *Server) netLiveTick(ctx context.Context) {
 
 // netSlowResult is one server's results from one slow run.
 type netSlowResult struct {
-	slow                  bool
 	address, https, ports netCheck
-	trafficDue            bool
-	traffic               netTraffic
 }
 
-// netSlowTick runs the slow checks (when slow) and reads traffic (when
-// traffic) for every server, each server within netSlowDeadline, records
-// what it found and opens or clears the slow checks' problems. While an
-// earlier run still runs, it does nothing.
-func (s *Server) netSlowTick(ctx context.Context, slow, traffic bool) {
+// netSlowTick runs the slow checks for every server, each server within
+// netSlowDeadline, records what it found and opens or clears the slow
+// checks' problems. While an earlier run still runs, it does nothing.
+func (s *Server) netSlowTick(ctx context.Context) {
 	if !s.netw.slowRunning.CompareAndSwap(false, true) {
 		return
 	}
 	defer s.netw.slowRunning.Store(false)
-	now := s.now()
 	s.netw.mu.Lock()
-	if slow {
-		s.netw.lastSlow = now
-	}
-	if traffic {
-		s.netw.lastTraffic = now
-	}
+	s.netw.lastSlow = s.now()
 	s.netw.mu.Unlock()
 	installs, err := s.store.AllInstalls()
 	if err != nil {
@@ -408,7 +433,7 @@ func (s *Server) netSlowTick(ctx context.Context, slow, traffic bool) {
 	skipped := netPool(ctx, len(installs), func(i int) {
 		sctx, cancel := context.WithTimeout(ctx, netSlowDeadline)
 		defer cancel()
-		results[i] = s.netSlowServer(sctx, &installs[i].Install, slow, traffic, down[i])
+		results[i] = s.netSlowServer(sctx, &installs[i].Install, down[i])
 	})
 	if ctx.Err() != nil {
 		return
@@ -428,17 +453,12 @@ func (s *Server) netSlowTick(ctx context.Context, slow, traffic bool) {
 			st = &netStatus{}
 			s.netw.byID[installs[i].ID] = st
 		}
-		if r.slow {
-			st.Address, st.HTTPS, st.Ports = r.address, r.https, r.ports
-		}
-		if r.trafficDue {
-			st.Traffic = r.traffic
-		}
+		st.Address, st.HTTPS, st.Ports = r.address, r.https, r.ports
 	}
 	s.netw.mu.Unlock()
 
 	for i := range installs {
-		if skipped[i] || !results[i].slow {
+		if skipped[i] {
 			continue
 		}
 		in, r := &installs[i].Install, results[i]
@@ -530,34 +550,147 @@ func (s *Server) netSlowProblem(ctx context.Context, in *Install, kind string, c
 	s.raiseProblem(ctx, key, kind, in.TeamID, in.Name+": "+c.Detail)
 }
 
-// netSlowServer runs one server's slow checks (when slow) and reads its
-// traffic (when traffic), all within ctx's deadline (netSlowDeadline). The
-// closed ports are probed first, as they take at most netPortTimeout. The
-// certificate is not checked while down: the server did not answer its
-// last liveness check.
-func (s *Server) netSlowServer(ctx context.Context, in *Install, slow, traffic, down bool) netSlowResult {
+// netSlowServer runs one server's slow checks, all within ctx's deadline
+// (netSlowDeadline). The closed ports are probed first, as they take at
+// most netPortTimeout. The certificate is not checked while down: the
+// server did not answer its last liveness check.
+func (s *Server) netSlowServer(ctx context.Context, in *Install, down bool) netSlowResult {
 	var r netSlowResult
-	if slow {
-		r.slow = true
-		ip, ok := netPinIP(in)
-		if !ok {
-			nc := netCheck{Detail: netNotOurs}
-			r.address, r.https, r.ports = nc, nc, nc
-		} else {
-			r.ports = netInTime(ctx, s.netPorts(ctx, ip))
-			r.address = netInTime(ctx, s.netAddress(ctx, in, ip))
-			if down {
-				r.https = netCheck{Detail: netNotAnswering}
-			} else {
-				r.https = netInTime(ctx, s.netHTTPS(ctx, in, ip))
-			}
-		}
+	ip, ok := netPinIP(in)
+	if !ok {
+		nc := netCheck{Detail: netNotOurs}
+		r.address, r.https, r.ports = nc, nc, nc
+		return r
 	}
-	if traffic {
-		r.trafficDue = true
-		r.traffic = s.netTraffic(ctx, in)
+	r.ports = netInTime(ctx, s.netPorts(ctx, ip))
+	r.address = netInTime(ctx, s.netAddress(ctx, in, ip))
+	if down {
+		r.https = netCheck{Detail: netNotAnswering}
+	} else {
+		r.https = netInTime(ctx, s.netHTTPS(ctx, in, ip))
 	}
 	return r
+}
+
+// netTrafficTick reads the traffic of the servers, one at a time and paced
+// (netTrafficPace), in order of install row id starting after the one the
+// last run read last, and records each as it is read. It stops after
+// trafficRunFor, leaving the rest to the next run, and while the token's
+// budget is under trafficReserve, leaving the servers' last traffic as it
+// was. While an earlier run still runs, it does nothing.
+func (s *Server) netTrafficTick(ctx context.Context) {
+	if !s.netw.trafficRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.netw.trafficRunning.Store(false)
+	start := s.now()
+	s.netw.mu.Lock()
+	s.netw.lastTraffic = start
+	after := s.netw.trafficAfter
+	s.netw.mu.Unlock()
+	installs, err := s.store.AllInstalls()
+	if err != nil {
+		s.log.ErrorContext(ctx, "network watch: the installs could not be read", "err", err)
+		return
+	}
+	installs = s.withoutParked(ctx, installs)
+	for _, i := range netRoundRobin(installs, after) {
+		in := &installs[i].Install
+		if ctx.Err() != nil || !s.now().Before(start.Add(trafficRunFor)) {
+			return
+		}
+		t, read := s.netTraffic(ctx, in)
+		if !read {
+			return
+		}
+		s.netw.mu.Lock()
+		if s.netw.byID == nil {
+			s.netw.byID = map[string]*netStatus{}
+		}
+		st := s.netw.byID[in.ID]
+		if st == nil {
+			st = &netStatus{}
+			s.netw.byID[in.ID] = st
+		}
+		st.Traffic = t
+		s.netw.trafficAfter = in.ID
+		s.netw.mu.Unlock()
+	}
+}
+
+// netRoundRobin is the indexes of installs in order of install row id,
+// starting with the first id after after and going round.
+func netRoundRobin(installs []adminInstall, after string) []int {
+	order := make([]int, len(installs))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int { return strings.Compare(installs[a].ID, installs[b].ID) })
+	first := 0
+	for first < len(order) && installs[order[first]].ID <= after {
+		first++
+	}
+	return append(order[first:], order[:first]...)
+}
+
+// netTrafficPace waits until the next traffic call may start, then marks
+// the one after it trafficCallGap later. Only the traffic loop calls it,
+// one call at a time.
+func (s *Server) netTrafficPace(ctx context.Context) error {
+	s.netw.mu.Lock()
+	at := s.netw.trafficAt
+	s.netw.mu.Unlock()
+	if wait := at.Sub(s.now()); wait > 0 {
+		if err := s.netWait(ctx, wait); err != nil {
+			return err
+		}
+	}
+	s.netw.mu.Lock()
+	s.netw.trafficAt = s.now().Add(trafficCallGap)
+	s.netw.mu.Unlock()
+	return nil
+}
+
+// netWait waits d, or until ctx ends: the test seam, or a timer.
+func (s *Server) netWait(ctx context.Context, d time.Duration) error {
+	if s.netSleep != nil {
+		return s.netSleep(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// netReserveLow reports whether the DigitalOcean token's hourly budget, as
+// its last answer gave it, is under trafficReserve at now: until the
+// ratelimit-reset time that answer gave, or for trafficRateLimitWait after
+// it when it gave none that is usable. It logs once at Warn when the wait
+// starts, as netRateLimited does.
+func (s *Server) netReserveLow(ctx context.Context, now time.Time) bool {
+	low := false
+	var until time.Time
+	if r, ok := s.provision.DO.(doRateLimitReader); ok {
+		if rl, ok := r.RateLimit(); ok && rl.Remaining < trafficReserve {
+			until = rl.Reset
+			if !until.After(rl.Seen) || until.Sub(rl.Seen) > time.Hour {
+				until = rl.Seen.Add(trafficRateLimitWait)
+			}
+			low = now.Before(until)
+		}
+	}
+	s.netw.mu.Lock()
+	was := s.netw.reserveLow
+	s.netw.reserveLow = low
+	s.netw.mu.Unlock()
+	if low && !was {
+		s.log.WarnContext(ctx, "network watch: the DigitalOcean key's hourly rate limit is running low; traffic reads wait until it resets", "until", until)
+	}
+	return low
 }
 
 // netInTime is c, or "not checked" when c failed after the server's
@@ -571,21 +704,23 @@ func netInTime(ctx context.Context, c netCheck) netCheck {
 }
 
 // netTraffic reads the ordered server's public traffic in and out from
-// DigitalOcean: two calls, as the API takes one direction per call. While
-// the key is known to lack monitoring scope it asks nothing for
-// trafficNoAccessRetry, and after a 429 it asks nothing, for any server,
-// until the rate limit resets.
-func (s *Server) netTraffic(ctx context.Context, in *Install) netTraffic {
+// DigitalOcean: two calls, as the API takes one direction per call, each
+// paced by netTrafficPace. While the key is known to lack monitoring scope
+// it asks nothing for trafficNoAccessRetry, and after a 429 it asks
+// nothing, for any server, until the rate limit resets. read is false when
+// it did not read and the server's last traffic stands: the token's budget
+// is under trafficReserve, or the console is stopping.
+func (s *Server) netTraffic(ctx context.Context, in *Install) (t netTraffic, read bool) {
 	droplet, err := s.store.OrderDropletByInstall(in.ID)
 	if errors.Is(err, ErrNotFound) {
-		return netTraffic{Note: netNotOurs}
+		return netTraffic{Note: netNotOurs}, true
 	}
 	if err != nil {
 		s.log.ErrorContext(ctx, "network watch: the server's order could not be read", "install_id", in.InstallID, "err", err)
-		return netTraffic{Note: trafficNoAnswer}
+		return netTraffic{Note: trafficNoAnswer}, true
 	}
 	if s.provision == nil || s.provision.DO == nil {
-		return netTraffic{Note: trafficOff}
+		return netTraffic{Note: trafficOff}, true
 	}
 	now := s.now()
 	s.netw.mu.Lock()
@@ -593,16 +728,24 @@ func (s *Server) netTraffic(ctx context.Context, in *Install) netTraffic {
 	limited := now.Before(s.netw.rateLimited)
 	s.netw.mu.Unlock()
 	if refused {
-		return netTraffic{Note: trafficNoAccess}
+		return netTraffic{Note: trafficNoAccess}, true
 	}
 	if limited {
-		return netTraffic{Note: trafficRateLimited}
+		return netTraffic{Note: trafficRateLimited}, true
 	}
-	t := netTraffic{Checked: now}
+	if s.netReserveLow(ctx, now) {
+		return netTraffic{}, false
+	}
+	t = netTraffic{Checked: now}
 	for _, d := range []struct {
 		dir string
 		out *float64
 	}{{"inbound", &t.InMbps}, {"outbound", &t.OutMbps}} {
+		if s.netTrafficPace(ctx) != nil {
+			return netTraffic{}, false
+		}
+		// The window ends when the call is made, after any wait.
+		now := s.now()
 		bctx, cancel := context.WithTimeout(ctx, s.netCheckLimit())
 		v, err := s.provision.DO.DropletBandwidth(bctx, droplet, d.dir, now.Add(-trafficWindow), now)
 		cancel()
@@ -611,21 +754,21 @@ func (s *Server) netTraffic(ctx context.Context, in *Install) netTraffic {
 				s.netw.mu.Lock()
 				s.netw.noAccess = now
 				s.netw.mu.Unlock()
-				return netTraffic{Note: trafficNoAccess}
+				return netTraffic{Note: trafficNoAccess}, true
 			}
 			var de *doError
 			if errors.As(err, &de) && de.status == http.StatusTooManyRequests {
 				s.netRateLimited(ctx, now, de.reset)
-				return netTraffic{Note: trafficRateLimited}
+				return netTraffic{Note: trafficRateLimited}, true
 			}
-			return netTraffic{Note: trafficNoAnswer}
+			return netTraffic{Note: trafficNoAnswer}, true
 		}
 		*d.out = v
 	}
 	s.netw.mu.Lock()
 	s.netw.noAccess = time.Time{}
 	s.netw.mu.Unlock()
-	return t
+	return t, true
 }
 
 // netRateLimited stops traffic reads for every server until reset, the

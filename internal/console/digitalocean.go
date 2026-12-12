@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -140,6 +141,58 @@ type doAPI struct {
 	base  string
 	token string
 	http  *http.Client
+	// limit is what DigitalOcean's last answer said of the token's rate
+	// limit; limitSeen is false before any answer gave it.
+	limitMu   sync.Mutex
+	limit     doRateLimit
+	limitSeen bool
+}
+
+// doRateLimit is the token's hourly request budget as one DigitalOcean
+// answer gave it: Remaining requests (ratelimit-remaining) until Reset
+// (ratelimit-reset; zero when it gave none), read at Seen.
+type doRateLimit struct {
+	Remaining int
+	Reset     time.Time
+	Seen      time.Time
+}
+
+// doRateLimitReader is a DOClient that remembers the rate limit its last
+// answer gave. The real client is one; a client that is not is taken to
+// have budget to spare.
+type doRateLimitReader interface {
+	RateLimit() (doRateLimit, bool)
+}
+
+// RateLimit is the rate limit DigitalOcean's latest answer gave, and false
+// before any answer gave one.
+func (c *doAPI) RateLimit() (doRateLimit, bool) {
+	c.limitMu.Lock()
+	defer c.limitMu.Unlock()
+	return c.limit, c.limitSeen
+}
+
+// noteRateLimit remembers the rate limit headers of an answer, if it has
+// them.
+func (c *doAPI) noteRateLimit(h http.Header) {
+	n, err := strconv.Atoi(strings.TrimSpace(h.Get("ratelimit-remaining")))
+	if err != nil || n < 0 {
+		return
+	}
+	rl := doRateLimit{Remaining: n, Seen: time.Now()}
+	rl.Reset = rateLimitReset(h)
+	c.limitMu.Lock()
+	c.limit, c.limitSeen = rl, true
+	c.limitMu.Unlock()
+}
+
+// rateLimitReset is the time in an answer's ratelimit-reset header (Unix
+// epoch seconds), or zero when it has none.
+func rateLimitReset(h http.Header) time.Time {
+	if sec, err := strconv.ParseInt(strings.TrimSpace(h.Get("ratelimit-reset")), 10, 64); err == nil && sec > 0 {
+		return time.Unix(sec, 0)
+	}
+	return time.Time{}
 }
 
 // LoadDOToken reads the DigitalOcean API token from a file. Errors name the
@@ -234,6 +287,7 @@ func (c *doAPI) do(ctx context.Context, op, method, path string, body, out any, 
 		return fmt.Errorf("DigitalOcean %s: %s", op, c.scrub(err.Error()))
 	}
 	defer resp.Body.Close()
+	c.noteRateLimit(resp.Header)
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	ok := false
 	for _, w := range want {
@@ -247,10 +301,7 @@ func (c *doAPI) do(ctx context.Context, op, method, path string, body, out any, 
 		json.Unmarshal(raw, &e)
 		de := &doError{op: op, status: resp.StatusCode, id: c.scrub(shortText(e.ID, 64)), msg: c.scrub(shortText(e.Message, 200))}
 		if resp.StatusCode == http.StatusTooManyRequests {
-			// ratelimit-reset is Unix epoch seconds.
-			if sec, err := strconv.ParseInt(resp.Header.Get("ratelimit-reset"), 10, 64); err == nil && sec > 0 {
-				de.reset = time.Unix(sec, 0)
-			}
+			de.reset = rateLimitReset(resp.Header)
 		}
 		if resp.StatusCode == http.StatusNotFound {
 			return fmt.Errorf("%w: %w", errDropletGone, de)

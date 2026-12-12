@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -409,5 +410,36 @@ func TestDropletBandwidthSeriesAndRateLimit(t *testing.T) {
 	var de *doError
 	if !errors.As(err, &de) || de.status != http.StatusTooManyRequests || !de.reset.Equal(time.Unix(1700000420, 0)) {
 		t.Fatalf("429: %v", err)
+	}
+}
+
+// Every answer's ratelimit-remaining and ratelimit-reset are remembered,
+// whatever the call; an answer without them leaves the last ones.
+func TestDropletBandwidthNotesRateLimit(t *testing.T) {
+	var header atomic.Bool
+	header.Store(true)
+	_, c := newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if header.Load() {
+			w.Header().Set("ratelimit-remaining", "987")
+			w.Header().Set("ratelimit-reset", "1700000420")
+		}
+		w.Write([]byte(`{"status":"success","data":{"result":[{"values":[[1,"1"]]}]}}`))
+	})
+	if _, ok := c.RateLimit(); ok {
+		t.Fatal("a rate limit before any answer")
+	}
+	if _, err := c.DropletBandwidth(context.Background(), 4242, "inbound", time.Unix(0, 0), time.Unix(300, 0)); err != nil {
+		t.Fatal(err)
+	}
+	rl, ok := c.RateLimit()
+	if !ok || rl.Remaining != 987 || !rl.Reset.Equal(time.Unix(1700000420, 0)) || rl.Seen.IsZero() {
+		t.Fatalf("rate limit %+v %v", rl, ok)
+	}
+	header.Store(false)
+	if _, err := c.DropletBandwidth(context.Background(), 4242, "inbound", time.Unix(0, 0), time.Unix(300, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if rl2, ok := c.RateLimit(); !ok || rl2 != rl {
+		t.Fatalf("an answer without the headers changed it: %+v", rl2)
 	}
 }

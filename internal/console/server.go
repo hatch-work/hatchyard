@@ -452,6 +452,9 @@ type Server struct {
 	// means the real wait. Only tests set it.
 	stuckWait func()
 	netTLS    func(ctx context.Context, ip, host string) (*x509.Certificate, error)
+	// netSleep replaces the wait between traffic calls (netWait); nil
+	// means a real timer. Only tests set it.
+	netSleep func(ctx context.Context, d time.Duration) error
 	// afterHealthReport, when set (tests only), runs in sweepHealthOnce
 	// between reading the report and acting on it.
 	afterHealthReport func()
