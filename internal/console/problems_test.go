@@ -138,6 +138,24 @@ func TestConsoleProblemsUnreadable(t *testing.T) {
 	}
 }
 
+func TestServerNetworkProblemLabels(t *testing.T) {
+	for kind, want := range map[string]string{
+		"server_down":          "Server not answering",
+		"server_ports_open":    "Internal ports open to the internet",
+		"server_cert_expiring": "Certificate close to expiring or not valid",
+		"server_address":       "Address does not point at the server",
+	} {
+		if got := problemLabel(kind); got != want {
+			t.Errorf("label of %s = %q, want %q", kind, got, want)
+		}
+	}
+	for _, k := range []string{problemServerDown, problemServerPorts, problemServerCert, problemServerAddress} {
+		if _, ok := problemLabels[k]; !ok {
+			t.Errorf("problem kind %q has no label", k)
+		}
+	}
+}
+
 func TestDataDiskProblemLabels(t *testing.T) {
 	for kind, want := range map[string]string{
 		model.ProblemDataDiskMissing: "Data disk missing",

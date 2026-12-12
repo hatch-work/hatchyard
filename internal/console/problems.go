@@ -51,6 +51,14 @@ const (
 	// A platform upgrade left building blocks on their old version
 	// (upgrade_blocks.go).
 	problemBlockUpgrade = "block_upgrade"
+
+	// The network watch (netwatch.go) found a server not answering, with
+	// internal ports open, with a certificate close to expiring or not
+	// valid, or with an address that does not point at it.
+	problemServerDown    = "server_down"
+	problemServerPorts   = "server_ports_open"
+	problemServerCert    = "server_cert_expiring"
+	problemServerAddress = "server_address"
 )
 
 // consoleProblem is one open problem the console raised. TeamID is 0 when

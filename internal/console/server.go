@@ -419,6 +419,16 @@ type Server struct {
 	// tmplGoneMiss is when each template install's app was first missing
 	// from its workspace's apps (syncTemplateRows).
 	tmplGoneMiss pointMisses
+
+	// The network watch (netwatch.go): netw is what it last found for each
+	// server. netTimeout bounds each check (netCheckTimeout when 0; tests
+	// shorten it). netDial, netHealth and netTLS replace the TCP dial, the
+	// /healthz call and the certificate check; nil means the real ones.
+	// Only tests set them; no flag or variable does.
+	netw       netState
+	netTimeout time.Duration
+	netDial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	netHealth  func(ctx context.Context, in *Install) error
 }
 
 // New checks the configuration and builds the server.

@@ -539,6 +539,9 @@ their owner (chmod 600); a variable below overrides its default file.
 	// The Health sweep runs every console.HealthEvery; its alerts go to
 	// Sentry only when HATCHYARD_SENTRY_DSN is set.
 	go srv.SweepHealth(ctx)
+	// The network watch checks every server from the outside every 30
+	// seconds and raises console problems, which the Health sweep alerts.
+	go srv.SweepNetwork(ctx)
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
 	select {

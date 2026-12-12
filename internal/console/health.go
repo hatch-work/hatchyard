@@ -201,6 +201,11 @@ var problemLabels = map[string]string{
 	problemTemplateAppNotOurs: "Template remove left an ArgoCD application in place: it is not the install's",
 	// Platform upgrades (upgrade_blocks.go).
 	problemBlockUpgrade: "Building block upgrade did not finish",
+	// The network watch (netwatch.go).
+	problemServerDown:    "Server not answering",
+	problemServerPorts:   "Internal ports open to the internet",
+	problemServerCert:    "Certificate close to expiring or not valid",
+	problemServerAddress: "Address does not point at the server",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this
