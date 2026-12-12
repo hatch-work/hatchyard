@@ -498,6 +498,14 @@ func TestCreateOrgRepoGivesTheWebhookAtOnce(t *testing.T) {
 	}
 	// The keeper's first round, when it starts.
 	waitFor("the keeper's first round made no webhook", func() bool { return hooks() == 1 })
+	// The round marks the repository as hooked only after it made the
+	// webhook: wait for that too, or forget below can run in between and
+	// the round's mark, landing after it, hides the new repository.
+	waitFor("the keeper's first round did not finish", func() bool {
+		h.svc.hookMu.Lock()
+		defer h.svc.hookMu.Unlock()
+		return len(h.svc.hooked) == 1
+	})
 
 	// The repository is made again, with no webhook: as if new.
 	forget := func() {
