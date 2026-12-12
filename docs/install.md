@@ -1447,13 +1447,16 @@ The operator key may set who can open an app too:
 
 ```sh
 curl -X PATCH -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
-  -d '{"access": "members", "members": []}' \
+  -d '{"access": "members", "member_scope": "listed", "members": [12, 15]}' \
   https://hatchyard.example.com/api/apps/<app id>
 ```
 
-`members` lists the people (their account numbers) who may open it; empty
-means the whole team. Team admins may always open it. A change of `members`
-applies at once; a change of `access` deploys the app again (about a minute),
+`member_scope` is `team` (everyone on the team, the default) or `listed`
+(only the people in `members`, by account number; with nobody listed, team
+admins only). Team admins may always open it. `members` replaces the list;
+`members_add` and `members_remove` change it as it is when saved, so two
+changes at once both count (not together with `members`). A change of the
+scope or the list applies at once; a change of `access` deploys the app again (about a minute),
 and a stopped app is refused until it is started.
 
 How it works:

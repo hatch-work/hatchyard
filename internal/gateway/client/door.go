@@ -75,3 +75,28 @@ func (c *Client) SetAppMemberAccess(ctx context.Context, id string, access, scop
 	err := c.do(ctx, "PATCH", "/api/apps/"+url.PathEscape(id), in, &out)
 	return out, err
 }
+
+// AddAppMembers puts account ids on an app's list of members with PATCH
+// /api/apps/{id} {"members_add": ids}: added to the list as it is when
+// the gateway saves it, so a change made at the same time is kept. The
+// app's member scope and access stay as they are.
+func (c *Client) AddAppMembers(ctx context.Context, id string, ids []int64) (gateway.AppPatched, error) {
+	return c.editAppMembers(ctx, id, "members_add", ids)
+}
+
+// RemoveAppMembers takes account ids off an app's list of members with
+// PATCH /api/apps/{id} {"members_remove": ids}, against the list as it is
+// when saved. With member scope "listed", taking off the last person
+// leaves team admins only.
+func (c *Client) RemoveAppMembers(ctx context.Context, id string, ids []int64) (gateway.AppPatched, error) {
+	return c.editAppMembers(ctx, id, "members_remove", ids)
+}
+
+func (c *Client) editAppMembers(ctx context.Context, id, field string, ids []int64) (gateway.AppPatched, error) {
+	if ids == nil {
+		ids = []int64{}
+	}
+	var out gateway.AppPatched
+	err := c.do(ctx, "PATCH", "/api/apps/"+url.PathEscape(id), map[string][]int64{field: ids}, &out)
+	return out, err
+}

@@ -72,3 +72,23 @@ func TestClientSetAppAccess(t *testing.T) {
 		t.Fatalf("listed, nobody: %v %s", err, sent)
 	}
 }
+
+// AddAppMembers and RemoveAppMembers send only their change.
+func TestClientEditAppMembers(t *testing.T) {
+	var sent map[string]json.RawMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent = nil
+		_ = json.NewDecoder(r.Body).Decode(&sent)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"` + logsAppID + `","access":"members","member_scope":"listed","members":[3]}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := client.New(srv.URL, "op")
+	ctx := context.Background()
+	if _, err := c.AddAppMembers(ctx, logsAppID, []int64{3}); err != nil || len(sent) != 1 || string(sent["members_add"]) != `[3]` {
+		t.Fatalf("add: %v %s", err, sent)
+	}
+	if res, err := c.RemoveAppMembers(ctx, logsAppID, []int64{4}); err != nil || len(sent) != 1 || string(sent["members_remove"]) != `[4]` || res.App.MemberScope != "listed" {
+		t.Fatalf("remove: %v %s", err, sent)
+	}
+}

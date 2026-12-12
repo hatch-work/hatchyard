@@ -102,6 +102,10 @@ type AppPatch struct {
 	// MemberScope is "team" or "listed" (model.MemberScope*).
 	MemberScope *string  `json:"member_scope"`
 	Members     *[]int64 `json:"members"`
+	// MembersAdd and MembersRemove change the list as it is when saved;
+	// not with Members.
+	MembersAdd    *[]int64 `json:"members_add"`
+	MembersRemove *[]int64 `json:"members_remove"`
 }
 
 // AppPatched is the answer to PATCH /api/apps/{id}: the app, and with a
@@ -119,8 +123,8 @@ func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.Sleep == nil && in.AllowMode == nil && in.AllowFrom == nil && in.Access == nil && in.MemberScope == nil && in.Members == nil {
-		writeError(w, http.StatusBadRequest, "nothing to change: only sleep, allow_mode, allow_from, access, member_scope and members may be set this way")
+	if in.Sleep == nil && in.AllowMode == nil && in.AllowFrom == nil && in.Access == nil && in.MemberScope == nil && in.Members == nil && in.MembersAdd == nil && in.MembersRemove == nil {
+		writeError(w, http.StatusBadRequest, "nothing to change: only sleep, allow_mode, allow_from, access, member_scope, members, members_add and members_remove may be set this way")
 		return
 	}
 	id := r.PathValue("id")
@@ -135,7 +139,7 @@ func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
 	// Who may open it: checked first too, saved before the allowlist's
 	// deploy so one deploy applies both.
 	var access *accessPlan
-	if ch := (AccessChange{Access: in.Access, MemberScope: in.MemberScope, Members: in.Members}); !ch.empty() {
+	if ch := (AccessChange{Access: in.Access, MemberScope: in.MemberScope, Members: in.Members, MembersAdd: in.MembersAdd, MembersRemove: in.MembersRemove}); !ch.empty() {
 		p, err := g.planAccess(r.Context(), key.Name, id, ch)
 		if err != nil {
 			writeQueueError(w, err)

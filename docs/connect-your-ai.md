@@ -225,12 +225,16 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
   "wiki"}`) it says whether anyone with the address can open the app or only
   the team, and which people; any key with `apps:read` may ask. To change it,
   the key must be a team admin's (`apps:admin`): `{"name": "wiki", "access":
-  "members"}` asks everyone to sign in with their Hatchyard account first,
-  `{"name": "wiki", "members": ["pat@example.com"]}` lets only those people in
-  (team admins always can), `{"name": "wiki", "members": []}` lets the whole
-  team in again, and `{"name": "wiki", "access": "anyone"}` opens it to
-  everyone. People are named by the email of their account; someone who is
-  not on the team is refused. Up to 200 people. Changing who on the team may
+  "members"}` asks everyone on the team to sign in with their Hatchyard
+  account first, `{"name": "wiki", "member_scope": "listed", "members":
+  ["pat@example.com"]}` lets only those people in (team admins always can),
+  `{"name": "wiki", "members_add": ["sam@example.com"]}` and
+  `{"name": "wiki", "members_remove": ["pat@example.com"]}` change that list
+  without replacing it, `{"name": "wiki", "member_scope": "team"}` lets the
+  whole team in again, and `{"name": "wiki", "access": "anyone"}` opens it to
+  everyone. With `listed` and nobody on the list, only team admins can open
+  it. People are named by the email of their account; someone who is not on
+  the team is refused. Up to 200 people. Changing who on the team may
   open it applies at once; changing between anyone and the team deploys the
   app again (about a minute). It needs sign-in for the server to be on (the
   console turns it on), a domain, and a started app. Some apps keep a few

@@ -900,6 +900,13 @@ func TestAppsAccessTool(t *testing.T) {
 	if text, isErr := callText(t, admin, "apps.access", map[string]any{"name": "chat", "member_scope": "everyone"}); !isErr || !strings.Contains(text, "team or listed") {
 		t.Fatalf("a bad scope: %q", text)
 	}
+	text, isErr = callText(t, admin, "apps.access", map[string]any{"name": "chat", "members_add": []string{"ada@example.com", "pat@example.com"}, "members_remove": []string{"pat@example.com"}})
+	if isErr || !strings.Contains(text, "ada@example.com") || strings.Contains(text, "pat@example.com") {
+		t.Fatalf("add and remove: %q", text)
+	}
+	if text, isErr := callText(t, admin, "apps.access", map[string]any{"name": "chat", "members": []string{}, "members_add": []string{"ada@example.com"}}); !isErr || !strings.Contains(text, "not both") {
+		t.Fatalf("both: %q", text)
+	}
 	if text, isErr := callText(t, admin, "apps.access", map[string]any{"name": "chat", "members": []string{"nobody@example.com"}}); !isErr || !strings.Contains(text, "not a member of the team") {
 		t.Fatalf("unknown person: %q", text)
 	}
@@ -1074,5 +1081,68 @@ func TestDoorUnknownHostsRereadOncePerSecond(t *testing.T) {
 	h.g.doorEntryFor("nobody-x.example.com")
 	if h.g.door.table.Load() == first {
 		t.Fatal("the records were not read again after a second")
+	}
+}
+
+// members_add and members_remove change the list as it is when saved: two
+// changes at once both survive, and neither may come with a whole list.
+func TestDoorMembersAddRemoveAreAtomic(t *testing.T) {
+	h := newDoorHarness(t)
+	if code, _, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"member_scope": "listed", "members": []int64{1, 2, 3, 4}}); code != http.StatusOK {
+		t.Fatalf("list: %d %s", code, raw)
+	}
+	if code, _, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"members": []int64{1}, "members_add": []int64{2}}); code != http.StatusBadRequest || !strings.Contains(raw, "not both") {
+		t.Fatalf("both: %d %s", code, raw)
+	}
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	errs := make(chan error, 40)
+	for i := 0; i < 20; i++ {
+		wg.Add(2)
+		add, drop := []int64{int64(100 + i)}, []int64{int64(1 + i%4)}
+		go func() {
+			defer wg.Done()
+			if _, err := h.g.SetAppAccess(ctx, "ops", h.id, AccessChange{MembersAdd: &add}); err != nil {
+				errs <- err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := h.g.SetAppAccess(ctx, "ops", h.id, AccessChange{MembersRemove: &drop}); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	a := h.app(t)
+	want := []int64{}
+	for i := 0; i < 20; i++ {
+		want = append(want, int64(100+i))
+	}
+	if !slices.Equal(a.Members, want) || a.MemberScope != MemberScopeListed {
+		t.Fatalf("after adds and removes at once: %q %v", a.MemberScope, a.Members)
+	}
+	// Off the list one by one: the last leaves team admins only.
+	for _, id := range want {
+		if code, _, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"members_remove": []int64{id}}); code != http.StatusOK {
+			t.Fatalf("remove %d: %d %s", id, code, raw)
+		}
+	}
+	pc := h.signIn(t, "chat.example.com", pat)
+	if a := h.app(t); len(a.Members) != 0 || a.MemberScope != MemberScopeListed {
+		t.Fatalf("emptied: %q %v", a.MemberScope, a.Members)
+	}
+	if resp, _ := h.check(t, "chat.example.com", "/", pc, "text/html"); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("the last removal opened the app: %d", resp.StatusCode)
+	}
+	if code, _, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"members_add": []int64{5}}); code != http.StatusOK {
+		t.Fatalf("add pat: %d %s", code, raw)
+	}
+	if resp, _ := h.check(t, "chat.example.com", "/", pc, "text/html"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("added: %d", resp.StatusCode)
 	}
 }

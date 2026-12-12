@@ -58,7 +58,9 @@ func AppsBundle(g *Gateway) Bundle {
 		`"name":{"type":"string","description":"The app's name"},` +
 		`"access":{"type":"string","enum":["anyone","members"],"description":"Leave out to read who can open the app. anyone: anyone with its address. members: only your team's members, after they sign in with Hatchyard."},` +
 		`"member_scope":{"type":"string","enum":["team","listed"],"description":"With members access: team lets everyone on the team in; listed lets in only the people in members (with nobody listed, only team admins). Left out, it stays as it is; a private app starts with team."},` +
-		`"members":{"type":"array","maxItems":` + fmt.Sprint(model.MaxMembers) + `,"items":{"type":"string"},"description":"The email addresses of the team members who may open it when member_scope is listed, replacing the list. Team admins can always open it."}` +
+		`"members":{"type":"array","maxItems":` + fmt.Sprint(model.MaxMembers) + `,"items":{"type":"string"},"description":"The email addresses of the team members who may open it when member_scope is listed, replacing the list. Team admins can always open it. Not with members_add or members_remove."},` +
+		`"members_add":{"type":"array","maxItems":` + fmt.Sprint(model.MaxMembers) + `,"items":{"type":"string"},"description":"Email addresses to add to the list, as it is when saved."},` +
+		`"members_remove":{"type":"array","maxItems":` + fmt.Sprint(model.MaxMembers) + `,"items":{"type":"string"},"description":"Email addresses to take off the list, as it is when saved. With member_scope listed, taking off the last person leaves team admins only."}` +
 		`},"required":["name"],"additionalProperties":false}`)
 	read := []string{"apps.list", "apps.get", "apps.allow_from", "apps.access"}
 	deploy := append(append([]string{}, read...), "apps.install", "apps.set_secret", "apps.restart", "apps.stop", "apps.start")
@@ -143,13 +145,15 @@ func AppsBundle(g *Gateway) Bundle {
 					var in struct {
 						Name        string    `json:"name"`
 						Access      *string   `json:"access"`
-						MemberScope *string   `json:"member_scope"`
-						Members     *[]string `json:"members"`
+						MemberScope   *string   `json:"member_scope"`
+						Members       *[]string `json:"members"`
+						MembersAdd    *[]string `json:"members_add"`
+						MembersRemove *[]string `json:"members_remove"`
 					}
 					if err := strictJSON(args, &in); err != nil {
-						return nil, errors.New("the arguments must be name, and to change it access, member_scope (team or listed) and members (a list of email addresses)")
+						return nil, errors.New("the arguments must be name, and to change it access, member_scope (team or listed), and members or members_add and members_remove (lists of email addresses)")
 					}
-					return g.mcpAccess(ctxOf(ctx), in.Name, in.Access, in.MemberScope, in.Members)
+					return g.mcpAccess(ctxOf(ctx), in.Name, in.Access, in.MemberScope, in.Members, in.MembersAdd, in.MembersRemove)
 				}},
 			{Name: "apps.restart", Description: "Restart a running app: its pods are replaced and it keeps running.", InputSchema: controlSchema,
 				Handler: g.mcpAppControl("restart", g.RestartApp, "The restart has started; the app keeps running.")},
@@ -237,7 +241,7 @@ func (g *Gateway) mcpAllowFrom(ctx context.Context, name string, mode *string, f
 // mcpAccess reads who may open an app or, with access or members, sets
 // it. Setting it needs the apps:admin grant. People are given and shown
 // by email, resolved through the console's list of the team's members.
-func (g *Gateway) mcpAccess(ctx context.Context, name string, access, scope *string, members *[]string) (json.RawMessage, error) {
+func (g *Gateway) mcpAccess(ctx context.Context, name string, access, scope *string, members, add, remove *[]string) (json.RawMessage, error) {
 	a, err := g.AppByName(ctx, name)
 	if err != nil {
 		return nil, err
@@ -280,21 +284,26 @@ func (g *Gateway) mcpAccess(ctx context.Context, name string, access, scope *str
 		}
 		return json.Marshal(out)
 	}
-	if access == nil && scope == nil && members == nil {
+	if access == nil && scope == nil && members == nil && add == nil && remove == nil {
 		return view(a, "")
 	}
 	k, _ := keyFrom(ctx)
 	if !slices.Contains(k.Grants, AppsAdminGrant) {
 		return nil, errors.New("only a team admin can change who can open an app; this key or token is not a team admin's. Ask a team admin, or have them change it in the console")
 	}
-	var ids *[]int64
-	if members != nil {
-		team, err := g.DoorMembers(ctx)
-		if err != nil {
-			return nil, err
+	var team []DoorMember
+	resolve := func(emails *[]string) (*[]int64, error) {
+		if emails == nil {
+			return nil, nil
+		}
+		if team == nil {
+			var err error
+			if team, err = g.DoorMembers(ctx); err != nil {
+				return nil, err
+			}
 		}
 		list := []int64{}
-		for _, e := range *members {
+		for _, e := range *emails {
 			found := false
 			for _, m := range team {
 				if strings.EqualFold(strings.TrimSpace(e), m.Email) {
@@ -306,9 +315,21 @@ func (g *Gateway) mcpAccess(ctx context.Context, name string, access, scope *str
 				return nil, fmt.Errorf("%s is not a member of the team; invite them in the console first", e)
 			}
 		}
-		ids = &list
+		return &list, nil
 	}
-	res, err := g.SetAppAccess(ctx, k.Name, a.ID, AccessChange{Access: access, MemberScope: scope, Members: ids})
+	ids, err := resolve(members)
+	if err != nil {
+		return nil, err
+	}
+	addIDs, err := resolve(add)
+	if err != nil {
+		return nil, err
+	}
+	removeIDs, err := resolve(remove)
+	if err != nil {
+		return nil, err
+	}
+	res, err := g.SetAppAccess(ctx, k.Name, a.ID, AccessChange{Access: access, MemberScope: scope, Members: ids, MembersAdd: addIDs, MembersRemove: removeIDs})
 	if err != nil {
 		return nil, err
 	}
