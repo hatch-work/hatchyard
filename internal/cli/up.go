@@ -373,6 +373,10 @@ func runUp(args []string, io IO) int {
 			return fail(io, withNextStep(err, rerun))
 		}
 		path = p
+		// Its API and kubelet ports, closed to other machines (firewall.go).
+		if err := closeControlPorts(ctx, io, cfgDir, nil, log); err != nil {
+			return fail(io, withNextStep(err, rerun))
+		}
 	}
 	kube, used, err := upDeps.connect(path)
 	if err != nil {

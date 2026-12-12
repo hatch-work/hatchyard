@@ -445,6 +445,12 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 			return fail(io, fmt.Errorf("%s The gateway was not changed; fix this, then run again: hatchyard upgrade", sentence(err)))
 		}
 	}
+	// k3s's API and kubelet ports, closed to other machines (firewall.go).
+	if onK3s {
+		if err := closeControlPorts(ctx, io, env.dir, env.cfg, log); err != nil {
+			return fail(io, fmt.Errorf("%s The gateway was not changed; fix this, then run again: hatchyard upgrade", sentence(err)))
+		}
+	}
 	// The data disk: checked, set up again where something drifted, and
 	// grown to fill a disk made bigger, before the gateway changes.
 	if env.cfg.DataDisk != nil {

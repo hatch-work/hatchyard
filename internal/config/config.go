@@ -56,6 +56,12 @@ type Install struct {
 	// up --data-disk or move-data. Nil (the default) keeps the data on
 	// the root disk.
 	DataDisk *DataDisk `yaml:"dataDisk,omitempty"`
+	// FirewallAllow lists the addresses (192.0.2.7) or ranges
+	// (192.0.2.0/24) let through to the Kubernetes ports Hatchyard closes
+	// to other machines (docs/install.md, "Firewall"). This is where the
+	// other machines of a cluster of several go; it is empty on a single
+	// server. hatchyard upgrade applies a change.
+	FirewallAllow []string `yaml:"firewallAllow,omitempty"`
 }
 
 // DataDisk is the disk that holds the apps' data (docs/install.md, "A

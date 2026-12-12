@@ -35,8 +35,11 @@ setup that needs it is deployed, or when you add it yourself
   server is under the sizes above.
 - Ports 80 and 443 open to the internet, and nothing else on the server
   listening on them (`up` checks; stop any web server first). Port 80 is
-  needed to get certificates, and it redirects to HTTPS afterwards. Keep 6443
-  (the Kubernetes API) closed to the internet. In IP mode (no domain) 80 and
+  needed to get certificates, and it redirects to HTTPS afterwards. The
+  Kubernetes ports (6443 for the API, 10250 for the kubelet and the others)
+  must not answer other machines: when Hatchyard installs k3s, `up` closes
+  them on the server itself, so this holds with or without a firewall at your
+  server provider (see [Firewall](#firewall)). In IP mode (no domain) 80 and
   443 are left to your own web server instead, and `up` checks that 8080 and
   8081 are free.
 - A name for the box. Either:
@@ -179,7 +182,8 @@ refuses them too, before it installs anything.
 
 What happens:
 
-1. Hatchyard installs Kubernetes (k3s) if the box does not have it.
+1. Hatchyard installs Kubernetes (k3s) if the box does not have it, and
+   closes its ports to other machines ([Firewall](#firewall)).
 2. It sets up HTTPS certificates in Traefik.
 3. It installs the gateway.
 4. It prints the gateway address and your **operator key**, then waits up to
@@ -471,7 +475,93 @@ hatchyard status
 
 It lists each installed tool with its version, address and health, then the
 gateway, then the last few calls your AI made. It exits with an error if
-something does not answer.
+something does not answer. Run as root on a server where Hatchyard installed
+k3s, it also says when the [firewall](#firewall) is not in place.
+
+## Firewall
+
+k3s listens on every address of the server, the public one too. On a server
+where Hatchyard installs k3s, `hatchyard up` (and `hatchyard upgrade`, for a
+server set up before) closes these ports to other machines, on the server
+itself, so it does not depend on a firewall at your server provider:
+
+| Port | What answers there |
+|---|---|
+| 6443 | The Kubernetes API (and k3s's join port) |
+| 10250 | The kubelet |
+| 2379, 2380, 2381 | etcd, when k3s uses it |
+| 5001 | k3s's embedded image registry, when it is on |
+| 6444, 10010, 10248, 10249, 10256, 10257, 10258, 10259 | k3s's other inner ports (most answer on 127.0.0.1 only; closed anyway) |
+| 8472/udp, 51820/udp, 51821/udp | The pod network between machines (flannel) |
+
+If k3s's settings move the API to another port (`https-listen-port`), that
+port is closed too.
+
+Still let through to those ports:
+
+- the server itself, on any of its addresses (`kubectl` on the server, and
+  apps that run on the host network);
+- the apps: the pod network and the service network, read from k3s's
+  settings (`cluster-cidr` and `service-cidr` in
+  `/etc/rancher/k3s/config.yaml` or `k3s.service`), or k3s's defaults,
+  `10.42.0.0/16` and `10.43.0.0/16`. Apps reach the Kubernetes API through
+  its service address, and that traffic comes from the pod network;
+- the addresses in `firewallAllow` (below).
+
+Nothing else is touched: ports 80 and 443, SSH, and IP mode's 8080 and
+8081 stay as they were.
+
+The rules are a chain of Hatchyard's own, `HATCHYARD-INPUT`, that `INPUT`
+jumps to. It only drops or lets traffic go on to the rest of the firewall; it
+never accepts anything, so it does not open a port that another rule closes.
+`up` writes the rules to `/etc/hatchyard/firewall-v4.rules` (and
+`firewall-v6.rules` when the server has IPv6), and a systemd service,
+`hatchyard-firewall.service`, loads them with `iptables-restore --noflush`
+when the server starts, before k3s. A timer, `hatchyard-firewall.timer`, loads
+them again every minute, so they come back if something clears the firewall.
+Both files and both units are rewritten by `hatchyard up` and
+`hatchyard upgrade`: change `hatchyard.yaml`, not them.
+
+To look at the rules:
+
+```sh
+sudo iptables -L HATCHYARD-INPUT -n -v
+```
+
+When an upgrade is run by the installer agent (an upgrade from the console),
+the agent may not write `/etc/systemd`: it closes the ports at once, and, on a
+server that does not have the service yet, says to run `sudo hatchyard
+upgrade` once on the server so they stay closed after a restart.
+`hatchyard status` says so too.
+
+### Let a machine in
+
+To use `kubectl` from your own computer, you do not need to open anything:
+go through SSH, and the API sees the connection come from the server itself.
+
+```sh
+ssh -L 6443:127.0.0.1:6443 root@yard.example.com
+```
+
+Then point your kubeconfig's `server:` at `https://127.0.0.1:6443`.
+
+If a machine really needs these ports, such as a monitoring server that reads
+the kubelet, name it in `firewallAllow` in `/etc/hatchyard/hatchyard.yaml`,
+then run `sudo hatchyard upgrade`:
+
+```yaml
+firewallAllow:
+  - 192.0.2.7          # one machine
+  - 198.51.100.0/28    # a small range
+```
+
+Each entry is an address or a range. A range wider than `/8` (IPv4) or `/32`
+(IPv6) is refused: that would open the ports to a large part of the internet.
+The Kubernetes API still asks for credentials; the entry only lets the
+machine reach it. Opening the ports to every address is not offered.
+
+The other machines of a cluster of several (not offered yet) will go in the
+same list.
 
 ## Upgrade
 
@@ -480,7 +570,8 @@ hatchyard upgrade
 ```
 
 With no name, this updates the gateway. On a machine where `hatchyard up`
-installed Kubernetes (k3s), it refreshes the HTTPS settings in Traefik, so a
+installed Kubernetes (k3s), it puts the [firewall](#firewall) in place (a
+server set up before it existed gets it here) and refreshes the HTTPS settings in Traefik, so a
 newer version can bring in setting changes. Once the gateway answers, it then
 upgrades each installed building block (tool) whose version in this
 hatchyard is newer than the one it runs: one at a time, a block after the
@@ -1422,6 +1513,9 @@ run the same command again. It will not make a second operator key.
   setup record. Root only; keep a copy elsewhere.
 - `/var/lib/hatchyard/data/setup/record`: with a data disk, the sealed
   [setup record](#the-setup-record-and-the-recovery-key).
+- `/etc/hatchyard/firewall-v4.rules` and `firewall-v6.rules`, with
+  `/etc/systemd/system/hatchyard-firewall.service` and `.timer`: the
+  [firewall](#firewall) for the Kubernetes ports.
 - Every app's data: k3s's storage, `/var/lib/rancher/k3s/storage`; with a
   [data disk](#a-data-disk), that folder is bound to
   `/var/lib/hatchyard/data/storage` on the disk.
