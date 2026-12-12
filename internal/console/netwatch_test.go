@@ -697,7 +697,7 @@ func TestNetTrafficPaced(t *testing.T) {
 		}
 	}
 	at, _ := do.calls()
-	if len(at) < 3*400 {
+	if len(at) < 3*250 {
 		t.Fatalf("only %d calls in three runs", len(at))
 	}
 	first := 0
@@ -714,7 +714,7 @@ func TestNetTrafficPaced(t *testing.T) {
 // A run that cannot read every server in time stops, and the next run
 // goes on with the servers after the last one read, so all are read.
 func TestNetTrafficRoundRobin(t *testing.T) {
-	const n = 300
+	const n = 200
 	e, do := trafficFleet(t, n)
 	base := e.clock.Now()
 	trafficRunAt(e, base)
@@ -769,9 +769,9 @@ func TestNetTrafficKeepsReserve(t *testing.T) {
 				rl.Reset = e.clock.Now().Add(wait)
 			}
 			do.setLimit(rl)
-			do.mu.Lock()
+			do.fakeDO.mu.Lock()
 			do.bandwidth = map[string]float64{"inbound": 3, "outbound": 4}
-			do.mu.Unlock()
+			do.fakeDO.mu.Unlock()
 			e.log.Reset()
 			for n := 10; e.clock.Now().Add(netTrafficEvery * netTick).Before(rl.Seen.Add(wait)); n += 10 {
 				e.clock.Advance(netTrafficEvery * netTick)
@@ -799,6 +799,69 @@ func TestNetTrafficKeepsReserve(t *testing.T) {
 				t.Fatalf("traffic after the reset %+v", tr)
 			}
 		})
+	}
+}
+
+// The next run starts after the server read last, by row id, even when
+// that server has since been removed; past the last id it goes round.
+func TestNetRoundRobinAfterRemoved(t *testing.T) {
+	installs := []adminInstall{
+		{Install: Install{ID: "f"}}, {Install: Install{ID: "b"}}, {Install: Install{ID: "d"}},
+	}
+	ids := func(after string) string {
+		var out string
+		for _, i := range netRoundRobin(installs, after) {
+			out += installs[i].ID
+		}
+		return out
+	}
+	for after, want := range map[string]string{"": "bdf", "b": "dfb", "c": "dfb", "e": "fbd", "f": "bdf", "z": "bdf"} {
+		if got := ids(after); got != want {
+			t.Errorf("after %q: %s, want %s", after, got, want)
+		}
+	}
+}
+
+// A budget that hovers around the reserve, low on one answer and back
+// above it on the next before falling again, logs one Warn per episode:
+// the episode ends only on an answer at or above the reserve, and a
+// reset time passing does not end it.
+func TestNetTrafficReserveWarnsOnce(t *testing.T) {
+	e, do := trafficFleet(t, 1)
+	e.log.Reset()
+	n := 0
+	tick := func() {
+		e.clock.Advance(netTrafficEvery * netTick)
+		n += netTrafficEvery
+		e.srv.netTickOnce(context.Background(), n)
+	}
+	low := func() {
+		// Reset between this tick and the next.
+		do.setLimit(doRateLimit{Remaining: trafficReserve - 1, Reset: e.clock.Now().Add(netTrafficEvery*netTick + 2*time.Minute), Seen: e.clock.Now()})
+	}
+	// Low, then its reset passes and reads resume, still low: one episode.
+	for range 4 {
+		low()
+		before := do.bandwidthCallCount()
+		tick() // waits
+		if do.bandwidthCallCount() != before {
+			t.Fatal("traffic was read while the budget was low")
+		}
+		tick() // past the reset: reads, budget still low
+		if do.bandwidthCallCount() != before+2 {
+			t.Fatal("traffic was not read after the reset")
+		}
+	}
+	if got := strings.Count(e.log.String(), "level=WARN"); got != 1 {
+		t.Fatalf("%d Warn lines in one low episode: %s", got, e.log.String())
+	}
+	// An answer at the reserve ends the episode; the next low one warns.
+	do.setLimit(doRateLimit{Remaining: trafficReserve, Reset: e.clock.Now().Add(time.Minute), Seen: e.clock.Now()})
+	tick()
+	low()
+	tick()
+	if got := strings.Count(e.log.String(), "level=WARN"); got != 2 {
+		t.Fatalf("%d Warn lines after a recovery and a new low: %s", got, e.log.String())
 	}
 }
 

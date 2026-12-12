@@ -97,9 +97,11 @@ const (
 	// ratelimit-reset time.
 	trafficRateLimitWait = 15 * time.Minute
 	// trafficCallsPerMinute is the most traffic calls the watch makes in
-	// any minute. DigitalOcean allows 250 a minute per token; the rest is
-	// left for ordering servers, data disks and the orphan sweep.
-	trafficCallsPerMinute = 100
+	// any minute. DigitalOcean allows 250 a minute and 5,000 an hour per
+	// token. Runs read for trafficRunFor of each trafficWindow, so traffic
+	// alone uses at most about 3,240 an hour; the rest is left for
+	// ordering servers, data disks and the orphan sweep.
+	trafficCallsPerMinute = 60
 	// trafficCallGap is the least time between two traffic calls, which
 	// keeps them within trafficCallsPerMinute in any minute.
 	trafficCallGap = time.Minute / trafficCallsPerMinute
@@ -194,7 +196,8 @@ type netState struct {
 	// trafficAt is the earliest the next traffic call may start;
 	// trafficAfter is the install row id the last traffic run read last,
 	// so the next run starts with the one after it. reserveLow is true
-	// while traffic reads wait for the token's budget.
+	// from when traffic reads first waited for the token's budget until
+	// an answer shows the budget at or above trafficReserve again.
 	trafficAt    time.Time
 	trafficAfter string
 	reserveLow   bool
@@ -669,10 +672,12 @@ func (s *Server) netWait(ctx context.Context, d time.Duration) error {
 // netReserveLow reports whether the DigitalOcean token's hourly budget, as
 // its last answer gave it, is under trafficReserve at now: until the
 // ratelimit-reset time that answer gave, or for trafficRateLimitWait after
-// it when it gave none that is usable. It logs once at Warn when the wait
-// starts, as netRateLimited does.
+// it when it gave none that is usable. It logs once at Warn per episode
+// of a low budget: the episode ends only when an answer shows the budget
+// at or above trafficReserve, not when a reset time passes, so a budget
+// that hovers near the reserve does not log on every run.
 func (s *Server) netReserveLow(ctx context.Context, now time.Time) bool {
-	low := false
+	low, recovered := false, false
 	var until time.Time
 	if r, ok := s.provision.DO.(doRateLimitReader); ok {
 		if rl, ok := r.RateLimit(); ok && rl.Remaining < trafficReserve {
@@ -681,11 +686,18 @@ func (s *Server) netReserveLow(ctx context.Context, now time.Time) bool {
 				until = rl.Seen.Add(trafficRateLimitWait)
 			}
 			low = now.Before(until)
+		} else if ok {
+			recovered = true
 		}
 	}
 	s.netw.mu.Lock()
 	was := s.netw.reserveLow
-	s.netw.reserveLow = low
+	switch {
+	case low:
+		s.netw.reserveLow = true
+	case recovered:
+		s.netw.reserveLow = false
+	}
 	s.netw.mu.Unlock()
 	if low && !was {
 		s.log.WarnContext(ctx, "network watch: the DigitalOcean key's hourly rate limit is running low; traffic reads wait until it resets", "until", until)

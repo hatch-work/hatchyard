@@ -443,3 +443,25 @@ func TestDropletBandwidthNotesRateLimit(t *testing.T) {
 		t.Fatalf("an answer without the headers changed it: %+v", rl2)
 	}
 }
+
+// Of two answers with the same reset time, the lower count stands, so an
+// answer that arrives late cannot raise it; a new reset time replaces it.
+func TestDORateLimitKeepsLowerForSameReset(t *testing.T) {
+	c := newDOAPI("https://api.example.test", testDOToken, nil)
+	h := func(remaining, reset string) http.Header {
+		return http.Header{"Ratelimit-Remaining": {remaining}, "Ratelimit-Reset": {reset}}
+	}
+	c.noteRateLimit(h("900", "1700000420"))
+	c.noteRateLimit(h("950", "1700000420"))
+	if rl, _ := c.RateLimit(); rl.Remaining != 900 {
+		t.Fatalf("an older, higher answer overwrote: %d", rl.Remaining)
+	}
+	c.noteRateLimit(h("890", "1700000420"))
+	if rl, _ := c.RateLimit(); rl.Remaining != 890 {
+		t.Fatalf("a lower answer was not kept: %d", rl.Remaining)
+	}
+	c.noteRateLimit(h("1200", "1700000480"))
+	if rl, _ := c.RateLimit(); rl.Remaining != 1200 || !rl.Reset.Equal(time.Unix(1700000480, 0)) {
+		t.Fatalf("a new reset time was not taken: %+v", rl)
+	}
+}

@@ -182,8 +182,13 @@ func (c *doAPI) noteRateLimit(h http.Header) {
 	rl := doRateLimit{Remaining: n, Seen: time.Now()}
 	rl.Reset = rateLimitReset(h)
 	c.limitMu.Lock()
+	defer c.limitMu.Unlock()
+	// Answers to calls made at once can arrive out of order: of two with
+	// the same reset time, the lower count is the later one.
+	if c.limitSeen && rl.Reset.Equal(c.limit.Reset) && rl.Remaining > c.limit.Remaining {
+		return
+	}
 	c.limit, c.limitSeen = rl, true
-	c.limitMu.Unlock()
 }
 
 // rateLimitReset is the time in an answer's ratelimit-reset header (Unix
