@@ -166,6 +166,9 @@ func (s *Server) syncBindNeeds(ctx context.Context, teamID int64, items []needIt
 // approval it stands for. A request no longer waiting (withdrawn, or the
 // app removed) dismisses the item and is refused.
 func (s *Server) decideBind(r *http.Request, c needsCaller, it needItem, state string) error {
+	if strings.HasPrefix(it.SourceRef, prNeedPrefix) {
+		return refuse(http.StatusConflict, "cannot_decide", "Review this pull request in Gitea, then merge or close it there. This item closes on its own when you do.")
+	}
 	credID, appRef, ok := parseBindNeedRef(it.SourceRef)
 	if !ok {
 		return refuse(http.StatusConflict, "cannot_decide", "This approval cannot be decided here. Open its link to decide it.")

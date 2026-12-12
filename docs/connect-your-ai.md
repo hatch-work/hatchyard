@@ -106,6 +106,9 @@ What it may use depends on your role in the team:
 | Developer | every scope except `admin` ones |
 | Contributor | only `read`, and `propose` where a building block has it; never `templates:deploy` or `apps:admin` |
 
+A pull request a contributor's AI opens in Gitea shows in the team's Needs
+you queue for the admins to review, until it is merged or closed in Gitea.
+
 The AI gets an access token that lasts 10 minutes, and renews it on its own
 for up to 90 days, or until it goes 30 days unused. The token works on that one server only. To cut it off,
 open the workspace's **Connect your AI** page and choose **Disconnect**: it

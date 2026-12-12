@@ -496,6 +496,18 @@ func (c *Client) SetConsoleLink(ctx context.Context, l gateway.ConsoleLink) erro
 	return c.do(ctx, http.MethodPut, "/api/admin/console-link", l, nil)
 }
 
+// GiteaProposals lists the pull requests propose-only callers opened
+// through the gateway, open and lately ended, with GET
+// /api/admin/gitea-proposals (an operator key). A gateway older than the
+// route answers 404 (ErrNotFound).
+func (c *Client) GiteaProposals(ctx context.Context) ([]gateway.GiteaProposal, error) {
+	var p gateway.GiteaProposals
+	if err := c.do(ctx, http.MethodGet, "/api/admin/gitea-proposals", nil, &p); err != nil {
+		return nil, err
+	}
+	return p.Proposals, nil
+}
+
 // ConsoleLink reads the gateway's console link; its fields are empty when
 // none is set. A gateway older than the route answers 404 (ErrNotFound).
 func (c *Client) ConsoleLink(ctx context.Context) (gateway.ConsoleLink, error) {

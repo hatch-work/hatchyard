@@ -351,6 +351,7 @@ func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 			}
 		}
 		g.finish(ctx, id, StatusOK, "", time.Since(start), 0, len(out))
+		g.noteProposal(ctx, key, name, args, out)
 		if g.toolDone != nil {
 			g.toolDone(name)
 		}

@@ -37,6 +37,10 @@ type fakeGateway struct {
 	paths     []string
 	queued    []gateway.InstallInput
 	refuse    int // when set, POST /api/installs answers this status
+	// proposals, when not nil under mu, is what GET
+	// /api/admin/gitea-proposals answers; nil answers 404, as a gateway
+	// older than the route does.
+	proposals []gateway.GiteaProposal
 	refuseMsg string
 	// refuseReason, when set, is the reason code of that refusal.
 	refuseReason string
@@ -265,6 +269,17 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		}
 		info.ID = g.installID
 		writeJSON(w, info)
+	}))
+	mux.HandleFunc("GET /api/admin/gitea-proposals", authed(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		ps := g.proposals
+		g.mu.Unlock()
+		if ps == nil {
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(map[string]string{"error": "there is no such route"})
+			return
+		}
+		writeJSON(w, gateway.GiteaProposals{Proposals: ps})
 	}))
 	mux.HandleFunc("GET /api/bundles", readable(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, g.bundles) }))
 	mux.HandleFunc("GET /api/backups", authed(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, g.backups) }))

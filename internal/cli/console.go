@@ -591,6 +591,10 @@ their owner (chmod 600); a variable below overrides its default file.
 	// The link sweep tells every server where to check in, so a server
 	// moved to a new domain is found again (console/checkin.go).
 	go srv.RunLinkSweep(ctx)
+	// The proposal sweep reads the pull requests propose-only callers
+	// opened on every server, every 2 minutes, and keeps a review item in
+	// the team's Needs you queue until each is merged or closed.
+	go srv.RunProposalSweep(ctx)
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
 	select {

@@ -1081,6 +1081,17 @@ another team is 404.
   and approving or declining on the Credentials page closes the item. When
   the request goes some other way (the app is removed, say), the item is
   closed the next time it is read.
+- When a caller that may only propose changes (`gitea:propose`, as a
+  contributor's AI has) opens a pull request through a server's gateway,
+  the console adds an approval for the team's admins within about 2
+  minutes: "Review pull request team/site#3", `source` `hatchyard`,
+  `source_ref` `gitea-pr:team/site#3`, linking to the pull request in Gitea
+  (no link when Gitea's address is made from the server's IP). It is
+  reviewed in Gitea, not decided in the queue (409 `cannot_decide`): merged,
+  the item closes as approved; closed without merging, it is dismissed. The
+  console reads each server's list (`GET /api/admin/gitea-proposals`, see
+  [install.md](install.md#proposed-pull-requests)) every 2 minutes with the
+  operator key it keeps; a server older than the list is skipped.
 
 ## Sign-in for MCP clients
 

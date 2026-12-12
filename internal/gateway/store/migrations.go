@@ -376,4 +376,21 @@ ALTER TABLE install ADD COLUMN console_link TEXT NOT NULL DEFAULT '';
 -- '' for anyone, as every app recorded before was.
 ALTER TABLE apps ADD COLUMN allow_json TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- Pull requests a propose-only caller opened through the MCP tools
+-- (gateway/gitea_proposals.go), so the console can ask a person to review
+-- each until it is merged or closed. repo is "owner/repo" in lower case.
+-- closed_at is NULL while it is open; a closed row is removed 30 days on.
+CREATE TABLE gitea_proposals (
+  repo       TEXT NOT NULL,
+  number     INTEGER NOT NULL,
+  url        TEXT NOT NULL,
+  state      TEXT NOT NULL,
+  key_name   TEXT NOT NULL,
+  opened_at  TEXT NOT NULL,
+  checked_at TEXT NOT NULL,
+  closed_at  TEXT,
+  PRIMARY KEY (repo, number)
+);
+`,
 }

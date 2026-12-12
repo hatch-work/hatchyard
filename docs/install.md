@@ -1820,6 +1820,25 @@ sleeping or stopped app starts nothing and shows the same sentence. Clear
 the hold with `{"hold": ""}`; the apps stay stopped until someone starts
 them.
 
+### Proposed pull requests
+
+A caller that may only propose changes to a Gitea repository (`gitea:propose`
+without `write`, `merge` or `admin`) can open pull requests, which a person
+with merge access reviews. The gateway records each pull request such a
+caller opens with `gitea.repo_create_pull_request`, and notes it merged or
+closed when it sees `gitea.repo_merge_pull_request` or
+`gitea.repo_edit_pull_request` go through, whoever calls them. A pull
+request merged or closed in Gitea's own pages is found too: each read of the
+list asks Gitea for up to 10 open ones not read in the last 5 minutes.
+
+| Route | What it does |
+|---|---|
+| `GET /api/admin/gitea-proposals` | operator key only. `{"proposals": [{"repo": "team/site", "number": 3, "url": "https://git.example.com/team/site/pulls/3", "state": "open", "key_name": "hatch", "opened_at": "2026-12-12T10:00:00Z"}]}`: the open pull requests and those merged or closed in the last 7 days (`closed_at` set), the oldest first, at most 500. `repo` is in lower case; `state` is `open`, `merged` or `closed`. A gateway older than the route answers 404. |
+
+Ended ones are removed after 30 days. The console reads this list every 2
+minutes and keeps a review item in the team's Needs you queue for each open
+one.
+
 ### Check-ins
 
 The console tells the gateway where the agent should check in, with an
