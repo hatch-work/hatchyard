@@ -181,8 +181,45 @@ done
 step installing_hatchyard
 cat >/root/hatchyard-install.sh <<'` + installScriptEnd + `'
 {{.Script}}` + installScriptEnd + `
-{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" {{if .RetainFlag}}--retain-days {{.RetainDays}} {{end}}{{if .VisibleFlag}}--visible-days {{.VisibleDays}} {{end}}{{if .MaxSizeFlag}}--max-size {{.MaxSize}} {{end}}{{if .DataDiskFlag}}--data-disk auto {{end}}|| fail
-rm -f /root/hatchyard-install.sh
+{{if .RecoveryKeyFlag}}
+# The console made this server's recovery key. It is never in this script:
+# it is fetched over HTTPS with the registration token, kept only in this
+# shell, and handed to hatchyard up on its standard input. It is never
+# printed, written to a file or put on a command line.
+
+# ask sends a JSON body, read from stdin, to the console and prints the
+# answer. It fails on any answer but a success.
+ask() {
+  curl -fsS --proto '=https' --tlsv1.2 -m 60 \
+    -X POST -H 'Content-Type: application/json' --data-binary @- "$CONSOLE$1"
+}
+
+# good_key is true when $1 is a recovery key: hyrk_ then 43 base64url
+# characters, and nothing else.
+good_key() {
+  case "$1" in
+    hyrk_*) ;;
+    *) return 1 ;;
+  esac
+  case "${1#hyrk_}" in
+    '' | *[!A-Za-z0-9_-]*) return 1 ;;
+  esac
+  [ "${#1}" -eq 48 ]
+}
+
+RKEY=""
+tries=0
+while [ "$tries" -lt 5 ]; do
+  tries=$((tries + 1))
+  RKEY=$(printf '{"token":"%s"}' "$TOKEN" | ask /api/orders/recovery-key | sed -n 's/^.*"recovery_key":"\([^"]*\)".*$/\1/p') || RKEY=""
+  good_key "$RKEY" && break
+  RKEY=""
+  sleep 10
+done
+good_key "$RKEY" || fail
+{{end}}{{if .RecoveryKeyFlag}}printf '%s\n' "$RKEY" | {{end}}{{if .Version}}HATCHYARD_VERSION='{{.Version}}' {{end}}{{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" {{if .RetainFlag}}--retain-days {{.RetainDays}} {{end}}{{if .VisibleFlag}}--visible-days {{.VisibleDays}} {{end}}{{if .MaxSizeFlag}}--max-size {{.MaxSize}} {{end}}{{if .DataDiskFlag}}--data-disk auto {{end}}{{if .RecoveryKeyFlag}}--recovery-key-file - {{end}}|| fail
+{{if .RecoveryKeyFlag}}RKEY=""
+{{end}}rm -f /root/hatchyard-install.sh
 
 step starting_agent
 {{if .SentryDSN}}HATCHYARD_SENTRY_DSN='{{.SentryDSN}}' {{end}}/usr/local/bin/hatchyard agent install || fail
@@ -255,13 +292,18 @@ func renderUserData(in userDataInput) (string, error) {
 	// --data-disk auto takes the one blank extra disk: the volume the
 	// console attached at create. Only a pinned release that takes it.
 	dataDiskFlag := in.DataDisk && dataDiskOn(in.Version)
+	// --recovery-key-file - hands hatchyard up the recovery key the console
+	// made for a server with a data disk (recoverykey.go). The same answer
+	// made the key, so the script asks for one only when there is one.
+	recoveryKeyFlag := dataDiskFlag && recoveryKeyOn(in.DataDisk, in.Version)
 	err := userDataTmpl.Execute(&b, struct {
 		userDataInput
-		Script       string
-		RetainFlag   bool
-		VisibleFlag  bool
-		MaxSizeFlag  bool
-		DataDiskFlag bool
-	}{in, script, retainFlag, visibleFlag, maxSizeFlag, dataDiskFlag})
+		Script          string
+		RetainFlag      bool
+		VisibleFlag     bool
+		MaxSizeFlag     bool
+		DataDiskFlag    bool
+		RecoveryKeyFlag bool
+	}{in, script, retainFlag, visibleFlag, maxSizeFlag, dataDiskFlag, recoveryKeyFlag})
 	return b.String(), err
 }

@@ -1,0 +1,355 @@
+package console
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/hatch-work/hatchyard/deploy"
+	"github.com/hatch-work/hatchyard/internal/setuprecord"
+)
+
+// keyText finds a whole recovery key in some text.
+var keyText = regexp.MustCompile(`hyrk_[A-Za-z0-9_-]{43}`)
+
+func (e *orderEnv) recoveryKey(tok string) *httptest.ResponseRecorder {
+	return e.api("198.51.100.7", "/api/orders/recovery-key", "application/json", recoveryKeyBody{Token: tok})
+}
+
+// storedKey opens order id's sealed recovery key; ok is false when it has
+// none.
+func (e *orderEnv) storedKey(id string) (string, bool) {
+	e.t.Helper()
+	sealed, err := e.store.OrderRecoveryKey(id)
+	if err != nil {
+		return "", false
+	}
+	plain, err := e.srv.sealer.Open(recoveryKeyAAD(id), sealed)
+	if err != nil {
+		e.t.Fatalf("the sealed key does not open: %v", err)
+	}
+	if _, err := setuprecord.ParseKey(string(plain)); err != nil {
+		e.t.Fatalf("the stored key is not a recovery key: %v", err)
+	}
+	return string(plain), true
+}
+
+// noKeyLeaks fails when a recovery key shows anywhere but where it is
+// sealed: in the user data, the audit log or the database in plain text.
+func (e *orderEnv) noKeyLeaks(userData, key string) {
+	e.t.Helper()
+	if keyText.MatchString(userData) || key != "" && strings.Contains(userData, key) {
+		e.t.Fatal("the user data holds a recovery key")
+	}
+	var n int
+	if err := e.store.db.QueryRow(`SELECT count(*) FROM audit WHERE detail LIKE '%hyrk%' OR action LIKE '%hyrk%'`).Scan(&n); err != nil || n != 0 {
+		e.t.Fatalf("the audit log holds a recovery key (%d, %v)", n, err)
+	}
+	if strings.Contains(dbSnapshot(e.t, e.store.db), "hyrk_") {
+		e.t.Fatal("the database holds a recovery key in plain text")
+	}
+}
+
+// A server with a data disk at a release that takes --recovery-key-file
+// gets a key, made by the console and kept sealed; an older release or a
+// server without a disk gets none, and its script asks for none.
+func TestRecoveryKeyMadeForDataDiskServers(t *testing.T) {
+	cases := []struct {
+		name, version string
+		noDisk        bool
+		want          bool
+	}{
+		{"v0.3.21", "v0.3.21", false, true},
+		{"later", "v1.2.3", false, true},
+		{"v0.3.20", "v0.3.20", false, false},
+		{"pre-release before", "v0.3.21-rc.1", false, false},
+		{"no disk", "v0.3.21", true, false},
+		{"before data disks", "v0.3.18", false, false},
+	}
+	for _, c := range cases {
+		for _, paid := range []bool{true, false} {
+			e := newOrderEnv(t)
+			e.srv.provision.Version = c.version
+			if c.noDisk {
+				e.setAccess(forbiddenVolumes())
+			}
+			var id string
+			if paid {
+				acct, team := e.paidBuyer("buyer@example.test")
+				id = e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_key")).ID
+			} else {
+				b, _ := e.signedInSiteAdmin("buyer@example.test", "192.0.2.90")
+				id = b.mustOrder("Team server")
+			}
+			ud := e.lastCreated().UserData
+			key, ok := e.storedKey(id)
+			if ok != c.want {
+				t.Errorf("%s (paid %t): key %t, want %t", c.name, paid, ok, c.want)
+			}
+			if got := strings.Contains(ud, "--recovery-key-file -"); got != c.want {
+				t.Errorf("%s (paid %t): --recovery-key-file %t, want %t", c.name, paid, got, c.want)
+			}
+			if got := strings.Contains(ud, "/api/orders/recovery-key"); got != c.want {
+				t.Errorf("%s (paid %t): the script asks for a key: %t, want %t", c.name, paid, got, c.want)
+			}
+			e.noKeyLeaks(ud, key)
+		}
+	}
+}
+
+// An order keeps its first key: a second try hands over the same one.
+func TestRecoveryKeyIsKeptOnce(t *testing.T) {
+	e := newOrderEnv(t)
+	acct, team := e.paidBuyer("buyer@example.test")
+	o := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_once"))
+	first, ok := e.storedKey(o.ID)
+	if !ok {
+		t.Fatal("no key")
+	}
+	if err := e.srv.keepRecoveryKey(o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := e.storedKey(o.ID); again != first {
+		t.Fatal("the order's key changed")
+	}
+	// A sealed key opens only for its own order.
+	sealed, _ := e.store.OrderRecoveryKey(o.ID)
+	if _, err := e.srv.sealer.Open(recoveryKeyAAD("0123456789abcdef0123456789abcdef"), sealed); err == nil {
+		t.Fatal("the sealed key opens for another order")
+	}
+}
+
+func TestRecoveryKeyEndpoint(t *testing.T) {
+	e := newOrderEnv(t)
+	e.srv.provision.Version = "v0.3.21"
+	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.91")
+	id := b.mustOrder("Team server")
+	tok := e.do.tokenOf(t, 0)
+	want, ok := e.storedKey(id)
+	if !ok {
+		t.Fatal("no key")
+	}
+
+	// Junk and unknown tokens are refused alike, and nothing is given away.
+	for _, bad := range []string{"", "x", strings.Repeat("A", 43)} {
+		rec := e.recoveryKey(bad)
+		if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "hyrk_") {
+			t.Fatalf("token %q: %d %s", bad, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := e.api("198.51.100.7", "/api/orders/recovery-key", "text/plain", recoveryKeyBody{Token: tok}); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("not JSON: %d", rec.Code)
+	}
+	if rec := e.api("198.51.100.7", "/api/orders/recovery-key", "application/json", `{"token":"`+tok+`","extra":1}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown field: %d", rec.Code)
+	}
+
+	// The server's token gets its key, more than once (a re-run of the
+	// first-boot script), and nothing caches it.
+	for i := 0; i < 2; i++ {
+		rec := e.recoveryKey(tok)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("fetch %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+		if rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("Cache-Control %q", rec.Header().Get("Cache-Control"))
+		}
+		var got struct {
+			Key string `json:"recovery_key"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.Key != want {
+			t.Fatalf("fetch %d: the answer is not the order's key (%v)", i, err)
+		}
+	}
+	var fetched *string
+	if err := e.store.db.QueryRow(`SELECT recovery_key_fetched_at FROM orders WHERE id = ?`, id).Scan(&fetched); err != nil || fetched == nil {
+		t.Fatalf("fetched_at not recorded: %v", err)
+	}
+	if rows := e.auditRows("order_recovery_key_fetched"); len(rows) != 2 || rows[0] != "order "+id {
+		t.Fatalf("audit %q", rows)
+	}
+	e.noKeyLeaks(e.lastCreated().UserData, want)
+
+	// Once the server has registered, the key is not handed out again.
+	if rec := e.register(tok, e.gw.URL(), gwKeyA); rec.Code != http.StatusOK {
+		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := e.recoveryKey(tok); rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "hyrk_") {
+		t.Fatalf("after register: %d %s", rec.Code, rec.Body.String())
+	}
+	// The console still keeps it, to bring the server back later.
+	if again, ok := e.storedKey(e.order(acct, id).ID); !ok || again != want {
+		t.Fatal("the key was not kept after register")
+	}
+	e.noKeyLeaks("", want)
+}
+
+// An order that has registered, or no longer waits, is refused with 409
+// even while its token is still on it; one without a key gets 404.
+func TestRecoveryKeyEndpointRefusals(t *testing.T) {
+	e := newOrderEnv(t)
+	e.srv.provision.Version = "v0.3.21"
+	b, _ := e.signedInSiteAdmin("buyer@example.test", "192.0.2.92")
+	id := b.mustOrder("Team server")
+	tok := e.do.tokenOf(t, 0)
+	// A second server registers; the first is made to look registered
+	// with that install while its token is still on it.
+	other := b.mustOrder("Other server")
+	if rec := e.register(e.do.tokenOf(t, 1), e.gw.URL(), gwKeyA); rec.Code != http.StatusOK {
+		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := e.store.db.Exec(`UPDATE orders SET install_row = (SELECT install_row FROM orders WHERE id = ?) WHERE id = ?`, other, id); err != nil {
+		t.Fatal(err)
+	}
+	if rec := e.recoveryKey(tok); rec.Code != http.StatusConflict {
+		t.Fatalf("registered: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := e.store.db.Exec(`UPDATE orders SET install_row = NULL, state = ? WHERE id = ?`, orderReady, id); err != nil {
+		t.Fatal(err)
+	}
+	if rec := e.recoveryKey(tok); rec.Code != http.StatusConflict {
+		t.Fatalf("not waiting: %d %s", rec.Code, rec.Body.String())
+	}
+
+	e2 := newOrderEnv(t)
+	e2.srv.provision.Version = "v0.3.20"
+	b2, _ := e2.signedInSiteAdmin("buyer@example.test", "192.0.2.93")
+	b2.mustOrder("Team server")
+	if rec := e2.recoveryKey(e2.do.tokenOf(t, 0)); rec.Code != http.StatusNotFound {
+		t.Fatalf("no key: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := len(e2.auditRows("order_recovery_key_fetched")); n != 0 {
+		t.Fatalf("%d fetches audited", n)
+	}
+}
+
+// The script asks for the key only with a data disk at a release that
+// takes it, sends the token in a body read from stdin, and pipes the key
+// into the install, never onto a command line.
+func TestUserDataRecoveryKeyFlag(t *testing.T) {
+	for _, c := range []struct {
+		version string
+		disk    bool
+		want    bool
+	}{
+		{"v0.3.21", true, true},
+		{"v1.2.3", true, true},
+		{"v0.3.21-rc.2", true, false},
+		{"v0.3.20", true, false},
+		{"v0.3.21", false, false},
+		{"", true, false},
+	} {
+		in := goldenInput
+		in.Version, in.DataDisk = c.version, c.disk
+		got, err := renderUserData(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		own := strings.Replace(got, deploy.InstallScript, "", 1)
+		if has := strings.Contains(own, "--recovery-key-file -"); has != c.want {
+			t.Errorf("%s disk %t: flag %t, want %t", c.version, c.disk, has, c.want)
+		}
+		if keyText.MatchString(own) {
+			t.Errorf("%s: the script holds a key", c.version)
+		}
+		if !c.want {
+			if strings.Contains(own, "RKEY") || strings.Contains(own, "recovery-key") {
+				t.Errorf("%s disk %t: the script mentions a recovery key", c.version, c.disk)
+			}
+			continue
+		}
+		for _, want := range []string{
+			`printf '{"token":"%s"}' "$TOKEN" | ask /api/orders/recovery-key | sed`,
+			`good_key "$RKEY" || fail`,
+			`printf '%s\n' "$RKEY" | HATCHYARD_VERSION='` + c.version + `' sh /root/hatchyard-install.sh --domain "$DOMAIN" --email "$EMAIL" --data-disk auto --recovery-key-file - || fail`,
+		} {
+			if !strings.Contains(own, want) {
+				t.Errorf("%s: the script lacks %q", c.version, want)
+			}
+		}
+		if strings.Count(own, "--data-binary @-") != 2 || strings.Contains(own, "set -x") || strings.Contains(own, `echo "$RKEY"`) {
+			t.Errorf("%s: the key's fetch or hand-over is not private", c.version)
+		}
+		if i, j := strings.Index(own, "good_key \"$RKEY\" || fail"), strings.Index(own, "--recovery-key-file -"); i < 0 || i > j {
+			t.Errorf("%s: the key is not checked before the install", c.version)
+		}
+	}
+}
+
+// goodKeyFunc is the good_key function of the rendered script.
+var goodKeyFunc = regexp.MustCompile(`(?s)\ngood_key\(\) \{\n.*?\n\}\n`)
+
+// The script's key check takes a recovery key and nothing else, run in a
+// real shell where one is at hand.
+func TestUserDataGoodKeyRejectsJunk(t *testing.T) {
+	in := goldenInput
+	in.Version, in.DataDisk = "v0.3.21", true
+	got, err := renderUserData(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn := goodKeyFunc.FindString(got)
+	if fn == "" {
+		t.Fatal("no good_key in the script")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh here")
+	}
+	k, err := setuprecord.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := k.String()
+	for _, c := range []struct {
+		in string
+		ok bool
+	}{
+		{good, true},
+		{"hyrk_" + strings.Repeat("A", 43), true},
+		{"hyrk_" + strings.Repeat("-_", 21) + "z", true},
+		{"", false},
+		{"hyrk_", false},
+		{"hyrk_" + strings.Repeat("A", 42), false},
+		{"hyrk_" + strings.Repeat("A", 44), false},
+		{"hyrk_" + strings.Repeat("A", 42) + "!", false},
+		{"hyrk_" + strings.Repeat("A", 42) + " ", false},
+		{"hyrk_" + strings.Repeat("A", 21) + "\n" + strings.Repeat("A", 21), false},
+		{good + "\n" + good, false},
+		{"HYRK_" + strings.Repeat("A", 43), false},
+		{"xhyrk" + strings.Repeat("A", 43), false},
+		{"hyrk_" + strings.Repeat("A", 40) + "$(x", false},
+		{`{"error":"that registration token is not valid"}`, false},
+	} {
+		// The value goes in the environment: a Windows command line
+		// cannot carry a line break.
+		cmd := exec.Command(sh, "-c", fn+`good_key "$HY_TEST_KEY"`)
+		cmd.Env = append(os.Environ(), "HY_TEST_KEY="+c.in)
+		err := cmd.Run()
+		if (err == nil) != c.ok {
+			t.Errorf("good_key(%q) = %v, want ok %t", c.in, err, c.ok)
+		}
+	}
+}
+
+// The script with the key's fetch parses as a POSIX shell script.
+func TestUserDataWithRecoveryKeyIsValidShell(t *testing.T) {
+	in := goldenInput
+	in.Version, in.DataDisk = "v0.3.21", true
+	got, err := renderUserData(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh here")
+	}
+	if out, err := exec.Command(sh, "-n", "-c", got).CombinedOutput(); err != nil {
+		t.Fatalf("sh -n: %v\n%s", err, out)
+	}
+}

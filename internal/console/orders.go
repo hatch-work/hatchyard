@@ -505,6 +505,13 @@ func (s *Server) placeOrder(ctx context.Context, req orderRequest) (Order, error
 	// other create; the disk is deleted only when the order is.
 	var volumes []string
 	err = diskErr
+	// A server with a data disk gets its recovery key before anything is
+	// made; without it, the order fails like any other create.
+	if err == nil && recoveryKeyOn(disk, version) {
+		if err = s.keepRecoveryKey(id); err != nil {
+			s.log.ErrorContext(ctx, "order: the server's recovery key could not be stored", "order_id", id, "err", err)
+		}
+	}
 	if err == nil {
 		volumes, err = s.orderVolumes(ctx, &o, plan, disk)
 	}

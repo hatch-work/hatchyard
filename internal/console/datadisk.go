@@ -57,6 +57,11 @@ const dataDiskSince = "v0.3.19"
 // data disk.
 func dataDiskOn(version string) bool { return versionAtLeast(version, dataDiskSince) }
 
+// recoveryKeySince is the first release whose hatchyard up takes
+// --recovery-key-file: a server pinned to it or later, with a data disk,
+// gets a recovery key the console makes and keeps (recoverykey.go).
+const recoveryKeySince = "v0.3.21"
+
 // dataDiskSize is the data disk size for a new server of teamID, whose
 // teams.plan is tier: Enterprise's, else the team's billing plan's, else
 // the smallest.

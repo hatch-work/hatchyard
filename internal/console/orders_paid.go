@@ -192,6 +192,14 @@ func (s *Server) createPaid(ctx context.Context, o *Order, email, tok string) (i
 		s.log.ErrorContext(ctx, "paid order: it is not known whether the server can have a data disk", "order_id", o.ID, "attempts", o.CreateAttempts, "err", err)
 		return 0, "DigitalOcean did not answer whether the console's token may use block storage", true
 	}
+	// A server with a data disk gets its recovery key, made once for the
+	// order and the same on every try, before anything is made.
+	if recoveryKeyOn(disk, version) {
+		if err := s.keepRecoveryKey(o.ID); err != nil {
+			s.log.ErrorContext(ctx, "paid order: the server's recovery key could not be stored", "order_id", o.ID, "attempts", o.CreateAttempts, "err", err)
+			return 0, "the server's recovery key could not be stored", true
+		}
+	}
 	retain, visible := callDaysFor(plan, version)
 	userData, err := renderUserData(userDataInput{OrderID: o.ID, ConsoleURL: s.publicURL, Token: tok, Email: email, Version: version,
 		Domain: o.Slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan), DataDisk: disk})

@@ -944,6 +944,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// JSON body is the only credential (see sessionAndCSRF).
 	handle("POST /api/register", s.apiRegister)
 	handle("POST /api/register/progress", s.apiProgress)
+	handle("POST /api/orders/recovery-key", s.apiRecoveryKey)
 	if s.billingOn() {
 		// Billing (billing.go): team admins only; everyone else gets the
 		// catch-all's 404. Stripe sends the browser back to the three GET

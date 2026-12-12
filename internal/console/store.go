@@ -917,6 +917,16 @@ ALTER TABLE oauth_access_tokens ADD COLUMN act TEXT NOT NULL DEFAULT '';
 ALTER TABLE oauth_access_tokens ADD COLUMN parent_hash TEXT;
 CREATE INDEX oauth_access_parent ON oauth_access_tokens(parent_hash) WHERE parent_hash IS NOT NULL;
 `,
+	`
+-- A new server's recovery key (recoverykey.go): the console makes it for a
+-- server with a data disk, keeps it sealed with its master key, and hands
+-- it to the server's first-boot script over /api/orders/recovery-key, so
+-- it can bring the server back from its kept disk later. NULL when the
+-- order has none. recovery_key_fetched_at is when the server last fetched
+-- it.
+ALTER TABLE orders ADD COLUMN recovery_key BLOB;
+ALTER TABLE orders ADD COLUMN recovery_key_fetched_at TEXT;
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also
