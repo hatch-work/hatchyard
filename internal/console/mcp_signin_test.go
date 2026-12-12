@@ -270,6 +270,25 @@ func TestSignInLeavesAForeignIssuer(t *testing.T) {
 	if p := h.g.TrustedIssuerPolicy(); p == nil || *p != foreign {
 		t.Fatalf("the sweep replaced a foreign policy: %+v", p)
 	}
+
+	// Turned on, then pointed elsewhere by its operator: the sweep stops
+	// the console making tokens for it.
+	if err := h.g.SetTrustedIssuer(nil); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.signIn(f.admin, h.row, "on"); rec.Code != http.StatusOK {
+		t.Fatalf("on: %d %s", rec.Code, rec.Body.String())
+	}
+	if ready, err := f.e.store.issuerReady(h.row, h.srv.URL); err != nil || !ready {
+		t.Fatalf("not ready after on: %v", err)
+	}
+	if err := h.g.SetTrustedIssuer(&foreign); err != nil {
+		t.Fatal(err)
+	}
+	f.e.srv.SweepIssuers(context.Background())
+	if ready, err := f.e.store.issuerReady(h.row, h.srv.URL); err != nil || ready {
+		t.Fatalf("still ready after the gateway was pointed elsewhere: %v", err)
+	}
 }
 
 // A consent page opened before Turn off gives no code after it.

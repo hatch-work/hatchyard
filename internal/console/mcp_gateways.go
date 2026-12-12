@@ -47,6 +47,16 @@ var errKeyUnopened = errors.New("the stored operator key could not be opened")
 // issuer, or this console for another of its rows: it is left alone.
 var errForeignIssuer = errors.New("the gateway already trusts another issuer")
 
+// foreignIssuer is pushIssuer's answer for a gateway whose policy is not
+// this console's for in: no token is made for in until it is again.
+func (s *Server) foreignIssuer(g mcpGateway, in Install) (mcpGateway, error) {
+	if err := s.store.clearIssuerSet(in.ID); err != nil {
+		return g, err
+	}
+	g.SetAt = time.Time{}
+	return g, errForeignIssuer
+}
+
 // mcpGateway is one row of mcp_gateways, with its install.
 type mcpGateway struct {
 	ID       int64
@@ -212,7 +222,7 @@ func (s *Server) pushIssuer(ctx context.Context, in Install, takeOver bool) (mcp
 		if other, err := s.store.audienceTakenElsewhere(g); err != nil {
 			return g, err
 		} else if other {
-			return g, errForeignIssuer
+			return s.foreignIssuer(g, in)
 		}
 	}
 	c, ok := s.installClient(&in)
@@ -227,7 +237,7 @@ func (s *Server) pushIssuer(ctx context.Context, in Install, takeOver bool) (mcp
 		return g, err
 	}
 	if have != nil && !takeOver && (have.Issuer != want.Issuer || have.InstallID != want.InstallID) {
-		return g, errForeignIssuer
+		return s.foreignIssuer(g, in)
 	}
 	if have == nil || *have != want {
 		if err := c.SetTrustedIssuer(ctx, want); err != nil {
