@@ -91,6 +91,12 @@ func newEnvWith(t *testing.T, adminEmail string, tweak func(*Config)) *testEnv {
 		t.Fatal(err)
 	}
 	srv.params = cheapParams
+	// A connection to an address where nothing answers, such as an ordered
+	// server's 203.0.113.7, fails after this instead of gatewayTimeout. Each
+	// register pushes the sign-in issuer to its new server, so without it
+	// every named-workspace test waited 20 seconds. A fake gateway on
+	// 127.0.0.1 connects at once, so this is far more than it needs.
+	srv.gatewayDialTimeout = 500 * time.Millisecond
 	// A reset mail still being sent must finish before the store closes.
 	t.Cleanup(srv.resets.wait)
 	return &testEnv{t: t, srv: srv, store: st, clock: clock, log: log, h: srv.Handler()}

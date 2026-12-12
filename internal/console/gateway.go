@@ -41,11 +41,13 @@ func (s *Server) newGatewayHTTPClient(base *http.Client) (*http.Client, error) {
 			return nil, errors.New("the console's gateway HTTP client must use an *http.Transport, so the addresses it dials can be checked")
 		}
 	}
-	dialer := &net.Dialer{Timeout: gatewayTimeout, Resolver: s.resolver, Control: func(_, address string, _ syscall.RawConn) error {
-		return s.dialCheck(address)
-	}}
 	t.Proxy = nil // dial the gateway itself, so the address check applies to it
-	t.DialContext = dialer.DialContext
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialer := &net.Dialer{Timeout: s.dialTimeout(), Resolver: s.resolver, Control: func(_, address string, _ syscall.RawConn) error {
+			return s.dialCheck(address)
+		}}
+		return dialer.DialContext(ctx, network, addr)
+	}
 	// Only the checked dialer may open connections. The deprecated fields are
 	// cleared too: a transport that set them would dial around the check.
 	//lint:ignore SA1019 clearing the deprecated dial hooks, not using them
@@ -56,6 +58,15 @@ func (s *Server) newGatewayHTTPClient(base *http.Client) (*http.Client, error) {
 	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return errRedirect }
 	return &c, nil
+}
+
+// dialTimeout bounds one connection attempt to a gateway: gatewayTimeout,
+// or the shorter gatewayDialTimeout a test set.
+func (s *Server) dialTimeout() time.Duration {
+	if s.gatewayDialTimeout > 0 && s.gatewayDialTimeout < gatewayTimeout {
+		return s.gatewayDialTimeout
+	}
+	return gatewayTimeout
 }
 
 // dialCheck is the dialer's check on the address it is about to connect to,
@@ -200,7 +211,7 @@ func (s *Server) pinnedGatewayClient(url, key string, ip netip.Addr) *client.Cli
 func (s *Server) pinnedHTTP(ip netip.Addr) *http.Client {
 	c := *s.gatewayHTTP
 	t := c.Transport.(*http.Transport).Clone()
-	dialer := &net.Dialer{Timeout: gatewayTimeout, Control: func(_, address string, _ syscall.RawConn) error {
+	dialer := &net.Dialer{Timeout: s.dialTimeout(), Control: func(_, address string, _ syscall.RawConn) error {
 		return s.dialCheck(address)
 	}}
 	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {

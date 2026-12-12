@@ -282,6 +282,11 @@ type Server struct {
 	// Only tests set it, for their httptest gateways; there is no flag or
 	// environment variable for it.
 	allowLoopbackHTTP bool
+	// gatewayDialTimeout, when set, bounds each connection attempt to a
+	// gateway instead of gatewayTimeout, so an address where nothing
+	// answers fails in moments. Only tests set it; there is no flag or
+	// environment variable for it.
+	gatewayDialTimeout time.Duration
 
 	// provision.Names is the configured workspace-name setting; it never
 	// changes after New. names is the live one: nil while names are off,
