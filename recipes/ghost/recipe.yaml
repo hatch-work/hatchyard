@@ -1,7 +1,7 @@
 recipe: 1
 name: ghost
 version: "6.81.2"
-revision: 3
+revision: 4
 title: Ghost
 summary: A publishing platform for a blog or newsletter, with members, email newsletters and paid subscriptions, and its data in MySQL.
 headline: Your own blog and newsletter, on your own address
@@ -9,6 +9,7 @@ search_terms: [Substack, Medium, WordPress]
 use_when: You want to publish articles and send them to subscribers as a newsletter, on your own domain and with your own list.
 tags: [blog, newsletter, publishing, members]
 category: cms
+default_access: anyone  # a public website and newsletter
 homepage: https://ghost.org
 license: MIT
 maintainers: [hatch-work]

@@ -1,7 +1,7 @@
 recipe: 1
 name: vaultwarden
 version: "1.37.5"
-revision: 4
+revision: 5
 title: Vaultwarden
 summary: A light password manager that works with the common open-source password manager apps and browser extensions, with its data in Postgres.
 headline: Passwords your team keeps to itself
@@ -9,6 +9,7 @@ search_terms: [1Password, Bitwarden, LastPass]
 use_when: You want shared and personal password vaults kept in your own workspace, used from the usual phone apps and browser extensions.
 tags: [passwords, vault, security, teams]
 category: security
+default_access: anyone  # its phone apps and browser extensions sign in to it directly, and cannot pass a web sign-in
 sleep: never  # phones and browser extensions sync passwords at any time, and must find it running
 homepage: https://github.com/dani-garcia/vaultwarden
 license: AGPL-3.0-only

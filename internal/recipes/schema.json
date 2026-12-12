@@ -16,6 +16,8 @@
     "headline": { "type": "string", "description": "A plain outcome phrase, at most 60 characters, such as \"Your own photo library\". Required for a verified recipe." },
     "search_terms": { "type": "array", "description": "Up to 3 names people may search for, each at most 40 characters. Used by search only, never shown.", "items": { "type": "string" } },
     "sleep": { "type": "string", "description": "How long the app may sit idle before it is stopped (5m to 24h, such as 30m or 2h), or never for apps that work in the background. Default 30m." },
+    "default_access": { "enum": ["members", "anyone"], "description": "Who may open a new app of this recipe: members (the team's members only, after a Hatchyard sign-in; the default) or anyone (public sites, and apps whose own phone or desktop apps sign in to them directly)." },
+    "open_paths": { "type": "array", "maxItems": 20, "description": "Path prefixes reachable without a sign-in when the app is private: webhook receivers, a tracking script, public forms. Exact prefixes of letters, digits and -._~/, no patterns; one that ends in / covers what is under it, any other also itself.", "items": { "type": "string" } },
     "use_when": { "type": "string", "description": "One plain sentence, at most 160 characters, on when to pick this app. Required for a verified recipe." },
     "tags": { "type": "array", "description": "At most 8 tags of ^[a-z][a-z0-9-]{0,23}$.", "items": { "type": "string" } },
     "category": { "type": "string", "description": "One of: ai, analytics, automation, backup, chat, cms, database, dev-tools, documents, email, files, finance, media, monitoring, notes, photos, project-management, search, security, web-app, website." },

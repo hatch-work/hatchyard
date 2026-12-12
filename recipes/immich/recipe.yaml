@@ -1,7 +1,7 @@
 recipe: 1
 name: immich
 version: "3.4.2"
-revision: 2
+revision: 3
 title: Immich
 summary: A photo and video library with phone backup, albums, sharing, a map and a timeline, with its database and job queue alongside it.
 headline: Your own photo library, backed up from your phone
@@ -9,6 +9,7 @@ search_terms: [Google Photos, iCloud Photos, photo backup]
 use_when: You want the photos and videos from your phones kept in your own workspace, with albums and sharing, instead of a paid cloud library.
 tags: [photos, videos, backup, albums, mobile]
 category: photos
+default_access: anyone  # its phone app signs in to it directly, and cannot pass a web sign-in
 homepage: https://immich.app
 license: AGPL-3.0-only
 maintainers: [hatch-work]

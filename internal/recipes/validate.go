@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/listing"
 	"github.com/hatch-work/hatchyard/internal/upstream"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -57,6 +58,7 @@ const (
 	RuleBootstrap         = "bootstrap"
 	RuleBackup            = "backup"
 	RuleWords             = "words"
+	RuleAccess            = "access"
 	RuleCategory          = "category"
 	RuleUpdate            = "update"
 	// CheckCatalog checks these, because they need other recipes.
@@ -157,6 +159,38 @@ func (p *parser) checkRules(r *Recipe) {
 	if _, _, err := ParseSleep(r.Sleep); err != nil {
 		p.at(RuleDuration, err.Error(), "sleep")
 	}
+	p.checkAccess(r)
+}
+
+// checkAccess checks default_access and open_paths.
+func (p *parser) checkAccess(r *Recipe) {
+	switch r.DefaultAccess {
+	case "", model.AccessMembers, model.AccessAnyone:
+	default:
+		p.at(RuleAccess, "default_access is members or anyone", "default_access")
+	}
+	if len(r.OpenPaths) > 20 {
+		p.at(RuleAccess, "a recipe may list at most 20 open paths", "open_paths")
+	}
+	seen := map[string]bool{}
+	for i, o := range r.OpenPaths {
+		if err := model.CheckOpenPath(o); err != nil {
+			p.at(RuleAccess, err.Error(), "open_paths", fmt.Sprint(i))
+		}
+		if seen[o] {
+			p.at(RuleDuplicate, "open path "+o+" is listed twice", "open_paths", fmt.Sprint(i))
+		}
+		seen[o] = true
+	}
+}
+
+// NewAppAccess is who may open a new app of r: its default_access, or
+// members when it says none.
+func (r *Recipe) NewAppAccess() string {
+	if r.DefaultAccess == model.AccessAnyone {
+		return model.AccessAnyone
+	}
+	return model.AccessMembers
 }
 
 // checkUpdate checks the update: block the update bot reads.

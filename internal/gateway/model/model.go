@@ -484,6 +484,18 @@ type App struct {
 	// an empty AllowFrom means nobody can reach the app yet.
 	AllowMode string       `json:"allow_mode"`
 	AllowFrom []AllowEntry `json:"allow_from"`
+	// Access says who may open the app (access.go): "anyone", or
+	// "members" for the team's members only, after a Hatchyard sign-in.
+	// The gateway always answers one of the two, so a client that reads ""
+	// talks to a gateway from before the door existed. Members are the
+	// account ids that may open it with "members"; empty means everyone on
+	// the team. Team admins always may.
+	Access  string  `json:"access"`
+	Members []int64 `json:"members"`
+	// AccessFixed, set by the gateway on every read and never stored, says
+	// "members" cannot be chosen on this server now: it has no door
+	// client yet (sign-in is not turned on), or it is in IP mode.
+	AccessFixed bool `json:"access_fixed,omitempty"`
 	// AllowFixed, set by the gateway on every read and never stored, says
 	// who can reach the app cannot be changed on this server (IP mode:
 	// visitors arrive through the self-hoster's own proxy).

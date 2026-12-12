@@ -1,7 +1,7 @@
 recipe: 1
 name: langflow
 version: "1.13.5"
-revision: 3
+revision: 4
 title: Langflow
 summary: A visual builder for AI agents and flows, where you connect models, prompts, tools and your data as blocks, then run them from its API, with its data in Postgres.
 headline: Build AI agents and chatbots by connecting blocks
@@ -9,6 +9,7 @@ search_terms: [ai agent builder, rag, llm workflow]
 use_when: You want to design an AI assistant or agent that uses your own data and tools, try it in a playground, then call it from your apps.
 tags: [ai, agents, llm, rag, workflows, low-code]
 category: ai
+open_paths: [/api/v1/webhook/]  # flows started by webhooks from other services
 homepage: https://www.langflow.org
 license: MIT
 maintainers: [hatch-work]

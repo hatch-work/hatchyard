@@ -35,7 +35,18 @@ type Recipe struct {
 	// stopped to free its memory; the next request starts it again. Empty
 	// means DefaultSleep; "never" is for apps that work in the background
 	// (ParseSleep).
-	Sleep    string `yaml:"sleep"`
+	Sleep string `yaml:"sleep"`
+	// DefaultAccess is who may open a new app of this recipe (the front
+	// door, gateway/model/access.go): "members" (the default: the team's
+	// members only, after a Hatchyard sign-in) or "anyone", for public
+	// sites and apps whose own phone or desktop apps sign in to them
+	// directly.
+	DefaultAccess string `yaml:"default_access"`
+	// OpenPaths are path prefixes of the app that stay reachable without
+	// a sign-in when it is private: its webhook receivers, tracking
+	// script, public forms. Exact prefixes, no patterns
+	// (model.CheckOpenPath).
+	OpenPaths []string `yaml:"open_paths"`
 	Format   int    `yaml:"recipe"`
 	Name     string `yaml:"name"`
 	Version  string `yaml:"version"`

@@ -393,4 +393,30 @@ CREATE TABLE gitea_proposals (
   PRIMARY KEY (repo, number)
 );
 `,
+	`
+-- The front door of private apps (gateway/door.go). access_json is who
+-- may open an app, as JSON {"access":..,"members":[..]}: '' for anyone,
+-- as every app recorded before was. door_client is the console's OAuth
+-- client for this server's door, as JSON with its secret sealed, or ''
+-- for none: no app can be private then. door_sessions are the people
+-- signed in to a private app: one row per browser and app, under the
+-- SHA-256 of its cookie (never the cookie itself), with the console's
+-- refresh token sealed.
+ALTER TABLE apps ADD COLUMN access_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE install ADD COLUMN door_client TEXT NOT NULL DEFAULT '';
+CREATE TABLE door_sessions (
+  id_hash    TEXT PRIMARY KEY,
+  app_id     TEXT NOT NULL,
+  sub        TEXT NOT NULL,
+  email      TEXT NOT NULL DEFAULT '',
+  team_id    TEXT NOT NULL,
+  role       TEXT NOT NULL,
+  refresh    BLOB NOT NULL,
+  checked_at INTEGER NOT NULL,          -- Unix seconds
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX door_sessions_app ON door_sessions(app_id);
+CREATE INDEX door_sessions_expires ON door_sessions(expires_at);
+`,
 }
