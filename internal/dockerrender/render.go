@@ -30,10 +30,13 @@ import (
 
 // Fixed values of every app container (section 4.3).
 const (
-	PidsLimit     = 1024
-	LogMaxSize    = "10m"
-	LogMaxFiles   = "3"
-	RestartPolicy = "unless-stopped"
+	PidsLimit   = 1024
+	LogMaxSize  = "10m"
+	LogMaxFiles = "3"
+	// RestartPolicy is "no": Docker never starts an app container by
+	// itself, not even when the box boots. The runner starts them, and only
+	// once its egress rules are in place (section 4.5).
+	RestartPolicy = "no"
 	// HealthRetries is how many failed checks in a row make a container
 	// unhealthy once its start period is over, as the Kubernetes probes.
 	HealthRetries = 3

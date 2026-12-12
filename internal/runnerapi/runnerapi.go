@@ -98,6 +98,14 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, out)
 	})
+	mux.HandleFunc("GET /v1/egress", func(w http.ResponseWriter, r *http.Request) {
+		var out Egress
+		if s.Blocked != nil {
+			out.Blocked = s.Blocked()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(out)
+	})
 	mux.HandleFunc("POST /v1/apps/{id}/{op}", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := appID(w, r)
 		if !ok {
@@ -264,6 +272,26 @@ func (c *Client) Control(ctx context.Context, appID string, op dockerruntime.Con
 	}
 	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+appID+"/"+string(op), nil)
 	return err
+}
+
+// Egress is whether the runner's egress rules are in place.
+type Egress struct {
+	// Blocked is why the runner starts no apps now, or "".
+	Blocked string `json:"blocked"`
+}
+
+// Egress asks the runner why it starts no apps now: "" when its egress
+// rules are in place. It is the gateway's gateway.EgressSource.
+func (c *Client) Egress(ctx context.Context) (string, error) {
+	b, err := c.do(ctx, http.MethodGet, "/v1/egress", nil)
+	if err != nil {
+		return "", err
+	}
+	var e Egress
+	if err := json.Unmarshal(b, &e); err != nil {
+		return "", fmt.Errorf("the runner's answer is not readable: %v", err)
+	}
+	return e.Blocked, nil
 }
 
 // AppLogs is the gateway's app log source (gateway.SetAppLogs) on Docker:

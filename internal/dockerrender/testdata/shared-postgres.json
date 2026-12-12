@@ -74,7 +74,7 @@
         "HostConfig": {
           "NetworkMode": "hy-shared-postgres",
           "RestartPolicy": {
-            "Name": "unless-stopped"
+            "Name": "no"
           },
           "Mounts": [
             {

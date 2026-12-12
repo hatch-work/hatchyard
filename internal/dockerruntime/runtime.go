@@ -140,6 +140,9 @@ type Runtime struct {
 	// before anything joins it: the runner puts the egress rules in place
 	// for it there. An error stops the deploy.
 	OnNetwork func(ctx context.Context) error
+	// Desired, when set, keeps each app's hosts and whether it should run
+	// (*FileState); Resume starts from it.
+	Desired Desired
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -282,9 +285,17 @@ func (r *Runtime) Deploy(ctx context.Context, p dockerrender.Plan) error {
 	}
 	unlock := r.lock(p.AppID)
 	defer unlock()
+	// Its hosts are the app's from now on, routed or not.
+	hosts := planHosts(p)
+	if err := r.record(ctx, p.AppID, func(a *AppRecord) { a.Hosts = hosts }); err != nil {
+		return err
+	}
 	t := newTarget(p.AppID, set, p.Nodes)
 	t.routes = true
-	return r.apply(ctx, t)
+	if err := r.apply(ctx, t); err != nil {
+		return err
+	}
+	return r.record(ctx, p.AppID, func(a *AppRecord) { a.Running = true })
 }
 
 // PlaceNetwork makes app p's network when it is not there (with its

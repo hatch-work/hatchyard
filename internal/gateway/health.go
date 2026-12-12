@@ -110,6 +110,9 @@ type healthState struct {
 	// disk is the agent's last look at the data disk (health_disk.go),
 	// or nil.
 	disk *diskReport
+	// egress reads the Docker runner's egress rules (health_egress.go),
+	// or nil.
+	egress EgressSource
 	// capture sends an alert; nil means obs.CaptureTags.
 	capture func(ctx context.Context, msg, key string, tags map[string]string)
 }
@@ -362,7 +365,7 @@ func (g *Gateway) HealthTick(ctx context.Context) {
 	var found []finding
 	var unknown unknownSet
 	for _, detect := range []func(context.Context, time.Time, HealthCluster) ([]finding, unknownSet){
-		g.findAppProblems, g.findBackupProblems, g.findNodeProblems, g.findDataProblems, g.findConnProblems, g.findBuildProblems, g.findArchiveProblems, g.findDiskProblems,
+		g.findAppProblems, g.findBackupProblems, g.findNodeProblems, g.findDataProblems, g.findConnProblems, g.findBuildProblems, g.findArchiveProblems, g.findDiskProblems, g.findEgressProblems,
 	} {
 		f, u := detect(ctx, now, c)
 		found = append(found, f...)
@@ -413,6 +416,7 @@ var problemMessages = map[string]string{
 	model.ProblemArchiveFailed:   "gateway: old tool call records could not be archived",
 	model.ProblemDataDiskMissing: "gateway: the data disk is not mounted",
 	model.ProblemDataDiskFull:    "gateway: the data disk is over 85% full",
+	model.ProblemEgressRules:     "gateway: the runner's egress rules are not in place, so no app runs",
 }
 
 // Problems lists the open problems and those cleared in the last day.

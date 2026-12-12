@@ -215,7 +215,10 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		// The Docker edition: no cluster. An app's log comes from the
 		// runner; the kube tools, builds and sleep are not here.
 		if *runtimeSock != "" {
-			g.SetAppLogs(runnerapi.AppLogs{C: runnerapi.New(*runtimeSock)})
+			rc := runnerapi.New(*runtimeSock)
+			g.SetAppLogs(runnerapi.AppLogs{C: rc})
+			// The health page says when the runner stopped the apps.
+			g.SetEgressSource(rc.Egress)
 		}
 	} else if _, statErr := os.Stat(*kubeToken); statErr == nil {
 		caFile := *kubeCA

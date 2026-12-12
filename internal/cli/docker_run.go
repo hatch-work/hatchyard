@@ -263,20 +263,25 @@ func runnerLoop(ctx context.Context, o runnerOptions, io IO) error {
 		return append(subnets.ParsePrefixes(nets), routes...), nil
 	}}
 	rt := &dockerruntime.Runtime{Docker: dk, Proxy: caddyadmin.New(o.caddySock), Subnets: alloc, OwnImage: o.ownImage,
-		Admins: state, Logf: logf}
+		Admins: state, Desired: state, Logf: logf}
 	local := localMode(o.domain)
 	if local {
 		rt.ProxyAliases = []string{"console.localhost", "yard.localhost"}
 	}
 
-	// The egress rules, before any app can start.
-	eg := &egress{run: rt.Netguard, alloc: alloc, logf: logf}
+	// The egress rules, before any app can start: after a reboot nothing
+	// of an app runs (restart policy no) until they are in place.
+	eg := &egress{run: rt.Netguard, alloc: alloc, logf: logf, halt: rt.Halt, resume: rt.Resume}
 	rt.OnNetwork = eg.apply
 	if routes, err = hostRoutes(ctx, rt.Netguard); err != nil {
 		logf("Could not read the host's routes: %v", err)
 	}
-	_ = eg.apply(ctx)
-	go eg.loop(ctx, egressCheckEvery)
+	if eg.apply(ctx) == nil {
+		eg.up(ctx)
+	} else {
+		logf("%s", eg.refusal())
+	}
+	go eg.loop(ctx, egressCheckEvery, reconcileEvery)
 
 	// The runtime socket, for standalone only.
 	ln, err := listenUnix(filepath.Join(o.run, runtimeSockFile), 0o660)

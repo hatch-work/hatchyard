@@ -36,7 +36,7 @@ func goodApp() ContainerSpec {
 		},
 		HostConfig: HostConfig{
 			NetworkMode:   "hy-a-" + testApp,
-			RestartPolicy: &RestartPolicy{Name: "unless-stopped"},
+			RestartPolicy: &RestartPolicy{Name: "no"},
 			Mounts: []Mount{
 				{Type: "volume", Source: "hy-" + testApp + "-v-data", Target: "/app/data"},
 				{Type: "volume", Source: ProbeVolume, Target: ProbeTarget, ReadOnly: true},
@@ -233,6 +233,9 @@ func TestRefusals(t *testing.T) {
 		{"logs uncapped", func(s *ContainerSpec, _ *Profile) { s.HostConfig.LogConfig = &LogConfig{Type: "json-file"} }, "size cap"},
 		{"no log config", func(s *ContainerSpec, _ *Profile) { s.HostConfig.LogConfig = nil }, "size cap"},
 		{"restart always", func(s *ContainerSpec, _ *Profile) { s.HostConfig.RestartPolicy = &RestartPolicy{Name: "always"} }, "restart policy"},
+		{"restart unless-stopped", func(s *ContainerSpec, _ *Profile) {
+			s.HostConfig.RestartPolicy = &RestartPolicy{Name: "unless-stopped"}
+		}, "started only by the runner"},
 		{"shell health check", func(s *ContainerSpec, _ *Profile) {
 			s.Healthcheck.Test = []string{"CMD-SHELL", "curl localhost"}
 		}, "CMD-SHELL"},

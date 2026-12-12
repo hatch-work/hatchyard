@@ -124,7 +124,7 @@
         "HostConfig": {
           "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
           "RestartPolicy": {
-            "Name": "unless-stopped"
+            "Name": "no"
           },
           "Mounts": [
             {
@@ -219,7 +219,7 @@
         "HostConfig": {
           "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
           "RestartPolicy": {
-            "Name": "unless-stopped"
+            "Name": "no"
           },
           "Mounts": [
             {
@@ -330,7 +330,7 @@
         "HostConfig": {
           "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
           "RestartPolicy": {
-            "Name": "unless-stopped"
+            "Name": "no"
           },
           "CapDrop": [
             "ALL"
@@ -459,7 +459,7 @@
         "HostConfig": {
           "NetworkMode": "hy-a-0123456789abcdef0123456789abcdef",
           "RestartPolicy": {
-            "Name": "unless-stopped"
+            "Name": "no"
           },
           "Mounts": [
             {

@@ -129,6 +129,95 @@ func (f *FileState) SharedAdmin(_ context.Context, name string) (shareddb.Admin,
 	return a, f.write(file, a)
 }
 
+const appsFile = "apps.json"
+
+// AppRecord is what the runner keeps of one app or shared instance: the
+// hosts it is named by, routed or not (no other app may take them), and
+// whether it should be running. Containers never start on their own
+// (restart policy no); the runner starts the ones that should run, once
+// its egress rules are in place.
+type AppRecord struct {
+	Hosts   []string `json:"hosts,omitempty"`
+	Running bool     `json:"running"`
+}
+
+// Desired keeps the AppRecords, by owner (an app id, or shared-<name>).
+type Desired interface {
+	Apps(ctx context.Context) (map[string]AppRecord, error)
+	PutApp(ctx context.Context, owner string, rec AppRecord) error
+	DeleteApp(ctx context.Context, owner string) error
+}
+
+// Apps is Desired's.
+func (f *FileState) Apps(context.Context) (map[string]AppRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m := map[string]AppRecord{}
+	_, err := f.read(appsFile, &m)
+	return m, err
+}
+
+// PutApp is Desired's.
+func (f *FileState) PutApp(_ context.Context, owner string, rec AppRecord) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m := map[string]AppRecord{}
+	if _, err := f.read(appsFile, &m); err != nil {
+		return err
+	}
+	m[owner] = rec
+	return f.write(appsFile, m)
+}
+
+// DeleteApp is Desired's.
+func (f *FileState) DeleteApp(_ context.Context, owner string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m := map[string]AppRecord{}
+	ok, err := f.read(appsFile, &m)
+	if err != nil || !ok {
+		return err
+	}
+	delete(m, owner)
+	return f.write(appsFile, m)
+}
+
+// MemoryDesired is Desired in memory, for tests.
+type MemoryDesired struct {
+	mu sync.Mutex
+	m  map[string]AppRecord
+}
+
+// Apps is Desired's.
+func (d *MemoryDesired) Apps(context.Context) (map[string]AppRecord, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := map[string]AppRecord{}
+	for k, v := range d.m {
+		out[k] = v
+	}
+	return out, nil
+}
+
+// PutApp is Desired's.
+func (d *MemoryDesired) PutApp(_ context.Context, owner string, rec AppRecord) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.m == nil {
+		d.m = map[string]AppRecord{}
+	}
+	d.m[owner] = rec
+	return nil
+}
+
+// DeleteApp is Desired's.
+func (d *MemoryDesired) DeleteApp(_ context.Context, owner string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.m, owner)
+	return nil
+}
+
 const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
 // randomLetters is n letters and digits, evenly drawn.

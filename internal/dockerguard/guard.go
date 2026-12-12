@@ -308,8 +308,13 @@ var hostRules = []hostRule{
 		switch h.RestartPolicy.Name {
 		case "", "no":
 		case "unless-stopped":
-			if c.p.oneShot() {
+			switch {
+			case c.p.oneShot():
 				c.add("%s runs once and is never restarted", c.p.Kind)
+			case c.p.Kind == KindApp:
+				// Docker would start it at boot, before the runner puts its
+				// egress rules back.
+				c.add("its restart policy is unless-stopped; an app container is started only by the runner, once the egress rules are in place")
 			}
 		default:
 			c.add("its restart policy %q is not one Hatchyard uses", h.RestartPolicy.Name)

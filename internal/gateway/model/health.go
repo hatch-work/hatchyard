@@ -29,6 +29,9 @@ const (
 	// ProblemDataDiskFull is the data disk over 85% full (it clears under
 	// 80%).
 	ProblemDataDiskFull = "data_disk_full"
+	// ProblemEgressRules is the Docker edition's runner without its egress
+	// rules (it stops every app until they are back).
+	ProblemEgressRules = "egress_rules"
 )
 
 // Problem is one lasting problem the gateway found on its server, for the

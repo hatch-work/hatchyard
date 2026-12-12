@@ -3,9 +3,11 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,8 +55,20 @@ func TestEgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	rng, _ := alloc.Range(ctx)
+	var lmu sync.Mutex
 	var logs []string
-	g := &egress{run: f.run, alloc: alloc, logf: func(s string, a ...any) { logs = append(logs, s) }}
+	var halts, resumes atomic.Int32
+	g := &egress{run: f.run, alloc: alloc,
+		logf: func(s string, a ...any) { lmu.Lock(); logs = append(logs, fmt.Sprintf(s, a...)); lmu.Unlock() },
+		halt: func(context.Context) (int, error) { halts.Add(1); return 3, nil },
+		resume: func(context.Context) (int, error) {
+			if g := g0.Load(); g != nil && g.refusal() != "" {
+				t.Error("resumed while the rules were missing")
+			}
+			resumes.Add(1)
+			return 1, nil
+		}}
+	g0.Store(g)
 	if err := g.apply(ctx); err != nil || g.refusal() != "" {
 		t.Fatalf("apply: %v %q", err, g.refusal())
 	}
@@ -62,38 +76,70 @@ func TestEgress(t *testing.T) {
 	if r := f.runs(); r[len(r)-1] != want {
 		t.Errorf("ran %q, want %q", r[len(r)-1], want)
 	}
-	// A failed apply stops apps, with why and what to do.
+	if halts.Load() != 0 {
+		t.Error("halted with the rules in place")
+	}
+	// A failed apply stops every app at once, says why and what to do,
+	// and starts none.
+	f.mu.Lock()
 	f.applyErr = errors.New("iptables: no chain DOCKER-USER")
+	f.mu.Unlock()
 	_ = g.apply(ctx)
-	if r := g.refusal(); !strings.Contains(r, "starts no apps") || !strings.Contains(r, "DOCKER-USER") || !strings.Contains(r, "restart runner") {
+	if halts.Load() != 1 {
+		t.Errorf("halts %d", halts.Load())
+	}
+	if r := g.refusal(); !strings.Contains(r, "stopped every app") || !strings.Contains(r, "DOCKER-USER") || !strings.Contains(r, "restart runner") {
 		t.Errorf("refusal %q", r)
 	}
-	// A check that finds them gone puts them back; once that works, apps
-	// may start again.
+	lmu.Lock()
+	joined := strings.Join(logs, "\n")
+	lmu.Unlock()
+	if !strings.Contains(joined, "Stopped 3 app containers") {
+		t.Errorf("logs %s", joined)
+	}
+	g.up(ctx)
+	if resumes.Load() != 0 {
+		t.Error("started apps without the rules")
+	}
+	// A check that finds them gone puts them back; once that works, what
+	// should run starts again.
+	f.mu.Lock()
 	f.applyErr, f.checkErr = nil, errors.New("missing")
+	f.mu.Unlock()
 	g.check(ctx)
 	if r := f.runs(); !strings.HasPrefix(r[len(r)-2], "check ") || !strings.HasPrefix(r[len(r)-1], "apply ") || g.refusal() != "" {
 		t.Errorf("check then apply: %v %q", r, g.refusal())
 	}
+	waitFor(t, func() bool { return resumes.Load() == 1 }, "resume after the rules came back")
+	f.mu.Lock()
 	f.checkErr = nil
+	f.mu.Unlock()
 	n := len(f.runs())
 	g.check(ctx)
 	if len(f.runs()) != n+1 {
 		t.Error("a check that passed re-applied")
 	}
-	// The loop checks on its own.
+	// The loop checks the rules and starts what should run on its own.
 	lctx, cancel := context.WithCancel(ctx)
-	go g.loop(lctx, 5*time.Millisecond)
-	deadline := time.Now().Add(5 * time.Second)
-	for len(f.runs()) < n+3 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	before := resumes.Load()
+	go g.loop(lctx, 5*time.Millisecond, 5*time.Millisecond)
+	waitFor(t, func() bool { return len(f.runs()) >= n+3 && resumes.Load() > before }, "the loop")
 	cancel()
-	if len(f.runs()) < n+3 {
-		t.Error("the loop did not check")
-	}
 	var nilEgress *egress
 	if nilEgress.refusal() != "" {
 		t.Error("nil egress refused")
+	}
+}
+
+var g0 atomic.Pointer[egress]
+
+func waitFor(t *testing.T, ok func() bool, what string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not happen", what)
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }

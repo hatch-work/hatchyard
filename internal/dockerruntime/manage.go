@@ -55,7 +55,11 @@ func (r *Runtime) Remove(ctx context.Context, appID string, purge bool) (Removed
 			return Removed{}, err
 		}
 	}
-	return r.removeOwner(ctx, appID, appNetwork(appID), purge)
+	out, err := r.removeOwner(ctx, appID, appNetwork(appID), purge)
+	if err != nil {
+		return out, err
+	}
+	return out, r.forget(ctx, appID)
 }
 
 func (r *Runtime) removeOwner(ctx context.Context, owner, network string, purge bool) (Removed, error) {
@@ -216,15 +220,22 @@ func (r *Runtime) Control(ctx context.Context, appID string, op ControlOp) error
 	unlock := r.lock(appID)
 	defer unlock()
 	c := appContainer(appID)
+	var err error
 	switch op {
 	case Restart:
-		return r.Docker.RestartContainer(ctx, c, r.stopGrace())
+		err = r.Docker.RestartContainer(ctx, c, r.stopGrace())
 	case Stop:
-		return r.Docker.StopContainer(ctx, c, r.stopGrace())
+		err = r.Docker.StopContainer(ctx, c, r.stopGrace())
 	case Start:
-		return r.Docker.StartContainer(ctx, c)
+		err = r.Docker.StartContainer(ctx, c)
+	default:
+		return fmt.Errorf("%q is not restart, stop or start", op)
 	}
-	return fmt.Errorf("%q is not restart, stop or start", op)
+	if err != nil {
+		return err
+	}
+	// What should run after a reboot follows what was asked.
+	return r.record(ctx, appID, func(a *AppRecord) { a.Running = op != Stop })
 }
 
 // exec is the runtime's one way to run a command in a container, and the
@@ -350,7 +361,10 @@ func (r *Runtime) EnsureShared(ctx context.Context, in shareddb.Instance, res *r
 	defer unlock()
 	t := newTarget(owner, set, []*recipes.Resolved{res})
 	t.internal = true
-	return r.apply(ctx, t)
+	if err := r.apply(ctx, t); err != nil {
+		return err
+	}
+	return r.record(ctx, owner, func(a *AppRecord) { a.Running = true })
 }
 
 // literalRe finds the quoted values of SQL Hatchyard made, to hide them
@@ -388,5 +402,9 @@ func (r *Runtime) RemoveShared(ctx context.Context, name string, purge bool) (Re
 	owner := dockerrender.SharedApp(in.Name)
 	unlock := r.lock(owner)
 	defer unlock()
-	return r.removeOwner(ctx, owner, sharedContainer(in.Name), purge)
+	out, err := r.removeOwner(ctx, owner, sharedContainer(in.Name), purge)
+	if err != nil {
+		return out, err
+	}
+	return out, r.forget(ctx, owner)
 }

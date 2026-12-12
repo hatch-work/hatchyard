@@ -162,6 +162,7 @@ var problemLabels = map[string]string{
 	model.ProblemNodeDisk:        "Server disk low",
 	model.ProblemDataDiskMissing: "Data disk missing",
 	model.ProblemDataDiskFull:    "Data disk nearly full",
+	model.ProblemEgressRules:     "Apps stopped: network rules missing",
 	model.ProblemNodeNotReady:    "Part of the server not ready",
 	model.ProblemDataNotReady:    "Database server not ready",
 	model.ProblemDataConnections: "Database connections running out",
