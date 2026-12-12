@@ -521,8 +521,9 @@ func (s *Store) RevokeClientToken(tokenHash, clientID string, at time.Time) erro
 			return err
 		}
 	case errors.Is(err, sql.ErrNoRows):
-		if _, err := tx.Exec(`DELETE FROM oauth_access_tokens WHERE token_hash = ?
-			AND grant_id IN (SELECT id FROM oauth_grants WHERE client_id = ?)`, tokenHash, clientID); err != nil {
+		// An access token goes with every assistant token exchanged from it.
+		if _, err := tx.Exec(`DELETE FROM oauth_access_tokens WHERE (token_hash = ? OR parent_hash = ?)
+			AND grant_id IN (SELECT id FROM oauth_grants WHERE client_id = ?)`, tokenHash, tokenHash, clientID); err != nil {
 			return err
 		}
 	default:

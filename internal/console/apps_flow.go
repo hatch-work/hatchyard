@@ -492,6 +492,13 @@ func (s *Server) recordApp(ctx context.Context, r *http.Request, in *Install, c 
 		panic(err)
 	}
 	s.audit(st.account.ID, "app_created", "stack "+in.InstallID+" app "+a.ID+" recipe "+o.rec.Name)
+	// Only now that the app is made: each owner asked gets an approval in
+	// the queue (needs_binds.go).
+	for _, p := range o.picks {
+		if p.ask {
+			s.needBindRequested(r.Context(), m, p.credID, ref, a.Name)
+		}
+	}
 	return recorded{app: a, bound: bound, missing: missing}, 0, ""
 }
 
@@ -804,6 +811,7 @@ func (s *Server) appCredentials(w http.ResponseWriter, r *http.Request, in *Inst
 		if p.ask {
 			if err := s.vault.RequestBind(r.Context(), m, p.credID, ref); err == nil {
 				askNote = append(askNote, p.need.As)
+				s.needBindRequested(r.Context(), m, p.credID, ref, a.Name)
 			}
 		}
 	}
@@ -918,7 +926,8 @@ func stackLabel(gwURL string) string {
 }
 
 func (s *Server) credentialApprove(w http.ResponseWriter, r *http.Request, c *vault.Credential) {
-	err := s.vault.ApproveBind(r.Context(), member(r), c.ID, r.PostForm.Get("app"))
+	m := member(r)
+	err := s.vault.ApproveBind(r.Context(), m, c.ID, r.PostForm.Get("app"))
 	switch {
 	case errors.Is(err, vault.ErrForbidden):
 		s.credentialForbidden(w, c)
@@ -929,11 +938,13 @@ func (s *Server) credentialApprove(w http.ResponseWriter, r *http.Request, c *va
 	case err != nil:
 		panic(err)
 	}
+	s.needBindDecided(r.Context(), m.TeamID, c.ID, r.PostForm.Get("app"), needApproved, m.AccountID)
 	s.renderCredentials(w, r, http.StatusOK, "Approved. Whoever asked can now finish installing the app with Update credentials on its page.")
 }
 
 func (s *Server) credentialDecline(w http.ResponseWriter, r *http.Request, c *vault.Credential) {
-	err := s.vault.Withdraw(r.Context(), member(r), c.ID, r.PostForm.Get("app"), vault.BindingRequested)
+	m := member(r)
+	err := s.vault.Withdraw(r.Context(), m, c.ID, r.PostForm.Get("app"), vault.BindingRequested)
 	switch {
 	case errors.Is(err, vault.ErrNotFound), errors.Is(err, vault.ErrForbidden):
 		s.message(w, http.StatusNotFound, "Request not found", "Nobody is waiting to use this credential of yours for that app. Go to the Credentials page to see the requests.")
@@ -941,6 +952,7 @@ func (s *Server) credentialDecline(w http.ResponseWriter, r *http.Request, c *va
 	case err != nil:
 		panic(err)
 	}
+	s.needBindDecided(r.Context(), m.TeamID, c.ID, r.PostForm.Get("app"), needDeclined, m.AccountID)
 	s.renderCredentials(w, r, http.StatusOK, "Declined. The app cannot use "+c.Label+".")
 }
 

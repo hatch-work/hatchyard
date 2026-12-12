@@ -854,6 +854,86 @@ addresses are hidden too. The fields that do not apply to a line are
 empty; `attrs` holds the line's other fields, as text. The gateway
 client's `RecentLogs` method reads it.
 
+## The Needs you queue (API for apps)
+
+Each team has one queue of things that need a person: approvals, tasks and
+questions. The console owns it; apps such as Hatch read and change it at
+`/api/needs`, beside `/api/workspace`. Nothing in it is ever deleted: a
+closed item stays, and every create, close, reopen, assign and decide is
+recorded with who did it and whether the assistant did.
+
+**Sign-in.** A person's access token needs the scope `hatchyard:needs`
+(ask for it with the other scopes at sign-in). For an app's assistant, the
+app exchanges the person's token for a short assistant token (RFC 8693) and
+gives only that to the assistant:
+
+```sh
+curl -u hatch:$CLIENT_SECRET https://console.example.com/api/oauth/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+  -d subject_token=$PERSON_TOKEN \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
+  -d scope=hatchyard:needs.assist
+```
+
+```json
+{"access_token":"hya_…","issued_token_type":"urn:ietf:params:oauth:token-type:access_token",
+ "token_type":"Bearer","expires_in":600,"scope":"hatchyard:needs.assist"}
+```
+
+The client must be the one the person's token was issued to. The assistant
+token is for the same person and team, lasts at most 10 minutes (never past
+the person's token, membership or sign-in), has no refresh token, works only
+on `/api/needs`, and cannot be exchanged again. Revoking the person's token
+ends it too.
+
+**Calls.** Every answer is JSON and never cached. Errors are
+`{"error":"code","message":"plain words"}`. Each token may make 120 calls a
+minute.
+
+| Call | What it does |
+| --- | --- |
+| `GET /api/needs?scope=team` | Open items, oldest first. `scope=me` gives the items assigned to you or waiting for your decision. Sends an `ETag`; send it back in `If-None-Match` to get 304 when nothing changed. |
+| `POST /api/needs` | Add an item: `{"kind":"task","title":"Fix the footer","link":"/chat/12","assignee":"12"}`. 201 with the new item. With a `source_ref` it is idempotent: a repeat gets 200 and the first item. |
+| `GET /api/needs/{id}` | One item, open or closed. An app reads an approval's decision here before it acts. |
+| `POST /api/needs/{id}/done`, `/dismiss` | Close a task or question, with an optional `{"reason":"…"}`. |
+| `POST /api/needs/{id}/reopen` | Open a closed task or question again. |
+| `POST /api/needs/{id}/assign` | `{"assignee":"12"}`, or `""` for anyone on the team. |
+| `POST /api/needs/{id}/decide` | `{"decision":"approve"}` or `"decline"`, on an open approval. |
+| `GET /api/needs/closed?days=7` | Items closed in the last 1 to 90 days, the last closed first. |
+
+An item looks like this (member ids are the `sub` of the sign-in; times are
+UTC):
+
+```json
+{"id":"5f0c2a9e41d7b3c8a6e2f019","kind":"approval","title":"Publish change 12",
+ "link":"https://hatch.example.com/previews/12","source":"hatch","source_ref":"change-12",
+ "created_by":"12","created_by_assistant":false,"assignee":null,"approvers":["12"],
+ "state":"open","closed_by":null,"closed_by_assistant":false,"closed_at":null,
+ "reason":"","created_at":"2026-12-11T10:00:00Z"}
+```
+
+**Rules.** The console checks every one, on the token's team only; an item of
+another team is 404.
+
+- `source` is the client the token was issued to, never taken from the
+  request. Only a registered source (today `hatch`) may add approvals and
+  questions, or set `source_ref` and `approvers`. Approvers must be members
+  of the team.
+- A title is one line of plain text, at most 120 characters. A link is an
+  `https` address or a path starting with `/`.
+- A person may add tasks, close any task or question, reopen and assign.
+- The assistant may add tasks and questions, at most 5 open at once per
+  team (409 `assistant_limit`). It closes only items it added, and must give
+  a reason (400 `reason_required`). It never assigns, reopens or decides
+  (403 `assistant_cannot_decide`), and never asks for an approval.
+- Only an approver decides an approval, and only while it is open. An
+  approval is never marked done; only the app that asked for it withdraws
+  it, with `dismiss` and a reason.
+- When a member asks to use someone's personal credential for an app, the
+  console adds an approval for the owner (`source` `hatchyard`, linking to
+  Credentials). Deciding it in the queue approves or declines the request,
+  and approving or declining on the Credentials page closes the item.
+
 ## Limits
 
 - Sign-in: after 5 failed sign-ins for one email, or 20 from one address,

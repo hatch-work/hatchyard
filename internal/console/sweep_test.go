@@ -286,6 +286,16 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		// Userinfo and the workspace summary: no access token.
 		"GET /api/oauth/userinfo": http.StatusUnauthorized,
 		"GET /api/workspace":      http.StatusUnauthorized,
+		// The "Needs you" queue: no access token.
+		"GET /api/needs":               http.StatusUnauthorized,
+		"POST /api/needs":              http.StatusUnauthorized,
+		"GET /api/needs/closed":        http.StatusUnauthorized,
+		"GET /api/needs/{id}":          http.StatusUnauthorized,
+		"POST /api/needs/{id}/done":    http.StatusUnauthorized,
+		"POST /api/needs/{id}/dismiss": http.StatusUnauthorized,
+		"POST /api/needs/{id}/reopen":  http.StatusUnauthorized,
+		"POST /api/needs/{id}/assign":  http.StatusUnauthorized,
+		"POST /api/needs/{id}/decide":  http.StatusUnauthorized,
 	}
 	// Routes that carry no id of another account. The second account uses
 	// them on itself; the check is that the first account's rows stay put and
@@ -308,6 +318,9 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"GET /.well-known/openid-configuration": true, "GET /api/oauth/jwks": true,
 		"GET /oauth/authorize": true, "GET /oauth/continue": true, "GET /oauth/logout": true, "POST /api/oauth/token": true, "POST /api/oauth/revoke": true,
 		"GET /api/oauth/userinfo": true, "GET /api/workspace": true,
+		"GET /api/needs": true, "POST /api/needs": true, "GET /api/needs/closed": true, "GET /api/needs/{id}": true,
+		"POST /api/needs/{id}/done": true, "POST /api/needs/{id}/dismiss": true, "POST /api/needs/{id}/reopen": true,
+		"POST /api/needs/{id}/assign": true, "POST /api/needs/{id}/decide": true,
 		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 	}
 	for p, code := range w.public {

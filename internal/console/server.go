@@ -391,6 +391,11 @@ type Server struct {
 	// workspaceCalls caps GET /api/workspace per access token
 	// (workspace_api.go).
 	workspaceCalls *rateLimit
+	// needsCalls caps the /api/needs calls of one access token
+	// (needs_api.go); exchanges caps the assistant tokens one access token
+	// may be exchanged for (oauth_exchange.go).
+	needsCalls *rateLimit
+	exchanges  *rateLimit
 	// mail is Config.Mail (nil: no email); resets holds the forgotten-
 	// password limits and background sends (reset.go).
 	mail   mail.Sender
@@ -492,6 +497,8 @@ func New(cfg Config) (*Server, error) {
 		tokenFails:       newAddrFails(),
 		clientAuthAudits: &authAuditCap{},
 		workspaceCalls:   newRateLimit(workspaceCallsPerMinute, time.Minute),
+		needsCalls:       newRateLimit(needsCallsPerMinute, time.Minute),
+		exchanges:        newRateLimit(exchangesPerMinute, time.Minute),
 		mail:             cfg.Mail,
 		resets:           newPasswordResets(),
 	}
@@ -829,6 +836,17 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// workspace_api.go): an access token in the Authorization header.
 	handle("GET /api/oauth/userinfo", s.userinfo)
 	handle("GET /api/workspace", s.workspaceAPI)
+	// The "Needs you" queue (needs_api.go): an access token with
+	// hatchyard:needs, or an assistant token from token exchange.
+	handle("GET /api/needs", s.needsListAPI)
+	handle("POST /api/needs", s.needsCreateAPI)
+	handle("GET /api/needs/closed", s.needsClosedAPI)
+	handle("GET /api/needs/{id}", s.needsGetAPI)
+	handle("POST /api/needs/{id}/done", s.needsDoneAPI)
+	handle("POST /api/needs/{id}/dismiss", s.needsDismissAPI)
+	handle("POST /api/needs/{id}/reopen", s.needsReopenAPI)
+	handle("POST /api/needs/{id}/assign", s.needsAssignAPI)
+	handle("POST /api/needs/{id}/decide", s.needsDecideAPI)
 	// The one-line installer the docs give: curl -fsSL https://<console>/install.sh | sh.
 	// It is the same reviewed copy ordered servers get, built into the binary.
 	handle("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {

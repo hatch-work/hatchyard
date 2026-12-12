@@ -38,7 +38,19 @@ type accessView struct {
 	Member    Membership
 	Scope     string
 	TokenHash string
+	// Act is actAssistant on a token made by token exchange for Hatch's
+	// assistant (oauth_exchange.go), and "" on a person's own token.
+	Act string
+	// ExpiresAt is when the token stops working.
+	ExpiresAt time.Time
 }
+
+// actAssistant marks a token exchanged for the assistant.
+const actAssistant = "assistant"
+
+// assistant says whether the token is the assistant's, not a person's.
+// Any act at all counts, so an unknown one is never taken for a person.
+func (v accessView) assistant() bool { return v.Act != "" }
 
 // hasScope says whether the token was granted scope.
 func (v accessView) hasScope(scope string) bool {
@@ -105,10 +117,10 @@ func (s *Store) AccessToken(tokenHash string, now time.Time) (accessView, error)
 	v := accessView{TokenHash: tokenHash}
 	g := &v.Grant
 	var expires, authTime, created, lastUsed string
-	var revoked sql.NullString
-	err = tx.QueryRow(`SELECT t.scope, t.expires_at, g.id, g.client_id, g.account_id, g.scope, g.auth_time, g.created_at, g.last_used_at, g.revoked_at
+	var revoked, parent sql.NullString
+	err = tx.QueryRow(`SELECT t.scope, t.expires_at, t.act, t.parent_hash, g.id, g.client_id, g.account_id, g.scope, g.auth_time, g.created_at, g.last_used_at, g.revoked_at
 		FROM oauth_access_tokens t JOIN oauth_grants g ON g.id = t.grant_id WHERE t.token_hash = ?`, tokenHash).
-		Scan(&v.Scope, &expires, &g.ID, &g.ClientID, &g.AccountID, &g.Scope, &authTime, &created, &lastUsed, &revoked)
+		Scan(&v.Scope, &expires, &v.Act, &parent, &g.ID, &g.ClientID, &g.AccountID, &g.Scope, &authTime, &created, &lastUsed, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return accessView{}, errBadToken
 	}
@@ -116,6 +128,26 @@ func (s *Store) AccessToken(tokenHash string, now time.Time) (accessView, error)
 		return accessView{}, err
 	}
 	if revoked.Valid || !now.Before(parseTS(expires)) {
+		return accessView{}, errBadToken
+	}
+	v.ExpiresAt = parseTS(expires)
+	// An exchanged token works only while the token it came from does: one
+	// revoked, expired, or deleted with its grant or its person's sign-out
+	// takes it along. An act with no parent is never good.
+	if parent.Valid {
+		var parentExpires string
+		err := tx.QueryRow(`SELECT expires_at FROM oauth_access_tokens WHERE token_hash = ? AND grant_id = ? AND account_id = ? AND act = ''`,
+			parent.String, g.ID, g.AccountID).Scan(&parentExpires)
+		if errors.Is(err, sql.ErrNoRows) {
+			return accessView{}, errBadToken
+		}
+		if err != nil {
+			return accessView{}, err
+		}
+		if !now.Before(parseTS(parentExpires)) {
+			return accessView{}, errBadToken
+		}
+	} else if v.Act != "" {
 		return accessView{}, errBadToken
 	}
 	g.AuthTime, g.CreatedAt, g.LastUsedAt = parseTS(authTime), parseTS(created), parseTS(lastUsed)

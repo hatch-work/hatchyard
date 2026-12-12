@@ -51,8 +51,9 @@ const (
 )
 
 // knownScopes are the scopes the provider grants, in the order a granted
-// scope is stored.
-var knownScopes = []string{"openid", "email", "profile", "hatchyard:team"}
+// scope is stored. scopeNeeds is the "Needs you" queue (needs_api.go);
+// scopeNeedsAssist is not here, as only token exchange grants it.
+var knownScopes = []string{"openid", "email", "profile", "hatchyard:team", scopeNeeds}
 
 // oneParam is parameter k of q and whether it was given at most once (OAuth
 // refuses a repeated parameter).

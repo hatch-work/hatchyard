@@ -872,6 +872,51 @@ ALTER TABLE orders ADD COLUMN volume_state TEXT NOT NULL DEFAULT '';
 ALTER TABLE orders ADD COLUMN volume_detached_at TEXT;
 CREATE INDEX orders_kept_volumes ON orders(team_id, volume_state);
 `,
+	`
+-- The "Needs you" queue (needs_store.go): a team's approvals, tasks and
+-- questions, which Hatch reads over /api/needs. Nothing is ever deleted:
+-- a closed item keeps its row, and needs_events is the append-only record
+-- of every create, close, reopen, assign and decide. Member ids are
+-- account ids; created_by and closed_by have no foreign key, so an item
+-- outlives its people. approvers is a JSON array of account ids. source_ref
+-- is '' when the source gave none; a non-empty one is unique per team and
+-- source, so a retried create finds the first item.
+CREATE TABLE needs_items (
+  id TEXT PRIMARY KEY,
+  team_id INTEGER NOT NULL REFERENCES teams(id),
+  kind TEXT NOT NULL CHECK (kind IN ('approval','task','question')),
+  title TEXT NOT NULL, link TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL, source_ref TEXT NOT NULL DEFAULT '',
+  created_by INTEGER NOT NULL, created_by_assistant INTEGER NOT NULL DEFAULT 0,
+  assignee INTEGER, approvers TEXT NOT NULL DEFAULT '[]',
+  state TEXT NOT NULL CHECK (state IN ('open','done','dismissed','approved','declined')),
+  closed_by INTEGER, closed_by_assistant INTEGER NOT NULL DEFAULT 0, closed_at TEXT,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL);
+CREATE UNIQUE INDEX needs_items_ref ON needs_items(team_id, source, source_ref) WHERE source_ref != '';
+CREATE INDEX needs_items_state ON needs_items(team_id, state, created_at);
+CREATE INDEX needs_items_closed ON needs_items(team_id, closed_at) WHERE closed_at IS NOT NULL;
+CREATE TABLE needs_events (
+  id INTEGER PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES needs_items(id),
+  team_id INTEGER NOT NULL,
+  action TEXT NOT NULL CHECK (action IN ('create','close','reopen','assign','decide')),
+  actor INTEGER NOT NULL, assistant INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '', at TEXT NOT NULL);
+CREATE INDEX needs_events_item ON needs_events(item_id, id);
+CREATE TRIGGER needs_items_kept BEFORE DELETE ON needs_items
+  BEGIN SELECT RAISE(ABORT, 'needs items are never deleted'); END;
+CREATE TRIGGER needs_events_kept BEFORE DELETE ON needs_events
+  BEGIN SELECT RAISE(ABORT, 'needs events are never deleted'); END;
+CREATE TRIGGER needs_events_fixed BEFORE UPDATE ON needs_events
+  BEGIN SELECT RAISE(ABORT, 'needs events are never changed'); END;
+-- An assistant token (oauth_exchange.go): act is 'assistant' on a token
+-- made by token exchange, '' on every other; parent_hash is the access
+-- token it was exchanged from, which must still be good for it to work.
+ALTER TABLE oauth_access_tokens ADD COLUMN act TEXT NOT NULL DEFAULT '';
+ALTER TABLE oauth_access_tokens ADD COLUMN parent_hash TEXT;
+CREATE INDEX oauth_access_parent ON oauth_access_tokens(parent_hash) WHERE parent_hash IS NOT NULL;
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

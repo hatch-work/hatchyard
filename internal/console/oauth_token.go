@@ -69,6 +69,8 @@ func (s *Server) tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 		s.codeGrant(w, r, client, form)
 	case gt == "refresh_token":
 		s.refreshGrant(w, r, client, form)
+	case gt == grantTokenExchange:
+		s.exchangeGrant(w, r, client, form)
 	default:
 		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type")
 	}
