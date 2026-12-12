@@ -178,12 +178,14 @@ to see the building blocks on this gateway and the tools its own key can call.
   "networks", "allow_from": [{"cidr": "203.0.113.0/24", "label": "Head
   office"}]}` limits the app to those networks, and `{"name": "crm", "mode":
   "anyone"}` opens it again. A single address may be written without a range
-  (`198.51.100.7`). The list replaces the one before. Up to 50 networks;
-  `0.0.0.0/0` and `::/0` are refused (choose `anyone` instead). "Only these
-  networks" with an empty list means nobody can reach the app until a network
-  is added. Every change is in the app's history with the list before and
-  after, and the app is deployed again to apply it (about a minute; a stopped
-  app gets it when it is started). A visitor from another network gets a
+  (`198.51.100.7`). A list replaces the one before; `"mode": "networks"`
+  without `allow_from` keeps it, and only an empty list clears it. Up to 50
+  networks; ranges wider than `/8` (IPv4) or `/16` (IPv6) are refused (choose
+  `anyone` instead). "Only these networks" with an empty list means nobody
+  can reach the app until a network is added. Every change is in the app's
+  history with the list before and after, and the app is deployed again to
+  apply it (about a minute). A stopped app must be started first, and a
+  server without a domain cannot limit it. A visitor from another network gets a
   `403 Forbidden`, and a sleeping app is not woken for them.
 - **Scans:** read the newest scan of a repository and its findings.
 - **Gateway:** `hatchyard.installed` lists the installed building blocks and your tools.

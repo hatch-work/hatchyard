@@ -105,7 +105,7 @@ Example call:
 
 #### `apps.allow_from`
 
-Read or set who can reach an app's addresses: anyone, or only the networks listed (a client's office, for example). With only name it reads the setting. With mode it replaces it, and the app is deployed again to apply it; only a team admin's key or token may change it. Anyone else gets a plain 403 page, and a sleeping app is not woken for them. Every change is kept in the app's history.
+Read or set who can reach an app's addresses: anyone, or only the networks listed (a client's office, for example). With only name it reads the setting. With mode it sets it: networks with allow\_from replaces the list, networks alone keeps it, and an empty allow\_from means nobody yet. The app is deployed again to apply it, so a stopped app must be started first. Ranges wider than /8 (IPv4) or /16 (IPv6) are refused; only a team admin's key or token may change it. Anyone else gets a plain 403 page, and a sleeping app is not woken for them. Every change is kept in the app's history.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |

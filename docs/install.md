@@ -1400,18 +1400,23 @@ curl -X PATCH -H "Authorization: Bearer $key" -H 'Content-Type: application/json
   https://hatchyard.example.com/api/apps/<app id>
 ```
 
-`{"allow_mode": "anyone"}` opens it again. The answer is the app, with a
-`note` on when the change applies: the app is deployed again, which takes
-about a minute. The check is made on every address of the app, its own and
+`{"allow_mode": "anyone"}` opens it again; `{"allow_mode": "networks"}`
+alone keeps the list. The answer is the app, with `applies` (`now`,
+`on_install` or `unchanged`) and a `note`: the app is deployed again, which
+takes about a minute. A stopped app is refused until it is started, and so is
+a server without a domain. The check is made on every address of the app, its own and
 its domains; a visitor from another network gets `403 Forbidden`. A sleeping
 app is not woken by a visitor it would refuse.
 
 The check needs the client's real address. The installer sets Traefik's
 service to `externalTrafficPolicy: Local`, so the address is not replaced on
 the way in; this is applied by `hatchyard up` and by an upgrade, and Traefik
-restarts once when it changes (a few seconds of refused connections). On a
-cluster of more than one machine, a machine without a Traefik pod then answers
-nothing on ports 80 and 443: point the domain only at machines that run one.
+restarts once when it changes (a few seconds of refused connections).
+Every machine the domain points at must run Traefik: with `Local`, one
+without it answers nothing on ports 80 and 443.
+A manual app's setup page is reached through the gateway's setup host
+(`hatchyard-setup.<domain>`), not the app's addresses, so the list does not
+apply to it; a private link from the console guards it.
 Traefik ignores `X-Forwarded-For` for this check, so a client cannot claim
 another address.
 
