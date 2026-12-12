@@ -95,6 +95,30 @@ func TestLiveKeepDisk(t *testing.T) {
 	sh("sed", "-i", `\#/var/lib/hatchyard/data#d`, "/etc/fstab")
 	sh("systemctl", "daemon-reload")
 
+	// 4a. Another key is refused before anything changes: the disk is not
+	// mounted in its place, fstab is as it was, no config folder is made.
+	fstab, err := os.ReadFile("/etc/fstab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := "hyrk_" + strings.Repeat("A", 43)
+	cmd := exec.CommandContext(ctx, bin, "up", "--data-disk", disk, "--recovery-key-file", "-")
+	cmd.Stdin = strings.NewReader(wrong + "\n")
+	if refused, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(refused), "This is not this data disk's recovery key. Nothing on this server or its data disk was changed.") {
+		t.Fatalf("a wrong key: %v\n%s", err, redact(string(refused)))
+	}
+	if after, _ := os.ReadFile("/etc/fstab"); string(after) != string(fstab) {
+		t.Fatal("a refused restore changed /etc/fstab")
+	}
+	for _, p := range []string{"/var/lib/hatchyard/data", "/run/hatchyard-peek"} {
+		if exec.CommandContext(ctx, "mountpoint", "-q", p).Run() == nil {
+			t.Fatalf("a refused restore left the disk mounted at %s", p)
+		}
+	}
+	if _, err := os.Stat("/etc/hatchyard"); err == nil {
+		t.Fatal("a refused restore made /etc/hatchyard")
+	}
+
 	// 4. Back from the disk, the key on standard input.
 	out = hy(key+"\n", "up", "--data-disk", disk, "--recovery-key-file", "-")
 	if strings.Contains(out, key) {

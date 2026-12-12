@@ -337,14 +337,28 @@ func runUp(args []string, io IO) int {
 			return 1
 		}
 	}
-	if err := prepareConfigDir(cfgDir); err != nil {
-		return fail(io, err)
-	}
-
 	ctx, stop := installContext()
 	defer stop()
 	log := stepLogger(io.Stderr)
 	rerun := rerunCommand(fs)
+
+	// A data disk that holds a server's setup record brings that server
+	// back, rather than starting a new one over its data. Its record and
+	// the recovery key are checked on a read-only look at the disk,
+	// before anything on this machine changes.
+	restore := fromDisk{spec: *dataDisk, domain: *domain, ip: *ipFlag, key: givenKey, dir: cfgDir, allowUntestedOS: *allowUntestedOS}
+	if *dataDisk != "" {
+		found, key, err := checkDiskFirst(ctx, io, restore, log)
+		if err != nil {
+			return fail(io, err)
+		}
+		if found {
+			restore.key, restore.checked = &key, true
+		}
+	}
+	if err := prepareConfigDir(cfgDir); err != nil {
+		return fail(io, err)
+	}
 
 	// 3a. The data disk, before k3s, so the first volume is made on it.
 	var disk *config.DataDisk
@@ -354,13 +368,13 @@ func runUp(args []string, io IO) int {
 			return fail(io, fmt.Errorf("%s Nothing else was installed; run again: %s", sentence(err), rerun))
 		}
 		// A disk that holds a server's setup record brings that server
-		// back, rather than starting a new one over its data.
+		// back (checked above, before anything changed).
 		h, found, err := recordOnDisk()
 		if err != nil {
 			return fail(io, fmt.Errorf("%s Nothing else was installed.", sentence(err)))
 		}
 		if found {
-			return restoreOnto(ctx, io, fromDisk{spec: *dataDisk, domain: *domain, ip: *ipFlag, key: givenKey, dir: cfgDir, allowUntestedOS: *allowUntestedOS}, h, disk, log)
+			return restoreOnto(ctx, io, restore, h, disk, log)
 		}
 	}
 

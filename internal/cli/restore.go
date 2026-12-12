@@ -104,6 +104,8 @@ type fromDisk struct {
 	allowUntestedOS           bool
 	// key is the recovery key, when up has read it already.
 	key *setuprecord.Key
+	// checked: checkDiskFirst has checked the record and the key.
+	checked bool
 }
 
 // upFromDisk is up --data-disk's part on a server Hatchyard knows, or
@@ -162,6 +164,18 @@ func upFromDisk(io IO, f fromDisk) (code int, handled bool) {
 	defer stop()
 	log := stepLogger(io.Stderr)
 	log("Looking at the data disk…")
+	if !restoring {
+		// Before anything on this machine changes: what the disk holds,
+		// and every check of its record, the recovery key's included.
+		found, key, err := checkDiskFirst(ctx, io, f, log)
+		if err != nil {
+			return fail(io, err), true
+		}
+		if !found {
+			return fail2(io, "The data disk holds no setup record, so there is no server to bring back from it. Nothing was changed. To install a new server on it, run: sudo hatchyard up --domain example.com --email you@example.com --data-disk "+shellWord(f.spec)), true
+		}
+		f.key, f.checked = &key, true
+	}
 	disk, err := diskDeps.ensure(ctx, f.spec, "", log)
 	if err != nil {
 		return fail(io, fmt.Errorf("%s Nothing else was installed.", sentence(err))), true
@@ -177,6 +191,34 @@ func upFromDisk(io IO, f fromDisk) (code int, handled bool) {
 		return fail(io, fmt.Errorf("%s Nothing else was installed.", sentence(err))), true
 	}
 	return restoreOnto(ctx, io, f, h, disk, log), true
+}
+
+// checkDiskFirst looks at the data disk before anything on this machine is
+// changed (no format, mount, fstab line or drop-in; a disk not mounted yet
+// is read through a temporary read-only mount). When it holds a setup
+// record, every check a restore makes runs now, the recovery key's
+// included, so a refusal leaves the server and the disk as they were.
+// found is false when the disk holds no record; key is the recovery key
+// that opens it.
+func checkDiskFirst(ctx context.Context, io IO, f fromDisk, log func(string)) (found bool, key setuprecord.Key, err error) {
+	_, err = diskDeps.peek(ctx, f.spec, func(root string) error {
+		rec := datadisk.Layout{MountPoint: root}.SetupRecord()
+		h, err := setuprecord.ReadHeader(rec)
+		if errors.Is(err, setuprecord.ErrNoRecord) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found = true
+		c, err := checkRecord(io, f, h, rec, log)
+		key = c.key
+		return err
+	})
+	if err != nil && !strings.HasSuffix(err.Error(), restoreUnchanged) {
+		err = fmt.Errorf("%s%s", sentence(err), restoreUnchanged)
+	}
+	return found, key, err
 }
 
 // restoreOnto brings the server whose record h is on the mounted data disk
@@ -207,19 +249,19 @@ func recordOnDisk() (h setuprecord.Header, found bool, err error) {
 // anything is written.
 func recordRefusal(f fromDisk, h setuprecord.Header) error {
 	if err := h.Check(); err != nil {
-		return fmt.Errorf("%s Nothing on the data disk or of k3s was changed", sentence(err))
+		return fmt.Errorf("%s Nothing on this server or its data disk was changed.", sentence(err))
 	}
 	if newerRelease(h.WrittenBy, Version) {
-		return fmt.Errorf("The setup record on the data disk was written by Hatchyard %s, which is newer than this one (%s). Install Hatchyard %s or newer on this server, then run the same command again. Nothing on the data disk or of k3s was changed", h.WrittenBy, Version, h.WrittenBy)
+		return fmt.Errorf("The setup record on the data disk was written by Hatchyard %s, which is newer than this one (%s). Install Hatchyard %s or newer on this server, then run the same command again. Nothing on this server or its data disk was changed.", h.WrittenBy, Version, h.WrittenBy)
 	}
 	if f.ip != "" {
-		return fmt.Errorf("The data disk holds the server of %s, which comes back on its domain, not on an IP address: leave out --ip. Nothing on the data disk or of k3s was changed", h.Domain)
+		return fmt.Errorf("The data disk holds the server of %s, which comes back on its domain, not on an IP address: leave out --ip. Nothing on this server or its data disk was changed.", h.Domain)
 	}
 	if h.IPMode {
-		return errors.New("The setup record on the data disk is of a server with no domain (IP mode), which Hatchyard cannot bring back yet. Nothing on the data disk or of k3s was changed")
+		return errors.New("The setup record on the data disk is of a server with no domain (IP mode), which Hatchyard cannot bring back yet. Nothing on this server or its data disk was changed.")
 	}
 	if f.domain != "" && f.domain != h.Domain {
-		return fmt.Errorf("The data disk holds the server of %s, not %s. Bring it back on its own domain first (leave out --domain, or use --domain %s), then move it with: sudo hatchyard move --domain %s. Nothing on the data disk or of k3s was changed", h.Domain, f.domain, h.Domain, f.domain)
+		return fmt.Errorf("The data disk holds the server of %s, not %s. Bring it back on its own domain first (leave out --domain, or use --domain %s), then move it with: sudo hatchyard move --domain %s. Nothing on this server or its data disk was changed.", h.Domain, f.domain, h.Domain, f.domain)
 	}
 	return nil
 }
@@ -232,21 +274,31 @@ func hasOwnK3s(dir string) bool {
 	return restoreDeps.k3sInstalled() || recordDeps.paths(dir).HasDatastore()
 }
 
-// restoreFiles puts the record's files back on a new server: k3s's
-// datastore, token, certificates and settings, the node's password and
-// name, then Hatchyard's config folder with the install config last.
-// Every check runs before anything is written; from the restore marker
-// on, a run cut off is finished by the same command.
-func restoreFiles(ctx context.Context, io IO, f fromDisk, h setuprecord.Header, disk *config.DataDisk, log func(string)) (setuprecord.Manifest, error) {
-	var none setuprecord.Manifest
-	const unchanged = " Nothing on the data disk or of k3s was changed"
+// restoreUnchanged ends a refusal made before anything was written.
+const restoreUnchanged = " Nothing on this server or its data disk was changed."
+
+// checkedRecord is what checkRecord found in a setup record: the key that
+// opens it, the install config it holds, and its other config files.
+type checkedRecord struct {
+	key   setuprecord.Key
+	saved config.Install
+	rest  []setuprecord.Entry
+}
+
+// checkRecord runs every check of the setup record at path that a restore
+// makes before it writes anything: the record and this machine, the
+// recovery key, and what the record holds. Nothing is written.
+func checkRecord(io IO, f fromDisk, h setuprecord.Header, path string, log func(string)) (checkedRecord, error) {
+	var c checkedRecord
 	if err := recordRefusal(f, h); err != nil {
-		return none, err
+		return c, err
 	}
-	marker := filepath.Join(f.dir, restoreMarkerFile)
-	p := recordDeps.paths(f.dir)
-	if !fileExists(marker) && hasOwnK3s(f.dir) {
-		return none, errors.New(ownK3sRefusal + unchanged)
+	unchanged := restoreUnchanged
+	if fileExists(filepath.Join(f.dir, restoreMarkerFile)) {
+		// A restore cut off earlier put some files back already.
+		unchanged = " Nothing more was put back; once this is fixed, run the same command again to finish the restore."
+	} else if hasOwnK3s(f.dir) {
+		return c, errors.New(ownK3sRefusal + unchanged)
 	}
 	when := h.WrittenAt.Local().Format("2006-01-02 15:04")
 	state := "while it ran (its last copy)"
@@ -256,39 +308,61 @@ func restoreFiles(ctx context.Context, io IO, f fromDisk, h setuprecord.Header, 
 	log(fmt.Sprintf("The data disk holds the server of %s, as it was %s on %s.", h.Domain, state, when))
 	key, err := recoveryKeyFor(io, f)
 	if err != nil {
-		return none, err
+		return c, err
 	}
 	if h.KeyID != key.ID() {
-		return none, errors.New("This is not the recovery key of this data disk: it opens another server's setup record." + unchanged)
+		return c, errors.New("This is not this data disk's recovery key." + unchanged)
 	}
-	// First a read with nothing written, to check what the record holds.
+	// A read with nothing written, to check what the record holds.
 	log("Opening the setup record…")
-	o, err := setuprecord.Open(recordDeps.layout().SetupRecord(), key, "")
+	o, err := setuprecord.Open(path, key, "")
 	switch {
 	case errors.Is(err, setuprecord.ErrWrongKey):
-		return none, errors.New("This is not the recovery key of this data disk." + unchanged)
+		return c, errors.New("This is not this data disk's recovery key." + unchanged)
 	case errors.Is(err, setuprecord.ErrDamaged):
-		return none, fmt.Errorf("%s It cannot be used to bring the server back; restore the apps from a backup instead (hatchyard backup restore).%s", sentence(err), unchanged)
+		return c, fmt.Errorf("%s It cannot be used to bring the server back; restore the apps from a backup instead (hatchyard backup restore).%s", sentence(err), unchanged)
 	case err != nil:
-		return none, err
+		return c, err
 	}
 	if !o.Datastore {
-		return none, errors.New("The setup record holds no k3s datastore, so the server cannot be brought back from it." + unchanged)
+		return c, errors.New("The setup record holds no k3s datastore, so the server cannot be brought back from it." + unchanged)
 	}
 	if newerK3s(o.Manifest.K3sVersion, cluster.K3sVersion) {
-		return none, fmt.Errorf("The server ran k3s %s, newer than the k3s %s this Hatchyard installs, and a datastore cannot go back to an older k3s. Install the Hatchyard that wrote the record (%s) or newer, then run again.%s", o.Manifest.K3sVersion, cluster.K3sVersion, h.WrittenBy, unchanged)
+		return c, fmt.Errorf("The server ran k3s %s, newer than the k3s %s this Hatchyard installs, and a datastore cannot go back to an older k3s. Install the Hatchyard that wrote the record (%s) or newer, then run again.%s", o.Manifest.K3sVersion, cluster.K3sVersion, h.WrittenBy, unchanged)
 	}
 	if err := checkNodeName(o.Manifest.NodeName); err != nil {
-		return none, fmt.Errorf("%s%s", sentence(err), unchanged)
+		return c, fmt.Errorf("%s%s", sentence(err), unchanged)
 	}
 	cfgBytes, rest, err := splitInstallConfig(o.Config)
 	if err != nil {
-		return none, fmt.Errorf("%s%s", sentence(err), unchanged)
+		return c, fmt.Errorf("%s%s", sentence(err), unchanged)
 	}
-	var saved config.Install
-	if err := yaml.Unmarshal(cfgBytes, &saved); err != nil {
-		return none, fmt.Errorf("The setup record's install config is not valid: %v.%s", err, unchanged)
+	if err := yaml.Unmarshal(cfgBytes, &c.saved); err != nil {
+		return c, fmt.Errorf("The setup record's install config is not valid: %v.%s", err, unchanged)
 	}
+	c.key, c.rest = key, rest
+	return c, nil
+}
+
+// restoreFiles puts the record's files back on a new server: k3s's
+// datastore, token, certificates and settings, the node's password and
+// name, then Hatchyard's config folder with the install config last.
+// Every check runs before anything is written (checkRecord, which up has
+// run already on a read-only look at the disk when f.checked); from the
+// restore marker on, a run cut off is finished by the same command.
+func restoreFiles(ctx context.Context, io IO, f fromDisk, h setuprecord.Header, disk *config.DataDisk, log func(string)) (setuprecord.Manifest, error) {
+	var none setuprecord.Manifest
+	checkLog := log
+	if f.checked {
+		checkLog = func(string) {}
+	}
+	c, err := checkRecord(io, f, h, recordDeps.layout().SetupRecord(), checkLog)
+	if err != nil {
+		return none, err
+	}
+	key, saved, rest := c.key, c.saved, c.rest
+	marker := filepath.Join(f.dir, restoreMarkerFile)
+	p := recordDeps.paths(f.dir)
 
 	// Now the files: from here a run cut off is finished by running again.
 	if err := prepareConfigDir(f.dir); err != nil {
@@ -301,7 +375,8 @@ func restoreFiles(ctx context.Context, io IO, f fromDisk, h setuprecord.Header, 
 		return none, fmt.Errorf("could not clear k3s's old datastore journal: %v", err)
 	}
 	log("Putting k3s's datastore back…")
-	if o, err = setuprecord.Open(recordDeps.layout().SetupRecord(), key, p.Datastore()); err != nil {
+	o, err := setuprecord.Open(recordDeps.layout().SetupRecord(), key, p.Datastore())
+	if err != nil {
 		return none, err
 	}
 	extra := dnsTokenPaths(&saved)
@@ -394,7 +469,7 @@ func recoveryKeyFor(io IO, f fromDisk) (setuprecord.Key, error) {
 		return readRecoveryKeyFile(keyFile)
 	}
 	if !restoreDeps.terminal() {
-		return setuprecord.Key{}, errors.New("The setup record is sealed with this server's recovery key. Give it with --recovery-key-file <file> (or --recovery-key-file - to read it from standard input). Nothing was changed")
+		return setuprecord.Key{}, errors.New("The setup record is sealed with this server's recovery key. Give it with --recovery-key-file <file> (or --recovery-key-file - to read it from standard input)." + restoreUnchanged)
 	}
 	fmt.Fprint(io.Stderr, "Recovery key (it starts with "+setuprecord.KeyPrefix+"; it is not shown as you type): ")
 	s, err := restoreDeps.readSecret()

@@ -83,6 +83,9 @@ type Layout struct {
 	// GuardView is an empty folder where the folders hidden under the
 	// mounts are looked at; "" is /run/hatchyard-guard.
 	GuardView string
+	// PeekView is an empty folder where Peek mounts a disk read-only; ""
+	// is /run/hatchyard-peek.
+	PeekView string
 }
 
 // DefaultLayout is the layout of every Hatchyard server.

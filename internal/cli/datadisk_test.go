@@ -17,6 +17,7 @@ import (
 // fakeDisk replaces what the data disk does to the machine.
 type fakeDisk struct {
 	ensured []string // spec|uuid
+	peeked  []string // spec
 	grown   []string
 	state   datadisk.State
 	err     error
@@ -38,6 +39,10 @@ func installFakeDisk(t *testing.T) *fakeDisk {
 	diskDeps.grow = func(_ context.Context, uuid string, _ func(string)) error {
 		f.grown = append(f.grown, uuid)
 		return nil
+	}
+	diskDeps.peek = func(_ context.Context, spec string, _ func(string) error) (bool, error) {
+		f.peeked = append(f.peeked, spec)
+		return false, nil // a blank disk
 	}
 	diskDeps.status = func() (datadisk.State, error) { return f.state, nil }
 	diskDeps.goos = func() string { return "linux" }
