@@ -197,28 +197,24 @@ func TestDatabaseLineFromGateway(t *testing.T) {
 	}
 }
 
-// Removing an app whose data outlives it (a database the gateway keeps)
-// says the data is kept until the customer deletes it, in plain words:
-// nothing about a shared database or a locked login.
+// Removing any app keeps its data until the customer deletes it, in plain
+// words: nothing about a shared database, a locked login or 7 days.
 func TestRemoveWordingKeepsData(t *testing.T) {
 	f := newAppTeam(t)
 	appID, path := sleepyApp(t, f, "stats")
-	const before = "Removing the app keeps its data until you choose to delete it"
-	if body := f.admin.do("GET", path, nil).Body.String(); strings.Contains(body, before) || !strings.Contains(body, "Removing keeps the app's data for 7 days") {
-		t.Error("an app with nothing kept past 7 days does not say 7 days")
+	const before = "Removing it keeps its data, so installing it again under the same name brings it back. Delete the data separately when you no longer need it."
+	for _, deps := range [][]gateway.AppDependency{nil, {{As: "db", Recipe: "postgres", Shared: true, Instance: "postgres"}}} {
+		f.g.changeApp(appID, func(a *gateway.App) { a.Dependencies = deps })
+		body := f.admin.do("GET", path, nil).Body.String()
+		// "7 days" is MCP tools' span too: only Remove must not say it.
+		if rm := flat(visibleText(between(body, `aria-labelledby="h-rm"`, `</section>`))); !strings.Contains(rm, before) || strings.Contains(rm, "7 days") {
+			t.Errorf("before removing (%d deps): %s", len(deps), rm)
+		}
+		noHiddenWords(t, "the app page", body)
 	}
-	f.g.changeApp(appID, func(a *gateway.App) {
-		a.Dependencies = []gateway.AppDependency{{As: "db", Recipe: "postgres", Shared: true, Instance: "postgres"}}
-	})
-	body := f.admin.do("GET", path, nil).Body.String()
-	// "7 days" is MCP tools' span too: only Remove must not say it.
-	if !strings.Contains(body, before+", so installing it again under the same name brings it back.") || strings.Contains(between(body, `aria-labelledby="h-rm"`, `</section>`), "7 days") {
-		t.Errorf("before removing: %s", body)
-	}
-	noHiddenWords(t, "the app page", body)
 	f.g.changeApp(appID, func(a *gateway.App) { a.State, a.DataKept = "removed", true })
-	body = f.admin.do("GET", path, nil).Body.String()
-	if !strings.Contains(body, "The app is removed. Its data is kept until you delete it.") {
+	body := f.admin.do("GET", path, nil).Body.String()
+	if !strings.Contains(body, "The app is removed. Data kept until you delete it.") {
 		t.Errorf("removed: %s", body)
 	}
 	noHiddenWords(t, "the removed app's page", body)

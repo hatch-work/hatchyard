@@ -18,8 +18,8 @@
     <summary>Remove this install</summary>
     <form method="post" action="/installs/{{.Install.ID}}/templates/{{.Tmpl.ID}}/remove" class="form">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
-      <p class="help">{{if .Tmpl.AppStack}}Each of its apps is removed, newest first, as removing an app does: its data is kept for a week.{{else}}ArgoCD stops deploying it and its space in the workspace is removed. The repository stays in Gitea: it is your code.{{end}}</p>
-      <label class="check"><input type="checkbox" name="purge" value="1"> Also delete its data now, instead of keeping it for a week</label>
+      <p class="help">{{if .Tmpl.AppStack}}Each of its apps is removed, newest first, as removing an app does. Removing it keeps its data. Delete the data separately when you no longer need it.{{else}}ArgoCD stops deploying it and its space in the workspace is removed. The repository stays in Gitea: it is your code.{{end}}</p>
+      <label class="check"><input type="checkbox" name="purge" value="1"> Also delete its data now</label>
       <div class="field"><label for="confirm">Type {{.Tmpl.InstallName}} to confirm</label><input id="confirm" type="text" name="confirm" required></div>
       <div class="btn-row"><button type="submit" class="btn-danger">Remove {{.Tmpl.InstallName}}</button></div>
     </form>

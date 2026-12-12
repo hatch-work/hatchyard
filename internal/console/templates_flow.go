@@ -577,7 +577,7 @@ func installSteps(p *templates.Plan) []templateStep {
 // removeSteps are the runner's steps for taking an install away. The
 // repository stays: it is the team's code.
 func removeSteps(purge bool) []templateStep {
-	what := "Remove the install's space in the workspace; its data is kept for a week"
+	what := "Remove the install's space in the workspace; its data is kept until you delete it"
 	if purge {
 		what = "Remove the install's space in the workspace and delete its data"
 	}

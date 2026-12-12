@@ -369,11 +369,13 @@ step follows the newest commit, so push a fix first). Installs on different
 stacks move at the same time; those on one stack take turns. When it is done
 the page says where the site is live and what to ask your AI. **Remove**
 deletes the ArgoCD applications with what they run and waits until their
-pods are gone, then removes the namespace (its data is kept until you ask
-to delete it: nothing deletes it on its own, and the stack keeps a record of
-the kept data until then) and forgets the console's record; the page says what was kept. The
-repository always stays in Gitea, since it is your code. A removed install's
-name can be used again.
+pods are gone, then removes the namespace (its data is kept until someone
+deletes it, unless you ask to delete it now; the stack keeps a record of the
+kept data until then) and forgets the console's record; the page says what
+was kept. Nothing deletes the data automatically. The repository always
+stays in Gitea, since it is your code. A removed install's name can be used
+again only after its data is purged; reusing it for a different app is
+refused.
 
 ## Your own domain
 
@@ -596,10 +598,11 @@ For real payments, repeat with the live key and `--live`, with the owner's
 OK.
 
 Not built yet: stopping the apps of a workspace whose plan is unpaid or has
-ended (planned: 14 days after the payment stopped or the plan ended), and
-deleting its data (planned: 30 days after it stopped, with a warning email
-first). Until then such a workspace keeps running and its data is kept;
-Health lists it, so you can stop or remove it by hand. When a plan cancelled
+ended (planned: 14 days after the payment stopped or the plan ended). Its
+data is never deleted automatically: a stopped workspace keeps it, and
+choosing a plan again starts the apps. Until the stop is built, such a
+workspace keeps running; Health lists it, so you can stop or remove it by
+hand. When a plan cancelled
 for the end of its period ends, the workspace keeps running and shows Needs
 your input.
 

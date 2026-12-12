@@ -242,15 +242,3 @@ func (s *Server) appDepRowsOf(a gateway.App) []appDepRow {
 	}
 	return out
 }
-
-// dataKeptOnRemove reports whether removing the app keeps its data until
-// it is deleted: true when the gateway recorded a database for it on a
-// shared instance, which outlives the app.
-func dataKeptOnRemove(a gateway.App) bool {
-	for _, d := range a.Dependencies {
-		if d.Shared {
-			return true
-		}
-	}
-	return false
-}

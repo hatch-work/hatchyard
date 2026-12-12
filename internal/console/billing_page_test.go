@@ -79,7 +79,7 @@ func TestBillingPageStates(t *testing.T) {
 		{"canceled, not held", func(s *billingSub) { s.Status = subCanceled }, "", "Needs your input",
 			"Your plan has ended. Choose a plan to keep your workspace running.", "Choose a plan", false, false},
 		{"canceled, held", func(s *billingSub) { s.Status = subCanceled }, holdEnded, "Stopped",
-			"Your plan has ended. Your data is kept until 11 Feb 2027. Choose a plan to start your workspace again.", "Choose a plan", false, false},
+			"Your plan has ended, so your workspace's apps are stopped. Their data is kept. Choose a plan to start them again.", "Choose a plan", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newBillingEnv(t)
@@ -356,7 +356,6 @@ func TestBillingFormsCSP(t *testing.T) {
 
 func TestWorkspaceAPIPlanStatus(t *testing.T) {
 	// The order of the checks, for every role.
-	until := periodEnd.Add(dataKept)
 	for _, tc := range []struct {
 		f            workspaceFacts
 		role         Role
@@ -368,10 +367,10 @@ func TestWorkspaceAPIPlanStatus(t *testing.T) {
 		{workspaceFacts{Servers: true, PastDue: true}, RoleDeveloper, "Needs your input", linePastDueMember},
 		{workspaceFacts{Servers: true, PastDue: true, Held: holdUnpaid}, RoleAdmin, "Stopped", lineUnpaidAdmin},
 		{workspaceFacts{Servers: true, Held: holdUnpaid}, RoleContributor, "Stopped", lineUnpaidMember},
-		{workspaceFacts{Servers: true, Held: holdEnded, DataUntil: until}, RoleAdmin, "Stopped",
-			"Your plan has ended. Your data is kept until 11 Feb 2027. Choose a plan to start your workspace again."},
-		{workspaceFacts{Held: holdEnded, DataUntil: until}, RoleDeveloper, "Stopped",
-			"Your team's plan has ended. Your data is kept until 11 Feb 2027. Ask a team admin to choose a plan in Billing."},
+		{workspaceFacts{Servers: true, Held: holdEnded}, RoleAdmin, "Stopped",
+			"Your plan has ended, so your workspace's apps are stopped. Their data is kept. Choose a plan to start them again."},
+		{workspaceFacts{Held: holdEnded}, RoleDeveloper, "Stopped",
+			"Your team's plan has ended, so the workspace's apps are stopped. Their data is kept. Ask a team admin to choose a plan in Billing."},
 	} {
 		if got := workspaceWords(tc.f, tc.role); got.Status != tc.status || got.Line != tc.line || got.ServerExists != tc.f.Servers {
 			t.Errorf("%+v as %s: %+v, want %s %q", tc.f, tc.role, got, tc.status, tc.line)
@@ -430,7 +429,7 @@ func TestWorkspaceAPIPlanStatus(t *testing.T) {
 	if err := e.store.PutHold(team, holdEnded, e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
-	check("canceled, held", subCanceled, "Standard", lineEndedAdmin(until), lineEndedMember(until), "Stopped")
+	check("canceled, held", subCanceled, "Standard", lineEndedAdmin, lineEndedMember, "Stopped")
 	if err := e.store.DeleteHold(team); err != nil {
 		t.Fatal(err)
 	}

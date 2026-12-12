@@ -139,7 +139,7 @@ a member types into are outside them. */}}
 
   <section class="sec rm" aria-labelledby="h-rm">
     <header><h2 id="h-rm">Remove {{.Name}}</h2></header>
-    {{if not $v.Gone}}<p class="calm">Removes {{.Name}} from {{$.Install.Name}}. {{if .KeepsData}}Removing the app keeps its data until you choose to delete it, so installing it again under the same name brings it back.{{else}}Removing keeps the app's data for 7 days, so installing it again under the same name brings it back.{{end}}</p>
+    {{if not $v.Gone}}<p class="calm">Removes {{.Name}} from {{$.Install.Name}}. Removing it keeps its data, so installing it again under the same name brings it back. Delete the data separately when you no longer need it.</p>
     {{if $.CanDeploy}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <label class="check"><input type="checkbox" name="purge" value="1"> Delete its data now too</label>
@@ -149,7 +149,7 @@ a member types into are outside them. */}}
         <p class="help">Deleting data cannot be undone, and the installer agent does not ask again.</p>
       </div>
       <button type="submit" name="action" value="remove" class="btn-danger">Remove {{.Name}}</button>
-    </form>{{end}}{{else if .DataKept}}<p class="calm">{{if .DataKeptUntil}}The app is removed. Data kept until {{.DataKeptUntil}}.{{else if .KeepsData}}The app is removed. Its data is kept until you delete it.{{else}}The app is removed and its data is kept for 7 days.{{end}} Install it again to bring it back.</p>
+    </form>{{end}}{{else if .DataKept}}<p class="calm">The app is removed. Data kept until {{if .DataKeptUntil}}{{.DataKeptUntil}}{{else}}you delete it{{end}}. Install it again to bring it back.</p>
     {{if $.CanDeploy}}<form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/requests" class="form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="purge" value="1">

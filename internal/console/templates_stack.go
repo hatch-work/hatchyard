@@ -22,7 +22,7 @@ package console
 // When an app fails, the run stops there and says which app and why; the
 // apps before it stay installed (nothing is rolled back). Try again queues
 // the failed app again. Removing a stack removes its apps newest first and
-// keeps their data for a week, as removing an app does.
+// keeps their data until someone deletes it, as removing an app does.
 //
 // A runApp step's ref is space-separated words: app=<the app's id> from
 // the start, then req=<the queued request's id>, and state=<the app's
@@ -403,7 +403,7 @@ func stackRemoveSteps(p *templates.Plan, steps []templateStep, purge bool) []tem
 		if i < len(plan) {
 			name = plan[i].App
 		}
-		what := "Remove " + name + "; its data is kept for a week"
+		what := "Remove " + name + "; its data is kept until you delete it"
 		if purge {
 			what = "Remove " + name + " and delete its data"
 		}
@@ -607,7 +607,7 @@ func (s *Server) stepUnapp(ctx context.Context, ops templateOps, sp templateStep
 	if ref.purge {
 		return stepResult{state: "done", ref: sp.Ref, detail: "Removed " + a.Name + " with its data."}
 	}
-	return stepResult{state: "done", ref: sp.Ref, detail: "Removed " + a.Name + "; its data is kept for 7 days."}
+	return stepResult{state: "done", ref: sp.Ref, detail: "Removed " + a.Name + "; its data is kept until you delete it."}
 }
 
 // stepForgetApps drops each removed app's record on the stack, its
@@ -648,7 +648,7 @@ func (s *Server) stepForgetApps(ctx context.Context, ti *templateInstall, ops te
 	}
 	switch {
 	case len(kept) > 0:
-		return stepResult{state: "done", detail: "Removed. Kept: the data of " + strings.Join(kept, ", ") + " in the workspace for 7 days; each app's page in this workspace can delete it sooner."}
+		return stepResult{state: "done", detail: "Removed. Kept: the data of " + strings.Join(kept, ", ") + " in the workspace until you delete it, from each app's page in this workspace."}
 	case purged:
 		return stepResult{state: "done", detail: "Removed with the apps' data."}
 	}

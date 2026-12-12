@@ -607,7 +607,7 @@ func (s *Server) stepForget(ctx context.Context, ti *templateInstall, ops templa
 		_ = s.store.DeleteStackApp(ti.TeamID, ti.StackID, ti.AppID)
 	}
 	if kept {
-		return stepResult{state: "done", detail: "Removed. Kept: its data in the workspace for 7 days (the app's page in this workspace can delete it sooner), and its repository in Gitea, which is your code."}
+		return stepResult{state: "done", detail: "Removed. Kept: its data in the workspace until you delete it (from the app's page in this workspace), and its repository in Gitea, which is your code."}
 	}
 	if purged {
 		return stepResult{state: "done", detail: "Removed with its data. Kept: its repository in Gitea, which is your code."}

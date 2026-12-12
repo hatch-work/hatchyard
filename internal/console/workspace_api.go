@@ -39,20 +39,14 @@ const (
 	// A canceled plan before its workspace is held: the apps still run.
 	lineCanceledAdmin  = "Your plan has ended. Choose a plan to keep your workspace running."
 	lineCanceledMember = "Your team's plan has ended. Ask a team admin to choose a plan in Billing."
+	// A canceled plan whose workspace is held: the apps are stopped. Its
+	// data is never deleted automatically, so the line gives no date.
+	lineEndedAdmin  = "Your plan has ended, so your workspace's apps are stopped. Their data is kept. Choose a plan to start them again."
+	lineEndedMember = "Your team's plan has ended, so the workspace's apps are stopped. Their data is kept. Ask a team admin to choose a plan in Billing."
 )
 
 // billingDate is how billing's pages and lines write a date: 12 Jan 2027.
 const billingDate = "2 Jan 2006"
-
-// lineEndedAdmin and lineEndedMember are the words of a team whose plan
-// has ended, its data kept until until.
-func lineEndedAdmin(until time.Time) string {
-	return "Your plan has ended. Your data is kept until " + until.Format(billingDate) + ". Choose a plan to start your workspace again."
-}
-
-func lineEndedMember(until time.Time) string {
-	return "Your team's plan has ended. Your data is kept until " + until.Format(billingDate) + ". Ask a team admin to choose a plan in Billing."
-}
 
 // workspaceState is a team's workspace as a customer sees it: one of the
 // four words, its line, and whether a server is there.
@@ -82,9 +76,7 @@ type workspaceFacts struct {
 	// and the workspace not yet held, so its apps still run.
 	PastDue, Ended bool
 	// Held is why billing stops the workspace: "", holdUnpaid or holdEnded.
-	// DataUntil is when an ended plan's data is deleted (deleteAt).
-	Held      string
-	DataUntil time.Time
+	Held string
 }
 
 // workspaceWords is the state for f, as a member with role reads it: a
@@ -95,9 +87,9 @@ func workspaceWords(f workspaceFacts, role Role) workspaceState {
 	admin := role == RoleAdmin
 	switch {
 	case f.Held == holdEnded && admin:
-		return workspaceState{shownLabel(shownStopped), lineEndedAdmin(f.DataUntil), f.Servers}
+		return workspaceState{shownLabel(shownStopped), lineEndedAdmin, f.Servers}
 	case f.Held == holdEnded:
-		return workspaceState{shownLabel(shownStopped), lineEndedMember(f.DataUntil), f.Servers}
+		return workspaceState{shownLabel(shownStopped), lineEndedMember, f.Servers}
 	case f.Held == holdUnpaid && admin:
 		return workspaceState{shownLabel(shownStopped), lineUnpaidAdmin, f.Servers}
 	case f.Held == holdUnpaid:
@@ -177,9 +169,6 @@ func (s *Server) teamWorkspace(teamID int64, role Role) (workspaceState, error) 
 			f.Held = held
 			f.PastDue = held == "" && (sub.Status == subPastDue || sub.Status == subUnpaid)
 			f.Ended = held == "" && sub.Status == subCanceled
-			if held == holdEnded && sub.EndedAt != nil {
-				f.DataUntil = deleteAt(*sub)
-			}
 		}
 	}
 	return workspaceWords(f, role), nil

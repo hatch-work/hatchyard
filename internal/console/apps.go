@@ -131,8 +131,9 @@ type appRow struct {
 	Settings []settingRow
 	Creds    []appCredRow
 	DataKept bool
-	// DataKeptUntil is the day a removed app's kept data is deleted, in
-	// words ("18 Dec 2026"); empty when the gateway gives no day.
+	// DataKeptUntil is the day a server on an older release deletes a
+	// removed app's kept data, in words ("18 Dec 2026"). Empty when the
+	// server gives no day: its data is then kept until someone deletes it.
 	DataKeptUntil string
 	CanForget     bool
 	// Ours is true when the signed-in member's team installed the app.
@@ -162,10 +163,8 @@ type appRow struct {
 	// running and can be removed, but not upgraded or installed again.
 	NotInCatalog bool
 	// Deps are what the app uses ("PostgreSQL"), as the gateway recorded
-	// them; empty when the gateway does not say (an older one). KeepsData
-	// is true when removing the app keeps its data until it is deleted.
-	Deps      []appDepRow
-	KeepsData bool
+	// them; empty when the gateway does not say (an older one).
+	Deps []appDepRow
 	// OpState and OpMessage are the gateway's own state and message, set
 	// only for a site admin: what went wrong is for us to fix, not for
 	// the customer to read.
@@ -385,7 +384,7 @@ func (s *Server) appRowOf(r *http.Request, in *Install, a gateway.App) appRow {
 	} else if _, known := s.recipes[a.Recipe]; a.NotInCatalog || !known {
 		row.NotInCatalog = true
 	}
-	row.Deps, row.KeepsData = s.appDepRowsOf(a), dataKeptOnRemove(a)
+	row.Deps = s.appDepRowsOf(a)
 	if a.State == "removed" && a.DataKept {
 		row.DataKeptUntil = dataKeptUntil(a.Message)
 	}
@@ -1259,9 +1258,11 @@ func sentence(s string) string {
 	return s
 }
 
-// keptUntilRe finds the day in the message the gateway keeps for a removed
-// app whose data is kept ("removed; the data is kept until 2026-12-18"),
-// the day the gateway's apps.list gives as data_kept_until.
+// keptUntilRe finds the day in the message a server on an older release
+// keeps for a removed app whose data it deletes on that day ("removed; the
+// data is kept until 2026-12-18"), the day its apps.list gives as
+// data_kept_until. Newer servers keep the data until someone deletes it
+// and give no day.
 var keptUntilRe = regexp.MustCompile(`kept until (\d{4}-\d{2}-\d{2})`)
 
 // dataKeptUntil is that day in words, or "" when msg has none.

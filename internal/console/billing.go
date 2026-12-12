@@ -417,22 +417,13 @@ func (s *Server) teamUnplaced(teamID int64) (bool, error) {
 // nothing until held workspaces exist (Task 9 releases the hold here).
 func (s *Server) afterPayment(ctx context.Context, teamID int64) {}
 
-// dataKept is how long a team's data is kept after its plan ended (R10).
-const dataKept = 30 * 24 * time.Hour
-
-// deleteAt is when an ended plan's data is deleted: the end (EndedAt) plus
-// dataKept (R10). Only a canceled subscription has an end, so call it only
-// for one.
-func deleteAt(sub billingSub) time.Time {
-	return sub.EndedAt.Add(dataKept)
-}
-
 // billingLine is the Billing page's status word and line for sub, held as
-// teamBilling gives it, with deleteAt for an ended plan (spec §5.6).
-func billingLine(sub billingSub, held string, deleteAt time.Time) (status, line string) {
+// teamBilling gives it (spec §5.6). An ended plan's data is never deleted
+// automatically (owner, 2026-12-11), so no line gives a delete date.
+func billingLine(sub billingSub, held string) (status, line string) {
 	switch {
 	case held == holdEnded:
-		return shownLabel(shownStopped), lineEndedAdmin(deleteAt)
+		return shownLabel(shownStopped), lineEndedAdmin
 	case held == holdUnpaid:
 		return shownLabel(shownStopped), lineUnpaidAdmin
 	case sub.Status == subCanceled:
@@ -512,11 +503,7 @@ type billingView struct {
 
 // billingViewOf is the Billing page of sub, held as teamBilling gives it.
 func billingViewOf(sub billingSub, held string) billingView {
-	var until time.Time
-	if sub.Status == subCanceled && sub.EndedAt != nil {
-		until = deleteAt(sub)
-	}
-	status, line := billingLine(sub, held, until)
+	status, line := billingLine(sub, held)
 	v := billingView{Status: status, Line: line}
 	if p, ok := planByID(sub.Plan); ok {
 		v.Plan = p.Name
