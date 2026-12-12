@@ -662,9 +662,9 @@ are never deleted automatically.
 - **Hours without readings** (a server that did not check in) count as
   exactly the included room: we never bill for what we did not measure.
 - **Price**: one per-GB-month price, in code (a month is 730 hours).
-  Proposed: **$10 per GB-month**, under both plans' own price per GB
+  Decided: **$10 per GB-month** (owner, 2026-12-12), under both plans' own price per GB
   (Standard $19 for 1 GB, Plus about $16 per GB), so overage never reads as
-  a penalty. The owner confirms it (section 18).
+  a penalty. Approved.
 - **Monthly plans**: when Stripe drafts the renewal invoice (the
   `invoice.created` webhook; a subscription's draft stays open for about an
   hour), the console adds one invoice item for the period just ended:
@@ -1094,8 +1094,8 @@ server key.
 
 1. **The monthly spend ceiling** (`HATCHYARD_CONSOLE_FLEET_MAX_MONTHLY_USD`).
    No fleet server is created automatically until it is set.
-2. **The overage price.** Proposed $10 per GB-month, charged by the
-   period's average (9.2).
+2. **The overage price.** Decided 2026-12-12: $10 per GB-month, charged by
+   the period's average (9.2).
 3. **The cost of the spare.** One idle 8 GB server is paid for at all
    times once there is a paying team. With one or two teams, that roughly
    doubles hosting cost. It is the price of "never wait".
