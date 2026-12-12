@@ -796,3 +796,138 @@ above, and what is still open:
 - **The catalog has 19 recipes**, each with a golden file
   (`internal/dockerrender/testdata`), plus one per shared instance. All
   render and pass the guard; none needed a recipe change.
+
+### 11.1 The runtime pieces (second part, 2026-12-12)
+
+Built next, still without touching the engine, gateway or console:
+`cmd/hy-probe` (`internal/hyprobe`), `internal/caddyadmin`,
+`internal/netguard`, `internal/subnets`, `internal/dockerruntime`, the
+narrow exec in `internal/dockerapi`, `deploy/docker/Dockerfile`, and the
+CLI commands `volume-prepare` and `netguard`. Then a live run
+(`go test -tags dockerlive ./internal/dockerruntime`) on a throwaway Ubuntu
+24.04 server with Docker Engine 29 from Docker's apt repository.
+
+- **hy-probe** takes three forms: `http <port> <path> <host>` and
+  `tcp <port>` (the health checks the renderer writes, against the
+  container's own interface address) and `request <url>` (one GET, the
+  status line and at most 1 MB of body on stdout). Exit 0 or 1, no flags,
+  no environment, no proxy, redirects not followed. Static, standard
+  library only, 6 MB. Section 3.8's "request as JSON on stdin" became a
+  plain URL: only a GET of the container's own loopback is needed so far.
+- **The probe volume** is a compose volume (`hatchyard-probe`, role
+  `probe`) that only the runner mounts, read-write; the runner copies
+  `/usr/local/bin/hy-probe` from its image into it at start
+  (`dockerruntime.FillProbe`, an atomic rename, skipped when unchanged).
+  Apps mount it read-only. Filling at every start keeps it in step with
+  the image after an upgrade, which Docker's copy-on-first-mount would not.
+- **One exec.** `dockerapi.ExecAllowed` takes the container and an argument
+  list and refuses, before the daemon is asked, anything but: in an app or
+  dependency, `hy-probe request http://127.0.0.1:<port>/<path>` (path
+  limited to plain URL characters); in a shared instance, its own
+  `ExecCommand`, `DumpCommand(db)` or `RestoreCommand(db)` from
+  `internal/shareddb`, compared argument by argument. No user, environment,
+  privileges or terminal is sent. stdin is written over the hijacked
+  connection Docker gives an attached exec, then half-closed. A source
+  scan holds `ExecAllowed` to one caller in the module
+  (`dockerruntime.exec`). Live: the shared PostgreSQL took
+  `ProvisionSQL`, `LockSQL` and `DropSQL` this way.
+- **Image VOLUME lines** (the open point above): after the pull the
+  runtime reads the image's `Config.Volumes`. A path a recipe volume or
+  tmpfs covers exactly is fine; one inside a recipe volume is refused (a
+  tmpfs there would hide the app's own data); any other gets a tmpfs capped
+  at the size's scratch disk, as on Kubernetes, where such a path is part
+  of the container's own files and goes with it. No anonymous volume is
+  ever made.
+- **Deploy and rollback** follow 3.6. A container is replaced only when
+  the hash of its spec (label `work.hatch.spec`) changed. volume-prepare
+  runs on every deploy (it does nothing when the owner is right already)
+  and walks the volume only when its top folder's owner differs. A
+  replaced shared instance rejoins its consumers' networks before it
+  starts. A failed health check or a route Caddy refuses removes the new
+  containers and renames each `-prev` back; the error carries the last 50
+  log lines with the recipe's secret values replaced by `[hidden]`.
+- **Status words.** `dockerruntime.Status` reports running, starting,
+  stopped, failed or missing per app; the gateway maps them to the
+  customer words (Running / Setting up / Needs your input) when it is
+  wired.
+- **Subnets.** The app range is the first of 10.200.0.0/16 to
+  10.250.0.0/16 that overlaps no Docker network and no host route. The
+  runner has no network, so the host's routes come from the netguard
+  container's `hatchyard netguard routes` (the host's `/proc/net/route`).
+  `dockerapi.NetworkSubnets` reads the ranges of every Docker network, and
+  only the ranges: no names or ids of networks Hatchyard did not make.
+- **Egress rules.** Two chains of Hatchyard's own, written in one
+  `iptables-restore --noflush` step: `HY-EGRESS` from `DOCKER-USER` and
+  `HY-INPUT` from `INPUT` (traffic an app sends to the host itself is
+  delivered, not forwarded, so `DOCKER-USER` never sees it: the host's SSH
+  port was reachable from an app network until `HY-INPUT` was added). An
+  allowed packet RETURNs instead of being accepted, so Docker's own rules,
+  which keep app networks apart, still run. Caddy's published 80/443 are
+  matched by the port the packet was sent to (`--ctorigdstport`), since
+  Docker has changed its destination to Caddy's container by then. The
+  image carries Alpine's iptables, which is the nf_tables variant, the
+  same as Ubuntu 22.04/24.04's; a box whose Docker uses the legacy
+  backend would get its rules in the wrong place. `netguard check`
+  compares `iptables -S` with the rules and reports differences for the
+  5-minute check. A box without `DOCKER-USER` (Docker's nftables backend,
+  `"iptables": false`) is refused with a plain message.
+- **The netguard container** ran live as
+  `docker run --rm --network host --cap-drop ALL --cap-add NET_ADMIN
+  <image> netguard apply ...`: NET_ADMIN alone is enough. Its guard
+  profile (host network) is still to add to `dockerguard`; the live run
+  started it with the docker CLI.
+- **Caddy routes.** One route per host with `@id` `hy-route_<app>_<host>`,
+  inserted first in the one HTTP server (or the one on :443), replaced in
+  place with PATCH, removed by id. The admin API over a unix socket accepts
+  only the Host values "", 127.0.0.1 and ::1. Routes added through the API
+  get Caddy's ordinary automatic certificates in domain mode; on-demand
+  issuance (ask-gated) for an app's own domains still needs an on-demand
+  automation policy, to add with the custom-domain work.
+  `caddyadmin.AskHandler` and `HostSet` are the ask endpoint's logic;
+  standalone serves it, and only the runner holds the admin socket, so the
+  approved hosts come from the gateway's records, not from Caddy.
+
+Found live and fixed in `compose.yaml`:
+
+- **Caddy did not start in local mode**: `email {$HATCHYARD_EMAIL}` with
+  no `.env` is an `email` directive with no argument. The line is gone
+  (Let's Encrypt no longer mails about expiry; Caddy renews by itself),
+  and a test now checks every value the Caddyfile reads has a non-empty
+  default.
+- **App hosts got TLS on port 8080 in local mode** ("Client sent an HTTP
+  request to an HTTPS server"): Caddy counts a listener on any port but
+  its HTTP port as HTTPS once it holds a host name. The Caddyfile now sets
+  `http_port {$HATCHYARD_HTTP_PORT}`: 8080 by default (local mode), 80 in
+  the `.env` the install script writes for domain mode.
+
+Confirmed live: Docker's DNS answers the dotted aliases
+(`postgres.hatchyard-data.svc` from an app network); volume-prepare from
+Hatchyard's own image gives volumes to uid 999 (PostgreSQL) and 1000
+(Uptime Kuma); before the egress rules both the metadata address and the
+host's SSH port answered from an app network, after them neither did,
+while the internet, the app's own network and the shared database did;
+app networks cannot reach each other, also not through a shared instance
+joined to both; remove keeps the volume and an install again uses it.
+
+Still open:
+
+- **Local mode's domain.** `recipes.Resolve` refuses a one-label domain
+  such as `localhost`, so apps cannot be resolved for `*.localhost` yet;
+  the live run used `example.test`. Local mode needs that rule relaxed
+  for `localhost` only.
+- **Caddy's default route.** A container on several networks takes its
+  default gateway from one of them; Caddy, joined to app networks after
+  `hy-front`, may send its own outgoing traffic (ACME) through an app
+  network. That passes the egress rules (the internet is allowed) but
+  should be pinned to `hy-front` with Docker's gateway priority (Engine 28
+  and newer) when the runner joins Caddy. Likewise a shared instance's
+  home network is internal, yet joining an app network gives it a way
+  out.
+- **Builds of the image** take about 8 minutes on 2 vCPUs (the hatchyard
+  binary); the release should build it once per architecture and sign the
+  digest into `compose.yaml`.
+- Not built yet: the engine's `Runtime` split, `runnerclient` in the
+  gateway, the runner and standalone commands (with their entrypoints and
+  privilege drop), the netguard and backup-helper guard profiles, the
+  5-minute rule check loop, disk measurement, and shared-database dumps
+  through the runtime (the exec allowlist already takes them).
