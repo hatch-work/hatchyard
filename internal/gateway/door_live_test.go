@@ -69,12 +69,13 @@ func liveRun(ctx context.Context, t *testing.T, name string, args ...string) str
 }
 
 // liveReq sends one request through Traefik exactly as written: the path
-// is not cleaned on the way, so .., // and %2e%2e reach Traefik as sent.
+// is not cleaned on the way, so .., // and %2e%2e reach Traefik as sent. A
+// connection Traefik drops (while it starts) is status 0.
 func liveReq(t *testing.T, host, method, path string, hdr map[string]string) (int, http.Header, string) {
 	t.Helper()
 	c, err := tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", "127.0.0.1:"+liveDoorPort, &tls.Config{ServerName: host, InsecureSkipVerify: true})
 	if err != nil {
-		t.Fatal(err)
+		return 0, http.Header{}, err.Error()
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(20 * time.Second))
@@ -85,11 +86,11 @@ func liveReq(t *testing.T, host, method, path string, hdr map[string]string) (in
 	}
 	b.WriteString("\r\n")
 	if _, err := io.WriteString(c, b.String()); err != nil {
-		t.Fatal(err)
+		return 0, http.Header{}, err.Error()
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
-		t.Fatal(err)
+		return 0, http.Header{}, err.Error()
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	resp.Body.Close()
