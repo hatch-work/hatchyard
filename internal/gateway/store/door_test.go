@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -32,12 +33,23 @@ func TestAppAccessRoundTrip(t *testing.T) {
 	if got, _, _ = s.GetApp(a.ID); got.Access != model.AccessAnyone || !slices.Equal(got.Members, []int64{3, 8}) {
 		t.Fatalf("anyone read back: %q %v", got.Access, got.Members)
 	}
+	// Only the people listed, and nobody listed: kept as such, never read
+	// back as the whole team.
+	if _, err = s.UpdateApp(a.ID, func(x *model.App) error {
+		x.Access, x.MemberScope, x.Members = model.AccessMembers, model.MemberScopeListed, []int64{}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ = s.GetApp(a.ID); got.MemberScope != model.MemberScopeListed || len(got.Members) != 0 || got.Members == nil {
+		t.Fatalf("listed, nobody: %q %v", got.MemberScope, got.Members)
+	}
 	// A record from before the door reads as anyone.
 	b := model.App{ID: "fedcba9876543210fedcba9876543210", Name: "old", Recipe: "r", Namespace: "app-old", State: "running"}
 	if err := s.InsertApp(b, "k"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, _ = s.GetApp(b.ID); got.Access != model.AccessAnyone || got.Members == nil {
+	if got, _, _ = s.GetApp(b.ID); got.Access != model.AccessAnyone || got.Members == nil || got.MemberScope != model.MemberScopeTeam {
 		t.Fatalf("old app: %q %v", got.Access, got.Members)
 	}
 }
@@ -74,5 +86,18 @@ func TestDoorSessions(t *testing.T) {
 	}
 	if _, err := s.GetDoorSession("h1"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("pruned session: %v", err)
+	}
+	// One app's sessions go; another's stay.
+	for i, app := range []string{"a", "a", "b"} {
+		d.IDHash, d.AppID = "s"+strconv.Itoa(i), app
+		if err := s.PutDoorSession(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.DeleteDoorSessionsForApp("a"); err != nil || n != 2 {
+		t.Fatalf("app a's sessions: %d %v", n, err)
+	}
+	if _, err := s.GetDoorSession("s2"); err != nil {
+		t.Fatalf("app b's session went too: %v", err)
 	}
 }

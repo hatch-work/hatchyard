@@ -43,19 +43,30 @@ func (c *Client) ClearDoorClient(ctx context.Context) error {
 
 // SetAppAccess sets who may open an app with PATCH /api/apps/{id}: access
 // gateway.AccessAnyone or gateway.AccessMembers (nil keeps it), and the
-// account ids of the members who may (nil keeps the list; empty means
-// everyone on the team). Changing only members applies at once, even
-// while the app is stopped; changing access deploys the app again, and is
+// account ids of the members listed (nil keeps the list). It keeps the
+// app's member scope: use SetAppMemberAccess to set it.
+func (c *Client) SetAppAccess(ctx context.Context, id string, access *string, members *[]int64) (gateway.AppPatched, error) {
+	return c.SetAppMemberAccess(ctx, id, access, nil, members)
+}
+
+// SetAppMemberAccess sets who may open an app with PATCH /api/apps/{id}:
+// access gateway.AccessAnyone or gateway.AccessMembers, scope
+// gateway.MemberScopeTeam (everyone on the team) or
+// gateway.MemberScopeListed (only the members listed; none listed: team
+// admins only), and the account ids listed. Each nil keeps what the app
+// has. Changing only the scope or the list applies at once, even while
+// the app is stopped; changing access deploys the app again, and is
 // refused with 409 while it is stopped (reason app_stopped) or, for
 // members, while the server has no door client (reason no_door). The
 // answer's Applies says when it applies (gateway.AllowApplies*), Note the
 // same in a sentence. A gateway from before this answers without access:
 // check App.Access != "" (and !App.AccessFixed) on a read first.
-func (c *Client) SetAppAccess(ctx context.Context, id string, access *string, members *[]int64) (gateway.AppPatched, error) {
+func (c *Client) SetAppMemberAccess(ctx context.Context, id string, access, scope *string, members *[]int64) (gateway.AppPatched, error) {
 	in := struct {
-		Access  *string  `json:"access,omitempty"`
-		Members *[]int64 `json:"members,omitempty"`
-	}{access, members}
+		Access      *string  `json:"access,omitempty"`
+		MemberScope *string  `json:"member_scope,omitempty"`
+		Members     *[]int64 `json:"members,omitempty"`
+	}{access, scope, members}
 	if members != nil && *members == nil {
 		empty := []int64{}
 		in.Members = &empty

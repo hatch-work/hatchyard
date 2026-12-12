@@ -236,7 +236,7 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 		RecipeSHA256: digest, Namespace: AppNamespace(in.Name), Size: in.Size, Config: cfg, State: "new",
 		Hosts: []string{}, CreatedBy: scrubText(in.CreatedBy, maxRequestedBy), CreatedAt: at, UpdatedAt: at, Credentials: []string{},
 		ExtraHosts: extra, Prefixes: prefixes, Wires: wires, Dependencies: deps,
-		Access: access, Members: []int64{},
+		Access: access, MemberScope: MemberScopeTeam, Members: []int64{},
 	}
 	if err := g.store.InsertApp(a, randomHex(24)); err != nil {
 		if errors.Is(err, store.ErrAppTaken) {
@@ -454,6 +454,7 @@ func (g *Gateway) DeleteApp(ctx context.Context, keyName, id string) error {
 		return fmt.Errorf("the app's tool values could not be dropped: %w", err)
 	}
 	g.EndSetupSessions(ctx, a.ID, "the app was deleted")
+	g.endAppDoorSessions(ctx, a.ID)
 	g.audit(ctx, keyName, "apps.delete", fmt.Sprintf(`{"app":%q,"name":%q}`, a.ID, a.Name), StatusOK, "")
 	return nil
 }
@@ -720,6 +721,8 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 		g.EndSetupSessions(ctx, id, "the app is "+st.State)
 	}
 	if st.State == "removed" {
+		// Nobody stays signed in to an app that is gone.
+		g.endAppDoorSessions(ctx, id)
 		prefix := store.AppCredentialPrefix
 		if st.Purged {
 			prefix = ""

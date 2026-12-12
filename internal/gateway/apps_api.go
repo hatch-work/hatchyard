@@ -99,7 +99,9 @@ type AppPatch struct {
 	AllowMode *string       `json:"allow_mode"`
 	AllowFrom *[]AllowEntry `json:"allow_from"`
 	Access    *string       `json:"access"`
-	Members   *[]int64      `json:"members"`
+	// MemberScope is "team" or "listed" (model.MemberScope*).
+	MemberScope *string  `json:"member_scope"`
+	Members     *[]int64 `json:"members"`
 }
 
 // AppPatched is the answer to PATCH /api/apps/{id}: the app, and with a
@@ -117,8 +119,8 @@ func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.Sleep == nil && in.AllowMode == nil && in.AllowFrom == nil && in.Access == nil && in.Members == nil {
-		writeError(w, http.StatusBadRequest, "nothing to change: only sleep, allow_mode, allow_from, access and members may be set this way")
+	if in.Sleep == nil && in.AllowMode == nil && in.AllowFrom == nil && in.Access == nil && in.MemberScope == nil && in.Members == nil {
+		writeError(w, http.StatusBadRequest, "nothing to change: only sleep, allow_mode, allow_from, access, member_scope and members may be set this way")
 		return
 	}
 	id := r.PathValue("id")
@@ -133,8 +135,8 @@ func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
 	// Who may open it: checked first too, saved before the allowlist's
 	// deploy so one deploy applies both.
 	var access *accessPlan
-	if in.Access != nil || in.Members != nil {
-		p, err := g.planAccess(r.Context(), key.Name, id, in.Access, in.Members)
+	if ch := (AccessChange{Access: in.Access, MemberScope: in.MemberScope, Members: in.Members}); !ch.empty() {
+		p, err := g.planAccess(r.Context(), key.Name, id, ch)
 		if err != nil {
 			writeQueueError(w, err)
 			return
@@ -177,7 +179,7 @@ func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
 		res, err := g.applyAllow(r.Context(), *allow)
 		if err != nil {
 			if access != nil && access.deploy && !access.unchanged {
-				g.undoAccess(id, *access, access.cur.Access, access.cur.Members)
+				g.undoAccess(id, *access)
 			}
 			writeQueueError(w, err)
 			return

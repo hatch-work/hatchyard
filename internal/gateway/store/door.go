@@ -88,6 +88,16 @@ func (s *Store) DeleteDoorSessions() error {
 	return err
 }
 
+// DeleteDoorSessionsForApp removes the sessions of one app: when it opens
+// to anyone, or is removed. A session found again later is not trusted.
+func (s *Store) DeleteDoorSessionsForApp(appID string) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM door_sessions WHERE app_id = ?`, appID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // PruneDoorSessions removes the sessions that ended before now, and
 // returns how many.
 func (s *Store) PruneDoorSessions(now time.Time) (int64, error) {

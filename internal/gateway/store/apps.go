@@ -267,18 +267,23 @@ func readAllow(a *model.App, s string) error {
 
 // accessStored is who may open an app, as stored in access_json.
 type accessStored struct {
-	Access  string  `json:"access"`
-	Members []int64 `json:"members"`
+	Access      string  `json:"access"`
+	MemberScope string  `json:"member_scope,omitempty"`
+	Members     []int64 `json:"members"`
 }
 
 // accessJSON is who may open the app as stored: an empty string for
-// anyone with no people listed, so a record from before the door reads
-// the same.
+// anyone with no people listed and the team's scope, so a record from
+// before the door reads the same.
 func accessJSON(a model.App) string {
-	if a.Access != model.AccessMembers && len(a.Members) == 0 {
+	listed := a.MemberScope == model.MemberScopeListed
+	if a.Access != model.AccessMembers && len(a.Members) == 0 && !listed {
 		return ""
 	}
 	v := accessStored{Access: model.AccessAnyone, Members: a.Members}
+	if listed {
+		v.MemberScope = model.MemberScopeListed
+	}
 	if a.Access == model.AccessMembers {
 		v.Access = model.AccessMembers
 	}
@@ -289,10 +294,10 @@ func accessJSON(a model.App) string {
 	return string(b)
 }
 
-// readAccess fills the app's Access and Members from access_json, always
-// with one of the two choices and a list that is not nil.
+// readAccess fills the app's Access, MemberScope and Members from
+// access_json, always with one of the choices and a list that is not nil.
 func readAccess(a *model.App, s string) error {
-	a.Access, a.Members = model.AccessAnyone, []int64{}
+	a.Access, a.MemberScope, a.Members = model.AccessAnyone, model.MemberScopeTeam, []int64{}
 	if s == "" {
 		return nil
 	}
@@ -302,6 +307,9 @@ func readAccess(a *model.App, s string) error {
 	}
 	if v.Access == model.AccessMembers {
 		a.Access = model.AccessMembers
+	}
+	if v.MemberScope == model.MemberScopeListed {
+		a.MemberScope = model.MemberScopeListed
 	}
 	if v.Members != nil {
 		a.Members = v.Members

@@ -395,8 +395,10 @@ CREATE TABLE gitea_proposals (
 `,
 	`
 -- The front door of private apps (gateway/door.go). access_json is who
--- may open an app, as JSON {"access":..,"members":[..]}: '' for anyone,
--- as every app recorded before was. door_client is the console's OAuth
+-- may open an app, as JSON {"access":..,"member_scope":..,"members":[..]}:
+-- '' for anyone, as every app recorded before was. member_scope "listed"
+-- limits a private app to the members listed (none: team admins only);
+-- left out, it is the whole team. door_client is the console's OAuth
 -- client for this server's door, as JSON with its secret sealed, or ''
 -- for none: no app can be private then. door_sessions are the people
 -- signed in to a private app: one row per browser and app, under the

@@ -487,11 +487,14 @@ type App struct {
 	// Access says who may open the app (access.go): "anyone", or
 	// "members" for the team's members only, after a Hatchyard sign-in.
 	// The gateway always answers one of the two, so a client that reads ""
-	// talks to a gateway from before the door existed. Members are the
-	// account ids that may open it with "members"; empty means everyone on
-	// the team. Team admins always may.
-	Access  string  `json:"access"`
-	Members []int64 `json:"members"`
+	// talks to a gateway from before the door existed. MemberScope says
+	// who on the team may open it with "members": "team" for everyone,
+	// "listed" for only the account ids in Members (none listed: team
+	// admins only). Team admins always may. The gateway always answers
+	// one of the two.
+	Access      string  `json:"access"`
+	MemberScope string  `json:"member_scope"`
+	Members     []int64 `json:"members"`
 	// AccessFixed, set by the gateway on every read and never stored, says
 	// "members" cannot be chosen on this server now: it has no door
 	// client yet (sign-in is not turned on), or it is in IP mode.

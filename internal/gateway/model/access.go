@@ -24,6 +24,26 @@ const (
 	AccessMembers = "members"
 )
 
+// The two choices of App.MemberScope, for a private app: everyone on the
+// team, or only the people listed (and team admins). The scope is kept
+// apart from the list, so an empty list never widens who may open the
+// app: "listed" with nobody listed lets in team admins only.
+const (
+	MemberScopeTeam   = "team"
+	MemberScopeListed = "listed"
+)
+
+// NormalizeScope checks a member scope: "team" (or "") or "listed".
+func NormalizeScope(s string) (string, error) {
+	switch s = strings.ToLower(strings.TrimSpace(s)); s {
+	case "", MemberScopeTeam:
+		return MemberScopeTeam, nil
+	case MemberScopeListed:
+		return MemberScopeListed, nil
+	}
+	return "", &AccessError{Msg: fmt.Sprintf("who on the team can open the app is either team or listed, not %q", s)}
+}
+
 // MaxMembers is the most people one app may list.
 const MaxMembers = 200
 
@@ -58,9 +78,9 @@ func (e *AccessError) Error() string { return e.Msg }
 
 // NormalizeAccess checks a choice and its people and returns them as kept:
 // access is "anyone" (or "") or "members"; members are account ids above
-// 0, at most MaxMembers, kept sorted and once each. An empty list means
-// everyone on the team. The list is kept with "anyone" too, so choosing
-// members again brings it back.
+// 0, at most MaxMembers, kept sorted and once each. Whether the list
+// limits who may open the app is App.MemberScope's. The list is kept
+// with "anyone" too, so choosing members again brings it back.
 func NormalizeAccess(access string, members []int64) (string, []int64, error) {
 	access = strings.ToLower(strings.TrimSpace(access))
 	switch access {
@@ -90,9 +110,10 @@ func (a App) Private() bool { return a.Access == AccessMembers }
 
 // AccessAllows reports whether the person c may open app a on a server of
 // team: always for an app open to anyone; otherwise only a member of that
-// team with a known role, and then an admin always, everyone when the
-// app lists nobody, or only the people listed. Hatchyard staff pass only
-// as members of the team, like anyone else.
+// team with a known role, and then an admin always, and the others when
+// the scope is the whole team or they are listed. With scope "listed" an
+// empty list lets in admins only. Hatchyard staff pass only as members of
+// the team, like anyone else.
 func AccessAllows(a App, team string, c DoorClaims) bool {
 	if !a.Private() {
 		return true
@@ -104,7 +125,7 @@ func AccessAllows(a App, team string, c DoorClaims) bool {
 	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != c.Sub {
 		return false
 	}
-	if c.Role == "admin" || len(a.Members) == 0 {
+	if c.Role == "admin" || a.MemberScope != MemberScopeListed {
 		return true
 	}
 	return slices.Contains(a.Members, id)
@@ -124,7 +145,7 @@ func CheckOpenPath(p string) error {
 		}
 	}
 	if !cleanPath(p) {
-		return fmt.Errorf("open path %q has an empty, . or .. part", p)
+		return fmt.Errorf("open path %q has an empty part or one of dots only", p)
 	}
 	if strings.HasPrefix(p+"/", DoorPrefix) || strings.HasPrefix(p, "/.hatchyard") {
 		return fmt.Errorf("open path %q is the door's own", p)
@@ -133,11 +154,12 @@ func CheckOpenPath(p string) error {
 }
 
 // cleanPath reports whether p, which starts with /, has no empty, . or ..
-// segment (a trailing / is allowed).
+// segment, nor one made only of dots (... is refused too: some servers
+// read it as ..). A trailing / is allowed.
 func cleanPath(p string) bool {
 	segs := strings.Split(strings.TrimSuffix(p[1:], "/"), "/")
 	for _, s := range segs {
-		if s == "" || s == "." || s == ".." {
+		if s == "" || strings.Trim(s, ".") == "" {
 			return false
 		}
 	}

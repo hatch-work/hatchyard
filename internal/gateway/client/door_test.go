@@ -67,4 +67,8 @@ func TestClientSetAppAccess(t *testing.T) {
 	if _, err := c.SetAppAccess(ctx, logsAppID, nil, &ids); err != nil || string(sent["members"]) != `[3]` {
 		t.Fatalf("people: %v %s", err, sent)
 	}
+	listed := gateway.MemberScopeListed
+	if _, err := c.SetAppMemberAccess(ctx, logsAppID, nil, &listed, &none); err != nil || string(sent["member_scope"]) != `"listed"` || string(sent["members"]) != `[]` || sent["access"] != nil {
+		t.Fatalf("listed, nobody: %v %s", err, sent)
+	}
 }

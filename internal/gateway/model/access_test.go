@@ -43,8 +43,9 @@ func TestNormalizeAccess(t *testing.T) {
 
 func TestAccessAllows(t *testing.T) {
 	team := "41"
-	everyone := App{Access: AccessMembers}
-	some := App{Access: AccessMembers, Members: []int64{7, 12}}
+	everyone := App{Access: AccessMembers, MemberScope: MemberScopeTeam, Members: []int64{7}}
+	some := App{Access: AccessMembers, MemberScope: MemberScopeListed, Members: []int64{7, 12}}
+	nobody := App{Access: AccessMembers, MemberScope: MemberScopeListed, Members: []int64{}}
 	for _, tc := range []struct {
 		name string
 		app  App
@@ -63,6 +64,11 @@ func TestAccessAllows(t *testing.T) {
 		{"a sub that is not a number", some, DoorClaims{Sub: "12x", TeamID: team, Role: "developer"}, false},
 		{"an unknown role on everyone", everyone, DoorClaims{Sub: "5", TeamID: team, Role: "owner"}, false},
 		{"no sub", everyone, DoorClaims{TeamID: team, Role: "developer"}, false},
+		{"team scope ignores the list", everyone, DoorClaims{Sub: "5", TeamID: team, Role: "developer"}, true},
+		{"empty scope reads as team", App{Access: AccessMembers}, DoorClaims{Sub: "5", TeamID: team, Role: "developer"}, true},
+		{"listed, nobody: a developer is refused", nobody, DoorClaims{Sub: "5", TeamID: team, Role: "developer"}, false},
+		{"listed, nobody: a contributor is refused", nobody, DoorClaims{Sub: "5", TeamID: team, Role: "contributor"}, false},
+		{"listed, nobody: an admin passes", nobody, DoorClaims{Sub: "5", TeamID: team, Role: "admin"}, true},
 	} {
 		srvTeam := team
 		if tc.name == "no team on the server" {
@@ -92,6 +98,7 @@ func TestOpenPathMatch(t *testing.T) {
 		{"", false},
 		// Path tricks never reach an open path.
 		{"/api/send/../admin", false},
+		{"/api/send/.../admin", false},
 		{"/api/send/./x", false},
 		{"/api/v1/webhooks/..", false},
 		{"/api/v1/webhooks/%2e%2e/admin", false},
@@ -121,7 +128,7 @@ func TestCheckOpenPath(t *testing.T) {
 			t.Errorf("CheckOpenPath(%q) = %v", p, err)
 		}
 	}
-	for _, p := range []string{"", "/", "script.js", "/a/../b", "/a//b", "/a*", "/a%2f", "/a?b", "/a b", "/.hatchyard/door/x"} {
+	for _, p := range []string{"", "/", "script.js", "/a/../b", "/a//b", "/a*", "/a%2f", "/a?b", "/a b", "/.hatchyard/door/x", "/a/.../b", "/...", "/a/./b", "/api/..../"} {
 		if err := CheckOpenPath(p); err == nil {
 			t.Errorf("CheckOpenPath(%q) took it", p)
 		}

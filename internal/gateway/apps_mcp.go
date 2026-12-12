@@ -57,7 +57,8 @@ func AppsBundle(g *Gateway) Bundle {
 	accessSchema := json.RawMessage(`{"type":"object","properties":{` +
 		`"name":{"type":"string","description":"The app's name"},` +
 		`"access":{"type":"string","enum":["anyone","members"],"description":"Leave out to read who can open the app. anyone: anyone with its address. members: only your team's members, after they sign in with Hatchyard."},` +
-		`"members":{"type":"array","maxItems":` + fmt.Sprint(model.MaxMembers) + `,"items":{"type":"string"},"description":"With members: the email addresses of the team members who may open it, replacing the list. An empty list means everyone on the team. Team admins can always open it."}` +
+		`"member_scope":{"type":"string","enum":["team","listed"],"description":"With members access: team lets everyone on the team in; listed lets in only the people in members (with nobody listed, only team admins). Left out, it stays as it is; a private app starts with team."},` +
+		`"members":{"type":"array","maxItems":` + fmt.Sprint(model.MaxMembers) + `,"items":{"type":"string"},"description":"The email addresses of the team members who may open it when member_scope is listed, replacing the list. Team admins can always open it."}` +
 		`},"required":["name"],"additionalProperties":false}`)
 	read := []string{"apps.list", "apps.get", "apps.allow_from", "apps.access"}
 	deploy := append(append([]string{}, read...), "apps.install", "apps.set_secret", "apps.restart", "apps.stop", "apps.start")
@@ -137,17 +138,18 @@ func AppsBundle(g *Gateway) Bundle {
 					}
 					return g.mcpAllowFrom(ctxOf(ctx), in.Name, in.Mode, in.AllowFrom)
 				}},
-			{Name: "apps.access", Description: "Read or set who can open an app: anyone with its address, or only your team's members after they sign in with Hatchyard, either everyone on the team or only the people listed (by email). Team admins can always open it. With only name it reads the setting. members alone changes the people and applies at once; changing access deploys the app again, so a stopped app must be started first. The parts an app must keep open (webhooks, a tracking script, public forms) stay open. Only a team admin's key or token may change it, and every change is kept in the app's history.", InputSchema: accessSchema,
+			{Name: "apps.access", Description: "Read or set who can open an app: anyone with its address, or only your team's members after they sign in with Hatchyard, either everyone on the team (member_scope team) or only the people listed by email (member_scope listed). Team admins can always open it. With only name it reads the setting. member_scope and members change who on the team and apply at once; changing access deploys the app again, so a stopped app must be started first. The parts an app must keep open (webhooks, a tracking script, public forms) stay open. Only a team admin's key or token may change it, and every change is kept in the app's history.", InputSchema: accessSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
-						Name    string    `json:"name"`
-						Access  *string   `json:"access"`
-						Members *[]string `json:"members"`
+						Name        string    `json:"name"`
+						Access      *string   `json:"access"`
+						MemberScope *string   `json:"member_scope"`
+						Members     *[]string `json:"members"`
 					}
 					if err := strictJSON(args, &in); err != nil {
-						return nil, errors.New("the arguments must be name, and to change it access and members (a list of email addresses)")
+						return nil, errors.New("the arguments must be name, and to change it access, member_scope (team or listed) and members (a list of email addresses)")
 					}
-					return g.mcpAccess(ctxOf(ctx), in.Name, in.Access, in.Members)
+					return g.mcpAccess(ctxOf(ctx), in.Name, in.Access, in.MemberScope, in.Members)
 				}},
 			{Name: "apps.restart", Description: "Restart a running app: its pods are replaced and it keeps running.", InputSchema: controlSchema,
 				Handler: g.mcpAppControl("restart", g.RestartApp, "The restart has started; the app keeps running.")},
@@ -235,7 +237,7 @@ func (g *Gateway) mcpAllowFrom(ctx context.Context, name string, mode *string, f
 // mcpAccess reads who may open an app or, with access or members, sets
 // it. Setting it needs the apps:admin grant. People are given and shown
 // by email, resolved through the console's list of the team's members.
-func (g *Gateway) mcpAccess(ctx context.Context, name string, access *string, members *[]string) (json.RawMessage, error) {
+func (g *Gateway) mcpAccess(ctx context.Context, name string, access, scope *string, members *[]string) (json.RawMessage, error) {
 	a, err := g.AppByName(ctx, name)
 	if err != nil {
 		return nil, err
@@ -246,9 +248,13 @@ func (g *Gateway) mcpAccess(ctx context.Context, name string, access *string, me
 	view := func(a App, note string) (json.RawMessage, error) {
 		out := map[string]any{"name": a.Name, "access": a.Access}
 		if a.Access == AccessMembers {
-			if len(a.Members) == 0 {
+			out["member_scope"] = curScope(a)
+			switch {
+			case curScope(a) == MemberScopeTeam:
 				out["members"] = "everyone on the team"
-			} else {
+			case len(a.Members) == 0:
+				out["members"] = "team admins only: nobody else is listed"
+			default:
 				people := []map[string]any{}
 				team, _ := g.DoorMembers(ctx)
 				for _, id := range a.Members {
@@ -274,7 +280,7 @@ func (g *Gateway) mcpAccess(ctx context.Context, name string, access *string, me
 		}
 		return json.Marshal(out)
 	}
-	if access == nil && members == nil {
+	if access == nil && scope == nil && members == nil {
 		return view(a, "")
 	}
 	k, _ := keyFrom(ctx)
@@ -302,7 +308,7 @@ func (g *Gateway) mcpAccess(ctx context.Context, name string, access *string, me
 		}
 		ids = &list
 	}
-	res, err := g.SetAppAccess(ctx, k.Name, a.ID, access, ids)
+	res, err := g.SetAppAccess(ctx, k.Name, a.ID, AccessChange{Access: access, MemberScope: scope, Members: ids})
 	if err != nil {
 		return nil, err
 	}

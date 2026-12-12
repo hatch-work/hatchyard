@@ -352,7 +352,7 @@ func TestDoorSignInRoundTrip(t *testing.T) {
 		t.Fatal("the cookie itself is a key in the store")
 	}
 	// Only these people: pat is not on the list; an admin always passes.
-	if code, _, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"members": []int64{99}}); code != http.StatusOK {
+	if code, _, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"member_scope": "listed", "members": []int64{99}}); code != http.StatusOK {
 		t.Fatalf("people: %d %s", code, raw)
 	}
 	resp, body = h.check(t, "chat.example.com", "/page", cookie, "text/html")
@@ -846,12 +846,20 @@ func TestAppsAccessTool(t *testing.T) {
 		t.Fatalf("a reader changed it: %q", text)
 	}
 	admin := appsSession(t, h.appsHarness, "apps:admin")
-	text, isErr = callText(t, admin, "apps.access", map[string]any{"name": "chat", "members": []string{"PAT@example.com"}})
-	if isErr || !strings.Contains(text, "pat@example.com") {
+	text, isErr = callText(t, admin, "apps.access", map[string]any{"name": "chat", "member_scope": "listed", "members": []string{"PAT@example.com"}})
+	if isErr || !strings.Contains(text, "pat@example.com") || !strings.Contains(text, `"member_scope":"listed"`) {
 		t.Fatalf("set: %q", text)
 	}
-	if a := h.app(t); !slices.Equal(a.Members, []int64{5}) {
-		t.Fatalf("saved: %v", a.Members)
+	if a := h.app(t); !slices.Equal(a.Members, []int64{5}) || a.MemberScope != MemberScopeListed {
+		t.Fatalf("saved: %q %v", a.MemberScope, a.Members)
+	}
+	// The last person off the list: admins only, never the whole team.
+	text, isErr = callText(t, admin, "apps.access", map[string]any{"name": "chat", "members": []string{}})
+	if isErr || !strings.Contains(text, "team admins only") {
+		t.Fatalf("emptied: %q", text)
+	}
+	if text, isErr := callText(t, admin, "apps.access", map[string]any{"name": "chat", "member_scope": "everyone"}); !isErr || !strings.Contains(text, "team or listed") {
+		t.Fatalf("a bad scope: %q", text)
 	}
 	if text, isErr := callText(t, admin, "apps.access", map[string]any{"name": "chat", "members": []string{"nobody@example.com"}}); !isErr || !strings.Contains(text, "not a member of the team") {
 		t.Fatalf("unknown person: %q", text)
@@ -905,4 +913,73 @@ func (f *fakeDoorCluster) get() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.hosts)
+}
+
+// Only the people listed, with nobody listed, lets in team admins only;
+// taking the last person off the list (as the console's expiry sweep
+// does, with members alone) never opens the app to the whole team.
+func TestDoorListedNobodyIsAdminsOnly(t *testing.T) {
+	h := newDoorHarness(t)
+	pc := h.signIn(t, "chat.example.com", pat)
+	ac := h.signIn(t, "chat.example.com", admin)
+	if code, m, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"member_scope": "listed", "members": []int64{}}); code != http.StatusOK || m["member_scope"] != "listed" {
+		t.Fatalf("listed, nobody: %d %s", code, raw)
+	}
+	if resp, _ := h.check(t, "chat.example.com", "/", pc, "text/html"); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("a developer with nobody listed: %d", resp.StatusCode)
+	}
+	if resp, _ := h.check(t, "chat.example.com", "/", ac, "text/html"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("an admin with nobody listed: %d", resp.StatusCode)
+	}
+	// Pat added, then removed again by members alone.
+	if code, _, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"members": []int64{5}}); code != http.StatusOK {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	if resp, _ := h.check(t, "chat.example.com", "/", pc, "text/html"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("listed: %d", resp.StatusCode)
+	}
+	code, m, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"members": []int64{}})
+	if code != http.StatusOK || m["member_scope"] != "listed" {
+		t.Fatalf("expiry: %d %s", code, raw)
+	}
+	if resp, _ := h.check(t, "chat.example.com", "/", pc, "text/html"); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("the last person removed opened the app: %d", resp.StatusCode)
+	}
+	// The whole team again, by scope only; the list is kept.
+	if code, m, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"member_scope": "team"}); code != http.StatusOK || m["member_scope"] != "team" {
+		t.Fatalf("team: %d %s", code, raw)
+	}
+	if resp, _ := h.check(t, "chat.example.com", "/", pc, "text/html"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("team scope: %d", resp.StatusCode)
+	}
+	rows := h.audited(t, "apps.access")
+	if !strings.Contains(rows[0].ArgsSummary, `"member_scope":"team"`) || !strings.Contains(rows[0].ArgsSummary, `"was_member_scope":"listed"`) {
+		t.Fatalf("history: %s", rows[0].ArgsSummary)
+	}
+}
+
+// Opening an app to anyone, or removing it, ends its sign-ins: going
+// private again asks everyone to sign in again.
+func TestDoorSessionsEndWithTheApp(t *testing.T) {
+	h := newDoorHarness(t)
+	cookie := h.signIn(t, "chat.example.com", pat)
+	if code, _, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"access": "anyone"}); code != http.StatusOK {
+		t.Fatalf("anyone: %d %s", code, raw)
+	}
+	if _, err := h.g.store.GetDoorSession(doorHash(cookie)); err == nil {
+		t.Fatal("a session outlived access anyone")
+	}
+	h.settle(t)
+	if code, _, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"access": "members"}); code != http.StatusOK {
+		t.Fatalf("members: %d %s", code, raw)
+	}
+	h.settle(t)
+	if resp, _ := h.check(t, "chat.example.com", "/", cookie, "text/html"); resp.StatusCode != http.StatusFound {
+		t.Fatalf("an old session opened the app again: %d", resp.StatusCode)
+	}
+	cookie = h.signIn(t, "chat.example.com", pat)
+	h.report(t, h.id, "removed")
+	if _, err := h.g.store.GetDoorSession(doorHash(cookie)); err == nil {
+		t.Fatal("a session outlived the app's removal")
+	}
 }

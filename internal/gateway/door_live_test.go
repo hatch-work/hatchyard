@@ -328,7 +328,7 @@ func TestLiveDoor(t *testing.T) {
 	t.Log("live: sign-in round trip; member 200 with X-Hatchyard-User from the door only; the door's cookie stripped, the app's kept")
 
 	// 4. Only some people: a member not listed gets 403.
-	if code, _, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"members": []int64{5}}); code != http.StatusOK {
+	if code, _, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"member_scope": "listed", "members": []int64{5}}); code != http.StatusOK {
 		t.Fatalf("members: %d %s", code, raw)
 	}
 	other := signIn(fakeGrant{sub: "9", team: doorTestTeam, role: "developer", email: "sam@example.com"})
