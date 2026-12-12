@@ -1217,6 +1217,66 @@ take sign-in tokens yet (just ordered, or a hand-added server whose team
 admin has not turned sign-in on). An address made from a server's IP is
 never given: the fields are left out instead.
 
+## Private apps: who can open an app
+
+An app's page has a **Who can reach it** card. A team admin chooses:
+
+- **Anyone**, or **Team members only**: people sign in with their Hatchyard
+  account first, and only members of the server's team get in.
+- **Only these networks**, a checkbox that goes with either choice.
+- Under Team members only: **Everyone on the team**, or **Only these
+  people**, a list of the team's members to tick. Team admins can always
+  open every app, so they are shown ticked.
+
+Team members only needs sign-in on the server. A server you ordered has it
+from the start. For a server you added by hand, a team admin turns
+**Sign-in for AI apps** on in the server's settings first; until then the
+card says so and links there. A server without a domain, or one too old to
+know the choice, does not show it.
+
+### Request access
+
+Someone on the team who is not on an app's list sees "You don't have
+access" with a **Request access** link. It opens
+`/access/request?install=<n>&app=<name>` on the console. Signed in, they
+can say why (up to 500 characters) and send it. One request per person per
+app is open at a time. Someone who is not on the server's team is asked to
+get an invite from a team admin; the page shows nothing else about the
+server.
+
+The request goes to the team admins' **Needs your input**, and the admins
+get one email for the requests of each five minutes. A team admin opens
+the request and chooses **Approve** (for good, for 7 days or for 30 days)
+or **Deny**, with an optional note. The person gets an email either way.
+When access given for a time ends, the console takes the person off the
+app's list within a minute and records "Access ended". The card shows the
+last 90 days of requests under **Access history**.
+
+### How the server checks people (for operators)
+
+Each server with sign-in gets its own app client at the console, named
+`gw-<n>`, with a secret only that server and the console know. The
+console sends it to the server with the sign-in settings and makes a new
+secret when the server's operator key changes; the previous secret works
+for 24 hours after. Turning sign-in off for a server stops its client and
+signs out its people.
+
+The client may only ask for `openid email hatchyard:team`, and only signs
+in members of its own team; a member already signed in to the console is
+not asked again. Its sign-in addresses are only the server's own app
+addresses (`https://<app host>/.hatchyard/door/callback`): an app under the
+server's domain, under the team's verified base domain, or on a domain the
+team verified. The server reports them, and its team list is read, with
+the client's secret (HTTP Basic), at most 60 calls a minute:
+
+```sh
+curl -u gw-12:$DOOR_SECRET 'https://console.example.com/api/door/members?install=12'
+curl -u gw-12:$DOOR_SECRET -X PUT -H 'Content-Type: application/json' \
+  -d '{"hosts":["crm.example.com"]}' 'https://console.example.com/api/door/hosts?install=12'
+```
+
+`hosts` answers the hosts it took and those it `refused`.
+
 ## Limits
 
 - Sign-in: after 5 failed sign-ins for one email, or 20 from one address,
