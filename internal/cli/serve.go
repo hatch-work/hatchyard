@@ -185,6 +185,11 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	// A problem with it never stops the gateway: it is logged, and the
 	// gateway serves without an agent key until hatchyard upgrade makes a new one.
 	bootstrapAgent(ctx, g, io, os.Getenv("HATCHYARD_AGENT_KEY_SHA256"))
+	// The Docker edition runner's own operator key. A problem with it is
+	// logged in plain words; the gateway serves anyway.
+	if err := bootstrapRunner(st, os.Getenv("HATCHYARD_RUNNER_KEY_SHA256")); err != nil {
+		fmt.Fprintln(io.Stderr, "hatchyard: "+err.Error())
+	}
 	// Executors for the upstream kinds bundles may use: http is built in;
 	// openapi runs the tools generated from a tool's OpenAPI document.
 	g.RegisterExecutor(openapi.Executor{})
@@ -377,6 +382,44 @@ func bootstrapOperator(ctx context.Context, g *gateway.Gateway, st *store.Store,
 		return err
 	}
 	fmt.Fprintf(io.Stdout, "Your operator key (shown once, store it safely): %s\n", plain)
+	return nil
+}
+
+// runnerKeyName is the Docker edition runner's own operator key. It is not
+// the first operator key, so rotating or revoking that one leaves the
+// runner working.
+const runnerKeyName = "runner"
+
+// bootstrapRunner makes sure the runner's key (HATCHYARD_RUNNER_KEY_SHA256,
+// set by standalone) is an active operator key named runner. A new hash
+// (runner.key made again) replaces the old key. A key revoked by a person
+// stays revoked: the error says how to make a new one.
+func bootstrapRunner(st *store.Store, hash string) error {
+	hash = strings.TrimSpace(hash)
+	if hash == "" {
+		return nil
+	}
+	if !bootstrapHashPattern.MatchString(hash) {
+		return errors.New("HATCHYARD_RUNNER_KEY_SHA256 must be the key's SHA-256 as 64 lower-case hex characters")
+	}
+	k, err := st.KeyByHash(hash)
+	switch {
+	case err == nil && k.Revoked:
+		return errors.New("the runner's key was revoked, so the runner cannot take install requests. To give it a new one, remove runner.key from the hatchyard-data volume and restart: docker compose -p hatchyard exec -u 10001 hatchyard rm /data/runner.key && docker compose -p hatchyard restart hatchyard runner")
+	case err == nil && k.Name != runnerKeyName:
+		return fmt.Errorf("the runner's key is already the key %q; remove runner.key from the hatchyard-data volume and restart hatchyard to have a new one made", k.Name)
+	case err == nil:
+		return nil
+	case !errors.Is(err, store.ErrNotFound):
+		return err
+	}
+	// A runner key from before, with another hash: runner.key was made again.
+	if err := st.RevokeKey(runnerKeyName); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if _, err := st.InsertKey(runnerKeyName, hash, []string{gateway.OperatorGrant}); err != nil {
+		return fmt.Errorf("the runner's key could not be created: %v", err)
+	}
 	return nil
 }
 

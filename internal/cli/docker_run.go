@@ -64,6 +64,7 @@ const (
 	dockerProbeBin = "/usr/local/bin/hy-probe"
 
 	dockerOpKeyFile = "operator.key"
+	runnerKeyFile   = "runner.key"
 	agentKeyRunFile = "agent.key"
 	agentSockFile   = "agent.sock"
 	runtimeSockFile = "runtime.sock"
@@ -98,17 +99,26 @@ func runStandalone(args []string, io IO) int {
 	if made {
 		fmt.Fprintf(io.Stdout, "Made the operator key; it is in %s on the hatchyard-data volume.\n", filepath.Join(*data, dockerOpKeyFile))
 	}
-	// The runner's copies: it reads them from the run volume, which only
-	// standalone and the runner mount.
-	if err := writeRunFile(filepath.Join(*run, dockerOpKeyFile), opKey, 0o640); err != nil {
+	// The runner's own operator key, named runner: rotating or revoking the
+	// first operator key leaves it working. The runner reads its copy, and
+	// the agent key, from the run volume, which only standalone and the
+	// runner mount; the first operator key is never copied there.
+	runnerKey, _, err := loadOrMakeKey(filepath.Join(*data, runnerKeyFile))
+	if err != nil {
 		return fail(io, err)
 	}
+	if err := writeRunFile(filepath.Join(*run, runnerKeyFile), runnerKey, 0o640); err != nil {
+		return fail(io, err)
+	}
+	// One left by an older standalone.
+	_ = os.Remove(filepath.Join(*run, dockerOpKeyFile))
 	agentPlain, agentHash := gateway.NewKey()
 	if err := writeRunFile(filepath.Join(*run, agentKeyRunFile), agentPlain, 0o640); err != nil {
 		return fail(io, err)
 	}
 	os.Setenv("HATCHYARD_BOOTSTRAP_KEY_SHA256", gateway.HashKey(opKey))
 	os.Setenv("HATCHYARD_AGENT_KEY_SHA256", agentHash)
+	os.Setenv("HATCHYARD_RUNNER_KEY_SHA256", gateway.HashKey(runnerKey))
 	serveArgs := []string{
 		"--listen", gatewayListen,
 		"--db", filepath.Join(*data, "gateway.db"),
@@ -294,7 +304,7 @@ func runnerLoop(ctx context.Context, o runnerOptions, io IO) error {
 	}, OnRefused: func(err error) { logf("%v", err) }, Blocked: eg.refusal}
 	go func() { _ = srv.Serve(ctx, ln) }()
 
-	opKey, err := waitFile(ctx, filepath.Join(o.run, dockerOpKeyFile))
+	opKey, err := waitFile(ctx, filepath.Join(o.run, runnerKeyFile))
 	if err != nil {
 		return err
 	}
@@ -316,7 +326,7 @@ func runnerLoop(ctx context.Context, o runnerOptions, io IO) error {
 		if installID == "" {
 			info, err := op.Install(ctx)
 			if err != nil {
-				logf("Could not reach the gateway yet (%v); trying again.", err)
+				logf("%s", gatewayTrouble("Could not reach the gateway yet", err))
 				sleepCtx(ctx, 3*time.Second)
 				continue
 			}
@@ -325,7 +335,7 @@ func runnerLoop(ctx context.Context, o runnerOptions, io IO) error {
 		req, ok, err := op.NextInstall(ctx, 50*time.Second)
 		if err != nil {
 			if ctx.Err() == nil {
-				logf("Could not take a request from the gateway (%v); trying again.", err)
+				logf("%s", gatewayTrouble("Could not take a request from the gateway", err))
 				sleepCtx(ctx, 3*time.Second)
 			}
 			continue
@@ -335,6 +345,15 @@ func runnerLoop(ctx context.Context, o runnerOptions, io IO) error {
 		}
 	}
 	return ctx.Err()
+}
+
+// gatewayTrouble says what went wrong talking to the gateway; a refused
+// key gets its own plain words, since trying again will not help.
+func gatewayTrouble(what string, err error) string {
+	if c := client.StatusCode(err); c == http.StatusUnauthorized || c == http.StatusForbidden {
+		return "The gateway refused the runner's key (runner.key), so the runner takes no install requests. To give it a new one, remove the key and restart: docker compose -p hatchyard exec -u 10001 hatchyard rm /data/runner.key && docker compose -p hatchyard restart hatchyard runner"
+	}
+	return fmt.Sprintf("%s (%v); trying again.", what, err)
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) {
