@@ -117,6 +117,11 @@ type fakeGateway struct {
 	allowRefuse string
 	// allowStopped, when set, refuses them as a stopped app's.
 	allowStopped bool
+	// accessSets are the changes PATCH /api/apps/{id} got to who may open
+	// an app ("<access> <id>,<id>", "-" for a part not sent); accessNoDoor,
+	// when set, refuses access "members" as a server without a door client.
+	accessSets   []string
+	accessNoDoor bool
 	// reveals counts admin logins given out.
 	reveals int
 	// setupBy lists who setup sessions were made for; setupURL, when set,
@@ -809,6 +814,31 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 				g.allowSets = append(g.allowSets, *in.AllowMode+" "+strings.Join(cidrs, ","))
 				g.apps[i].AllowMode, g.apps[i].AllowFrom = *in.AllowMode, from
 				note, applies = "Saved. It applies in about a minute, once the app is deployed again.", gateway.AllowAppliesNow
+			}
+			if in.Access != nil || in.Members != nil {
+				access, members := "-", "-"
+				if in.Access != nil {
+					if *in.Access == gateway.AccessMembers && g.accessNoDoor {
+						w.WriteHeader(http.StatusConflict)
+						writeJSON(w, map[string]string{"error": "Turn on sign-in for this server first: then only your team can open its apps.", "reason": gateway.ReasonNoDoor})
+						return
+					}
+					access = *in.Access
+					g.apps[i].Access = *in.Access
+					note, applies = "Saved. It applies in about a minute, once the app is deployed again.", gateway.AllowAppliesNow
+				}
+				if in.Members != nil {
+					var ids []string
+					for _, m := range *in.Members {
+						ids = append(ids, strconv.FormatInt(m, 10))
+					}
+					members = strings.Join(ids, ",")
+					g.apps[i].Members = slices.Clone(*in.Members)
+					if applies == "" {
+						note, applies = "Saved. It applies at once.", gateway.AllowAppliesNow
+					}
+				}
+				g.accessSets = append(g.accessSets, access+" "+members)
 			}
 			writeJSON(w, gateway.AppPatched{App: g.apps[i], Applies: applies, Note: note})
 			return

@@ -171,6 +171,12 @@ func newSweepWorldOn(t *testing.T, e *testEnv) *sweepWorld {
 		t.Fatal(err)
 	}
 
+	ask, err := e.store.createAccessRequest(accessRequest{TeamID: teamOf(t, e, acctA), StackID: gwInstallID, AppID: appID, AppName: "status",
+		AccountID: acctA, Reason: "the first account's reason"}, e.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// Each pattern's concrete path, with the first account's ids.
 	w.fill = func(pattern string) (method, path string) {
 		var found bool
@@ -190,6 +196,7 @@ func newSweepWorldOn(t *testing.T, e *testEnv) *sweepWorld {
 			"/avatars/{file}", "/avatars/"+itoa(acctA)+".png",
 			"/team/invites/{id}", "/team/invites/"+itoa(teamInvite),
 			"/credentials/{id}", "/credentials/"+credID,
+			"/access/requests/{id}", "/access/requests/"+ask.ID,
 			"{app}", appID,
 			"{id}", id,
 			"{rid}", rid,
@@ -323,6 +330,9 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"POST /api/needs/{id}/reopen":  http.StatusUnauthorized,
 		"POST /api/needs/{id}/assign":  http.StatusUnauthorized,
 		"POST /api/needs/{id}/decide":  http.StatusUnauthorized,
+		// A server's front door: no client credentials.
+		"GET /api/door/members": http.StatusUnauthorized,
+		"PUT /api/door/hosts":   http.StatusUnauthorized,
 	}
 	// Routes that carry no id of another account. The second account uses
 	// them on itself; the check is that the first account's rows stay put and
@@ -352,6 +362,10 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"GET /api/needs": true, "POST /api/needs": true, "GET /api/needs/closed": true, "GET /api/needs/{id}": true,
 		"POST /api/needs/{id}/done": true, "POST /api/needs/{id}/dismiss": true, "POST /api/needs/{id}/reopen": true,
 		"POST /api/needs/{id}/assign": true, "POST /api/needs/{id}/decide": true,
+		"GET /api/door/members": true, "PUT /api/door/hosts": true,
+		// The server and app of a request to open an app are in its query,
+		// none here (access_requests_test.go checks another team's).
+		"GET /access/request": true, "POST /access/request": true,
 		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 	}
 	for p, code := range w.public {
@@ -381,10 +395,11 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 	// The paths are real: the first account reaches every GET page.
 	for _, p := range routes {
 		method, path := fill(p)
-		if method != "GET" || public[p] != 0 || p == "GET /installs" || p == "GET /map" || p == "GET /installs/{id}/map" || p == "GET /installs/{id}/open/{bundle}" || p == "GET /installs/{id}/apps/{app}/open" || p == "GET /avatars/{file}" || w.sendsOn[p] {
+		if method != "GET" || public[p] != 0 || p == "GET /installs" || p == "GET /map" || p == "GET /installs/{id}/map" || p == "GET /installs/{id}/open/{bundle}" || p == "GET /installs/{id}/apps/{app}/open" || p == "GET /avatars/{file}" || p == "GET /access/request" || w.sendsOn[p] {
 			// (GET /map redirects to /apps and a workspace's /map to its Apps page; the sweep's stack has no domain and its app no address, so open
 			// answers 404; TestOpenToolRedirect and TestListingsOnIPStackShowNoIP cover them;
-			// the sweep's account has no photo, so its photo is 404: TestAvatarPhoto covers it)
+			// the sweep's account has no photo, so its photo is 404: TestAvatarPhoto covers it;
+			// a request to open an app names a server and an app, none here: access_requests_test.go covers it)
 			continue
 		}
 		rec := a.do("GET", path, nil)
