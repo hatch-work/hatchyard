@@ -134,7 +134,7 @@ func ParseAllowCIDR(s string) (netip.Prefix, error) {
 		return netip.Prefix{}, allowErr("%q is not a network address or range", s)
 	}
 	if p.Bits() == 0 {
-		return netip.Prefix{}, allowErr("%s means every network; choose anyone instead of listing it", p.Masked())
+		return netip.Prefix{}, allowErr("%s means every network; choose Anyone instead of listing it", p.Masked())
 	}
 	return p.Masked(), nil
 }
