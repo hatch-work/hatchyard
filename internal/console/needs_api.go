@@ -223,7 +223,13 @@ func (s *Server) needsAuth(w http.ResponseWriter, r *http.Request) (needsCaller,
 		writeNeedsError(w, http.StatusForbidden, "insufficient_scope", "This sign-in does not include the Needs you queue. Sign in again to allow it.")
 		return needsCaller{}, nil, false
 	}
-	if !s.needsCalls.take(v.TokenHash, s.now()) {
+	// Assistant tokens count against the person's token they came from, so
+	// exchanging again buys no more calls.
+	key := v.TokenHash
+	if v.Parent != "" {
+		key = v.Parent
+	}
+	if !s.needsCalls.take(key, s.now()) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(time.Minute.Seconds())))
 		writeNeedsError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests. Wait a minute and try again.")
 		return needsCaller{}, nil, false
@@ -256,9 +262,12 @@ func decodeNeedsBody(r *http.Request, body []byte, v any, empty bool) error {
 }
 
 // plainLine reports whether s is plain text on one line: valid UTF-8 with
-// no control characters.
+// no control or format characters (such as direction overrides and
+// zero-width ones) and no line or paragraph separators.
 func plainLine(s string) bool {
-	return utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) < 0
+	return utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+	}) < 0
 }
 
 // checkTitle is the trimmed title, one line of 1 to maxNeedTitle runes.
@@ -375,6 +384,7 @@ func (s *Server) needsListAPI(w http.ResponseWriter, r *http.Request) {
 		s.needsFailed(w, r, err)
 		return
 	}
+	items = slices.DeleteFunc(s.syncBindNeeds(r.Context(), c.team(), items), func(it needItem) bool { return it.State != needOpen })
 	if scope == "me" {
 		me := c.account()
 		items = slices.DeleteFunc(items, func(it needItem) bool {
@@ -451,6 +461,7 @@ func (s *Server) needsGetAPI(w http.ResponseWriter, r *http.Request) {
 		s.needsFailed(w, r, err)
 		return
 	}
+	it = s.syncBindNeeds(r.Context(), c.team(), []needItem{it})[0]
 	writeNeedsJSON(w, http.StatusOK, needView(it))
 }
 
@@ -492,6 +503,12 @@ func (s *Server) needsCreateAPI(w http.ResponseWriter, r *http.Request) {
 		s.needsFailed(w, r, err)
 		return
 	}
+	// A repeat must ask for the same kind of item as the first: a ref
+	// taken by a task never stands in for an approval.
+	if !created && (got.Kind != it.Kind || got.CreatedByAssistant) {
+		writeNeedsError(w, http.StatusConflict, "source_ref_taken", "Another item already uses this source_ref. Use a different one.")
+		return
+	}
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
@@ -528,6 +545,9 @@ func (s *Server) checkCreate(c needsCaller, in needsCreateBody) (needItem, error
 		return needItem{}, err
 	}
 	if in.SourceRef != "" {
+		if c.assistant {
+			return needItem{}, refuse(http.StatusForbidden, "assistant_not_allowed", "The assistant cannot set source_ref.")
+		}
 		if !c.isSource() {
 			return needItem{}, refuse(http.StatusForbidden, "not_a_source", "Only an app registered as a source can set source_ref.")
 		}

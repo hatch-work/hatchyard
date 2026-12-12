@@ -116,6 +116,62 @@ func TestBindDecidedOnThePageClosesTheItem(t *testing.T) {
 	}
 }
 
+// A bind approval follows the vault when it is read: a request removed
+// some other way (its app removed) closes it, and so does a binding
+// approved directly. Asking again while approved does not reopen it.
+func TestBindItemFollowsTheVault(t *testing.T) {
+	f := newAppTeam(t)
+	secret := f.e.addClient(oidcHatch)
+	bossCred := f.admin.mustAddCredential("openai.api_key", "Boss OpenAI", "me", openAIKey("B"))
+	code, appID := installApp(f.dev, f.devIn, url.Values{"recipe": {"open-webui"}, "name": {"chat"}, "size": {"small"}, "cred.openai": {"ask:" + bossCred}})
+	if code != http.StatusSeeOther {
+		t.Fatalf("ask: %d %s", code, appID)
+	}
+	ref := appRef(gwInstallID, appID)
+	it := bindNeed(t, f, bossCred, ref)
+	m, _ := f.e.store.MembershipOf(f.adminID)
+	if err := f.e.srv.vault.ReleaseApp(t.Context(), m.TeamID, bossCred, ref); err != nil {
+		t.Fatal(err)
+	}
+	admin := f.needsToken(t, f.admin, f.adminID, secret)
+	if l := listOf(t, f.e.needsCall("GET", "/api/needs", admin, "")); len(l) != 0 {
+		t.Errorf("a gone request is still listed: %+v", l)
+	}
+	if got := needOf(t, "read", f.e.needsCall("GET", "/api/needs/"+it.ID, admin, ""), http.StatusOK); got.State != needDismissed || got.ClosedBy != nil || got.Reason == "" {
+		t.Errorf("gone request %+v", got)
+	}
+
+	// Asked again and approved straight in the vault.
+	tok := f.dev.csrf("/installs/" + f.devIn + "/apps/" + appID)
+	if rec := f.dev.do("POST", "/installs/"+f.devIn+"/apps/"+appID+"/credentials", url.Values{"csrf": {tok}, "cred.openai": {"ask:" + bossCred}}); rec.Code != http.StatusOK {
+		t.Fatalf("ask again: %d %s", rec.Code, rec.Body.String())
+	}
+	if it := bindNeed(t, f, bossCred, ref); it.State != needOpen {
+		t.Fatalf("asked again: %+v", it)
+	}
+	adminM, _ := f.e.store.MembershipOf(f.adminID)
+	if err := f.e.srv.vault.ApproveBind(t.Context(), adminM.vaultMember(), bossCred, ref); err != nil {
+		t.Fatal(err)
+	}
+	if got := needOf(t, "read", f.e.needsCall("GET", "/api/needs/"+it.ID, admin, ""), http.StatusOK); got.State != needApproved || got.ClosedBy == nil {
+		t.Errorf("approved in the vault: %+v", got)
+	}
+	// Asking while it is approved leaves the item closed.
+	f.e.srv.needBindRequested(t.Context(), f.devMember(t), bossCred, ref, "chat")
+	if it := bindNeed(t, f, bossCred, ref); it.State != needApproved {
+		t.Errorf("asking while approved reopened it: %+v", it)
+	}
+}
+
+func (f *appTeam) devMember(t *testing.T) vault.Member {
+	t.Helper()
+	m, err := f.e.store.MembershipOf(f.devID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m.vaultMember()
+}
+
 // A request no longer waiting (withdrawn some other way) is closed when
 // someone tries to decide it, and the decision is refused.
 func TestBindDecideAfterRequestGone(t *testing.T) {

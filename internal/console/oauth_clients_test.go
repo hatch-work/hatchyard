@@ -84,6 +84,7 @@ func TestCheckClient(t *testing.T) {
 		"no after sign-up":      func(c *NewClient) { c.AfterSignupURI = "" },
 		"http after sign-up":    func(c *NewClient) { c.AfterSignupURI = "http://hatch.example.com/start" },
 		"long name":             func(c *NewClient) { c.Name = strings.Repeat("n", 101) },
+		"the console's own id":  func(c *NewClient) { c.ID = "hatchyard" },
 	}
 	for name, change := range bad {
 		c := hatchClient

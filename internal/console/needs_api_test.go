@@ -241,6 +241,37 @@ func TestNeedsSourceRefIsIdempotent(t *testing.T) {
 	if n.Source != otherClient.ID {
 		t.Errorf("source %q, want the client's id", n.Source)
 	}
+	// The assistant never sets a source_ref, and a ref taken by one kind
+	// of item never answers for another.
+	wantNeedsError(t, "assistant ref", f.needsCall("POST", "/api/needs", f.assist, `{"kind":"task","title":"x","source_ref":"deploy-1"}`), http.StatusForbidden, "assistant_not_allowed")
+	f.create(f.dev, `{"kind":"task","title":"x","source_ref":"deploy-1"}`, http.StatusCreated)
+	wantNeedsError(t, "ref of a task", f.needsCall("POST", "/api/needs", f.admin,
+		`{"kind":"approval","title":"x","approvers":["`+strconv.FormatInt(f.acct, 10)+`"],"source_ref":"deploy-1"}`), http.StatusConflict, "source_ref_taken")
+}
+
+func TestNeedsTitleRefusesHiddenCharacters(t *testing.T) {
+	f := newNeedsTeam(t)
+	for _, title := range []string{"abc‮def", "a​b", "one two", "tab\there"} {
+		b, _ := json.Marshal(map[string]string{"kind": "task", "title": title})
+		wantNeedsError(t, title, f.needsCall("POST", "/api/needs", f.admin, string(b)), http.StatusBadRequest, "bad_title")
+	}
+}
+
+// Assistant tokens share the rate limit of the person's token they came
+// from, so exchanging again buys no more calls.
+func TestNeedsAssistantSharesTheRateLimit(t *testing.T) {
+	f := newNeedsTeam(t)
+	for i := 0; i < needsCallsPerMinute; i++ {
+		tok := f.admin
+		if i%2 == 1 {
+			tok = f.assist
+		}
+		if rec := f.needsCall("GET", "/api/needs", tok, ""); rec.Code != http.StatusOK {
+			t.Fatalf("call %d: %d", i, rec.Code)
+		}
+	}
+	fresh := f.assistToken(f.admin).AccessToken
+	wantNeedsError(t, "fresh assistant token", f.needsCall("GET", "/api/needs", fresh, ""), http.StatusTooManyRequests, "rate_limited")
 }
 
 func TestNeedsAssistantRules(t *testing.T) {

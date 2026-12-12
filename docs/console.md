@@ -925,14 +925,19 @@ another team is 404.
 - The assistant may add tasks and questions, at most 5 open at once per
   team (409 `assistant_limit`). It closes only items it added, and must give
   a reason (400 `reason_required`). It never assigns, reopens or decides
-  (403 `assistant_cannot_decide`), and never asks for an approval.
+  (403 `assistant_cannot_decide`), never asks for an approval, and never
+  sets `source_ref`. A `source_ref` already used by an item of another kind
+  is 409 `source_ref_taken`. Assistant tokens share the call limit of the
+  person's token they came from.
 - Only an approver decides an approval, and only while it is open. An
   approval is never marked done; only the app that asked for it withdraws
   it, with `dismiss` and a reason.
 - When a member asks to use someone's personal credential for an app, the
   console adds an approval for the owner (`source` `hatchyard`, linking to
   Credentials). Deciding it in the queue approves or declines the request,
-  and approving or declining on the Credentials page closes the item.
+  and approving or declining on the Credentials page closes the item. When
+  the request goes some other way (the app is removed, say), the item is
+  closed the next time it is read.
 
 ## Limits
 

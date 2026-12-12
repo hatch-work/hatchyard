@@ -41,6 +41,9 @@ type accessView struct {
 	// Act is actAssistant on a token made by token exchange for Hatch's
 	// assistant (oauth_exchange.go), and "" on a person's own token.
 	Act string
+	// Parent is the hash of the person's token an assistant token was
+	// exchanged from, "" for a person's own token.
+	Parent string
 	// ExpiresAt is when the token stops working.
 	ExpiresAt time.Time
 }
@@ -147,6 +150,7 @@ func (s *Store) AccessToken(tokenHash string, now time.Time) (accessView, error)
 		if !now.Before(parseTS(parentExpires)) {
 			return accessView{}, errBadToken
 		}
+		v.Parent = parent.String
 	} else if v.Act != "" {
 		return accessView{}, errBadToken
 	}

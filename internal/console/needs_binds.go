@@ -69,6 +69,11 @@ func (s *Server) needBindRequested(ctx context.Context, m vault.Member, credID, 
 	if created || it.State == needOpen {
 		return
 	}
+	// Open it again only for a request that really waits: asking for a
+	// binding already approved changes nothing in the vault.
+	if b, err := s.vault.BindingOf(ctx, m.TeamID, credID, appRef); err != nil || b.State != vault.BindingRequested {
+		return
+	}
 	if _, err := s.store.ChangeNeed(m.TeamID, it.ID, s.now(), func(it *needItem) (needEvent, error) {
 		if it.State == needOpen {
 			return needEvent{}, errNeedNotOpen
@@ -104,6 +109,57 @@ func (s *Server) needBindDecided(ctx context.Context, teamID int64, credID, appR
 	if err != nil && !errors.Is(err, errNeedNotOpen) {
 		s.logFrom(ctx).Error("a bind approval in the queue could not be closed", "err", err)
 	}
+}
+
+// syncBindNeeds brings the team's open bind approvals among items in step
+// with the vault before they are shown: a binding approved some other way
+// closes its item as approved, and a request that no longer waits (its app
+// removed, the credential changed or deleted) closes it as dismissed. The
+// console (actor 0) closes them. It returns items with those changes; a
+// vault or store error is logged and leaves the item as it was.
+func (s *Server) syncBindNeeds(ctx context.Context, teamID int64, items []needItem) []needItem {
+	for i, it := range items {
+		if it.State != needOpen || it.Source != sourceHatchyard {
+			continue
+		}
+		credID, appRef, ok := parseBindNeedRef(it.SourceRef)
+		if !ok {
+			continue
+		}
+		b, err := s.vault.BindingOf(ctx, teamID, credID, appRef)
+		var state, reason, detail string
+		var by int64
+		switch {
+		case err == nil && b.State == vault.BindingRequested:
+			continue
+		case err == nil && b.State == vault.BindingActive:
+			state, by, detail = needApproved, b.BoundBy, "approved elsewhere"
+		case err == nil || errors.Is(err, vault.ErrNotFound):
+			state, reason, detail = needDismissed, "The request is no longer waiting.", "request gone"
+		default:
+			s.logFrom(ctx).Error("a bind approval could not be checked", "err", err)
+			continue
+		}
+		got, err := s.store.ChangeNeed(teamID, it.ID, s.now(), func(it *needItem) (needEvent, error) {
+			if it.State != needOpen {
+				return needEvent{}, errNeedNotOpen
+			}
+			closeNeed(it, state, by, false, reason, s.now())
+			action := needEventClose
+			if state == needApproved {
+				action = needEventDecide
+			}
+			return needEvent{Action: action, Detail: detail}, nil
+		})
+		if err != nil {
+			if !errors.Is(err, errNeedNotOpen) {
+				s.logFrom(ctx).Error("a bind approval could not be closed", "err", err)
+			}
+			continue
+		}
+		items[i] = got
+	}
+	return items
 }
 
 // decideBind makes the decision on the vault's binding that the console's
