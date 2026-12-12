@@ -138,7 +138,7 @@ func (e *Engine) request(ctx context.Context, r *run, app gateway.App, name stri
 	var ans cluster.AppAnswer
 	var err error
 	for try := 1; ; try++ {
-		ans, err = e.Cluster.AppRequest(ctx, app.Namespace, app.ID, name, port, call, recipes.MaxBootAnswer)
+		ans, err = e.appCall(ctx, app, name, port, call)
 		if err == nil || try >= bootTries || ctx.Err() != nil {
 			return ans, err
 		}

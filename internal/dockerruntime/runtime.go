@@ -52,6 +52,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/dockerguard"
 	"github.com/hatch-work/hatchyard/internal/dockerrender"
 	"github.com/hatch-work/hatchyard/internal/recipes"
+	"github.com/hatch-work/hatchyard/internal/shareddb"
 )
 
 // LabelSpec is the hash of the spec a container was made from. A deploy
@@ -130,6 +131,11 @@ type Runtime struct {
 	Poll time.Duration
 	// Logf, when set, is told what the runtime does.
 	Logf func(format string, args ...any)
+	// Admins keeps each shared instance's administrator values
+	// (*FileState).
+	Admins interface {
+		SharedAdmin(ctx context.Context, instance string) (shareddb.Admin, error)
+	}
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex

@@ -112,6 +112,13 @@ type Engine struct {
 	// it was about; nil is slog.Default. Its lines carry the request's
 	// IDs from ctx.
 	Logger *slog.Logger
+	// Docker, when set, runs apps on Docker (the Docker edition, docker.go)
+	// instead of Cluster; Cluster, Blocks and IngressClass are then unused.
+	Docker DockerRuntime
+	// AppURL is the address people open for an app's host; nil is
+	// https://host. The Docker edition's local mode serves plain HTTP on
+	// port 8080.
+	AppURL func(host string) string
 }
 
 func (e *Engine) logger() *slog.Logger {
@@ -439,7 +446,7 @@ func (e *Engine) remove(ctx context.Context, r *run, app gateway.App, purge bool
 	} else {
 		r.logf("Removing %s; its data is kept until you delete it…", app.Name)
 	}
-	kept, err := e.Cluster.RemoveApp(ctx, app.Namespace, app.ID, purge)
+	kept, err := e.removeApp(ctx, app, purge)
 	var keptShared bool
 	if err == nil {
 		// After the app's pods are gone: its databases on the shared
@@ -555,7 +562,11 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 		return Result{}, err
 	}
 
-	return e.placeKube(ctx, r, placement{all: all, rec: rec, app: app, secrets: secrets, nodes: nodes, top: top, pending: pending, publish: publish})
+	p := placement{all: all, rec: rec, app: app, secrets: secrets, nodes: nodes, top: top, pending: pending, publish: publish}
+	if e.Docker != nil {
+		return e.placeDocker(ctx, r, p)
+	}
+	return e.placeKube(ctx, r, p)
 }
 
 // resolve resolves one app (and, first, what it requires) and appends

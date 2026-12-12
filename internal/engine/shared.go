@@ -201,7 +201,7 @@ func (e *Engine) removeShared(ctx context.Context, r *run, app gateway.App, purg
 		if err != nil {
 			return kept, err
 		}
-		err = e.Cluster.ExecShared(ctx, in.Name, in.ExecCommand(), strings.NewReader(sql))
+		err = e.sharedExec(ctx, in, sql)
 		switch {
 		case errors.Is(err, cluster.ErrNoSharedInstance):
 			// Never made: there is no database to keep or delete.
@@ -218,8 +218,12 @@ func (e *Engine) removeShared(ctx context.Context, r *run, app gateway.App, purg
 			kept = true
 		}
 	}
-	if err := e.Cluster.RemoveSharedAccess(ctx, app.ID); err != nil {
-		return kept, err
+	// On Docker the app's way to an instance was its network, which went
+	// with the app.
+	if e.Docker == nil {
+		if err := e.Cluster.RemoveSharedAccess(ctx, app.ID); err != nil {
+			return kept, err
+		}
 	}
 	return kept, nil
 }

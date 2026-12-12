@@ -311,6 +311,32 @@ func (l *limited) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// SharedAdmin returns shared instance name's administrator values, made
+// once and kept (Admins).
+func (r *Runtime) SharedAdmin(ctx context.Context, name string) (shareddb.Admin, error) {
+	if r.Admins == nil {
+		return shareddb.Admin{}, errors.New("this runner keeps no administrator values for shared databases")
+	}
+	return r.Admins.SharedAdmin(ctx, name)
+}
+
+// RouteHosts are the hosts Caddy routes for apps now, each with its
+// owner's id.
+func (r *Runtime) RouteHosts(ctx context.Context) (map[string]string, error) {
+	out := map[string]string{}
+	if r.Proxy == nil {
+		return out, nil
+	}
+	routes, err := r.Proxy.Routes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, rt := range routes {
+		out[rt.Host] = rt.App
+	}
+	return out, nil
+}
+
 // EnsureShared makes shared database instance in run from res
 // (shareddb.Instance.Resolve's result), on a home network of its own with
 // no way out. A running instance of the same spec is left alone.
