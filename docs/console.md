@@ -1226,7 +1226,12 @@ An app's page has a **Who can reach it** card. A team admin chooses:
 - **Only these networks**, a checkbox that goes with either choice.
 - Under Team members only: **Everyone on the team**, or **Only these
   people**, a list of the team's members to tick. Team admins can always
-  open every app, so they are shown ticked.
+  open every app, so they are shown ticked; with nobody ticked, only the
+  team's admins can open it.
+
+Someone who leaves the team comes off every app's list of people on the
+team's servers (retried until each server takes it), so an invite back
+gives them nothing they had before.
 
 Team members only needs sign-in on the server. A server you ordered has it
 from the start. For a server you added by hand, a team admin turns
@@ -1249,7 +1254,9 @@ get one email for the requests of each five minutes. A team admin opens
 the request and chooses **Approve** (for good, for 7 days or for 30 days)
 or **Deny**, with an optional note. The person gets an email either way.
 When access given for a time ends, the console takes the person off the
-app's list within a minute and records "Access ended". The card shows the
+app's list within a minute and records "Access ended". Someone already on
+the list for good keeps their place: an approval for a time does not end
+it, and ticking someone on the card makes their access last. The card shows the
 last 90 days of requests under **Access history**.
 
 ### How the server checks people (for operators)
@@ -1275,7 +1282,9 @@ curl -u gw-12:$DOOR_SECRET -X PUT -H 'Content-Type: application/json' \
   -d '{"hosts":["crm.example.com"]}' 'https://console.example.com/api/door/hosts?install=12'
 ```
 
-`hosts` answers the hosts it took and those it `refused`.
+`hosts` answers the hosts it took and those it `refused`. When a team
+removes a verified domain or changes a base domain, or a server moves to a
+new domain, the addresses that no longer pass are dropped at once.
 
 ## Limits
 
