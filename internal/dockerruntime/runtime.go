@@ -678,7 +678,8 @@ func (r *Runtime) putRoutes(ctx context.Context, app string, set *dockerrender.S
 	want := map[string]bool{}
 	for _, rt := range set.Routes {
 		want[rt.Host] = true
-		if err := r.Proxy.PutRoute(ctx, caddyadmin.Route{App: app, Host: rt.Host, Upstream: rt.Upstream}); err != nil {
+		if err := r.Proxy.PutRoute(ctx, caddyadmin.Route{App: app, Host: rt.Host, Upstream: rt.Upstream,
+			Restricted: rt.Restricted, Allow: rt.Allow}); err != nil {
 			return err
 		}
 	}

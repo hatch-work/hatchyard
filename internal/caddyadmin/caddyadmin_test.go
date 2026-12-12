@@ -163,7 +163,7 @@ func TestRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := c.Routes(ctx)
-	if err != nil || len(got) != 2 || got[0] != b || got[1] != a {
+	if err != nil || len(got) != 2 || !got[0].equal(b) || !got[1].equal(a) {
 		t.Fatalf("routes %+v %v", got, err)
 	}
 	// The console route stays last, untouched.
@@ -191,7 +191,7 @@ func TestRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ = c.Routes(ctx)
-	if len(got) != 2 || got[1] != a {
+	if len(got) != 2 || !got[1].equal(a) {
 		t.Fatalf("after replace %+v", got)
 	}
 
@@ -210,7 +210,7 @@ func TestRoutes(t *testing.T) {
 		t.Errorf("removing a route that is gone: %v", err)
 	}
 	got, _ = c.Routes(ctx)
-	if len(got) != 1 || got[0] != b {
+	if len(got) != 1 || !got[0].equal(b) {
 		t.Fatalf("after remove %+v", got)
 	}
 	if ok, _ := c.RouteHosts(ctx, "status.example.com"); ok {
@@ -267,10 +267,61 @@ func TestRouteChecks(t *testing.T) {
 		{App: appA, Host: "a.example.com", Upstream: "192.0.2.1:22"},
 		{App: appA, Host: "a.example.com", Upstream: "hy-a:0"},
 		{App: appA, Host: "a.example.com", Upstream: "hy-a"},
+		{App: appA, Host: "a.example.com", Upstream: "hy-a:1", Allow: []string{"192.0.2.0/24"}},
+		{App: appA, Host: "a.example.com", Upstream: "hy-a:1", Restricted: true, Allow: []string{"0.0.0.0/0"}},
+		{App: appA, Host: "a.example.com", Upstream: "hy-a:1", Restricted: true, Allow: []string{"192.0.2.7/24"}},
+		{App: appA, Host: "a.example.com", Upstream: "hy-a:1", Restricted: true, Allow: []string{"head office"}},
 	} {
 		if err := c.PutRoute(context.Background(), r); err == nil {
 			t.Errorf("%+v was put", r)
 		}
+	}
+}
+
+// TestAllowList: a restricted route lets only its ranges through, by the
+// connection's address, and answers everyone else 403; restricted with
+// no ranges answers everyone 403. Both read back as they were put, and
+// opening the app again turns the route back into a plain proxy.
+func TestAllowList(t *testing.T) {
+	f, c := newFake(t, starting(":443"))
+	ctx := context.Background()
+	a := Route{App: appA, Host: "status.example.com", Upstream: "hy-" + appA + ":3001", Restricted: true, Allow: []string{"192.0.2.0/24", "2001:db8::/48"}}
+	if err := c.PutRoute(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	raw := string(f.servers["srv0"].Routes[0])
+	for _, want := range []string{`"handler":"subroute"`, `"remote_ip":{"ranges":["192.0.2.0/24","2001:db8::/48"]}`, `"status_code":403`, `"dial":"hy-` + appA + `:3001"`} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("route JSON lacks %s: %s", want, raw)
+		}
+	}
+	if strings.Contains(raw, "client_ip") || strings.Contains(raw, "X-Forwarded-For") {
+		t.Errorf("the allow list must match the connection's address: %s", raw)
+	}
+	got, _ := c.Routes(ctx)
+	if len(got) != 1 || !got[0].equal(a) {
+		t.Fatalf("read back %+v", got)
+	}
+
+	locked := Route{App: appA, Host: "status.example.com", Upstream: a.Upstream, Restricted: true}
+	if err := c.PutRoute(ctx, locked); err != nil {
+		t.Fatal(err)
+	}
+	raw = string(f.servers["srv0"].Routes[0])
+	if strings.Contains(raw, "reverse_proxy") || !strings.Contains(raw, `"status_code":403`) {
+		t.Errorf("a locked app with no networks must reach nobody: %s", raw)
+	}
+	if got, _ := c.Routes(ctx); len(got) != 1 || !got[0].equal(locked) {
+		t.Fatalf("read back %+v", got)
+	}
+
+	open := Route{App: appA, Host: "status.example.com", Upstream: a.Upstream}
+	if err := c.PutRoute(ctx, open); err != nil {
+		t.Fatal(err)
+	}
+	raw = string(f.servers["srv0"].Routes[0])
+	if strings.Contains(raw, "subroute") || strings.Contains(raw, "403") {
+		t.Errorf("an open app is still restricted: %s", raw)
 	}
 }
 

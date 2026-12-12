@@ -101,6 +101,36 @@ func TestDeploy(t *testing.T) {
 	}
 }
 
+// TestDeployAllowList: an app only listed networks may reach gets routes
+// that carry its list, a locked app with none gets routes that reach
+// nobody, and opening it again clears them.
+func TestDeployAllowList(t *testing.T) {
+	ctx := context.Background()
+	r, _, p, _ := newRuntime(t)
+	plan, _ := planFor(t, shipped(t), "uptime-kuma", "status", appA, "example.com")
+	plan.Restricted, plan.Allow = true, []string{"192.0.2.0/24"}
+	if err := r.Deploy(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.routes) != 1 || !p.routes[0].Restricted || !slices.Equal(p.routes[0].Allow, plan.Allow) {
+		t.Fatalf("routes %+v", p.routes)
+	}
+	plan.Allow = nil
+	if err := r.Deploy(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.routes) != 1 || !p.routes[0].Restricted || len(p.routes[0].Allow) != 0 {
+		t.Fatalf("locked routes %+v", p.routes)
+	}
+	plan.Restricted = false
+	if err := r.Deploy(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.routes) != 1 || p.routes[0].Restricted {
+		t.Fatalf("open routes %+v", p.routes)
+	}
+}
+
 func TestDeployRollsBack(t *testing.T) {
 	ctx := context.Background()
 	r, d, p, _ := newRuntime(t)

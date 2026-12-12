@@ -55,6 +55,11 @@ type Plan struct {
 	// Publish gives the app's public hosts proxy routes. An app that waits
 	// for its manual setup is rendered without (section 3.6).
 	Publish bool
+	// Restricted and Allow are who can reach the app's hosts
+	// (model.App.Restricted and AllowCIDRs): only the listed ranges, and
+	// nobody when the list is empty. Every route of the app carries them.
+	Restricted bool
+	Allow      []string
 }
 
 // Set is what one plan becomes.
@@ -127,6 +132,9 @@ type Route struct {
 	// Extra marks a domain of the app's own, whose certificate the proxy
 	// fetches on demand once its check passed.
 	Extra bool `json:"extra,omitempty"`
+	// Restricted and Allow are the plan's (Plan.Restricted).
+	Restricted bool     `json:"restricted,omitempty"`
+	Allow      []string `json:"allow,omitempty"`
 }
 
 var appIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -195,7 +203,8 @@ func Render(p Plan) (*Set, error) {
 		}
 		if p.Publish {
 			for _, h := range r.Hosts {
-				set.Routes = append(set.Routes, Route{Host: h.Host, Upstream: n.name + ":" + strconv.Itoa(h.Number), Extra: h.Extra})
+				set.Routes = append(set.Routes, Route{Host: h.Host, Upstream: n.name + ":" + strconv.Itoa(h.Number), Extra: h.Extra,
+					Restricted: p.Restricted, Allow: slices.Clone(p.Allow)})
 			}
 		}
 	}

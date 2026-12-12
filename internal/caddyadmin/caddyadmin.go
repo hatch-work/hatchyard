@@ -5,7 +5,8 @@
 // Docker socket.
 //
 // Hatchyard owns one route per public host: a host matcher and a reverse
-// proxy to the app's container and port on the app's network. Each route
+// proxy to the app's container and port on the app's network, behind the
+// app's allow list when only listed networks may reach it. Each route
 // carries an @id that names the app and the host, so the client changes
 // and removes only its own routes; the console and gateway routes from the
 // starting Caddyfile are never touched.
@@ -23,6 +24,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -67,7 +69,19 @@ type Route struct {
 	// Upstream is the app's container and port on its network, such as
 	// hy-<app id>:3001.
 	Upstream string
+	// Restricted says only clients inside Allow may reach the host
+	// (model.App.Restricted); every other client gets 403 from Caddy and
+	// the app never sees the request. Restricted with Allow empty refuses
+	// everyone: an empty list never means public.
+	Restricted bool
+	// Allow are the ranges in CIDR form (model.App.AllowCIDRs). Caddy's
+	// remote_ip matcher reads the connection's address, never a header,
+	// so a client cannot claim another one.
+	Allow []string
 }
+
+// Refused is the body of the 403 a restricted route answers.
+const Refused = "This app only answers the networks its owner listed.\n"
 
 func (r Route) id() string { return idPrefix + r.App + "_" + r.Host }
 
@@ -81,7 +95,27 @@ func (r Route) check() error {
 	if !upstreamRe.MatchString(r.Upstream) {
 		return fmt.Errorf("%q is not an app container and port", r.Upstream)
 	}
+	if !r.Restricted && len(r.Allow) > 0 {
+		return fmt.Errorf("the route of %s lists networks but is open to anyone", r.Host)
+	}
+	for _, c := range r.Allow {
+		// As generate.AllowList: only a range model.NormalizeAllow keeps,
+		// never one of every address, so a bad record never opens an app.
+		p, err := netip.ParsePrefix(c)
+		if err != nil || p.Bits() == 0 || p != p.Masked() || p.Addr().Zone() != "" || p.Addr().Is4In6() {
+			return fmt.Errorf("the network %q of %s is not a range Hatchyard keeps; save the app's networks again", c, r.Host)
+		}
+	}
 	return nil
+}
+
+// equal says o routes as r does. A route that reaches nobody has no
+// upstream in Caddy's config, so its upstream is not compared: the route
+// gets one again when networks are listed.
+func (r Route) equal(o Route) bool {
+	locked := r.Restricted && len(r.Allow) == 0
+	return r.App == o.App && r.Host == o.Host && (locked || r.Upstream == o.Upstream) &&
+		r.Restricted == o.Restricted && slices.Equal(r.Allow, o.Allow)
 }
 
 // caddyRoute is a route in Caddy's JSON config.
@@ -92,16 +126,43 @@ type caddyRoute struct {
 	Terminal bool             `json:"terminal,omitempty"`
 }
 
+func proxyTo(upstream string) map[string]any {
+	return map[string]any{
+		"handler":   "reverse_proxy",
+		"upstreams": []map[string]string{{"dial": upstream}},
+	}
+}
+
+// toCaddy is r in Caddy's JSON. A restricted route is a subroute: the
+// listed ranges go to the app, everyone else gets 403.
 func toCaddy(r Route) caddyRoute {
-	return caddyRoute{
-		ID:    r.id(),
-		Match: []map[string]any{{"host": []string{r.Host}}},
-		Handle: []map[string]any{{
-			"handler":   "reverse_proxy",
-			"upstreams": []map[string]string{{"dial": r.Upstream}},
-		}},
+	cr := caddyRoute{
+		ID:       r.id(),
+		Match:    []map[string]any{{"host": []string{r.Host}}},
+		Handle:   []map[string]any{proxyTo(r.Upstream)},
 		Terminal: true,
 	}
+	if !r.Restricted {
+		return cr
+	}
+	var inner []map[string]any
+	if len(r.Allow) > 0 {
+		inner = append(inner, map[string]any{
+			"match":    []map[string]any{{"remote_ip": map[string]any{"ranges": r.Allow}}},
+			"handle":   []map[string]any{proxyTo(r.Upstream)},
+			"terminal": true,
+		})
+	}
+	inner = append(inner, map[string]any{
+		"handle": []map[string]any{{
+			"handler":     "static_response",
+			"status_code": 403,
+			"headers":     map[string][]string{"Content-Type": {"text/plain; charset=utf-8"}},
+			"body":        Refused,
+		}},
+	})
+	cr.Handle = []map[string]any{{"handler": "subroute", "routes": inner}}
+	return cr
 }
 
 // fromCaddy reads back a route Hatchyard made; ok is false for any other.
@@ -115,14 +176,47 @@ func fromCaddy(c caddyRoute) (Route, bool) {
 		return Route{}, false
 	}
 	r := Route{App: app, Host: host}
-	if len(c.Handle) == 1 {
-		if ups, ok := c.Handle[0]["upstreams"].([]any); ok && len(ups) == 1 {
-			if u, ok := ups[0].(map[string]any); ok {
-				r.Upstream, _ = u["dial"].(string)
+	if len(c.Handle) != 1 {
+		return r, true
+	}
+	h := c.Handle[0]
+	if h["handler"] != "subroute" {
+		r.Upstream = dialOf(h)
+		return r, true
+	}
+	r.Restricted = true
+	routes, _ := h["routes"].([]any)
+	for _, x := range routes {
+		sub, _ := x.(map[string]any)
+		match, _ := sub["match"].([]any)
+		handles, _ := sub["handle"].([]any)
+		if len(match) != 1 || len(handles) != 1 {
+			continue
+		}
+		m, _ := match[0].(map[string]any)
+		ip, _ := m["remote_ip"].(map[string]any)
+		ranges, _ := ip["ranges"].([]any)
+		for _, v := range ranges {
+			if s, ok := v.(string); ok {
+				r.Allow = append(r.Allow, s)
 			}
+		}
+		if p, ok := handles[0].(map[string]any); ok {
+			r.Upstream = dialOf(p)
 		}
 	}
 	return r, true
+}
+
+// dialOf is the one upstream of a reverse_proxy handler, or "".
+func dialOf(h map[string]any) string {
+	ups, ok := h["upstreams"].([]any)
+	if !ok || len(ups) != 1 {
+		return ""
+	}
+	u, _ := ups[0].(map[string]any)
+	d, _ := u["dial"].(string)
+	return d
 }
 
 // Client talks to one Caddy's admin API.
@@ -276,7 +370,7 @@ func (c *Client) PutRoute(ctx context.Context, r Route) error {
 		if have.Host == r.Host && have.App != r.App {
 			return fmt.Errorf("the host %s is another app's", r.Host)
 		}
-		if have == r {
+		if have.equal(r) {
 			return nil
 		}
 	}
