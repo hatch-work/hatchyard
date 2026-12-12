@@ -400,6 +400,7 @@ func TestPlanMove(t *testing.T) {
 		{"moved, run again", Observed{Bound: true, OldExists: true, Saved: true, K3sActive: true}, nil, ErrAlreadyMoved},
 		// Finished, but k3s is down: it is started.
 		{"moved, k3s down", Observed{Bound: true, OldExists: true, Saved: true}, []Step{StepStart}, nil},
+		{"moved, old folder freed, k3s down", Observed{Bound: true, Saved: true}, []Step{StepStart}, nil},
 	} {
 		got, err := PlanMove(c.o)
 		if !errors.Is(err, c.err) || !reflect.DeepEqual(got, c.want) {
@@ -423,9 +424,14 @@ func TestPlanUndo(t *testing.T) {
 	}
 	// Cut off between the drop-in and the rename: the data never moved,
 	// and only the drop-in that holds k3s comes out.
-	got, err := m.PlanUndo(Observed{BootSet: true})
+	got, err := m.PlanUndo(Observed{BootSet: true, Started: true})
 	if err != nil || !reflect.DeepEqual(got, []Step{StepUnboot, StepStart}) {
 		t.Fatalf("drop-in only: got %v %v", got, err)
+	}
+	// A server set up with up --data-disk whose bind is missing for a
+	// moment, with no move recorded: nothing to undo, nothing taken apart.
+	if got, err := m.PlanUndo(Observed{BootSet: true, Mounted: true, Saved: true}); err == nil {
+		t.Fatalf("a never-moved server: planned %v", got)
 	}
 	// Cut off while copying: the disk is mounted, the apps stopped and
 	// the machine drained.

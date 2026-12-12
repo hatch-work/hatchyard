@@ -265,6 +265,7 @@ func TestSwitchHoldsK3sBeforeTheRenameAndMountsAfterIt(t *testing.T) {
 func TestUndoBeforeTheRenameTakesTheDropInOut(t *testing.T) {
 	h, mv, _ := moveHost()
 	ctx := context.Background()
+	h.files[mv.StatePath] = []byte(`{"device":"x","uuid":"new-uuid","snapshot":true}`)
 	if err := mv.writeDropIn(ctx); err != nil {
 		t.Fatal(err)
 	}

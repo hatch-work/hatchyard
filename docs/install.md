@@ -737,10 +737,13 @@ once the disk is there. To try at once:
 sudo systemctl restart k3s
 ```
 
-Do not mount the storage folder by hand while it may still be bound: a
-second bind on top of the first one hides it, and Hatchyard's own steps
-(and `umount`) take off only the top one, so the folder can still be on
-the disk when you expect it not to be.
+Do not mount the storage folder by hand while it may still be bound. A
+second bind on top of the first one is dangerous: `umount` and Hatchyard's
+own steps take off only the top one, and k3s's clean-up scripts may unmount
+a mount there and then delete the folder under it, which with two stacked
+is the data disk's storage. `move-data` refuses to go on while more than one
+mount is stacked at `/var/lib/rancher/k3s/storage` or
+`/var/lib/hatchyard/data`.
 
 `hatchyard upgrade` also checks that the empty folders under the two mounts
 are still read-only, and marks them again when they are not.

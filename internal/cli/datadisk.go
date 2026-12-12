@@ -134,7 +134,9 @@ func undoCommand(dir string) string {
 
 // ignoreHangup makes this process, and the programs it starts, carry on
 // when the session that started it ends. Tests replace it.
-var ignoreHangup = func() { signal.Ignore(syscall.SIGHUP) }
+// SIGPIPE too: output piped through a program that ended with the session
+// (| tee) must not end the move on its next line.
+var ignoreHangup = func() { signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE) }
 
 // unfinishedMoveLine is status's line about a move-data run that started
 // and has neither finished nor been undone, whether or not the settings

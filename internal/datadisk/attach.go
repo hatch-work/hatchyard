@@ -130,10 +130,14 @@ func (m *Manager) Prepare(ctx context.Context, d Disk, check func(Disk) error) (
 	}
 	if check != nil {
 		if err := check(d); err != nil {
-			if rerr := m.release(ctx); rerr != nil {
+			unmounted, rerr := m.release(ctx)
+			switch {
+			case rerr != nil:
 				return d, fmt.Errorf("%w. Also, %v", err, rerr)
+			case unmounted:
+				return d, fmt.Errorf("%w. The disk was unmounted again", err)
 			}
-			return d, err
+			return d, fmt.Errorf("%w. The disk stays mounted at %s, as k3s's storage is bound to it", err, m.Layout.MountPoint)
 		}
 	}
 	if !m.Host.Exists(m.Layout.Marker()) {
@@ -156,24 +160,29 @@ func markerText(uuid string) string {
 // storage is bound to it, and takes the guard off the empty mount point
 // when no boot setting expects the disk there. Nothing on the disk is
 // touched.
-func (m *Manager) release(ctx context.Context) error {
+//
+// It reports whether it unmounted the disk; false with no error is a disk
+// k3s's storage is bound to, or none mounted.
+func (m *Manager) release(ctx context.Context) (bool, error) {
 	ms, err := m.mounts()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, ok := mountAt(ms, m.Layout.StorageDir); ok {
-		return nil
+		return false, nil
 	}
+	unmounted := false
 	if _, ok := mountAt(ms, m.Layout.MountPoint); ok {
 		if _, err := m.Host.Run(ctx, "umount", m.Layout.MountPoint); err != nil {
-			return fmt.Errorf("could not unmount the disk from %s again (%v); unmount it with: sudo umount %s", m.Layout.MountPoint, err, m.Layout.MountPoint)
+			return false, fmt.Errorf("could not unmount the disk from %s again (%v); unmount it with: sudo umount %s", m.Layout.MountPoint, err, m.Layout.MountPoint)
 		}
 		m.log("Unmounted the disk from %s again.", m.Layout.MountPoint)
+		unmounted = true
 	}
 	if !m.Host.Exists(m.Layout.DropIn) {
 		m.unguard(ctx, m.Layout.MountPoint)
 	}
-	return nil
+	return unmounted, nil
 }
 
 // diskLook is what is at the root of the mounted disk.
@@ -256,7 +265,7 @@ func (m *Manager) setupCheck(d Disk) error {
 	if l.markerOurs || l.empty() {
 		return nil
 	}
-	return fmt.Errorf("%s is labelled %s but %w (%s), so Hatchyard did not use it. Nothing on it was changed, and it was unmounted again. Use an empty disk; or, if nothing on this one is needed, erase it yourself (wipefs -a %s) and run again", d.Name(), Label, ErrDiskHoldsData, l.what(), d.Device)
+	return fmt.Errorf("%s is labelled %s but %w (%s), so Hatchyard did not use it, and nothing on it was changed. Use an empty disk; or, if nothing on this one is needed, erase it yourself (wipefs -a %s) and run again", d.Name(), Label, ErrDiskHoldsData, l.what(), d.Device)
 }
 
 // stillBlank looks at the disk again right before it is formatted: its
@@ -338,6 +347,13 @@ func (m *Manager) guardBelow(ctx context.Context, dir string) {
 	if view == "" {
 		view = guardView
 	}
+	if ms, err := m.mounts(); err != nil {
+		m.log("Could not check that the folder under %s is guarded (%v).", dir, err)
+		return
+	} else if _, ok := mountAt(ms, view); ok {
+		m.log("Something is mounted at %s (perhaps left by a run that was cut off), so the folder under %s was not checked. Unmount it with: sudo umount %s", view, dir, view)
+		return
+	}
 	if err := m.Host.MkdirAll(view, 0o700); err != nil {
 		m.log("Could not check that the folder under %s is guarded (%v).", dir, err)
 		return
@@ -348,7 +364,8 @@ func (m *Manager) guardBelow(ctx context.Context, dir string) {
 		return
 	}
 	defer func() {
-		if _, err := m.Host.Run(ctx, "umount", view); err != nil {
+		// Unmounted even after Ctrl-C.
+		if _, err := m.Host.Run(context.WithoutCancel(ctx), "umount", view); err != nil {
 			m.log("Could not unmount %s (%v); unmount it with: sudo umount %s", view, err, view)
 		}
 	}()
@@ -449,7 +466,13 @@ func (m *Manager) Ensure(ctx context.Context, spec, wantUUID string) (Disk, erro
 			return Disk{}, ErrStorageHasData
 		}
 	}
-	if d, err = m.Prepare(ctx, d, m.setupCheck); err != nil {
+	// The disk this server was set up with (wantUUID) is used as it is: a
+	// lost marker is only written again.
+	check := m.setupCheck
+	if wantUUID != "" {
+		check = nil
+	}
+	if d, err = m.Prepare(ctx, d, check); err != nil {
 		return d, err
 	}
 	if err := m.Bind(ctx); err != nil {

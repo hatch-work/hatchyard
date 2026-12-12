@@ -132,8 +132,19 @@ func TestEnsureRefusesALabelledDiskWithOtherFiles(t *testing.T) {
 	if !strings.Contains(h.ranAll(), "umount "+dataMount) {
 		t.Fatalf("the refused disk was left mounted:\n%s", h.ranAll())
 	}
-	if _, err := testManager(h).Ensure(context.Background(), Auto, "u1"); !errors.Is(err, ErrDiskHoldsData) {
-		t.Fatalf("named by UUID: %v", err)
+}
+
+func TestEnsureOnTheSavedDiskWritesALostMarkerAgain(t *testing.T) {
+	// upgrade on this server's own disk, whose marker was deleted: it is
+	// never refused (nor pointed at wipefs), only marked again.
+	h := cloudHost(lsblkCloud, map[string]string{"/dev/sda": "TYPE=ext4\nLABEL=hatchyard-data\nUUID=u1\n"})
+	h.MkdirAll(dataMount+"/storage/pvc-1", 0o700)
+	h.dirs["/var/lib/rancher/k3s"] = true
+	if _, err := testManager(h).Ensure(context.Background(), Auto, "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(h.files[dataMount+"/"+MarkerName]), "(filesystem u1)") {
+		t.Fatal("the marker was not written again")
 	}
 }
 
@@ -287,6 +298,20 @@ func TestStopSaysWhenK3sWasAlreadyStopped(t *testing.T) {
 	}
 	if len(logs) != 1 || !strings.Contains(logs[0], "already stopped") || !strings.Contains(logs[0], "k3s-killall.sh") {
 		t.Fatalf("logs %v", logs)
+	}
+}
+
+func TestStopRefusesStackedMounts(t *testing.T) {
+	h, mv, calls := moveHost()
+	h.mounts = append(h.mounts,
+		mountEntry{Dev: "8:16", Root: "/storage", Point: "/var/lib/rancher/k3s/storage", FSType: "ext4", Source: "/dev/sda"},
+		mountEntry{Dev: "8:16", Root: "/storage", Point: "/var/lib/rancher/k3s/storage", FSType: "ext4", Source: "/dev/sda"})
+	err := mv.stop(context.Background())
+	if err == nil || !Complete(err) || !strings.Contains(err.Error(), "stacked") {
+		t.Fatalf("got %v", err)
+	}
+	if strings.Contains(h.ranAll(), "killall") || len(*calls) != 0 {
+		t.Fatalf("went on: %v\n%s", *calls, h.ranAll())
 	}
 }
 

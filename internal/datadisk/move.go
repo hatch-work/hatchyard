@@ -88,7 +88,7 @@ func PlanMove(o Observed) ([]Step, error) {
 	switch {
 	case o.Bound && (o.Started || (o.OldExists && !o.Saved)):
 		return []Step{StepStart}, nil
-	case o.Bound && o.OldExists && !o.K3sActive:
+	case o.Bound && (o.OldExists || o.Saved) && !o.K3sActive:
 		return []Step{StepStart}, nil
 	case o.Bound:
 		return nil, ErrAlreadyMoved
@@ -104,10 +104,13 @@ func PlanMove(o Observed) ([]Step, error) {
 
 // PlanUndo is the steps that put the data back where it was before a move.
 func (m *Manager) PlanUndo(o Observed) ([]Step, error) {
-	if !o.OldExists && !o.Bound {
-		// Cut off before the rename: the data never left its folder. The
-		// boot settings that hold k3s come out, the disk is unmounted, and
-		// the apps start again (k3s may be stopped, the machine drained).
+	if !o.OldExists && !o.Bound && o.Started {
+		// A recorded move cut off before the rename: the data never left
+		// its folder. The boot settings that hold k3s come out, the disk is
+		// unmounted, and the apps start again (k3s may be stopped, the
+		// machine drained). Without the record, the disk and the boot
+		// settings may be a server's set up with up --data-disk: they are
+		// left alone.
 		var steps []Step
 		if o.BootSet {
 			steps = append(steps, StepUnboot)
@@ -115,9 +118,7 @@ func (m *Manager) PlanUndo(o Observed) ([]Step, error) {
 		if o.Mounted {
 			steps = append(steps, StepUnmount)
 		}
-		if len(steps) > 0 || o.Started {
-			return append(steps, StepStart), nil
-		}
+		return append(steps, StepStart), nil
 	}
 	if !o.OldExists {
 		return nil, fmt.Errorf("There is no data from before a move at %s, so there is nothing to undo. If the apps are stopped, start them with: %s", m.Layout.OldStorage(), StartAppsCommand)
@@ -261,7 +262,7 @@ func (mv *Mover) moveCheck(ctx context.Context) func(Disk) error {
 		if l.empty() {
 			return nil
 		}
-		return completeError{fmt.Errorf("%s %w (%s). The copy could delete them or mix with them, so Hatchyard did not use this disk: it was unmounted again, and nothing on it was changed. %s Use an empty disk; or, if nothing on this one is needed, erase it yourself (wipefs -a %s) and run again", d.Name(), ErrDiskHoldsData, l.what(), mv.notMovedAdvice(ctx), d.Device)}
+		return completeError{fmt.Errorf("%s %w (%s). The copy could delete them or mix with them, so Hatchyard did not use this disk, and nothing on it was changed. %s Use an empty disk; or, if nothing on this one is needed, erase it yourself (wipefs -a %s) and run again", d.Name(), ErrDiskHoldsData, l.what(), mv.notMovedAdvice(ctx), d.Device)}
 	}
 }
 
@@ -342,6 +343,9 @@ func (mv *Mover) Move(ctx context.Context, d Disk, steps []Step) error {
 
 // stop stops every app gently, then k3s and its containers.
 func (mv *Mover) stop(ctx context.Context) error {
+	if err := mv.noStackedMounts(); err != nil {
+		return err
+	}
 	if !mv.k3sActive(ctx) {
 		if mv.Layout.KillAll != "" {
 			mv.log("k3s is already stopped; stopping the containers it left running (%s)…", mv.Layout.KillAll)
@@ -362,6 +366,29 @@ func (mv *Mover) stop(ctx context.Context) error {
 		}
 		if _, err := mv.Host.Run(ctx, mv.Layout.KillAll); err != nil {
 			return fmt.Errorf("could not stop k3s's containers: %w", err)
+		}
+	}
+	return nil
+}
+
+// noStackedMounts refuses a machine where more than one mount is stacked
+// at the storage folder or the mount point. k3s-killall.sh may unmount a
+// mount there and then delete the folder under it: with two stacked, what
+// is under the first is the data disk's storage.
+func (mv *Mover) noStackedMounts() error {
+	ms, err := mv.mounts()
+	if err != nil {
+		return err
+	}
+	for _, p := range []string{mv.Layout.StorageDir, mv.Layout.MountPoint} {
+		n := 0
+		for _, e := range ms {
+			if e.Point == p {
+				n++
+			}
+		}
+		if n > 1 {
+			return completeError{fmt.Errorf("%d mounts are stacked at %s, so Hatchyard did not stop k3s's containers: their clean-up could delete the data disk's data under the top one. Nothing was changed. Unmount the extra ones (sudo umount %s, once for each extra mount; findmnt %s lists them), then run again", n, p, p, p)}
 		}
 	}
 	return nil
@@ -501,7 +528,7 @@ func (mv *Mover) Undo(ctx context.Context, steps []Step) error {
 		case StepUnboot:
 			err = mv.RemoveBoot(ctx)
 		case StepUnmount:
-			err = mv.release(ctx)
+			_, err = mv.release(ctx)
 		case StepStart:
 			err = mv.start(ctx)
 		default:
