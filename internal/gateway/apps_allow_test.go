@@ -293,3 +293,131 @@ func TestWakerLockedRefusesEveryone(t *testing.T) {
 		}
 	}
 }
+
+// setApp changes app id's record, as the agent's reports would.
+func (h appsHarness) setApp(t *testing.T, id string, f func(a *App)) {
+	t.Helper()
+	if _, err := h.g.store.UpdateApp(id, func(a *App) error { f(a); return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A stopped app's start deploys what was saved before the stop, so a
+// change while it is stopped is refused, not kept.
+func TestSetAppAllowRefusedWhileStopped(t *testing.T) {
+	h := newAppsHarness(t)
+	id := h.installed(t)
+	h.setApp(t, id, func(a *App) { a.State = "stopped" })
+	code, _, _, raw := h.patchAllow(t, h.operator, id, map[string]any{"allow_mode": "networks"})
+	if code != http.StatusConflict || !strings.Contains(raw, "Start the app first, then change who can reach it.") {
+		t.Fatalf("stopped: %d %s", code, raw)
+	}
+	if got, _ := h.g.GetApp(context.Background(), id); got.AllowMode != AllowAnyone || got.DeployPending {
+		t.Fatalf("a refused change was kept: %+v", got)
+	}
+	if reqs, _ := h.g.store.OpenInstallRequests(); len(reqs) != 0 {
+		t.Fatalf("queued: %+v", reqs)
+	}
+}
+
+// A template app with no finished plan to run again: refused, nothing saved.
+func TestSetAppAllowRefusedWithoutATemplatePlan(t *testing.T) {
+	h, _ := templateHarness(t)
+	ta, err := h.g.createTemplateApp(context.Background(), "console", AppInput{Name: "acme", Template: "website", CreatedBy: "console"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ta.ID
+	h.setApp(t, id, func(a *App) { a.State, a.Placed = "running", true })
+	code, _, _, raw := h.patchAllow(t, h.operator, id, map[string]any{"allow_from": []map[string]string{{"cidr": "203.0.113.0/24"}}})
+	if code != http.StatusConflict || !strings.Contains(raw, "This app can't be updated right now. Try again after its current setup finishes, or set it up again.") {
+		t.Fatalf("no plan: %d %s", code, raw)
+	}
+	if got, _ := h.g.GetApp(context.Background(), id); got.AllowMode != AllowAnyone || len(got.AllowFrom) != 0 {
+		t.Fatalf("saved without a deploy: %+v", got.AllowFrom)
+	}
+	if n := len(h.audited(t, "apps.allow_from")); n != 0 {
+		t.Fatalf("recorded a change that was not made: %d", n)
+	}
+}
+
+// networks without allow_from keeps the list; only [] clears it.
+func TestSetAppAllowNetworksKeepsTheList(t *testing.T) {
+	h := newAppsHarness(t)
+	id := h.createApp(t, "status", "uptime-kuma")
+	list := []map[string]string{{"cidr": "203.0.113.0/24", "label": "Head office"}}
+	if code, _, _, raw := h.patchAllow(t, h.operator, id, map[string]any{"allow_from": list}); code != http.StatusOK {
+		t.Fatalf("list: %d %s", code, raw)
+	}
+	code, _, a, raw := h.patchAllow(t, h.operator, id, map[string]any{"allow_mode": "networks"})
+	if code != http.StatusOK || len(a.AllowFrom) != 1 || !strings.Contains(raw, `"applies":"unchanged"`) {
+		t.Fatalf("networks alone: %d %s", code, raw)
+	}
+	if code, _, a, raw := h.patchAllow(t, h.operator, id, map[string]any{"allow_mode": "networks", "allow_from": []string{}}); code != http.StatusOK || len(a.AllowFrom) != 0 || a.AllowMode != AllowNetworks {
+		t.Fatalf("an empty list: %d %s", code, raw)
+	}
+	// The tool too.
+	if code, _, _, raw := h.patchAllow(t, h.operator, id, map[string]any{"allow_from": list}); code != http.StatusOK {
+		t.Fatalf("list again: %d %s", code, raw)
+	}
+	admin := appsSession(t, h, "apps:admin")
+	if text, isErr := callText(t, admin, "apps.allow_from", map[string]any{"name": "status", "mode": "networks"}); isErr || !strings.Contains(text, "203.0.113.0/24") {
+		t.Fatalf("tool, networks alone: %q", text)
+	}
+}
+
+// Ranges wider than /8 (IPv4) or /16 (IPv6) are refused.
+func TestSetAppAllowRefusesWideRanges(t *testing.T) {
+	h := newAppsHarness(t)
+	id := h.createApp(t, "status", "uptime-kuma")
+	for _, cidr := range []string{"0.0.0.0/1", "128.0.0.0/1", "10.0.0.0/7", "2000::/3", "2001::/15"} {
+		code, _, _, raw := h.patchAllow(t, h.operator, id, map[string]any{"allow_from": []map[string]string{{"cidr": cidr}}})
+		if code != http.StatusBadRequest || !strings.Contains(raw, "too wide") {
+			t.Errorf("%s: %d %s", cidr, code, raw)
+		}
+	}
+	for _, cidr := range []string{"10.0.0.0/8", "2001:db8::/16"} {
+		if code, _, _, raw := h.patchAllow(t, h.operator, id, map[string]any{"allow_from": []map[string]string{{"cidr": cidr}}}); code != http.StatusOK {
+			t.Errorf("%s: %d %s", cidr, code, raw)
+		}
+	}
+}
+
+// A PATCH with both sleep and who can reach it checks both first: a bad
+// sleep leaves the list as it was.
+func TestPatchAppChecksBothFirst(t *testing.T) {
+	h := newAppsHarness(t)
+	id := h.createApp(t, "status", "uptime-kuma")
+	code, _, _, raw := h.patchAllow(t, h.operator, id, map[string]any{"sleep": "soon", "allow_from": []map[string]string{{"cidr": "203.0.113.0/24"}}})
+	if code != http.StatusBadRequest {
+		t.Fatalf("bad sleep: %d %s", code, raw)
+	}
+	if got, _ := h.g.GetApp(context.Background(), id); got.AllowMode != AllowAnyone {
+		t.Fatalf("half applied: %+v", got)
+	}
+	code, _, _, raw = h.patchAllow(t, h.operator, id, map[string]any{"sleep": "never", "allow_from": []map[string]string{{"cidr": "0.0.0.0/0"}}})
+	if code != http.StatusBadRequest {
+		t.Fatalf("bad list: %d %s", code, raw)
+	}
+	if got, _ := h.g.GetApp(context.Background(), id); got.SleepOverride != "" {
+		t.Fatalf("half applied: sleep %q", got.SleepOverride)
+	}
+}
+
+// In IP mode visitors come through the self-hoster's proxy: the change is
+// refused, and every read says so.
+func TestSetAppAllowRefusedInIPMode(t *testing.T) {
+	h := newAppsHarness(t)
+	id := h.createApp(t, "status", "uptime-kuma")
+	h.g.opts.Domain, h.g.opts.IP = "", "203.0.113.10"
+	code, _, _, raw := h.patchAllow(t, h.operator, id, map[string]any{"allow_mode": "networks"})
+	if code != http.StatusConflict || !strings.Contains(raw, "without a domain") {
+		t.Fatalf("ip mode: %d %s", code, raw)
+	}
+	if _, m, raw := h.do(t, h.operator, "GET", "/api/apps/"+id, nil); m["allow_fixed"] != true {
+		t.Fatalf("read: %s", raw)
+	}
+	if _, _, raw := h.do(t, h.operator, "GET", "/api/apps", nil); !strings.Contains(raw, `"allow_fixed":true`) {
+		t.Fatalf("list: %s", raw)
+	}
+}

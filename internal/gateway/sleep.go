@@ -320,29 +320,9 @@ func (g *Gateway) alwaysOnReason(a App) string {
 // or "" to go back to its recipe's. A time is refused for an app that
 // must keep running. A sleeping app set to never is started.
 func (g *Gateway) SetAppSleep(ctx context.Context, keyName, id, value string) (App, error) {
-	value = strings.TrimSpace(value)
-	if _, _, err := recipes.ParseSleep(value); err != nil {
-		return App{}, refuse(http.StatusBadRequest, "%s", sentenceOf(err))
-	}
-	a, err := g.GetApp(ctx, id)
+	value, err := g.checkAppSleep(ctx, id, value)
 	if err != nil {
 		return App{}, err
-	}
-	switch {
-	case a.State == "removing" || a.State == "removed":
-		return App{}, refuse(http.StatusConflict, "app %s is %s", a.Name, a.State)
-	case a.Template != "":
-		return App{}, refuse(http.StatusConflict, "%s cannot sleep: %s.", a.Name, g.alwaysOnReason(a))
-	case value != "" && value != recipes.SleepNever:
-		if why := g.alwaysOnReason(a); why != "" {
-			return App{}, refuse(http.StatusConflict, "%s cannot sleep: %s. It stays on.", a.Name, why)
-		}
-	}
-	if value != "" {
-		d, never, _ := recipes.ParseSleep(value)
-		if !never {
-			value = recipes.FormatSleep(d)
-		}
 	}
 	if _, err := g.store.UpdateApp(id, func(x *App) error {
 		x.SleepOverride = value
@@ -363,6 +343,36 @@ func (g *Gateway) SetAppSleep(ctx context.Context, keyName, id, value string) (A
 		return g.GetApp(ctx, id)
 	}
 	return out, nil
+}
+
+// checkAppSleep checks a sleep value for app id without setting it, and
+// returns it as it is kept.
+func (g *Gateway) checkAppSleep(ctx context.Context, id, value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if _, _, err := recipes.ParseSleep(value); err != nil {
+		return "", refuse(http.StatusBadRequest, "%s", sentenceOf(err))
+	}
+	a, err := g.GetApp(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case a.State == "removing" || a.State == "removed":
+		return "", refuse(http.StatusConflict, "app %s is %s", a.Name, a.State)
+	case a.Template != "":
+		return "", refuse(http.StatusConflict, "%s cannot sleep: %s.", a.Name, g.alwaysOnReason(a))
+	case value != "" && value != recipes.SleepNever:
+		if why := g.alwaysOnReason(a); why != "" {
+			return "", refuse(http.StatusConflict, "%s cannot sleep: %s. It stays on.", a.Name, why)
+		}
+	}
+	if value != "" {
+		d, never, _ := recipes.ParseSleep(value)
+		if !never {
+			value = recipes.FormatSleep(d)
+		}
+	}
+	return value, nil
 }
 
 // WakeApp starts a sleeping app now. It is a no-op for an app that runs or

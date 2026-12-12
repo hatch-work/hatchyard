@@ -119,7 +119,7 @@ func AppsBundle(g *Gateway) Bundle {
 					defer func() { in.Value = "" }()
 					return g.mcpSetSecret(ctxOf(ctx), in.App, in.Name, in.Value)
 				}},
-			{Name: "apps.allow_from", Description: "Read or set who can reach an app's addresses: anyone, or only the networks listed (a client's office, for example). With only name it reads the setting. With mode it replaces it, and the app is deployed again to apply it; only a team admin's key or token may change it. Anyone else gets a plain 403 page, and a sleeping app is not woken for them. Every change is kept in the app's history.", InputSchema: allowSchema,
+			{Name: "apps.allow_from", Description: "Read or set who can reach an app's addresses: anyone, or only the networks listed (a client's office, for example). With only name it reads the setting. With mode it sets it: networks with allow_from replaces the list, networks alone keeps it, and an empty allow_from means nobody yet. The app is deployed again to apply it, so a stopped app must be started first. Ranges wider than /8 (IPv4) or /16 (IPv6) are refused; only a team admin's key or token may change it. Anyone else gets a plain 403 page, and a sleeping app is not woken for them. Every change is kept in the app's history.", InputSchema: allowSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Name      string        `json:"name"`
@@ -193,12 +193,15 @@ func (g *Gateway) mcpAllowFrom(ctx context.Context, name string, mode *string, f
 	if !slices.Contains(k.Grants, AppsAdminGrant) {
 		return nil, errors.New("only a team admin can change who can reach an app; this key or token is not a team admin's. Ask a team admin, or have them change it in the console")
 	}
-	m, list := AllowNetworks, []AllowEntry{}
+	m := AllowNetworks
 	if mode != nil {
 		m = *mode
 	}
+	var list []AllowEntry // nil: networks keeps the app's own list
 	if from != nil {
-		list = *from
+		if list = *from; list == nil {
+			list = []AllowEntry{}
+		}
 	}
 	res, err := g.SetAppAllow(ctx, k.Name, a.ID, m, list)
 	if err != nil {

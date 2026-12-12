@@ -484,6 +484,10 @@ type App struct {
 	// an empty AllowFrom means nobody can reach the app yet.
 	AllowMode string       `json:"allow_mode"`
 	AllowFrom []AllowEntry `json:"allow_from"`
+	// AllowFixed, set by the gateway on every read and never stored, says
+	// who can reach the app cannot be changed on this server (IP mode:
+	// visitors arrive through the self-hoster's own proxy).
+	AllowFixed bool `json:"allow_fixed,omitempty"`
 }
 
 // AppWire is one value an app takes from another app on the same stack.

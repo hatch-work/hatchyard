@@ -348,6 +348,7 @@ func (g *Gateway) ListApps(ctx context.Context) ([]App, error) {
 	g.withPeers(apps, slices.Clone(apps))
 	for i := range apps {
 		g.fillSleep(&apps[i])
+		apps[i].AllowFixed = g.ipMode()
 	}
 	return apps, nil
 }
@@ -374,6 +375,7 @@ func (g *Gateway) peeredWithSleep(a App) (App, error) {
 	a, err := g.peered(a)
 	if err == nil {
 		g.fillSleep(&a)
+		a.AllowFixed = g.ipMode()
 	}
 	return a, err
 }

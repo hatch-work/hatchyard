@@ -136,7 +136,19 @@ func ParseAllowCIDR(s string) (netip.Prefix, error) {
 	if p.Bits() == 0 {
 		return netip.Prefix{}, allowErr("%s means every network; choose Anyone instead of listing it", p.Masked())
 	}
+	if min := MinAllowBits(p.Addr()); p.Bits() < min {
+		return netip.Prefix{}, allowErr("%s is too wide: it covers a large part of the internet. List ranges of /%d or narrower, or choose Anyone", p.Masked(), min)
+	}
 	return p.Masked(), nil
+}
+
+// MinAllowBits is the widest range a list may hold for addr's family: /8
+// for IPv4 and /16 for IPv6. Wider ranges add up to nearly everyone.
+func MinAllowBits(addr netip.Addr) int {
+	if addr.Is4() {
+		return 8
+	}
+	return 16
 }
 
 // AllowsAddr reports whether a client at addr may reach an app with this

@@ -96,10 +96,12 @@ type AppPatch struct {
 }
 
 // AppPatched is the answer to PATCH /api/apps/{id}: the app, and with a
-// change to who can reach it, Note: when it applies, in a sentence.
+// change to who can reach it, Applies: when it applies (AllowApplies*),
+// and Note: that in a sentence.
 type AppPatched struct {
 	App
-	Note string `json:"note,omitempty"`
+	Applies string `json:"applies,omitempty"`
+	Note    string `json:"note,omitempty"`
 }
 
 func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
@@ -113,31 +115,48 @@ func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	var a App
-	var note string
+	// Both are checked before either is made, so a request is never half
+	// done.
+	if in.Sleep != nil {
+		if _, err := g.checkAppSleep(r.Context(), id, *in.Sleep); err != nil {
+			writeQueueError(w, err)
+			return
+		}
+	}
+	var out AppPatched
 	if in.AllowMode != nil || in.AllowFrom != nil {
-		mode, from := AllowNetworks, []AllowEntry{}
+		mode := AllowNetworks
 		if in.AllowMode != nil {
 			mode = *in.AllowMode
 		}
+		var from []AllowEntry // nil: networks keeps the app's own list
 		if in.AllowFrom != nil {
 			from = *in.AllowFrom
+			if from == nil {
+				from = []AllowEntry{}
+			}
 		}
-		res, err := g.SetAppAllow(r.Context(), key.Name, id, mode, from)
+		p, err := g.planAllow(r.Context(), key.Name, id, mode, from)
 		if err != nil {
 			writeQueueError(w, err)
 			return
 		}
-		a, note = res.App, res.Note
-	}
-	if in.Sleep != nil {
-		var err error
-		if a, err = g.SetAppSleep(r.Context(), key.Name, id, *in.Sleep); err != nil {
+		res, err := g.applyAllow(r.Context(), p)
+		if err != nil {
 			writeQueueError(w, err)
 			return
 		}
+		out = AppPatched{App: res.App, Applies: res.Applies, Note: res.Note}
 	}
-	writeJSON(w, http.StatusOK, AppPatched{App: a, Note: note})
+	if in.Sleep != nil {
+		a, err := g.SetAppSleep(r.Context(), key.Name, id, *in.Sleep)
+		if err != nil {
+			writeQueueError(w, err)
+			return
+		}
+		out.App = a
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (g *Gateway) apiWakeApp(w http.ResponseWriter, r *http.Request) {

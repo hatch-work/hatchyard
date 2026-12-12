@@ -166,10 +166,11 @@ func (c *Client) SetupSession(ctx context.Context) (gateway.SetupSession, error)
 // SetAppAllow sets who can reach an app: mode gateway.AllowAnyone (from
 // must be empty) or gateway.AllowNetworks with the networks in from (none
 // means nobody yet). The gateway checks the list, saves it and deploys the
-// app again to apply it; note says when it applies, in a sentence. A
-// gateway from before this answers without allow_mode: check
-// App.AllowMode != "" on a read first.
-func (c *Client) SetAppAllow(ctx context.Context, id, mode string, from []gateway.AllowEntry) (gateway.App, string, error) {
+// app again to apply it. The answer's Applies says when it applies
+// (gateway.AllowApplies*), Note the same in a sentence. A gateway from
+// before this answers without allow_mode: check App.AllowMode != "" (and
+// !App.AllowFixed) on a read first.
+func (c *Client) SetAppAllow(ctx context.Context, id, mode string, from []gateway.AllowEntry) (gateway.AppPatched, error) {
 	if from == nil {
 		from = []gateway.AllowEntry{}
 	}
@@ -178,5 +179,5 @@ func (c *Client) SetAppAllow(ctx context.Context, id, mode string, from []gatewa
 		Mode string               `json:"allow_mode"`
 		From []gateway.AllowEntry `json:"allow_from"`
 	}{mode, from}, &out)
-	return out.App, out.Note, err
+	return out, err
 }

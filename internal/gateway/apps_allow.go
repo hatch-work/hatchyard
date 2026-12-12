@@ -42,39 +42,115 @@ const (
 // a template install's last plan, to run it again.
 const templateWorkLookback = 500
 
-// AppAllowResult is a change to who can reach an app: the app as saved, and
-// a sentence on when the change applies.
+// When a change to who can reach an app applies (AppAllowResult.Applies).
+const (
+	// AllowAppliesNow: the app is being deployed again with it.
+	AllowAppliesNow = "now"
+	// AllowAppliesOnInstall: the app is not installed yet; its install
+	// applies it.
+	AllowAppliesOnInstall = "on_install"
+	// AllowUnchanged: the list was already so; nothing was done.
+	AllowUnchanged = "unchanged"
+)
+
+// Refusals of a change to who can reach an app.
+const (
+	allowStoppedText = "Start the app first, then change who can reach it."
+	allowNoPlanText  = "This app can't be updated right now. Try again after its current setup finishes, or set it up again."
+	allowIPModeText  = "Who can reach an app can't be set on a server without a domain: every visitor arrives through your own proxy, so limit them there."
+)
+
+// AppAllowResult is a change to who can reach an app: the app as saved,
+// when the change applies (AllowApplies*), and that in a sentence.
 type AppAllowResult struct {
-	App  App    `json:"app"`
-	Note string `json:"note"`
+	App     App    `json:"app"`
+	Applies string `json:"applies"`
+	Note    string `json:"note"`
+}
+
+// allowPlan is a checked change to who can reach an app, not yet made.
+type allowPlan struct {
+	cur       App
+	mode      string
+	from      []AllowEntry
+	applies   string
+	work      *TemplateWork // a template app's plan, run again
+	keyName   string
+	unchanged bool
 }
 
 // SetAppAllow sets who can reach the app: mode "anyone" (no list) or
-// "networks" with the list (model.NormalizeAllow). It saves the change and
-// deploys the app again to apply it.
+// "networks" with the list (model.NormalizeAllow); with "networks" a nil
+// list keeps the app's own, and only an empty one clears it. It saves the
+// change and deploys the app again to apply it.
 func (g *Gateway) SetAppAllow(ctx context.Context, keyName, id, mode string, from []AllowEntry) (AppAllowResult, error) {
-	if !appIDRe.MatchString(id) {
-		return AppAllowResult{}, refuse(http.StatusNotFound, "there is no app %s", id)
-	}
-	mode, from, err := model.NormalizeAllow(mode, from)
-	if err != nil {
-		return AppAllowResult{}, refuse(http.StatusBadRequest, "%s", sentenceOf(err))
-	}
-	cur, err := g.GetApp(ctx, id)
+	p, err := g.planAllow(ctx, keyName, id, mode, from)
 	if err != nil {
 		return AppAllowResult{}, err
 	}
-	if cur.State == "removing" {
-		return AppAllowResult{}, refuse(http.StatusConflict, "app %s is being removed", cur.Name)
+	return g.applyAllow(ctx, p)
+}
+
+// planAllow checks a change to who can reach app id without making it, so
+// a request that changes more than this checks everything first. A change
+// is refused unless it can be put on its way to the server now (or at the
+// app's install): never saved to wait.
+func (g *Gateway) planAllow(ctx context.Context, keyName, id, mode string, from []AllowEntry) (allowPlan, error) {
+	if !appIDRe.MatchString(id) {
+		return allowPlan{}, refuse(http.StatusNotFound, "there is no app %s", id)
 	}
-	if cur.AllowMode == mode && slices.Equal(cur.AllowFrom, from) {
-		return AppAllowResult{App: cur, Note: "Nothing changed."}, nil
+	cur, err := g.GetApp(ctx, id)
+	if err != nil {
+		return allowPlan{}, err
 	}
+	if from == nil && mode == AllowNetworks {
+		from = slices.Clone(cur.AllowFrom)
+	}
+	if from == nil {
+		from = []AllowEntry{}
+	}
+	mode, from, err = model.NormalizeAllow(mode, from)
+	if err != nil {
+		return allowPlan{}, refuse(http.StatusBadRequest, "%s", sentenceOf(err))
+	}
+	p := allowPlan{cur: cur, mode: mode, from: from, keyName: keyName, applies: AllowAppliesNow}
+	switch {
+	case g.ipMode():
+		return allowPlan{}, refuse(http.StatusConflict, "%s", allowIPModeText)
+	case cur.State == "removing":
+		return allowPlan{}, refuse(http.StatusConflict, "app %s is being removed", cur.Name)
+	case cur.AllowMode == mode && slices.Equal(cur.AllowFrom, from):
+		p.unchanged, p.applies = true, AllowUnchanged
+	case cur.State == "stopped":
+		// Its start deploys what was saved before the stop, not this
+		// (sleep.go): refused rather than open to everyone meanwhile.
+		return allowPlan{}, refuseFor(ReasonAppStopped, http.StatusConflict, "%s", allowStoppedText)
+	case cur.State == "new", cur.State == "removed", cur.State == "failed" && !cur.Placed:
+		p.applies = AllowAppliesOnInstall
+	case cur.Template != "":
+		if p.work = g.lastTemplateWork(cur.ID); p.work == nil {
+			return allowPlan{}, refuse(http.StatusConflict, "%s", allowNoPlanText)
+		}
+	}
+	return p, nil
+}
+
+// applyAllow makes a planned change: saves it, then deploys the app again.
+// If the deploy cannot be queued the record goes back to what it was.
+func (g *Gateway) applyAllow(ctx context.Context, p allowPlan) (AppAllowResult, error) {
+	cur, mode, from, keyName := p.cur, p.mode, p.from, p.keyName
+	if p.unchanged {
+		return AppAllowResult{App: cur, Applies: AllowUnchanged, Note: "Nothing changed."}, nil
+	}
+	id := cur.ID
 	wasMode, wasFrom := cur.AllowMode, cur.AllowFrom
 	now := g.now().UTC()
 	if _, err := g.store.UpdateApp(id, func(a *App) error {
 		if a.State == "removing" {
 			return refuse(http.StatusConflict, "app %s is being removed", a.Name)
+		}
+		if a.State == "stopped" {
+			return refuseFor(ReasonAppStopped, http.StatusConflict, "%s", allowStoppedText)
 		}
 		a.AllowMode, a.AllowFrom, a.UpdatedAt = mode, from, now
 		return nil
@@ -84,8 +160,7 @@ func (g *Gateway) SetAppAllow(ctx context.Context, keyName, id, mode string, fro
 		}
 		return AppAllowResult{}, err
 	}
-	note, err := g.deployAllow(ctx, keyName, cur)
-	if err != nil {
+	if err := g.deployAllow(ctx, p); err != nil {
 		// Never saved without being on its way: put back what was.
 		if _, rerr := g.store.UpdateApp(id, func(a *App) error {
 			if a.AllowMode != mode || !slices.Equal(a.AllowFrom, from) {
@@ -108,35 +183,30 @@ func (g *Gateway) SetAppAllow(ctx context.Context, keyName, id, mode string, fro
 	if err != nil {
 		return AppAllowResult{}, err
 	}
-	return AppAllowResult{App: out, Note: note}, nil
+	note := "Saved. It applies in about a minute, once the app is deployed again."
+	if p.applies == AllowAppliesOnInstall {
+		note = "Saved. It applies when the app is installed."
+	}
+	return AppAllowResult{App: out, Applies: p.applies, Note: note}, nil
 }
 
-// deployAllow deploys app a again as it is, so a change to who can reach it
-// applies, and says when it does.
-func (g *Gateway) deployAllow(ctx context.Context, keyName string, a App) (string, error) {
-	by := keyName + ", for who can reach it"
+// deployAllow deploys the app again as it is, so a change to who can reach
+// it applies; nothing for an app not installed yet, whose install does.
+func (g *Gateway) deployAllow(ctx context.Context, p allowPlan) error {
+	by := p.keyName + ", for who can reach it"
 	switch {
-	case a.State == "new", a.State == "removed", a.State == "failed" && !a.Placed:
-		return "Saved. It applies when the app is installed.", nil
-	case a.Template != "":
-		w := g.lastTemplateWork(a.ID)
-		if w == nil {
-			return "Saved. It applies the next time this setup is run.", nil
-		}
-		if _, err := g.QueueInstall(ctx, keyName, InstallInput{Kind: "template", Action: "add", App: a.ID, Template: w, RequestedBy: by}); err != nil {
-			return "", err
-		}
-		return "Saved. It applies in about a minute, once the app is deployed again.", nil
+	case p.applies == AllowAppliesOnInstall:
+		return nil
+	case p.work != nil:
+		_, err := g.QueueInstall(ctx, p.keyName, InstallInput{Kind: "template", Action: "add", App: p.cur.ID, Template: p.work, RequestedBy: by})
+		return err
 	}
-	_, err := g.QueueInstall(ctx, keyName, InstallInput{Kind: "recipe", Action: "upgrade", App: a.ID, RequestedBy: by})
-	switch {
-	case err == nil:
-		return "Saved. It applies in about a minute, once the app is deployed again.", nil
-	case RefusalReason(err) == ReasonAppStopped:
-		// Saved for the start, which deploys it (appctl.go).
-		return "Saved. The app is stopped; it applies when it is started.", nil
+	_, err := g.QueueInstall(ctx, p.keyName, InstallInput{Kind: "recipe", Action: "upgrade", App: p.cur.ID, RequestedBy: by})
+	if RefusalReason(err) == ReasonAppStopped {
+		// Stopped since the check: the start would not apply it.
+		return refuseFor(ReasonAppStopped, http.StatusConflict, "%s", allowStoppedText)
 	}
-	return "", err
+	return err
 }
 
 // lastTemplateWork is the plan of the template install's newest add request

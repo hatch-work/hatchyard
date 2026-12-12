@@ -23,16 +23,20 @@ func TestClientSetAppAllow(t *testing.T) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&sent)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"` + logsAppID + `","name":"soap","allow_mode":"networks","allow_from":[{"cidr":"203.0.113.0/24","label":"Head office"}],"note":"Saved. It applies in about a minute, once the app is deployed again."}`))
+		_, _ = w.Write([]byte(`{"id":"` + logsAppID + `","name":"soap","allow_mode":"networks","allow_from":[{"cidr":"203.0.113.0/24","label":"Head office"}],"applies":"now","note":"Saved. It applies in about a minute, once the app is deployed again."}`))
 	}))
 	t.Cleanup(srv.Close)
 	c := client.New(srv.URL, "op")
-	a, note, err := c.SetAppAllow(context.Background(), logsAppID, gateway.AllowNetworks, nil)
+	res, err := c.SetAppAllow(context.Background(), logsAppID, gateway.AllowNetworks, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(sent["allow_mode"]) != `"networks"` || string(sent["allow_from"]) != `[]` {
 		t.Fatalf("sent %s %s", sent["allow_mode"], sent["allow_from"])
+	}
+	a, note := res.App, res.Note
+	if res.Applies != gateway.AllowAppliesNow {
+		t.Errorf("applies %q", res.Applies)
 	}
 	if a.Name != "soap" || a.AllowMode != gateway.AllowNetworks || !slices.Equal(a.AllowFrom, []gateway.AllowEntry{{CIDR: "203.0.113.0/24", Label: "Head office"}}) || note == "" {
 		t.Fatalf("read back %+v %q", a, note)
