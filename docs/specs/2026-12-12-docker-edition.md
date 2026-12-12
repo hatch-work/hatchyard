@@ -761,6 +761,8 @@ Built first, without touching the engine, gateway, console or CLI:
 renderer) and `deploy/docker/compose.yaml`. What changed against the text
 above, and what is still open:
 
+- TODO **Front door:** Caddy forward_auth to /api/door/check, same as
+  Traefik forwardAuth (c1-door).
 - **Package names.** The guard and the client are two packages
   (`internal/dockerguard`, `internal/dockerapi`) rather than one
   `internal/dockerrt`; the renderer is `internal/dockerrender`, not under
