@@ -345,6 +345,21 @@ func (r *Runtime) RouteHosts(ctx context.Context) (map[string]string, error) {
 	for _, rt := range routes {
 		out[rt.Host] = rt.App
 	}
+	// The hosts of apps that run with no route yet (setup not done) are
+	// theirs too.
+	if r.Desired != nil {
+		m, err := r.Desired.Apps(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for owner, rec := range m {
+			for _, h := range rec.Hosts {
+				if _, ok := out[h]; !ok {
+					out[h] = owner
+				}
+			}
+		}
+	}
 	return out, nil
 }
 

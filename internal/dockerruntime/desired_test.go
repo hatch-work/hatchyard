@@ -78,6 +78,36 @@ func TestHaltAndResume(t *testing.T) {
 	}
 }
 
+// An app that runs with no route yet (its setup is not done) still holds
+// its hosts: another app cannot take them.
+func TestUnpublishedHostsAreTaken(t *testing.T) {
+	ctx := context.Background()
+	r, _, p, _ := newRuntime(t)
+	r.Desired = &MemoryDesired{}
+	plan, _ := planFor(t, shipped(t), "uptime-kuma", "status", appA, "example.com")
+	plan.Publish = false
+	if err := r.Deploy(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.routes) != 0 {
+		t.Fatalf("routes %+v", p.routes)
+	}
+	hosts, err := r.RouteHosts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := plan.Nodes[len(plan.Nodes)-1].Hosts[0].Host
+	if hosts[h] != appA {
+		t.Errorf("%s is not held by the app: %v", h, hosts)
+	}
+	if _, err := r.Remove(ctx, appA, true); err != nil {
+		t.Fatal(err)
+	}
+	if hosts, _ := r.RouteHosts(ctx); len(hosts) != 0 {
+		t.Errorf("a removed app holds %v", hosts)
+	}
+}
+
 func TestFileStateApps(t *testing.T) {
 	ctx := context.Background()
 	f := &FileState{Dir: t.TempDir()}
