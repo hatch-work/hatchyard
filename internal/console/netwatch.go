@@ -2,10 +2,16 @@ package console
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +22,12 @@ import (
 // The network watch checks every server from the outside, the way its
 // customers reach it. Every netTick it asks each gateway's open /healthz and
 // opens TCP 443 on the server's pinned IP: netDownAfter misses in a row open
-// the console problem server_down, and the first success clears it. The
+// the console problem server_down, and the first success clears it. Every
+// netSlowEvery ticks, for a server this console ordered (one with a pinned
+// IP), it also checks that the gateway's name and its workspace's names
+// point at that IP (server_address), that its certificate is valid with
+// more than certMinLeft left (server_cert_expiring), and that the internal
+// ports in netClosedPorts refuse connections (server_ports_open). The
 // results are kept in memory only, like the health sweep's; a restart starts
 // them afresh, and the console_problems table records the episodes. Nothing
 // here is shown to customers: the site admin's Servers page draws it.
@@ -35,7 +46,35 @@ const (
 	netDownAfter = 2
 	// netWorkers is how many servers are checked at once.
 	netWorkers = 8
+	// netSlowEvery is how many ticks apart the slow checks run (address,
+	// HTTPS and closed ports): on tick 0 and every 20th tick, about every
+	// 10 minutes.
+	netSlowEvery = 20
+	// certMinLeft is how long a gateway's certificate must still be valid.
+	// Let's Encrypt certificates renew 30 days before they end, so under 14
+	// days left means renewing has failed for two weeks.
+	certMinLeft = 14 * 24 * time.Hour
 )
+
+// netClosedPorts are the server's internal ports that must not accept a
+// connection from the internet, with what listens on each.
+var netClosedPorts = []struct {
+	port int
+	what string
+}{
+	{6443, "Kubernetes API"},
+	{10250, "kubelet"},
+	{2379, "etcd"},
+	{2380, "etcd peers"},
+}
+
+// netNotOurs is the detail of a check the watch does not make for a server
+// it did not order: it has no pinned IP to check against or connect to.
+const netNotOurs = "Not checked: not a server this console ordered."
+
+// netNotAnswering is the detail of an HTTPS check skipped because the
+// server did not answer this tick; server_down covers it.
+const netNotAnswering = "Not checked: the server did not answer."
 
 // netCheck is one check's last result. A zero Checked is a check not made
 // yet, or not made for this server; Detail then says why.
@@ -50,6 +89,8 @@ type netCheck struct {
 // netStatus is what the watch last found for one server.
 type netStatus struct {
 	Answering netCheck
+	// Address, HTTPS and Ports are the slow checks.
+	Address, HTTPS, Ports netCheck
 	// misses is how many liveness checks in a row failed.
 	misses int
 }
@@ -115,6 +156,11 @@ func (s *Server) netCheckLimit() time.Duration {
 // netResult is one server's results from one tick.
 type netResult struct {
 	answering netCheck
+	// slow is true when the slow checks were due this tick: address,
+	// https and ports are their results. For a server with no pinned IP
+	// they say it was not checked and why.
+	slow                  bool
+	address, https, ports netCheck
 	// aborted is a tick that ended (the console stopping) before the
 	// server's checks finished: nothing it found is recorded.
 	aborted bool
@@ -147,7 +193,7 @@ func (s *Server) netTickOnce(ctx context.Context, n int) {
 				return
 			}
 			defer func() { <-sem }()
-			results[i] = s.netCheckServer(ctx, &installs[i].Install)
+			results[i] = s.netCheckServer(ctx, &installs[i].Install, n%netSlowEvery == 0)
 		}()
 	}
 	wg.Wait()
@@ -155,6 +201,7 @@ func (s *Server) netTickOnce(ctx context.Context, n int) {
 	type change struct {
 		in   *Install
 		down bool
+		slow bool
 		st   netStatus
 	}
 	var changes []change
@@ -176,12 +223,15 @@ func (s *Server) netTickOnce(ctx context.Context, n int) {
 			s.netw.byID[in.ID] = st
 		}
 		st.Answering = r.answering
+		if r.slow {
+			st.Address, st.HTTPS, st.Ports = r.address, r.https, r.ports
+		}
 		if r.answering.OK {
 			st.misses = 0
 		} else {
 			st.misses++
 		}
-		changes = append(changes, change{in: in, down: st.misses >= netDownAfter, st: *st})
+		changes = append(changes, change{in: in, down: st.misses >= netDownAfter, slow: r.slow, st: *st})
 	}
 	// Forget servers that were removed.
 	for id := range s.netw.byID {
@@ -199,6 +249,11 @@ func (s *Server) netTickOnce(ctx context.Context, n int) {
 				fmt.Sprintf("%s has not answered %d checks in a row: %s", c.in.Name, c.st.misses, c.st.Answering.Detail))
 		case c.st.Answering.OK:
 			s.clearProblem(ctx, key)
+		}
+		if c.slow {
+			s.netSlowProblem(ctx, c.in, problemServerAddress, c.st.Address)
+			s.netSlowProblem(ctx, c.in, problemServerCert, c.st.HTTPS)
+			s.netSlowProblem(ctx, c.in, problemServerPorts, c.st.Ports)
 		}
 	}
 	s.netClearRemoved(ctx, known)
@@ -224,14 +279,218 @@ func (s *Server) netClearRemoved(ctx context.Context, known map[string]bool) {
 	}
 }
 
-// netCheckServer runs one server's checks for the tick.
-func (s *Server) netCheckServer(ctx context.Context, in *Install) netResult {
+// netSlowProblem opens or clears the problem kind of in to match the slow
+// check c. A check not made (zero Checked) leaves the problem as it is.
+func (s *Server) netSlowProblem(ctx context.Context, in *Install, kind string, c netCheck) {
+	if c.Checked.IsZero() {
+		return
+	}
+	key := netProblemKey(kind, in.ID)
+	if c.OK {
+		s.clearProblem(ctx, key)
+		return
+	}
+	s.raiseProblem(ctx, key, kind, in.TeamID, in.Name+": "+c.Detail)
+}
+
+// netCheckServer runs one server's checks for the tick: liveness always,
+// and the slow checks when slow is true.
+func (s *Server) netCheckServer(ctx context.Context, in *Install, slow bool) netResult {
 	var r netResult
 	r.answering = s.netLiveness(ctx, in)
+	if slow {
+		r.slow = true
+		ip, ok := netPinIP(in)
+		if !ok {
+			nc := netCheck{Detail: netNotOurs}
+			r.address, r.https, r.ports = nc, nc, nc
+		} else {
+			r.address = s.netAddress(ctx, in, ip)
+			r.ports = s.netPorts(ctx, ip)
+			if r.answering.OK {
+				r.https = s.netHTTPS(ctx, in, ip)
+			} else {
+				r.https = netCheck{Detail: netNotAnswering}
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		r.aborted = true
 	}
 	return r
+}
+
+// netHost is the host name of the install's gateway URL.
+func netHost(in *Install) string {
+	u, err := url.Parse(in.URL)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// netAddress checks that the gateway's name points only at the server's
+// pinned IP, and, for a gateway named under the workspace domain
+// (yard.<slug>.<domain>), that a random name under the workspace's
+// wildcard (*.<slug>.<domain>) does too: that is where its apps live. The
+// addresses are compared, never shown.
+func (s *Server) netAddress(ctx context.Context, in *Install, ip netip.Addr) netCheck {
+	c := netCheck{Checked: s.now()}
+	host := netHost(in)
+	if host == "" {
+		c.Detail = "The gateway's address has no host name."
+		return c
+	}
+	type probe struct{ name, shown string }
+	probes := []probe{{host, host}}
+	if domain := strings.ToLower(s.workspaceDomain()); domain != "" && strings.HasSuffix(host, "."+domain) {
+		if _, parent, ok := strings.Cut(host, "."); ok && strings.HasSuffix(parent, "."+domain) {
+			b := make([]byte, 6)
+			rand.Read(b)
+			probes = append(probes, probe{"hy-check-" + hex.EncodeToString(b) + "." + parent, "Names under " + parent})
+		}
+	}
+	var bad []string
+	for _, p := range probes {
+		lctx, cancel := context.WithTimeout(ctx, s.netCheckLimit())
+		addrs, err := s.lookup(lctx, p.name)
+		cancel()
+		switch {
+		case err != nil || len(addrs) == 0:
+			bad = append(bad, p.shown+" does not resolve.")
+		case !netAllAre(addrs, ip):
+			bad = append(bad, p.shown+" points somewhere else.")
+		}
+	}
+	if len(bad) > 0 {
+		c.Detail = strings.Join(bad, " ")
+		return c
+	}
+	c.OK = true
+	if len(probes) > 1 {
+		c.Detail = "The gateway's name and its workspace's names point at the server."
+	} else {
+		c.Detail = "The gateway's name points at the server."
+	}
+	return c
+}
+
+// netAllAre reports whether every address in addrs is ip.
+func netAllAre(addrs []netip.Addr, ip netip.Addr) bool {
+	for _, a := range addrs {
+		if a.Unmap() != ip {
+			return false
+		}
+	}
+	return true
+}
+
+// netHTTPS checks the certificate the server answers with on ip:443 for
+// the gateway's name: valid for it, with more than certMinLeft left.
+func (s *Server) netHTTPS(ctx context.Context, in *Install, ip netip.Addr) netCheck {
+	c := netCheck{Checked: s.now()}
+	host := netHost(in)
+	tctx, cancel := context.WithTimeout(ctx, s.netCheckLimit())
+	cert, err := s.netCert(tctx, ip.String(), host)
+	cancel()
+	if err != nil {
+		c.Detail = "The certificate is not valid for " + host + ", or could not be read."
+		return c
+	}
+	left := cert.NotAfter.Sub(c.Checked)
+	days := int(left / (24 * time.Hour))
+	if left < certMinLeft {
+		c.Detail = fmt.Sprintf("%s left; it should have renewed by now.", plainDays(days))
+		if left <= 0 {
+			c.Detail = "The certificate has expired."
+		}
+		return c
+	}
+	c.OK = true
+	c.Detail = plainDays(days) + " left."
+	return c
+}
+
+// plainDays is n days in words, such as "5 days".
+func plainDays(n int) string {
+	if n == 1 {
+		return "1 day"
+	}
+	return fmt.Sprintf("%d days", n)
+}
+
+// netCert is the certificate ip:443 answers with for host, verified for
+// host against the system's roots: the test seam, or a real TLS handshake
+// through the watch's checked dialer.
+func (s *Server) netCert(ctx context.Context, ip, host string) (*x509.Certificate, error) {
+	if s.netTLS != nil {
+		return s.netTLS(ctx, ip, host)
+	}
+	if host == "" {
+		return nil, errors.New("no host name to check the certificate for")
+	}
+	conn, err := s.netDialer()(ctx, "tcp", net.JoinHostPort(ip, "443"))
+	if err != nil {
+		return nil, err
+	}
+	tc := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+	defer tc.Close()
+	if err := tc.HandshakeContext(ctx); err != nil {
+		return nil, err
+	}
+	certs := tc.ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		return nil, errors.New("no certificate")
+	}
+	return certs[0], nil
+}
+
+// netPorts checks that each of netClosedPorts on ip refuses a connection.
+// The ports are tried at once, each with the check's timeout; a port that
+// does not answer in time counts as closed.
+func (s *Server) netPorts(ctx context.Context, ip netip.Addr) netCheck {
+	open := make([]bool, len(netClosedPorts))
+	var wg sync.WaitGroup
+	for i, p := range netClosedPorts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			open[i] = s.netPortOpen(ctx, ip, p.port)
+		}()
+	}
+	wg.Wait()
+	c := netCheck{Checked: s.now()}
+	var all, ports, named []string
+	for i, p := range netClosedPorts {
+		all = append(all, fmt.Sprint(p.port))
+		if open[i] {
+			ports = append(ports, fmt.Sprint(p.port))
+			named = append(named, fmt.Sprintf("%d %s", p.port, p.what))
+		}
+	}
+	if len(ports) == 0 {
+		c.OK = true
+		c.Detail = plainList(all) + " are closed."
+		return c
+	}
+	verb := " is open"
+	if len(ports) > 1 {
+		verb = " are open"
+	}
+	c.Detail = plainList(ports) + verb + " to the internet (" + plainList(named) +
+		"). Only the web ports should answer; close the others with a firewall."
+	return c
+}
+
+// plainList joins words as "a", "a and b" or "a, b and c".
+func plainList(words []string) string {
+	switch len(words) {
+	case 0:
+		return ""
+	case 1:
+		return words[0]
+	}
+	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }
 
 // netPinIP is the install's pinned IP, if it has a valid one.

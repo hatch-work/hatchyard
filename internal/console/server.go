@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"embed"
 	"encoding/hex"
 	"errors"
@@ -429,6 +430,7 @@ type Server struct {
 	netTimeout time.Duration
 	netDial    func(ctx context.Context, network, addr string) (net.Conn, error)
 	netHealth  func(ctx context.Context, in *Install) error
+	netTLS     func(ctx context.Context, ip, host string) (*x509.Certificate, error)
 }
 
 // New checks the configuration and builds the server.

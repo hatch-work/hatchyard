@@ -2,8 +2,10 @@ package console
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +23,14 @@ func netEnv(t *testing.T) (*testEnv, int64) {
 	e.srv.netTimeout = 300 * time.Millisecond
 	e.srv.netDial = netDialOpen(nil)
 	e.srv.netHealth = func(context.Context, *Install) error { return nil }
+	// The slow checks pass: a certificate with 30 days left, and names that
+	// point at the pinned IP the tests use.
+	e.srv.netTLS = func(context.Context, string, string) (*x509.Certificate, error) {
+		return &x509.Certificate{NotAfter: e.clock.Now().Add(30 * 24 * time.Hour)}, nil
+	}
+	e.srv.lookupIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.5")}, nil
+	}
 	return e, acct
 }
 
@@ -236,5 +246,180 @@ func TestNetOverlappingTickSkipped(t *testing.T) {
 	<-done
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("an overlapping tick ran: %d health calls", n)
+	}
+}
+
+func TestNetPortsOpenRaises(t *testing.T) {
+	e, acct := netEnv(t)
+	netInstall(t, e, acct, netIDA, "203.0.113.5")
+	e.srv.netDial = netDialOpen(map[string]bool{"6443": true})
+	e.srv.netTickOnce(context.Background(), 0)
+	p, open := netProblem(t, e, "server-ports:"+netIDA)
+	if !open || p.Kind != problemServerPorts || !strings.Contains(p.Detail, "6443") || strings.Contains(p.Detail, "10250") {
+		t.Fatalf("ports problem %+v open=%v", p, open)
+	}
+	if st := e.srv.netStatuses()[netIDA].Ports; st.OK || !strings.Contains(st.Detail, "6443 is open") {
+		t.Fatalf("ports check %+v", st)
+	}
+}
+
+func TestNetPortsClosedClears(t *testing.T) {
+	e, acct := netEnv(t)
+	netInstall(t, e, acct, netIDA, "203.0.113.5")
+	e.srv.netDial = netDialOpen(map[string]bool{"2379": true, "2380": true})
+	e.srv.netTickOnce(context.Background(), 0)
+	if _, open := netProblem(t, e, "server-ports:"+netIDA); !open {
+		t.Fatal("not opened")
+	}
+	e.srv.netDial = netDialOpen(nil)
+	e.srv.netTickOnce(context.Background(), netSlowEvery)
+	if _, open := netProblem(t, e, "server-ports:"+netIDA); open {
+		t.Fatal("closed ports did not clear the problem")
+	}
+	if st := e.srv.netStatuses()[netIDA].Ports; !st.OK || st.Checked.IsZero() {
+		t.Fatalf("ports check %+v", st)
+	}
+}
+
+func TestNetCertExpiringRaises(t *testing.T) {
+	e, acct := netEnv(t)
+	netInstall(t, e, acct, netIDA, "203.0.113.5")
+	left := 5 * 24 * time.Hour
+	var gotIP, gotHost string
+	e.srv.netTLS = func(_ context.Context, ip, host string) (*x509.Certificate, error) {
+		gotIP, gotHost = ip, host
+		return &x509.Certificate{NotAfter: e.clock.Now().Add(left)}, nil
+	}
+	e.srv.netTickOnce(context.Background(), 0)
+	if gotIP != "203.0.113.5" || gotHost != "gateway.example.test" {
+		t.Fatalf("checked %q with name %q", gotIP, gotHost)
+	}
+	p, open := netProblem(t, e, "server-cert:"+netIDA)
+	if !open || p.Kind != problemServerCert || !strings.Contains(p.Detail, "5 days left") {
+		t.Fatalf("cert problem %+v open=%v", p, open)
+	}
+	left = 30 * 24 * time.Hour
+	e.srv.netTickOnce(context.Background(), netSlowEvery)
+	if _, open := netProblem(t, e, "server-cert:"+netIDA); open {
+		t.Fatal("a certificate with 30 days left did not clear the problem")
+	}
+	if st := e.srv.netStatuses()[netIDA].HTTPS; !st.OK || !strings.Contains(st.Detail, "30 days left") {
+		t.Fatalf("https check %+v", st)
+	}
+}
+
+func TestNetCertInvalidRaises(t *testing.T) {
+	e, acct := netEnv(t)
+	netInstall(t, e, acct, netIDA, "203.0.113.5")
+	e.srv.netTLS = func(context.Context, string, string) (*x509.Certificate, error) {
+		return nil, errors.New("x509: certificate is valid for other.example.test")
+	}
+	e.srv.netTickOnce(context.Background(), 0)
+	if _, open := netProblem(t, e, "server-cert:"+netIDA); !open {
+		t.Fatal("an invalid certificate did not open the problem")
+	}
+	if st := e.srv.netStatuses()[netIDA].HTTPS; st.OK || st.Detail == "" {
+		t.Fatalf("https check %+v", st)
+	}
+}
+
+func TestNetAddressMismatchRaises(t *testing.T) {
+	e, acct := netEnv(t)
+	netInstall(t, e, acct, netIDA, "203.0.113.5")
+	netInstall(t, e, acct, netIDB, "203.0.113.5")
+	e.srv.names.Store(&WorkspaceNames{Domain: "example.test"})
+	if _, err := e.store.db.Exec(`UPDATE installs SET url = ? WHERE id = ?`, "https://yard.ws1.example.test", netIDA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.db.Exec(`UPDATE installs SET url = ? WHERE id = ?`, "https://gw.elsewhere.test", netIDB); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var asked []string
+	e.srv.lookupIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		mu.Lock()
+		asked = append(asked, host)
+		mu.Unlock()
+		return []netip.Addr{netip.MustParseAddr("203.0.113.9")}, nil
+	}
+	e.srv.netTickOnce(context.Background(), 0)
+	var wild, gwA, gwB int
+	for _, h := range asked {
+		switch {
+		case h == "yard.ws1.example.test":
+			gwA++
+		case h == "gw.elsewhere.test":
+			gwB++
+		case strings.HasPrefix(h, "hy-check-") && strings.HasSuffix(h, ".ws1.example.test") && len(h) > len("hy-check-.ws1.example.test"):
+			wild++
+		default:
+			t.Errorf("looked up %q", h)
+		}
+	}
+	if gwA != 1 || gwB != 1 || wild != 1 {
+		t.Fatalf("lookups %v", asked)
+	}
+	for _, id := range []string{netIDA, netIDB} {
+		p, open := netProblem(t, e, "server-address:"+id)
+		if !open || p.Kind != problemServerAddress {
+			t.Fatalf("address problem of %s: %+v open=%v", id[:4], p, open)
+		}
+		if strings.Contains(p.Detail, "203.0.113") {
+			t.Fatalf("the detail shows an IP: %q", p.Detail)
+		}
+	}
+	// Pointing at the server clears it.
+	e.srv.lookupIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.5")}, nil
+	}
+	e.srv.netTickOnce(context.Background(), netSlowEvery)
+	if _, open := netProblem(t, e, "server-address:"+netIDA); open {
+		t.Fatal("a name pointing at the server did not clear the problem")
+	}
+	if st := e.srv.netStatuses()[netIDA].Address; !st.OK {
+		t.Fatalf("address check %+v", st)
+	}
+}
+
+func TestNetSlowChecksOnlyEvery20Ticks(t *testing.T) {
+	e, acct := netEnv(t)
+	netInstall(t, e, acct, netIDA, "203.0.113.5")
+	var calls atomic.Int32
+	e.srv.netTLS = func(context.Context, string, string) (*x509.Certificate, error) {
+		calls.Add(1)
+		return &x509.Certificate{NotAfter: e.clock.Now().Add(30 * 24 * time.Hour)}, nil
+	}
+	for n := 0; n <= netSlowEvery; n++ {
+		e.srv.netTickOnce(context.Background(), n)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("the slow checks ran %d times in 21 ticks, want 2 (ticks 0 and 20)", n)
+	}
+}
+
+func TestNetNoPinIPSkipsSlowChecks(t *testing.T) {
+	e, acct := netEnv(t)
+	netInstall(t, e, acct, netIDA, "")
+	e.srv.netTLS = func(context.Context, string, string) (*x509.Certificate, error) {
+		t.Error("an added server's certificate was checked")
+		return nil, errors.New("no")
+	}
+	e.srv.lookupIP = func(context.Context, string) ([]netip.Addr, error) {
+		t.Error("an added server's address was checked")
+		return nil, errors.New("no")
+	}
+	e.srv.netDial = func(context.Context, string, string) (net.Conn, error) {
+		t.Error("an added server was dialled")
+		return nil, errors.New("no")
+	}
+	e.srv.netTickOnce(context.Background(), 0)
+	st := e.srv.netStatuses()[netIDA]
+	if !st.Answering.OK {
+		t.Fatalf("answering %+v", st.Answering)
+	}
+	for name, c := range map[string]netCheck{"address": st.Address, "https": st.HTTPS, "ports": st.Ports} {
+		if c.OK || !c.Checked.IsZero() || c.Detail != "Not checked: not a server this console ordered." {
+			t.Errorf("%s: %+v", name, c)
+		}
 	}
 }
