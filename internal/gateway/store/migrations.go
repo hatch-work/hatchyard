@@ -371,4 +371,9 @@ ALTER TABLE install_requests ADD COLUMN blocks_json TEXT NOT NULL DEFAULT '';
 -- console set, or '' for none.
 ALTER TABLE install ADD COLUMN console_link TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- Who can reach an app (model/allow.go), as JSON {"mode":..,"from":[..]}:
+-- '' for anyone, as every app recorded before was.
+ALTER TABLE apps ADD COLUMN allow_json TEXT NOT NULL DEFAULT '';
+`,
 }

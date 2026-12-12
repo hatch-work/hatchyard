@@ -477,6 +477,13 @@ type App struct {
 	// before shared databases existed, or a requirement a later revision
 	// added, has an instance of its own (Shared false).
 	Dependencies []AppDependency `json:"dependencies,omitempty"`
+	// AllowMode says who can reach the app's addresses: "anyone", or
+	// "networks" for only the networks in AllowFrom (allow.go). The
+	// gateway always answers one of the two, so a client that reads ""
+	// talks to a gateway from before the choice existed. With "networks"
+	// an empty AllowFrom means nobody can reach the app yet.
+	AllowMode string       `json:"allow_mode"`
+	AllowFrom []AllowEntry `json:"allow_from"`
 }
 
 // AppWire is one value an app takes from another app on the same stack.

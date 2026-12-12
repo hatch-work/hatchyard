@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -109,5 +110,38 @@ func TestClearAppDependencies(t *testing.T) {
 	}
 	if err := s.ClearAppDependencies("nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown app: %v", err)
+	}
+}
+
+func TestAppAllowRoundTrip(t *testing.T) {
+	s := openTestStore(t)
+	a := model.App{ID: "0123456789abcdef0123456789abcdef", Name: "soap", Recipe: "r", Namespace: "app-soap", State: "new"}
+	if err := s.InsertApp(a, "k"); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := s.GetApp(a.ID)
+	if err != nil || got.AllowMode != model.AllowAnyone || got.AllowFrom == nil || len(got.AllowFrom) != 0 {
+		t.Fatalf("a new app: %q %v %v", got.AllowMode, got.AllowFrom, err)
+	}
+	// Restricted with nothing listed: kept as locked, not as anyone.
+	got, err = s.UpdateApp(a.ID, func(x *model.App) error { x.AllowMode, x.AllowFrom = model.AllowNetworks, nil; return nil })
+	if err != nil || got.AllowMode != model.AllowNetworks {
+		t.Fatalf("locked: %q %v", got.AllowMode, err)
+	}
+	if got, _, _ = s.GetApp(a.ID); got.AllowMode != model.AllowNetworks || got.AllowFrom == nil || len(got.AllowFrom) != 0 {
+		t.Fatalf("locked read back: %q %v", got.AllowMode, got.AllowFrom)
+	}
+	list := []model.AllowEntry{{CIDR: "203.0.113.0/24", Label: "Head office"}, {CIDR: "2001:db8::/32"}}
+	if _, err = s.UpdateApp(a.ID, func(x *model.App) error { x.AllowFrom = list; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ = s.GetApp(a.ID); got.AllowMode != model.AllowNetworks || !slices.Equal(got.AllowFrom, list) {
+		t.Fatalf("list read back: %q %v", got.AllowMode, got.AllowFrom)
+	}
+	if _, err = s.UpdateApp(a.ID, func(x *model.App) error { x.AllowMode, x.AllowFrom = model.AllowAnyone, nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ = s.GetApp(a.ID); got.AllowMode != model.AllowAnyone || len(got.AllowFrom) != 0 {
+		t.Fatalf("anyone read back: %q %v", got.AllowMode, got.AllowFrom)
 	}
 }

@@ -14,18 +14,18 @@ import (
 // ErrAppTaken is a second app with the same name (or namespace).
 var ErrAppTaken = errors.New("an app with that name exists")
 
-const appColumns = `id, name, recipe, recipe_version, recipe_revision, recipe_sha256, namespace, size, config_json, state, message, hosts_json, hash_key, created_by, created_at, updated_at, placed, data_kept, extra_hosts_json, template, upgrade_version, upgrade_revision, upgrade_sha256, wires_json, deps_json, sleep_override, last_request, asleep_json, prefixes_json, stopped_json`
+const appColumns = `id, name, recipe, recipe_version, recipe_revision, recipe_sha256, namespace, size, config_json, state, message, hosts_json, hash_key, created_by, created_at, updated_at, placed, data_kept, extra_hosts_json, template, upgrade_version, upgrade_revision, upgrade_sha256, wires_json, deps_json, sleep_override, last_request, asleep_json, prefixes_json, stopped_json, allow_json`
 
 // scanApp reads one app row. The hash key is returned beside the app, never
 // inside it, so an App can be written to any answer without leaking it.
 func scanApp(row interface{ Scan(...any) error }) (model.App, string, error) {
 	var a model.App
-	var cfg, hosts, extra, created, updated, hashKey, wires, deps, lastReq, asleep, prefixes, stopped string
+	var cfg, hosts, extra, created, updated, hashKey, wires, deps, lastReq, asleep, prefixes, stopped, allow string
 	var placed, kept int
 	var up model.AppRevision
 	if err := row.Scan(&a.ID, &a.Name, &a.Recipe, &a.RecipeVersion, &a.RecipeRevision, &a.RecipeSHA256, &a.Namespace, &a.Size,
 		&cfg, &a.State, &a.Message, &hosts, &hashKey, &a.CreatedBy, &created, &updated, &placed, &kept, &extra, &a.Template,
-		&up.Version, &up.Revision, &up.SHA256, &wires, &deps, &a.SleepOverride, &lastReq, &asleep, &prefixes, &stopped); err != nil {
+		&up.Version, &up.Revision, &up.SHA256, &wires, &deps, &a.SleepOverride, &lastReq, &asleep, &prefixes, &stopped, &allow); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return a, "", ErrNotFound
 		}
@@ -77,6 +77,9 @@ func scanApp(row interface{ Scan(...any) error }) (model.App, string, error) {
 		}
 		a.StoppedAt = a.Stopped.Since
 	}
+	if err := readAllow(&a, allow); err != nil {
+		return a, "", err
+	}
 	a.DeployPending = deployPending(a)
 	if lastReq != "" {
 		a.LastRequest, _ = time.Parse(timeLayout, lastReq)
@@ -121,10 +124,10 @@ func (s *Store) InsertApp(a model.App, hashKey string) error {
 	}
 	pj, _ := json.Marshal(prefixes)
 	up := upgradeOf(a)
-	_, err := s.db.Exec(`INSERT INTO apps (`+appColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.Exec(`INSERT INTO apps (`+appColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Name, a.Recipe, a.RecipeVersion, a.RecipeRevision, a.RecipeSHA256, a.Namespace, a.Size, string(cj),
 		a.State, a.Message, string(hj), hashKey, a.CreatedBy, fmtTime(a.CreatedAt), fmtTime(a.UpdatedAt), boolInt(a.Placed), boolInt(a.DataKept), string(ej), a.Template,
-		up.Version, up.Revision, up.SHA256, string(wj), string(dj), a.SleepOverride, optTime(a.LastRequest), asleepJSON(a.Asleep), string(pj), stoppedJSON(a.Stopped))
+		up.Version, up.Revision, up.SHA256, string(wj), string(dj), a.SleepOverride, optTime(a.LastRequest), asleepJSON(a.Asleep), string(pj), stoppedJSON(a.Stopped), allowJSON(a))
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: apps.") {
 		return ErrAppTaken
 	}
@@ -219,6 +222,46 @@ func stoppedJSON(s *model.AppStopped) string {
 	return string(b)
 }
 
+// allowStored is who can reach an app, as stored in allow_json.
+type allowStored struct {
+	Mode string             `json:"mode"`
+	From []model.AllowEntry `json:"from"`
+}
+
+// allowJSON is who can reach the app as stored: an empty string for
+// anyone, so a record from before the choice reads the same.
+func allowJSON(a model.App) string {
+	if a.AllowMode != model.AllowNetworks {
+		return ""
+	}
+	from := a.AllowFrom
+	if from == nil {
+		from = []model.AllowEntry{}
+	}
+	b, _ := json.Marshal(allowStored{Mode: model.AllowNetworks, From: from})
+	return string(b)
+}
+
+// readAllow fills the app's AllowMode and AllowFrom from allow_json,
+// always with one of the two modes and a list that is not nil.
+func readAllow(a *model.App, s string) error {
+	a.AllowMode, a.AllowFrom = model.AllowAnyone, []model.AllowEntry{}
+	if s == "" {
+		return nil
+	}
+	var v allowStored
+	if err := json.Unmarshal([]byte(s), &v); err != nil {
+		return fmt.Errorf("app %s networks: %w", a.ID, err)
+	}
+	if v.Mode == model.AllowNetworks {
+		a.AllowMode = model.AllowNetworks
+		if v.From != nil {
+			a.AllowFrom = v.From
+		}
+	}
+	return nil
+}
+
 // upgradeOf is the app's open upgrade, or the zero revision.
 func upgradeOf(a model.App) model.AppRevision {
 	if a.UpgradeTo == nil {
@@ -230,7 +273,8 @@ func upgradeOf(a model.App) model.AppRevision {
 // UpdateApp reads an app, lets change edit it, and writes back what may
 // change after creation: size, config, state, message, hosts, extra
 // hosts, the recipe revision, the open upgrade, the app's sleep (its
-// own value, its last request and its sleep record) and its stop record. An error from change
+// own value, its last request and its sleep record), its stop record and
+// who can reach it. An error from change
 // is returned unchanged and nothing is written.
 func (s *Store) UpdateApp(id string, change func(*model.App) error) (model.App, error) {
 	tx, err := s.db.Begin()
@@ -257,10 +301,10 @@ func (s *Store) UpdateApp(id string, change func(*model.App) error) (model.App, 
 	up := upgradeOf(a)
 	if _, err := tx.Exec(`UPDATE apps SET size = ?, config_json = ?, state = ?, message = ?, hosts_json = ?, updated_at = ?, placed = ?, data_kept = ?, extra_hosts_json = ?,
 		recipe_version = ?, recipe_revision = ?, recipe_sha256 = ?, upgrade_version = ?, upgrade_revision = ?, upgrade_sha256 = ?,
-		sleep_override = ?, last_request = ?, asleep_json = ?, stopped_json = ? WHERE id = ?`,
+		sleep_override = ?, last_request = ?, asleep_json = ?, stopped_json = ?, allow_json = ? WHERE id = ?`,
 		a.Size, string(cj), a.State, a.Message, string(hj), fmtTime(a.UpdatedAt), boolInt(a.Placed), boolInt(a.DataKept), string(ej),
 		a.RecipeVersion, a.RecipeRevision, a.RecipeSHA256, up.Version, up.Revision, up.SHA256,
-		a.SleepOverride, optTime(a.LastRequest), asleepJSON(a.Asleep), stoppedJSON(a.Stopped), a.ID); err != nil {
+		a.SleepOverride, optTime(a.LastRequest), asleepJSON(a.Asleep), stoppedJSON(a.Stopped), allowJSON(a), a.ID); err != nil {
 		return a, err
 	}
 	if err := tx.Commit(); err != nil {
