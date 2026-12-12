@@ -1,0 +1,1 @@
+{"Id":"sha256:9f2c6c2b1d0e4b0b8f3e8e0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445","RepoTags":[],"RepoDigests":["louislam/uptime-kuma@sha256:1111111111111111111111111111111111111111111111111111111111111111"],"Created":"2026-11-02T10:00:00Z","Architecture":"amd64","Os":"linux","Size":180123456,"Config":{"User":"","ExposedPorts":{"3001/tcp":{}},"Volumes":{"/app/data":{}}}}

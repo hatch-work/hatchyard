@@ -1,0 +1,7 @@
+{"status":"Pulling from louislam/uptime-kuma","id":"sha256:1111111111111111111111111111111111111111111111111111111111111111"}
+{"status":"Pulling fs layer","progressDetail":{},"id":"a2318d6c47ec"}
+{"status":"Downloading","progressDetail":{"current":1048576,"total":29126484},"progress":"[=>    ]  1.049MB/29.13MB","id":"a2318d6c47ec"}
+{"status":"Download complete","progressDetail":{},"id":"a2318d6c47ec"}
+{"status":"Pull complete","progressDetail":{},"id":"a2318d6c47ec"}
+{"status":"Digest: sha256:1111111111111111111111111111111111111111111111111111111111111111"}
+{"status":"Status: Downloaded newer image for louislam/uptime-kuma@sha256:1111111111111111111111111111111111111111111111111111111111111111"}
