@@ -221,7 +221,8 @@ Until the agent runs, anything you queue in the marketplace waits, and the
 request page says "No agent has picked this up yet".
 
 **Upgrading it.** A server the console ordered is kept on the console's own
-release by the console. A workspace you connected is upgraded only when you
+release by the console, once a [test run](#test-runs) on that release has
+passed. A workspace you connected is upgraded only when you
 ask: on **Workspace settings**, a team admin sees under **Hatchyard version**
 the release it runs and, when it is older than the console's release, an
 **Upgrade server** button. It sends one upgrade request to the console's
@@ -858,6 +859,12 @@ timings, the server checks and every app's result: Passed, Install failed,
 Stopped running, Address failed, Timed out or Skipped. When an app that
 passed the run before fails, or a run's server does not set up, a problem
 opens on **Health**; it closes when the next run passes.
+
+**Upgrades wait for a passed run.** While test runs are on, the console's
+upgrade sweep does not move ordered servers to a new release until a run on
+that release has passed; then it upgrades them one at a time as before. The
+Test runs page says which it is. With test runs off, upgrades go as soon as
+the console runs the release.
 
 **Settings.**
 

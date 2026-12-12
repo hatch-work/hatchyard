@@ -51,64 +51,60 @@ next section says how it reaches production.
 
 ## From release to production
 
-A release reaches production only after it has run on staging. Staging is
-one console kept for this, apart from production and from customers: it has
-its own volume and no mail, billing or error-reporting secrets. There is no
-always-on staging server any more: the staging console's
-[test runs](console.md#test-runs) make a fresh server on the release, try
-every catalog app on it and delete it, and a server for the checks below is
-ordered on the staging console for the release and deleted after it. Their
-addresses and keys are kept by the maintainers, not in this repository; the
-steps below name them by environment variable.
+A release reaches customers' servers only after the production console's
+[test runs](console.md#test-runs) have made a fresh server on it, tried every
+catalog app on it, and passed. The always-on staging server is retired:
+nothing is kept running between releases to test on. The staging console
+stays, apart from production and from customers: it has its own volume, no
+DigitalOcean key, and no mail, billing or error-reporting secrets. Addresses
+and keys are kept by the maintainers, not in this repository; the steps
+below name them by environment variable.
 
 1. **CI is green on the exact commit.** Check the `ci` workflow run for that
    sha, not only for `main`, before you tag.
-2. **Tag it** as above.
-3. **Wait for the release to be published.** `gh release view vX.Y.Z` lists
-   the binaries, `install.sh`, `SHA256SUMS` and its signature.
-4. **Deploy the staging console** with the same commit and release: export
-   the tag (`git archive vX.Y.Z | tar -x -C <folder>`), set
-   `ARG VERSION=vX.Y.Z` in `<folder>/deploy/console/Dockerfile`, and deploy
-   that folder to the staging console's service on the container host.
-   The console then knows `vX.Y.Z` as its release.
-5. **Start a test run** on the staging console: as a site admin, open
-   **Test runs** and press **Run now** (the console also starts one by
-   itself within a minute of running a release it has not tested). The run
-   makes a server the way a customer's is made, on `vX.Y.Z`, installs every
-   catalog app on it and deletes it. Wait until it says **Passed**. A run
-   whose server did not set up stops the release; an app that failed is
-   read on the run's page and either fixed first or known and accepted.
-   Then order a server on the staging console for the checks below; it is
-   made on `vX.Y.Z` too.
-6. **Run the staging check** from the repository, against the server
-   ordered in step 5:
+2. **Tag it** as above, and **wait for the release to be published.**
+   `gh release view vX.Y.Z` lists the binaries, `install.sh`, `SHA256SUMS`
+   and its signature.
+3. **Deploy the staging console and check it.** Export the tag
+   (`git archive vX.Y.Z | tar -x -C <folder>`), set `ARG VERSION=vX.Y.Z` in
+   `<folder>/deploy/console/Dockerfile`, and deploy that folder to the
+   staging console's service on the container host. Then run the staging
+   check from the repository:
 
    ```sh
-   STAGING_CONSOLE_URL=https://<the staging console> \
-   STAGING_GATEWAY_URL=https://<the staging gateway> \
-   STAGING_OPERATOR_KEY_FILE=<file with its operator key> \
-   STAGING_EXPECTED_VERSION=vX.Y.Z \
-   sh scripts/staging-check.sh
+   STAGING_CONSOLE_URL=https://<the staging console> sh scripts/staging-check.sh
    ```
 
    It checks the console's health, its sign-in metadata (OpenID discovery
    with the `hatchyard:needs` scope and token exchange, and the OAuth server
-   metadata), that `/api/needs` refuses a caller with no sign-in, the
-   gateway's health, its sign-in metadata (which names the staging console),
-   that `/api/install` refuses a caller with no key, and, with the key, that
-   the server runs `vX.Y.Z`. Every check prints one line; it exits non-zero
-   when any fails. Do not go on until it says "Staging passed every check."
-7. **The Hatch session runs its bakery MCP check against staging**: an AI
-   client signs in through the staging console and does real work on the
-   staging server over MCP. Its result is the go or no-go. Delete the ordered server after it.
-8. **Deploy production**: the production console with the same export and
-   `VERSION`, then the production server upgrade (its **Upgrade server**
-   button, or the same upgrade request with its own key). Ordered servers
-   follow the production console's release on their own.
+   metadata) and that `/api/needs` refuses a caller with no sign-in. Without
+   `STAGING_GATEWAY_URL` it says "gateway checks skipped"; set it (and
+   `STAGING_OPERATOR_KEY_FILE` with `STAGING_EXPECTED_VERSION`) to check a
+   server's gateway too. Every check prints one line; it exits non-zero when
+   any fails. Do not go on until it says "Staging passed every check."
+4. **Deploy the production console** with the same export and `VERSION`.
+   It now pins `vX.Y.Z` for the servers it makes and upgrades.
+5. **Run a test run on production.** As a site admin, open **Test runs** on
+   the production console and press **Run now** (the console starts one by
+   itself within a minute of running a release no run has tested; then wait
+   for that one). Wait until it says **Passed**. The run covers the new
+   release's first boot, registration, gateway health, check-in and closed
+   ports, and installs and opens every catalog app. A run that does not pass
+   stops the release here: read the run's page, fix the cause on `main`, and
+   cut a new version.
+6. **Only then upgrade existing servers.** Ordered servers are upgraded by
+   the console's upgrade sweep, one at a time; while test runs are on, the
+   sweep waits by itself until a run on the console's release has passed
+   (the Test runs page says which). Hatchyard's own server is upgraded by
+   hand: its **Upgrade server** button, or an upgrade request with its own
+   key ([Upgrade from the console](install.md#upgrade-from-the-console)).
+7. **The Hatch session runs its bakery MCP check against a real server**:
+   an AI client signs in through the console and does real work on the
+   server over MCP. A failure here is fixed with a new version from step 1.
 
-If any step fails, production keeps the release it has. Fix the cause on
-`main`, and start again from step 1 with a new version; tags are never
-reused.
+If any step fails, customers' servers keep the release they have. Fix the
+cause on `main`, and start again from step 1 with a new version; tags are
+never reused.
 
 Tags are never reused. If the image tag already exists the workflow stops
 before pushing anything; cut a new version instead.

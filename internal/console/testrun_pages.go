@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -30,6 +31,8 @@ type testRunsView struct {
 	Off      string
 	Schedule string
 	Server   string
+	// Upgrades says whether ordered servers wait for a passed run.
+	Upgrades string
 	// CanRun shows Run now; RunWhy says why it is not shown.
 	CanRun bool
 	RunWhy string
@@ -217,6 +220,13 @@ func (s *Server) testRunsBase() *testRunsView {
 			cfg.Hour, testRunAutoPerDay, testRunManualPerDay)
 		v.Server = fmt.Sprintf("One %s server with a %d GB data disk, made the way a team's server is, and deleted after at most %d hours.",
 			cfg.Size, testRunDiskGB, int(testRunLimit.Hours()))
+		if pin := s.upgradePin(); pin != "" && v.Off == "" {
+			if s.upgradesWaitForTestRun(context.Background(), pin) {
+				v.Upgrades = "Ordered servers stay on their release until a run on " + pin + " passes; then they are upgraded one at a time."
+			} else {
+				v.Upgrades = "A run on " + pin + " passed, so ordered servers are being kept on it."
+			}
+		}
 		if p, ok := testRunHourly[cfg.Size]; ok {
 			v.Server += fmt.Sprintf(" A run costs about $%.2f an hour it runs.", p+testRunDiskHourly)
 		}

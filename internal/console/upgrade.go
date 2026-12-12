@@ -149,7 +149,9 @@ type upgradeLook struct {
 // upgrade open. A server someone connected themselves is left alone.
 func (s *Server) syncUpgradesOnce(ctx context.Context) {
 	pin := s.upgradePin()
-	if pin == "" {
+	if pin == "" || s.upgradesWaitForTestRun(ctx, pin) {
+		// Ordered servers move to a release only after a test run on it
+		// passed (testrun.go), when this console makes test runs.
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.sweepDeadline)

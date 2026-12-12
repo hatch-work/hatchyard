@@ -969,3 +969,39 @@ func TestTestRunCatalogHashFollowsTheRecipes(t *testing.T) {
 		t.Fatalf("cost: %q", testRunCost("s-4vcpu-8gb", 90*time.Minute))
 	}
 }
+
+func TestUpgradesWaitForAPassedTestRun(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	pin := e.srv.upgradePin()
+	if pin != "v1.2.3" || !e.srv.upgradesWaitForTestRun(ctx, pin) {
+		t.Fatalf("pin %q: ordered servers do not wait for a test run", pin)
+	}
+	b, _ := e.signedInSiteAdmin("admin@example.test", "192.0.2.84")
+	if !strings.Contains(b.do("GET", "/admin/testruns", nil).Body.String(), "stay on their release until a run on v1.2.3 passes") {
+		t.Fatal("the page does not say upgrades wait")
+	}
+	// A failed run is not enough.
+	addFinishedRun(t, e.testEnv, e.clock.Now(), map[string]string{"umami": appInstallFailed})
+	if !e.srv.upgradesWaitForTestRun(ctx, pin) {
+		t.Fatal("a failed run let upgrades go")
+	}
+	id, _ := newRowID()
+	if err := e.store.InsertTestRun(TestRun{ID: id, Trigger: triggerManual, State: runQueued, Release: pin, QueuedAt: e.clock.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.db.Exec(`UPDATE testruns SET state = ?, outcome = ? WHERE id = ?`, runDone, runPassed, id); err != nil {
+		t.Fatal(err)
+	}
+	if e.srv.upgradesWaitForTestRun(ctx, pin) {
+		t.Fatal("upgrades still wait after a run on the release passed")
+	}
+	if !e.srv.upgradesWaitForTestRun(ctx, "v9.9.9") {
+		t.Fatal("a pass on one release let another go")
+	}
+	// With test runs off, upgrades go as before.
+	e.srv.testRuns.cfg.Off = true
+	if e.srv.upgradesWaitForTestRun(ctx, "v9.9.9") {
+		t.Fatal("upgrades wait while test runs are off")
+	}
+}

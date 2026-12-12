@@ -17,6 +17,7 @@
   <div class="card-head"><div><h2>How runs are made</h2></div></div>
   <p class="hint">{{.Schedule}}</p>
   <p class="hint">{{.Server}}</p>
+  {{if .Upgrades}}<p class="hint">{{.Upgrades}}</p>{{end}}
   <p class="hint">An app that passed the run before and fails now opens a problem on Health. Apps that need a credential a test server does not have are skipped, and so are databases, which are tested through the apps that need them.</p>
 </section>
 {{end}}{{end}}

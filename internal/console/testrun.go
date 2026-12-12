@@ -203,6 +203,21 @@ func (s *Server) testRunsOff() string {
 	return ""
 }
 
+// upgradesWaitForTestRun says ordered servers are not yet upgraded to pin:
+// test runs can run on this console and none on pin has passed. With test
+// runs off, upgrades go as they did before them.
+func (s *Server) upgradesWaitForTestRun(ctx context.Context, pin string) bool {
+	if s.testRunsOff() != "" {
+		return false
+	}
+	ok, err := s.store.TestRunPassedOn(pin)
+	if err != nil {
+		s.log.ErrorContext(ctx, "test run: could not read whether a run passed", "release", pin, "err", err)
+		return true
+	}
+	return !ok
+}
+
 // testRunRelease is the release a test server installs, as recorded.
 func (s *Server) testRunRelease() string {
 	if v := pinnedVersion(s.provision.Version); v != "" {

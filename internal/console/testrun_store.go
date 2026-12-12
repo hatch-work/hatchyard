@@ -251,6 +251,13 @@ func (s *Store) TestRunWithBuild(release, catalogHash string) (bool, error) {
 	return n > 0, err
 }
 
+// TestRunPassedOn says a run on release passed.
+func (s *Store) TestRunPassedOn(release string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM testruns WHERE release = ? AND outcome = ?`, release, runPassed).Scan(&n)
+	return n > 0, err
+}
+
 // StartTestRun moves a queued run to creating, for owner.
 func (s *Store) StartTestRun(id, owner, slug, tokenHash string, at time.Time) error {
 	return oneRow(s.db.Exec(`UPDATE testruns SET state = ?, owner = ?, slug = ?, token_hash = ?, started_at = ? WHERE id = ? AND state = ?`,
