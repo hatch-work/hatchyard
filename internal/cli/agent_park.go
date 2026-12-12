@@ -458,7 +458,7 @@ func (a *agent) afterLoop(ctx context.Context) {
 	}
 	// --no-block: systemctl must not wait for this process, which it
 	// stops.
-	if err := agentDeps.systemctl("stop", "--no-block", agentUnitName); err != nil {
+	if err := agentDeps.systemctl("stop", "--no-block", agentUnitName); err != nil && !killedByOwnStop(err) {
 		a.logf(ctx, slog.LevelWarn, "the server is parked, but its service could not be stopped (%s); it starts again and waits for the gateway", sentence(err))
 		return
 	}

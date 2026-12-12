@@ -284,3 +284,26 @@ func refreshSetupRecord(ctx context.Context, dir string, log func(string)) {
 		log("Could not update the setup record on the data disk: " + sentence(err))
 	}
 }
+
+// setupRecordLine is status's line about a server with a data disk that
+// could not be brought back from it: no recovery key, or no setup record
+// on the disk; "" when both are there, or when status cannot tell (it
+// runs without root, or the disk is away, which dataDiskLine says).
+func setupRecordLine(dir string, cfg *config.Install) (string, bool) {
+	if cfg.DataDisk == nil || diskDeps.goos() != "linux" {
+		return "", true
+	}
+	if _, err := os.Stat(filepath.Join(dir, recoveryKeyFile)); errors.Is(err, os.ErrNotExist) {
+		return "Recovery: this server has a data disk but no recovery key, so no setup record is kept on the disk, and the server could not be brought back from the disk if it were lost. Make the key (it is shown once; keep a copy off this server) and the record with: sudo hatchyard upgrade", false
+	} else if err != nil {
+		return "", true
+	}
+	st, err := diskDeps.status()
+	if err != nil || !st.Mounted || !st.Marker {
+		return "", true
+	}
+	if _, err := setuprecord.ReadHeader(recordDeps.layout().SetupRecord()); errors.Is(err, setuprecord.ErrNoRecord) {
+		return "Recovery: the data disk holds no setup record yet, so this server could not be brought back from the disk if it were lost. The installer agent writes it every hour; to write it now, run: sudo hatchyard upgrade", false
+	}
+	return "", true
+}

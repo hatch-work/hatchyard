@@ -41,6 +41,10 @@ var diskDeps = struct {
 	// the settings; uuid, when set, is the disk the server already has.
 	ensure func(ctx context.Context, spec, uuid string, log func(string)) (*config.DataDisk, error)
 	grow   func(ctx context.Context, uuid string, log func(string)) error
+	// peek lets look read the disk (spec) before anything on the machine
+	// changes, at a read-only mount; found is false for a blank disk,
+	// which is not looked at (datadisk.Manager.Peek).
+	peek   func(ctx context.Context, spec string, look func(root string) error) (found bool, err error)
 	status func() (datadisk.State, error)
 	goos   func() string
 	euid   func() int
@@ -54,6 +58,9 @@ var diskDeps = struct {
 	},
 	grow: func(ctx context.Context, uuid string, log func(string)) error {
 		return datadisk.New(log).Grow(ctx, uuid)
+	},
+	peek: func(ctx context.Context, spec string, look func(root string) error) (bool, error) {
+		return datadisk.New(nil).Peek(ctx, spec, look)
 	},
 	status: func() (datadisk.State, error) { return datadisk.New(nil).Status() },
 	goos:   func() string { return upDeps.goos() },
@@ -397,6 +404,11 @@ func runMoveData(args []string, io IO) int {
 	steps, err := datadisk.PlanMove(o)
 	if errors.Is(err, datadisk.ErrAlreadyMoved) {
 		fmt.Fprintln(io.Stdout, err.Error())
+		// A server moved by an older move-data has no recovery key and
+		// no setup record yet.
+		if cfg.DataDisk != nil {
+			recordAfterMove(ctx, io, dir, log)
+		}
 		return 0
 	}
 	if err != nil {
@@ -417,11 +429,25 @@ func runMoveData(args []string, io IO) int {
 		}
 		return fail(io, fmt.Errorf("%s When it is fixed, run the same command again: it picks up where it stopped. To put everything back as it was: %s", sentence(err), undoCommand(dir)))
 	}
+	recordAfterMove(ctx, io, dir, log)
 	fmt.Fprintf(io.Stdout, "\nDone: every app's data now lives on the data disk (%s).\n", d.Name())
 	fmt.Fprintf(io.Stdout, "The data from before is kept, untouched, in %s.\n", mv.Layout.OldStorage())
 	fmt.Fprintf(io.Stdout, "To undo the move: %s\n", undoCommand(dir))
 	fmt.Fprintf(io.Stdout, "Once you are sure you will not undo it, free the room on the root disk with: sudo rm -rf %s\n", mv.Layout.OldStorage())
 	return 0
+}
+
+// recordAfterMove gives a server that now keeps its data on a data disk
+// what up gives one set up with it: the recovery key (made and shown once
+// when there is none) and the setup record on the disk, so the server can
+// be parked, or brought back on a new machine if it is lost.
+func recordAfterMove(ctx context.Context, io IO, dir string, log func(string)) {
+	if _, err := ensureRecoveryKey(io, dir); err != nil {
+		log("Could not make the recovery key (" + sentence(err) + "), so no setup record was written to the data disk, and this server could not be brought back from the disk alone. Run again: sudo hatchyard upgrade")
+		return
+	}
+	log("Writing the setup record to the data disk…")
+	refreshSetupRecord(ctx, dir, log)
 }
 
 func hasStep(steps []datadisk.Step, s datadisk.Step) bool {

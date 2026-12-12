@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,6 +114,11 @@ func installKeepDisk(t *testing.T) (*keepDisk, *fakeUpCluster, *fakeDisk) {
 			disk.state = k.diskState
 		}
 		return d, err
+	}
+	// The disk can be looked at, read-only, before it is set up.
+	diskDeps.peek = func(_ context.Context, spec string, look func(string) error) (bool, error) {
+		disk.peeked = append(disk.peeked, spec)
+		return true, look(k.mount)
 	}
 	upDeps.ensureK3s = func(ctx context.Context, log func(string)) (string, error) {
 		k.call("ensureK3s")
@@ -377,7 +383,7 @@ func TestRestoreRefusals(t *testing.T) {
 		args       func(dir string) []string
 		setup      func()
 	}{
-		{"wrong key", "not the recovery key of this data disk", func(dir string) []string {
+		{"wrong key", "This is not this data disk's recovery key. Nothing on this server or its data disk was changed.", func(dir string) []string {
 			return []string{"--recovery-key-file", keyFile(t, other)}
 		}, nil},
 		{"no key, no terminal", "--recovery-key-file", func(dir string) []string { return nil }, nil},
@@ -393,10 +399,19 @@ func TestRestoreRefusals(t *testing.T) {
 		if c.setup != nil {
 			c.setup()
 		}
+		ensured := len(disk.ensured)
 		args := append([]string{"up", "--data-disk", "auto", "--config-dir", dir}, c.args(dir)...)
 		code, _, errOut := run(t, args...)
 		if code == 0 || !strings.Contains(errOut, c.want) {
 			t.Errorf("%s: exit %d: %s", c.name, code, errOut)
+		}
+		// Refused on the read-only look: the disk was not set up
+		// (mounted, written to fstab, guarded) and no folder was made.
+		if len(disk.ensured) != ensured {
+			t.Errorf("%s: the data disk was set up before the refusal: %v", c.name, disk.ensured[ensured:])
+		}
+		if fileExists(dir) {
+			t.Errorf("%s: the config folder %s was made", c.name, dir)
 		}
 		if fileExists(filepath.Join(dir, installConfigFile)) || fileExists(filepath.Join(k.root, "var", "lib", "rancher", "k3s", "server", "db", "state.db")) {
 			t.Errorf("%s: files were written", c.name)
@@ -427,11 +442,14 @@ func TestRestoreRefusesARecordFromANewerHatchyard(t *testing.T) {
 }
 
 func TestUpWithoutADomainNeedsARecord(t *testing.T) {
-	installKeepDisk(t)
+	_, _, disk := installKeepDisk(t)
 	dir := filepath.Join(t.TempDir(), "etc")
 	code, _, errOut := run(t, "up", "--data-disk", "auto", "--config-dir", dir)
-	if code == 0 || !strings.Contains(errOut, "holds no setup record") {
+	if code == 0 || !strings.Contains(errOut, "holds no setup record") || !strings.Contains(errOut, "Nothing was changed") {
 		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if len(disk.ensured) != 0 || fileExists(dir) {
+		t.Fatalf("the disk was set up (%v) or the config folder made", disk.ensured)
 	}
 }
 
@@ -585,6 +603,9 @@ func parkedThenNew(t *testing.T, k *keepDisk) (dir, keyPath string) {
 
 func (k *keepDisk) assertNothingWritten(t *testing.T, dir, what string) {
 	t.Helper()
+	if fileExists(dir) {
+		t.Errorf("%s: the config folder was made", what)
+	}
 	if fileExists(filepath.Join(dir, restoreMarkerFile)) || fileExists(filepath.Join(dir, installConfigFile)) {
 		t.Errorf("%s: the config folder was written", what)
 	}
@@ -659,5 +680,123 @@ func TestRestoreCutOffIsFinishedByRunningAgain(t *testing.T) {
 	}
 	if fileExists(filepath.Join(dir, restoreMarkerFile)) {
 		t.Fatal("the marker is left")
+	}
+}
+
+// boundHost is a machine whose app data already lives on the data disk:
+// the disk mounted, k3s's storage bound to it, k3s running.
+type boundHost struct{ datadisk.Host }
+
+func (boundHost) Run(context.Context, string, ...string) ([]byte, error) { return nil, nil }
+func (boundHost) ReadFile(name string) ([]byte, error) {
+	if name == "/proc/self/mountinfo" {
+		l := datadisk.DefaultLayout()
+		return []byte("20 1 252:1 / / rw - ext4 /dev/vda1 rw\n" +
+			"21 1 8:16 / " + l.MountPoint + " rw - ext4 /dev/sda rw\n" +
+			"22 1 8:16 /storage " + l.StorageDir + " rw - ext4 /dev/sda rw\n"), nil
+	}
+	return nil, os.ErrNotExist
+}
+func (boundHost) Exists(string) bool                          { return false }
+func (boundHost) Usage(string) (uint64, uint64, error)        { return 100, 10, nil }
+func (boundHost) Entries(string) ([]string, error)            { return nil, nil }
+func (boundHost) EvalSymlinks(n string) (string, error)       { return n, nil }
+func (boundHost) Tree(string) (datadisk.TreeCount, error)     { return datadisk.TreeCount{}, nil }
+func (boundHost) MkdirAll(string, os.FileMode) error          { return nil }
+func (boundHost) Rename(string, string) error                 { return nil }
+func (boundHost) Remove(string) error                         { return nil }
+func (boundHost) WriteFile(string, []byte, os.FileMode) error { return nil }
+
+func TestMoveDataGivesAMovedServerItsRecoveryKeyAndRecord(t *testing.T) {
+	k, _, _ := installKeepDisk(t)
+	dir := oldServer(t, k)
+	saved := newMover
+	t.Cleanup(func() { newMover = saved })
+	newMover = func(dir string, log func(string)) (*datadisk.Mover, error) {
+		m := &datadisk.Manager{Host: boundHost{}, Layout: datadisk.DefaultLayout(), Log: log}
+		return &datadisk.Mover{Manager: m, StatePath: filepath.Join(dir, moveStateFile)}, nil
+	}
+	// A server moved by an older move-data: a data disk, no recovery key,
+	// no setup record.
+	code, out, errOut := run(t, "move-data", "--config-dir", dir, "--data-disk", "auto")
+	if code != 0 || !strings.Contains(out, "nothing to move") {
+		t.Fatalf("exit %d: %s %s", code, out, errOut)
+	}
+	key, err := loadRecoveryKey(dir)
+	if err != nil || strings.Count(out, key.String()) != 1 || !strings.Contains(out, "This key is shown once") {
+		t.Fatalf("the key was not made and shown once: %v\n%s", err, out)
+	}
+	if _, err := setuprecord.Open(k.record(), key, ""); err != nil {
+		t.Fatalf("no setup record that the key opens: %v", err)
+	}
+	// Again: the key is not shown again; the record is written again.
+	code, out, _ = run(t, "move-data", "--config-dir", dir, "--data-disk", "auto")
+	if code != 0 || strings.Contains(out, key.String()) {
+		t.Fatalf("second run: %d\n%s", code, out)
+	}
+}
+
+func TestParkDoesNotStopAnAgentServiceThatIsNotThere(t *testing.T) {
+	k, _, _ := installKeepDisk(t)
+	dir := oldServer(t, k)
+	saveKey(t, dir)
+	recordDeps.agentUnit = func() bool { return false }
+	code, out, errOut := run(t, "park", "--config-dir", dir)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if k.called("stopAgent") || strings.Contains(out+errOut, "Stopping the installer agent") {
+		t.Fatalf("calls %v; out:\n%s", k.calls, out)
+	}
+}
+
+func TestAgentTakesItsOwnStopEndingSystemctlAsStopped(t *testing.T) {
+	savedAgent, savedPark := agentDeps, agentParkDeps
+	t.Cleanup(func() { agentDeps, agentParkDeps = savedAgent, savedPark })
+	agentParkDeps.underSystemd = func() bool { return true }
+	var logged strings.Builder
+	a := &agent{parked: true, log: slog.New(slog.NewTextHandler(&logged, nil))}
+	// systemctl ended with the service's cgroup: the stop is happening.
+	agentDeps.systemctl = func(...string) error { return errors.New("signal: terminated") }
+	a.afterLoop(context.Background())
+	if strings.Contains(logged.String(), "could not be stopped") || !strings.Contains(logged.String(), "service is stopped") {
+		t.Fatalf("logged:\n%s", logged.String())
+	}
+	// A stop that really failed still says so.
+	logged.Reset()
+	agentDeps.systemctl = func(...string) error { return errors.New("exit status 1: Access denied") }
+	a.afterLoop(context.Background())
+	if !strings.Contains(logged.String(), "could not be stopped") {
+		t.Fatalf("logged:\n%s", logged.String())
+	}
+}
+
+func TestStatusSaysWhenADataDiskServerCannotBeBroughtBack(t *testing.T) {
+	k, _, _ := installKeepDisk(t)
+	dir := oldServer(t, k)
+	cfg, err := config.LoadInstall(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, well := setupRecordLine(dir, cfg)
+	if well || !strings.Contains(line, "no recovery key") || !strings.Contains(line, "sudo hatchyard upgrade") {
+		t.Fatalf("no key: %v %q", well, line)
+	}
+	key := saveKey(t, dir)
+	line, well = setupRecordLine(dir, cfg)
+	if well || !strings.Contains(line, "holds no setup record") || !strings.Contains(line, "sudo hatchyard upgrade") {
+		t.Fatalf("no record: %v %q", well, line)
+	}
+	refreshSetupRecord(context.Background(), dir, func(s string) { t.Log(s) })
+	if _, err := setuprecord.Open(k.record(), key, ""); err != nil {
+		t.Fatal(err)
+	}
+	if line, well = setupRecordLine(dir, cfg); !well || line != "" {
+		t.Fatalf("with both: %v %q", well, line)
+	}
+	// A server without a data disk has nothing to say.
+	cfg.DataDisk = nil
+	if line, well = setupRecordLine(dir, cfg); !well || line != "" {
+		t.Fatalf("no disk: %v %q", well, line)
 	}
 }

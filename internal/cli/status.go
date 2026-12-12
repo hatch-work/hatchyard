@@ -58,6 +58,10 @@ func runStatus(args []string, io IO) int {
 		fmt.Fprintln(io.Stdout, line+"\n")
 		ok = ok && well
 	}
+	if line, well := setupRecordLine(env.dir, env.cfg); line != "" {
+		fmt.Fprintln(io.Stdout, line+"\n")
+		ok = ok && well
+	}
 	if line, well := firewallLine(ctx, env.dir, env.cfg); line != "" {
 		fmt.Fprintln(io.Stdout, line+"\n")
 		ok = ok && well

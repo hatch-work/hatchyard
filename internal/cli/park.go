@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -68,6 +69,18 @@ var parkDeps = struct {
 		}
 		return mv.Start(ctx)
 	},
+}
+
+// killedByOwnStop says a systemctl stop of the agent's own service ended
+// because the stop it asked for began: systemctl runs in the service's
+// cgroup, so systemd ends it with the service (signal: terminated). The
+// service is then stopping, not failed to stop.
+func killedByOwnStop(err error) bool {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == -1 {
+		return true // ended by a signal
+	}
+	return strings.HasPrefix(err.Error(), "signal: ")
 }
 
 // parkedFile is in the config folder (on the root disk) once park has
@@ -137,7 +150,13 @@ func runPark(args []string, io IO) int {
 	if dir != systemConfigDir {
 		again += " --config-dir " + shellWord(dir)
 	}
-	err = parkServer(ctx, parkRun{dir: dir, cfg: cfg, log: log, again: again, stopAgent: parkDeps.stopAgent,
+	// The installer agent's service is stopped first, on a server that
+	// has one.
+	var stopAgent func() error
+	if recordDeps.agentUnit() {
+		stopAgent = parkDeps.stopAgent
+	}
+	err = parkServer(ctx, parkRun{dir: dir, cfg: cfg, log: log, again: again, stopAgent: stopAgent,
 		busyAdvice: " If an installer agent runs in a terminal (hatchyard agent), stop it first; park stops only the agent's service."})
 	if err != nil {
 		return fail(io, err)
