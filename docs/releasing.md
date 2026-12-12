@@ -46,7 +46,72 @@ images, and `hatchyard up` cannot pull the gateway.
    ```
 
 Pushing a tag that starts with `v` starts the release workflow
-(`.github/workflows/release.yml`). Nothing else is needed.
+(`.github/workflows/release.yml`). Nothing else is needed to publish it; the
+next section says how it reaches production.
+
+## From release to production
+
+A release reaches production only after it has run on staging. Staging is
+one console and one server kept for this, apart from production and from
+customers: the staging console has its own volume and no mail, billing or
+error-reporting secrets, and the staging server is a normal install with a
+data disk. Their addresses and keys are kept by the maintainers, not in this
+repository; the steps below name them by environment variable.
+
+1. **CI is green on the exact commit.** Check the `ci` workflow run for that
+   sha, not only for `main`, before you tag.
+2. **Tag it** as above.
+3. **Wait for the release to be published.** `gh release view vX.Y.Z` lists
+   the binaries, `install.sh`, `SHA256SUMS` and its signature.
+4. **Deploy the staging console** with the same commit and release: export
+   the tag (`git archive vX.Y.Z | tar -x -C <folder>`), set
+   `ARG VERSION=vX.Y.Z` in `<folder>/deploy/console/Dockerfile`, and deploy
+   that folder to the staging console's service on the container host.
+   The console then knows `vX.Y.Z` as its release.
+5. **Upgrade the staging server** with an upgrade request, the way a console
+   upgrades a server ([Upgrade from the console](install.md#upgrade-from-the-console)):
+
+   ```sh
+   curl -fsS -X POST "$STAGING_GATEWAY_URL/api/installs" \
+     -H "Authorization: Bearer $(cat "$STAGING_OPERATOR_KEY_FILE")" \
+     -H 'Content-Type: application/json' \
+     -d '{"kind":"upgrade","action":"run","version":"vX.Y.Z","requested_by":"release:staging"}'
+   ```
+
+   Then watch `GET $STAGING_GATEWAY_URL/api/installs` (same key) until the
+   request is `done`; the server restarts its agent and gateway on the way,
+   so a few failed reads are normal. A request that ends `failed` stops the
+   release: read its message, fix the cause, cut a new version. (A site
+   admin can use the workspace's **Upgrade server** button in the staging
+   console instead.)
+6. **Run the staging check** from the repository:
+
+   ```sh
+   STAGING_CONSOLE_URL=https://<the staging console> \
+   STAGING_GATEWAY_URL=https://<the staging gateway> \
+   STAGING_OPERATOR_KEY_FILE=<file with its operator key> \
+   STAGING_EXPECTED_VERSION=vX.Y.Z \
+   sh scripts/staging-check.sh
+   ```
+
+   It checks the console's health, its sign-in metadata (OpenID discovery
+   with the `hatchyard:needs` scope and token exchange, and the OAuth server
+   metadata), that `/api/needs` refuses a caller with no sign-in, the
+   gateway's health, its sign-in metadata (which names the staging console),
+   that `/api/install` refuses a caller with no key, and, with the key, that
+   the server runs `vX.Y.Z`. Every check prints one line; it exits non-zero
+   when any fails. Do not go on until it says "Staging passed every check."
+7. **The Hatch session runs its bakery MCP check against staging**: an AI
+   client signs in through the staging console and does real work on the
+   staging server over MCP. Its result is the go or no-go.
+8. **Deploy production**: the production console with the same export and
+   `VERSION`, then the production server upgrade (its **Upgrade server**
+   button, or the same upgrade request with its own key). Ordered servers
+   follow the production console's release on their own.
+
+If any step fails, production keeps the release it has. Fix the cause on
+`main`, and start again from step 1 with a new version; tags are never
+reused.
 
 Tags are never reused. If the image tag already exists the workflow stops
 before pushing anything; cut a new version instead.
