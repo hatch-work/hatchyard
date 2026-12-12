@@ -110,6 +110,9 @@ type Gateway struct {
 
 	api      http.Handler // the operator API, set by newAPI
 	limiters limiters
+	// serverSources are ranges an app's list of networks may not name
+	// (SetServerSources, Docker edition only). Set before serving.
+	serverSources []netip.Prefix
 	// anonSeen samples audit rows for unauthenticated requests: one per
 	// address per anonWindow, so the internet cannot fill the log.
 	anonSeen sync.Map // remote address -> time.Time

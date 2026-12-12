@@ -29,6 +29,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/subnets"
 )
 
 // DefaultSocket is the admin socket's path in the runner (compose.yaml).
@@ -78,6 +80,13 @@ type Route struct {
 	// remote_ip matcher reads the connection's address, never a header,
 	// so a client cannot claim another one.
 	Allow []string
+	// Refuse are source ranges a restricted route refuses before its Allow
+	// is read: this server's own ranges (subnets.ServerSources and the
+	// ranges of Docker's networks). A request from one of them comes from
+	// an app or from Docker's port forwarding, which shows its own address
+	// for the client it proxies, so letting it through would let anyone in.
+	// Allow may not overlap them.
+	Refuse []string
 }
 
 // Refused is the body of the 403 a restricted route answers.
@@ -85,7 +94,8 @@ const Refused = "This app only answers the networks its owner listed.\n"
 
 func (r Route) id() string { return idPrefix + r.App + "_" + r.Host }
 
-func (r Route) check() error {
+// Check refuses a route Hatchyard would never put in Caddy.
+func (r Route) Check() error {
 	if !appRe.MatchString(r.App) {
 		return fmt.Errorf("%q is not an app id", r.App)
 	}
@@ -106,6 +116,19 @@ func (r Route) check() error {
 			return fmt.Errorf("the network %q of %s is not a range Hatchyard keeps; save the app's networks again", c, r.Host)
 		}
 	}
+	refuse := make([]netip.Prefix, 0, len(r.Refuse))
+	for _, c := range r.Refuse {
+		p, err := netip.ParsePrefix(c)
+		if err != nil || p != p.Masked() {
+			return fmt.Errorf("%q is not a range", c)
+		}
+		refuse = append(refuse, p)
+	}
+	for _, c := range r.Allow {
+		if s, ok := subnets.ServerSource(netip.MustParsePrefix(c), refuse); ok {
+			return subnets.ServerSourceError(c, s)
+		}
+	}
 	return nil
 }
 
@@ -115,7 +138,8 @@ func (r Route) check() error {
 func (r Route) equal(o Route) bool {
 	locked := r.Restricted && len(r.Allow) == 0
 	return r.App == o.App && r.Host == o.Host && (locked || r.Upstream == o.Upstream) &&
-		r.Restricted == o.Restricted && slices.Equal(r.Allow, o.Allow)
+		r.Restricted == o.Restricted && slices.Equal(r.Allow, o.Allow) &&
+		(!r.Restricted || slices.Equal(r.Refuse, o.Refuse))
 }
 
 // caddyRoute is a route in Caddy's JSON config.
@@ -145,7 +169,20 @@ func toCaddy(r Route) caddyRoute {
 	if !r.Restricted {
 		return cr
 	}
+	refused := map[string]any{
+		"handler":     "static_response",
+		"status_code": 403,
+		"headers":     map[string][]string{"Content-Type": {"text/plain; charset=utf-8"}},
+		"body":        Refused,
+	}
 	var inner []map[string]any
+	if len(r.Refuse) > 0 {
+		inner = append(inner, map[string]any{
+			"match":    []map[string]any{{"remote_ip": map[string]any{"ranges": r.Refuse}}},
+			"handle":   []map[string]any{refused},
+			"terminal": true,
+		})
+	}
 	if len(r.Allow) > 0 {
 		inner = append(inner, map[string]any{
 			"match":    []map[string]any{{"remote_ip": map[string]any{"ranges": r.Allow}}},
@@ -153,14 +190,7 @@ func toCaddy(r Route) caddyRoute {
 			"terminal": true,
 		})
 	}
-	inner = append(inner, map[string]any{
-		"handle": []map[string]any{{
-			"handler":     "static_response",
-			"status_code": 403,
-			"headers":     map[string][]string{"Content-Type": {"text/plain; charset=utf-8"}},
-			"body":        Refused,
-		}},
-	})
+	inner = append(inner, map[string]any{"handle": []map[string]any{refused}})
 	cr.Handle = []map[string]any{{"handler": "subroute", "routes": inner}}
 	return cr
 }
@@ -196,12 +226,17 @@ func fromCaddy(c caddyRoute) (Route, bool) {
 		m, _ := match[0].(map[string]any)
 		ip, _ := m["remote_ip"].(map[string]any)
 		ranges, _ := ip["ranges"].([]any)
+		p, _ := handles[0].(map[string]any)
+		into := &r.Allow
+		if p["handler"] == "static_response" {
+			into = &r.Refuse
+		}
 		for _, v := range ranges {
 			if s, ok := v.(string); ok {
-				r.Allow = append(r.Allow, s)
+				*into = append(*into, s)
 			}
 		}
-		if p, ok := handles[0].(map[string]any); ok {
+		if into == &r.Allow {
 			r.Upstream = dialOf(p)
 		}
 	}
@@ -359,7 +394,7 @@ func (c *Client) server(ctx context.Context) (string, error) {
 // PutRoute adds the route of r.Host, or replaces it when it is there. A
 // host another app holds is refused: one host, one app.
 func (c *Client) PutRoute(ctx context.Context, r Route) error {
-	if err := r.check(); err != nil {
+	if err := r.Check(); err != nil {
 		return err
 	}
 	all, err := c.Routes(ctx)
@@ -405,7 +440,7 @@ func (c *Client) PutRoute(ctx context.Context, r Route) error {
 // there is fine.
 func (c *Client) RemoveRoute(ctx context.Context, app, host string) error {
 	r := Route{App: app, Host: host, Upstream: "hy-x:1"}
-	if err := r.check(); err != nil {
+	if err := r.Check(); err != nil {
 		return err
 	}
 	err := c.call(ctx, "remove route "+host, http.MethodDelete, "/id/"+r.id(), nil, nil)

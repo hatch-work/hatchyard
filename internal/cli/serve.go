@@ -22,6 +22,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/ports"
 	"github.com/hatch-work/hatchyard/internal/runnerapi"
+	"github.com/hatch-work/hatchyard/internal/subnets"
 	"github.com/hatch-work/hatchyard/internal/tools/argocd"
 	"github.com/hatch-work/hatchyard/internal/tools/fake"
 	"github.com/hatch-work/hatchyard/internal/tools/jenkins"
@@ -219,6 +220,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if docker {
 		// The Docker edition: no cluster. An app's log comes from the
 		// runner; the kube tools, builds and sleep are not here.
+		// An app's list of networks may not name the server's own ranges:
+		// Caddy refuses them whatever the list says.
+		g.SetServerSources(subnets.ServerSources())
 		if *runtimeSock != "" {
 			rc := runnerapi.New(*runtimeSock)
 			g.SetAppLogs(runnerapi.AppLogs{C: rc})

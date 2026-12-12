@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -301,6 +302,28 @@ func TestAllowList(t *testing.T) {
 	got, _ := c.Routes(ctx)
 	if len(got) != 1 || !got[0].equal(a) {
 		t.Fatalf("read back %+v", got)
+	}
+
+	// This server's own ranges get 403 before the list is read: Docker's
+	// port forwarding shows its own address for a client it proxies.
+	a.Refuse = []string{"10.200.0.0/13", "172.16.0.0/12", "fc00::/7"}
+	if err := c.PutRoute(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	raw = string(f.servers["srv0"].Routes[0])
+	deny := strings.Index(raw, `"remote_ip":{"ranges":["10.200.0.0/13","172.16.0.0/12","fc00::/7"]}`)
+	allow := strings.Index(raw, `"remote_ip":{"ranges":["192.0.2.0/24","2001:db8::/48"]}`)
+	if deny < 0 || allow < 0 || deny > allow || strings.Count(raw, `"status_code":403`) != 2 {
+		t.Errorf("the refused ranges are not matched first: %s", raw)
+	}
+	if got, _ := c.Routes(ctx); len(got) != 1 || !got[0].equal(a) || !slices.Equal(got[0].Allow, a.Allow) || got[0].Upstream != a.Upstream {
+		t.Fatalf("read back %+v", got)
+	}
+	// A listed network inside them is refused, in plain words.
+	bad := a
+	bad.Allow = []string{"192.0.2.0/24", "172.17.0.0/16"}
+	if err := c.PutRoute(ctx, bad); err == nil || !strings.Contains(err.Error(), "172.17.0.0/16 overlaps 172.16.0.0/12, a range inside this server") {
+		t.Errorf("overlap: %v", err)
 	}
 
 	locked := Route{App: appA, Host: "status.example.com", Upstream: a.Upstream, Restricted: true}

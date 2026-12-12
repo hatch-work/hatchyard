@@ -22,11 +22,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/subnets"
 )
 
 // Aliases for the allowlist's model.
@@ -112,6 +114,11 @@ func (g *Gateway) planAllow(ctx context.Context, keyName, id, mode string, from 
 	mode, from, err = model.NormalizeAllow(mode, from)
 	if err != nil {
 		return allowPlan{}, refuse(http.StatusBadRequest, "%s", sentenceOf(err))
+	}
+	for _, e := range from {
+		if s, ok := subnets.ServerSource(netip.MustParsePrefix(e.CIDR), g.serverSources); ok {
+			return allowPlan{}, refuse(http.StatusBadRequest, "%s", sentenceOf(subnets.ServerSourceError(e.CIDR, s)))
+		}
 	}
 	p := allowPlan{cur: cur, mode: mode, from: from, keyName: keyName, applies: AllowAppliesNow}
 	switch {

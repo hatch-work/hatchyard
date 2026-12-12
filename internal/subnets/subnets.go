@@ -314,3 +314,44 @@ func leAddr(h string) (netip.Addr, error) {
 	}
 	return netip.AddrFrom4([4]byte{b[3], b[2], b[1], b[0]}), nil
 }
+
+// ServerSources are source ranges a request reaching the Docker edition's
+// Caddy from outside the server never has: the app range candidates, the
+// first of Docker's default pools (172.16.0.0/12, also the address Docker's
+// port forwarding shows for a client it proxies), loopback and IPv6 unique
+// local addresses (Docker's IPv6 pools). A request from one of them comes
+// from an app, from Docker, or from this server, so a restricted app
+// refuses it whatever its list says, and its list may not name them. The
+// runner adds the ranges of the Docker networks that exist (hy-front's
+// among them).
+func ServerSources() []netip.Prefix {
+	return []netip.Prefix{
+		// 10.200.0.0/16 to 10.250.0.0/16, as Candidates.
+		netip.MustParsePrefix("10.200.0.0/13"),
+		netip.MustParsePrefix("10.208.0.0/12"),
+		netip.MustParsePrefix("10.224.0.0/12"),
+		netip.MustParsePrefix("10.240.0.0/13"),
+		netip.MustParsePrefix("10.248.0.0/15"),
+		netip.MustParsePrefix("10.250.0.0/16"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("127.0.0.0/8"),
+		netip.MustParsePrefix("::1/128"),
+		netip.MustParsePrefix("fc00::/7"),
+	}
+}
+
+// ServerSource says which of sources p overlaps, if any.
+func ServerSource(p netip.Prefix, sources []netip.Prefix) (netip.Prefix, bool) {
+	for _, s := range sources {
+		if s.Overlaps(p) {
+			return s, true
+		}
+	}
+	return netip.Prefix{}, false
+}
+
+// ServerSourceError is the plain refusal of a listed network that
+// overlaps server, one of this server's own ranges.
+func ServerSourceError(listed string, server netip.Prefix) error {
+	return fmt.Errorf("the network %s overlaps %s, a range inside this server (its app networks, Docker's own networks or loopback). A request from there comes from an app or from Docker itself, not from the network you mean, so Hatchyard always refuses it. List the public addresses your clients connect from instead", listed, server)
+}

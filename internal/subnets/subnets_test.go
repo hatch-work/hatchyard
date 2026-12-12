@@ -162,3 +162,21 @@ br-1	0000C80A	00000000	0001	0	0	0	E0FFFFFF	0	0	0
 		t.Errorf("%v", got)
 	}
 }
+
+func TestServerSources(t *testing.T) {
+	src := ServerSources()
+	// The app range part covers the candidates exactly.
+	for b := 0; b < 256; b++ {
+		p := netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(b), 0, 0}), 16)
+		_, in := ServerSource(p, src)
+		if want := b >= 200 && b <= 250; in != want {
+			t.Errorf("10.%d.0.0/16: in %v, want %v", b, in, want)
+		}
+	}
+	for s, want := range map[string]bool{"172.17.0.0/16": true, "127.0.0.1/32": true, "fd12::/64": true, "::1/128": true,
+		"10.0.0.0/8": true, "198.51.100.0/24": false, "192.0.2.7/32": false, "2001:db8::/32": false, "192.168.1.0/24": false} {
+		if _, got := ServerSource(netip.MustParsePrefix(s), src); got != want {
+			t.Errorf("%s: %v, want %v", s, got, want)
+		}
+	}
+}

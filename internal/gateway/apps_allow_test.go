@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/hatch-work/hatchyard/internal/subnets"
 )
 
 // patchAllow sends PATCH /api/apps/{id} with body and returns the code,
@@ -145,6 +147,26 @@ func TestSetAppAllowOnAnAppNotInstalled(t *testing.T) {
 	// The same list again changes nothing and queues nothing.
 	if code, note, _, _ := h.patchAllow(t, h.operator, id, map[string]any{"allow_from": []map[string]string{{"cidr": "2001:db8::/48", "label": "Office v6"}}}); code != http.StatusOK || note != "Nothing changed." {
 		t.Fatalf("same list: %d %q", code, note)
+	}
+}
+
+// The Docker edition refuses a list that names one of the server's own
+// ranges, in plain words; elsewhere the same list is kept.
+func TestSetAppAllowRefusesServerRanges(t *testing.T) {
+	h := newAppsHarness(t)
+	id := h.createApp(t, "status", "uptime-kuma")
+	list := map[string]any{"allow_from": []map[string]string{{"cidr": "203.0.113.0/24"}, {"cidr": "172.18.0.0/16", "label": "Docker"}}}
+	h.g.SetServerSources(subnets.ServerSources())
+	code, _, _, raw := h.patchAllow(t, h.operator, id, list)
+	if code != http.StatusBadRequest || !strings.Contains(raw, "172.18.0.0/16 overlaps 172.16.0.0/12, a range inside this server") {
+		t.Fatalf("server range: %d %s", code, raw)
+	}
+	if a, _ := h.g.GetApp(context.Background(), id); a.AllowMode == AllowNetworks {
+		t.Fatalf("saved: %+v", a)
+	}
+	h.g.SetServerSources(nil)
+	if code, _, _, raw := h.patchAllow(t, h.operator, id, list); code != http.StatusOK {
+		t.Fatalf("without the Docker edition: %d %s", code, raw)
 	}
 }
 

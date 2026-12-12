@@ -470,6 +470,9 @@ func (p *fakeProxy) PutRoute(_ context.Context, r caddyadmin.Route) error {
 	if p.fail {
 		return fmt.Errorf("caddy: no")
 	}
+	if err := r.Check(); err != nil {
+		return err
+	}
 	p.routes = slices.DeleteFunc(p.routes, func(h caddyadmin.Route) bool { return h.Host == r.Host })
 	p.routes = append(p.routes, r)
 	return nil

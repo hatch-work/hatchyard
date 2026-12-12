@@ -7,6 +7,7 @@ package gateway
 
 import (
 	"context"
+	"net/netip"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
@@ -42,4 +43,12 @@ func (g *Gateway) findEgressProblems(ctx context.Context, _ time.Time, _ HealthC
 		found = append(found, finding{base: egressBase, kind: model.ProblemEgressRules, detail: why})
 	}
 	return found, unknown
+}
+
+// SetServerSources sets the source ranges an app's list of networks may not
+// name (subnets.ServerSources, Docker edition only): a request from one of
+// them comes from inside the server, and Caddy refuses it whatever the list
+// says.
+func (g *Gateway) SetServerSources(src []netip.Prefix) {
+	g.serverSources = src
 }

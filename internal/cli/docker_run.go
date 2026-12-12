@@ -273,7 +273,7 @@ func runnerLoop(ctx context.Context, o runnerOptions, io IO) error {
 		return append(subnets.ParsePrefixes(nets), routes...), nil
 	}}
 	rt := &dockerruntime.Runtime{Docker: dk, Proxy: caddyadmin.New(o.caddySock), Subnets: alloc, OwnImage: o.ownImage,
-		Admins: state, Desired: state, Logf: logf}
+		Admins: state, Desired: state, NetworkRanges: dk.NetworkSubnets, Logf: logf}
 	local := localMode(o.domain)
 	if local {
 		rt.ProxyAliases = []string{"console.localhost", "yard.localhost"}

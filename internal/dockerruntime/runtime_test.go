@@ -110,12 +110,29 @@ func TestDeployAllowList(t *testing.T) {
 	r, _, p, _ := newRuntime(t)
 	plan, _ := planFor(t, shipped(t), "uptime-kuma", "status", appA, "example.com")
 	plan.Restricted, plan.Allow = true, []string{"192.0.2.0/24"}
+	// Docker's networks: the default bridge (inside 172.16.0.0/12 already),
+	// hy-front from Docker's 192.168 pool, and one IPv6 range.
+	r.NetworkRanges = func(context.Context) ([]string, error) {
+		return []string{"172.17.0.0/16", "192.168.16.0/20", "fd00:1::/64"}, nil
+	}
 	if err := r.Deploy(ctx, plan); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.routes) != 1 || !p.routes[0].Restricted || !slices.Equal(p.routes[0].Allow, plan.Allow) {
 		t.Fatalf("routes %+v", p.routes)
 	}
+	// The server's own ranges are refused first, one of each.
+	wantRefuse := []string{"10.200.0.0/13", "10.208.0.0/12", "10.224.0.0/12", "10.240.0.0/13", "10.248.0.0/15", "10.250.0.0/16",
+		"127.0.0.0/8", "172.16.0.0/12", "192.168.16.0/20", "::1/128", "fc00::/7"}
+	if !slices.Equal(p.routes[0].Refuse, wantRefuse) {
+		t.Errorf("refused %v, want %v", p.routes[0].Refuse, wantRefuse)
+	}
+	// A list that names one of them fails the deploy in plain words.
+	plan.Allow = []string{"192.168.16.0/24"}
+	if err := r.Deploy(ctx, plan); err == nil || !strings.Contains(err.Error(), "a range inside this server") {
+		t.Errorf("overlap: %v", err)
+	}
+	plan.Allow = []string{"192.0.2.0/24"}
 	plan.Allow = nil
 	if err := r.Deploy(ctx, plan); err != nil {
 		t.Fatal(err)

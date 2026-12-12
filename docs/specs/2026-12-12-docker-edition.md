@@ -213,7 +213,10 @@ because they share a filesystem.
 ### 3.3 Networks
 
 - `hy-front`: Caddy and standalone. Not internal, so standalone can send mail
-  and fetch the signed catalog index.
+  and fetch the signed catalog index. IPv6 on (Docker picks a private /64):
+  Docker then forwards an IPv6 client to Caddy with its own address instead
+  of through its userland proxy, which shows the proxy's address on
+  `hy-front` for every such client.
 - `hy-a-<app id>`: one per installed app, made by the runner. Its subnet is a
   /27 the runner picks from one private /16 chosen at first start that
   overlaps no host route and no existing Docker network (kept in the runner's
@@ -974,7 +977,14 @@ What is built since 11.1, and where it differs from the sections above:
   routes: a locked route is a subroute that proxies only for a
   `remote_ip` match (the connection's address, never `X-Forwarded-For`)
   and answers 403 to everyone else; a locked app with an empty list
-  answers 403 to all.
+  answers 403 to all. Before the list is read, the subroute answers 403 to
+  the server's own ranges: the app range candidates (10.200 to 10.250),
+  172.16.0.0/12, loopback, IPv6 unique local addresses, and the ranges of
+  every Docker network (hy-front's among them). A request from there comes
+  from an app, or from Docker's userland proxy, which shows its own address
+  for whoever it carries, so letting it through would let anyone in. The
+  gateway refuses a list that names one of those ranges, in plain words,
+  and so does the runner.
 - **First-run setup calls** (`bootstrap` requests to the app) go through
   `hy-probe call <url>` inside the app's container: the request as JSON on
   stdin, the status and body as JSON on stdout. The exec allowlist takes

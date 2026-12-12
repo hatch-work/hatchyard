@@ -53,6 +53,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/dockerrender"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/shareddb"
+	"github.com/hatch-work/hatchyard/internal/subnets"
 )
 
 // LabelSpec is the hash of the spec a container was made from. A deploy
@@ -123,6 +124,10 @@ type Runtime struct {
 	// ProxyAliases are names Caddy answers to on every app network: in
 	// local mode console.localhost and yard.localhost (section 3.4).
 	ProxyAliases []string
+	// NetworkRanges, when set, lists the ranges of Docker's networks
+	// (hy-front's among them). With subnets.ServerSources they are the
+	// sources a restricted app refuses before its list is read.
+	NetworkRanges func(ctx context.Context) ([]string, error)
 	// PullGrace is added to a container's start time when waiting for it.
 	PullGrace time.Duration
 	// StopGrace is how long a container may take to stop.
@@ -735,6 +740,45 @@ func (r *Runtime) rollback(ctx context.Context, done []swap) {
 // putRoutes makes Caddy's routes of the app match set: Caddy joins the
 // app's network, each route is put, and routes of hosts the app no longer
 // has go.
+// serverSources are the sources a restricted app refuses before its list
+// is read: subnets.ServerSources and the ranges of Docker's networks, one
+// of each, in order, so a route that has them already is left alone.
+func (r *Runtime) serverSources(ctx context.Context) ([]string, error) {
+	all := subnets.ServerSources()
+	if r.NetworkRanges != nil {
+		nets, err := r.NetworkRanges(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("could not read the ranges of Docker's networks: %w", err)
+		}
+		all = append(all, subnets.ParsePrefixes(nets)...)
+	}
+	var keep []netip.Prefix
+	for _, p := range all {
+		p = p.Masked()
+		// Inside one of the others already: not needed.
+		if slices.ContainsFunc(all, func(o netip.Prefix) bool {
+			o = o.Masked()
+			return o != p && o.Bits() < p.Bits() && o.Contains(p.Addr())
+		}) {
+			continue
+		}
+		if !slices.Contains(keep, p) {
+			keep = append(keep, p)
+		}
+	}
+	slices.SortFunc(keep, func(a, b netip.Prefix) int {
+		if c := a.Addr().Compare(b.Addr()); c != 0 {
+			return c
+		}
+		return a.Bits() - b.Bits()
+	})
+	out := make([]string, len(keep))
+	for i, p := range keep {
+		out[i] = p.String()
+	}
+	return out, nil
+}
+
 func (r *Runtime) putRoutes(ctx context.Context, app string, set *dockerrender.Set) error {
 	if r.Proxy == nil {
 		return nil
@@ -745,10 +789,21 @@ func (r *Runtime) putRoutes(ctx context.Context, app string, set *dockerrender.S
 		}
 	}
 	want := map[string]bool{}
+	var refuse []string
 	for _, rt := range set.Routes {
 		want[rt.Host] = true
-		if err := r.Proxy.PutRoute(ctx, caddyadmin.Route{App: app, Host: rt.Host, Upstream: rt.Upstream,
-			Restricted: rt.Restricted, Allow: rt.Allow}); err != nil {
+		if rt.Restricted && refuse == nil {
+			var err error
+			if refuse, err = r.serverSources(ctx); err != nil {
+				return err
+			}
+		}
+		route := caddyadmin.Route{App: app, Host: rt.Host, Upstream: rt.Upstream,
+			Restricted: rt.Restricted, Allow: rt.Allow}
+		if rt.Restricted {
+			route.Refuse = refuse
+		}
+		if err := r.Proxy.PutRoute(ctx, route); err != nil {
 			return err
 		}
 	}

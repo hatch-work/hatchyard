@@ -179,8 +179,15 @@ networks:
   # Caddy and standalone. Not internal: standalone sends mail and fetches
   # the signed catalog index. Each app gets a network of its own from the
   # runner (hy-a-<app id>), which Caddy joins.
+  #
+  # IPv6 on: Docker then forwards a client that comes over IPv6 to Caddy
+  # with its own address. Without it, Docker's userland proxy carries the
+  # connection and Caddy sees the proxy's address on this network, so an
+  # app's list of networks could not tell clients apart (Caddy refuses
+  # that address for a restricted app). Docker picks a private /64 for it.
   hy-front:
     name: hy-front
+    enable_ipv6: true
     labels:
       <<: *labels
       work.hatch.role: network

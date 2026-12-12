@@ -35,8 +35,9 @@ type composeFile struct {
 	Name     string             `yaml:"name"`
 	Services map[string]service `yaml:"services"`
 	Networks map[string]struct {
-		Name   string            `yaml:"name"`
-		Labels map[string]string `yaml:"labels"`
+		Name       string            `yaml:"name"`
+		Labels     map[string]string `yaml:"labels"`
+		EnableIPv6 bool              `yaml:"enable_ipv6"`
 	} `yaml:"networks"`
 	Volumes map[string]struct {
 		Name   string            `yaml:"name"`
@@ -208,6 +209,14 @@ func TestCaddyfile(t *testing.T) {
 	}
 	if strings.Contains(cf, "admin localhost") || strings.Contains(cf, "admin :") {
 		t.Error("the admin API listens on a network port")
+	}
+}
+
+// hy-front has IPv6, so an IPv6 client reaches Caddy with its own address,
+// not the userland proxy's.
+func TestFrontIPv6(t *testing.T) {
+	if !load(t).Networks["hy-front"].EnableIPv6 {
+		t.Error("hy-front has no IPv6")
 	}
 }
 
