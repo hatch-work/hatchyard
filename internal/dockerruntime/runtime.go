@@ -136,6 +136,10 @@ type Runtime struct {
 	Admins interface {
 		SharedAdmin(ctx context.Context, instance string) (shareddb.Admin, error)
 	}
+	// OnNetwork, when set, is called once a new app network is made and
+	// before anything joins it: the runner puts the egress rules in place
+	// for it there. An error stops the deploy.
+	OnNetwork func(ctx context.Context) error
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -442,8 +446,15 @@ func (r *Runtime) ensureNetwork(ctx context.Context, n dockerrender.Network, own
 	if err != nil {
 		return err
 	}
-	_, err = r.Docker.CreateNetwork(ctx, dockerapi.NetworkSpec{Name: n.Name, Subnet: sub.String(), Internal: internal, Labels: n.Labels})
-	return err
+	if _, err := r.Docker.CreateNetwork(ctx, dockerapi.NetworkSpec{Name: n.Name, Subnet: sub.String(), Internal: internal, Labels: n.Labels}); err != nil {
+		return err
+	}
+	if r.OnNetwork != nil {
+		if err := r.OnNetwork(ctx); err != nil {
+			return fmt.Errorf("the network %s is made, but its egress rules are not in place: %w", n.Name, err)
+		}
+	}
+	return nil
 }
 
 // join connects container to network with aliases, unless it is on it.
@@ -467,16 +478,37 @@ func (r *Runtime) prepare(ctx context.Context, owner string, pr dockerrender.Pre
 	if err != nil {
 		return err
 	}
-	if _, err := r.pull(ctx, r.OwnImage); err != nil {
-		return err
+	_, err = r.runOnce(ctx, c, "preparing the volumes of "+pr.Node)
+	return err
+}
+
+// Netguard runs "hatchyard netguard <args>" in the one-shot netguard
+// container (host network, NET_ADMIN only) and returns what it wrote. A
+// check that finds the rules missing is an error holding its findings.
+func (r *Runtime) Netguard(ctx context.Context, args ...string) (string, error) {
+	if r.OwnImage == "" {
+		return "", errors.New("Hatchyard's own image is not set, so the egress rules cannot be applied")
+	}
+	c, err := dockerrender.NetguardContainer(r.OwnImage, args)
+	if err != nil {
+		return "", err
+	}
+	return r.runOnce(ctx, c, "netguard "+args[0])
+}
+
+// runOnce runs one one-shot container to its end and returns its log. A
+// non-zero exit is an error holding the log.
+func (r *Runtime) runOnce(ctx context.Context, c dockerrender.Container, what string) (string, error) {
+	if _, err := r.pull(ctx, c.Spec.Image); err != nil {
+		return "", err
 	}
 	// One left from a run that stopped half way.
 	if err := r.Docker.RemoveContainer(ctx, c.Name, true); err != nil && !errors.Is(err, dockerapi.ErrNotFound) {
-		return err
+		return "", err
 	}
 	id, err := r.Docker.CreateContainer(ctx, c.Spec, c.Profile)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() {
 		if err := r.Docker.RemoveContainer(context.WithoutCancel(ctx), id, true); err != nil {
@@ -484,25 +516,26 @@ func (r *Runtime) prepare(ctx context.Context, owner string, pr dockerrender.Pre
 		}
 	}()
 	if err := r.Docker.StartContainer(ctx, id); err != nil {
-		return err
+		return "", err
 	}
 	wctx, cancel := context.WithTimeout(ctx, prepareTimeout)
 	defer cancel()
 	for {
 		ct, err := r.Docker.InspectContainer(wctx, id)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if st := ct.State; st.Status == "exited" || st.Status == "dead" {
+			logs, _ := r.Docker.LogTail(ctx, id, LogLines)
+			logs = strings.TrimSpace(logs)
 			if st.ExitCode != 0 {
-				logs, _ := r.Docker.LogTail(ctx, id, LogLines)
-				return fmt.Errorf("preparing the volumes of %s failed (exit code %d): %s", pr.Node, st.ExitCode, strings.TrimSpace(logs))
+				return logs, fmt.Errorf("%s failed (exit code %d): %s", what, st.ExitCode, logs)
 			}
-			return nil
+			return logs, nil
 		}
 		select {
 		case <-wctx.Done():
-			return fmt.Errorf("preparing the volumes of %s took longer than %s", pr.Node, prepareTimeout)
+			return "", fmt.Errorf("%s took longer than %s", what, prepareTimeout)
 		case <-time.After(r.poll()):
 		}
 	}

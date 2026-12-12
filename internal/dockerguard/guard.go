@@ -22,6 +22,16 @@ const (
 	// KindCaddy is the proxy, the only container that publishes ports:
 	// 80 and 443 on the box, or 127.0.0.1:8080 in local mode.
 	KindCaddy
+	// KindNetguard is the one-shot netguard container (section 4.5):
+	// Hatchyard's own image on the host's network, root with NET_ADMIN only,
+	// a read-only root and no volumes. The only container on the host's
+	// network.
+	KindNetguard
+	// KindBackup is the one-shot backup helper: Hatchyard's own image, no
+	// network, a read-only root, the app's volumes mounted read-only and only
+	// the backup's own volume (Profile.Writable) read-write. It may add
+	// DAC_READ_SEARCH alone, to read files of any owner.
+	KindBackup
 )
 
 func (k Kind) String() string {
@@ -32,6 +42,10 @@ func (k Kind) String() string {
 		return "volume-prepare"
 	case KindCaddy:
 		return "caddy"
+	case KindNetguard:
+		return "netguard"
+	case KindBackup:
+		return "backup"
 	}
 	return "unknown"
 }
@@ -61,6 +75,9 @@ type Profile struct {
 	// BindService lets an app add NET_BIND_SERVICE: only a root program
 	// on a port below 1024 (the Kubernetes rule).
 	BindService bool
+	// Writable are the volumes of Volumes that KindBackup may mount
+	// read-write: the backup's own. Every other one is read-only.
+	Writable []string `json:",omitempty"`
 }
 
 // Refusal is a spec the guard refused, with every reason in plain words.
@@ -121,7 +138,7 @@ func (c *checker) add(format string, args ...any) {
 func (c *checker) top(s ContainerSpec) {
 	p := c.p
 	switch p.Kind {
-	case KindApp, KindPrepare, KindCaddy:
+	case KindApp, KindPrepare, KindCaddy, KindNetguard, KindBackup:
 	default:
 		c.add("it has no known profile")
 		return
@@ -149,6 +166,14 @@ func (c *checker) top(s ContainerSpec) {
 		if role != RoleCaddy {
 			c.add("its role label %q is not the proxy's", role)
 		}
+	case KindNetguard:
+		if role != RoleNetguard || p.App != AppHatchyard {
+			c.add("its labels are not the netguard container's (%s=%s, %s=%s)", LabelApp, AppHatchyard, LabelRole, RoleNetguard)
+		}
+	case KindBackup:
+		if role != RoleBackup {
+			c.add("its role label %q is not the backup helper's", role)
+		}
 	}
 
 	if !Pinned(s.Image) {
@@ -169,8 +194,8 @@ func (c *checker) top(s ContainerSpec) {
 			c.add("it runs as %q, not %s", s.User, p.User)
 		}
 	}
-	if p.Kind == KindPrepare && p.User != "0:0" {
-		c.add("volume-prepare runs as 0:0 only")
+	if (p.Kind == KindPrepare || p.Kind == KindNetguard) && p.User != "0:0" {
+		c.add("%s runs as 0:0 only", p.Kind)
 	}
 	if len(s.Volumes) > 0 {
 		c.add("it asks for anonymous volumes; every volume is a named one Hatchyard made")
@@ -185,10 +210,16 @@ func (c *checker) networking(n *NetworkingConfig) {
 		return
 	}
 	for name := range n.EndpointsConfig {
-		if c.p.Kind == KindPrepare || name != c.p.Network {
+		if c.p.oneShot() || name != c.p.Network {
 			c.add("it joins the network %q, which is not its own", name)
 		}
 	}
+}
+
+// oneShot reports a container that runs once to its end: volume-prepare,
+// netguard and the backup helper.
+func (p Profile) oneShot() bool {
+	return p.Kind == KindPrepare || p.Kind == KindNetguard || p.Kind == KindBackup
 }
 
 // hostRule is the rule for one HostConfig field. hostRules holds one per
@@ -213,8 +244,14 @@ var hostRules = []hostRule{
 		"it asks for bind mounts; containers never mount paths of the host"),
 	{"NetworkMode", func(c *checker, h HostConfig) {
 		want := c.p.Network
-		if c.p.Kind == KindPrepare {
+		switch c.p.Kind {
+		case KindPrepare, KindBackup:
 			want = "none"
+		case KindNetguard:
+			if h.NetworkMode != "host" {
+				c.add("netguard runs on the host's network, not %q", h.NetworkMode)
+			}
+			return
 		}
 		switch {
 		case h.NetworkMode == "host":
@@ -252,8 +289,8 @@ var hostRules = []hostRule{
 		switch h.RestartPolicy.Name {
 		case "", "no":
 		case "unless-stopped":
-			if c.p.Kind == KindPrepare {
-				c.add("volume-prepare runs once and is never restarted")
+			if c.p.oneShot() {
+				c.add("%s runs once and is never restarted", c.p.Kind)
 			}
 		default:
 			c.add("its restart policy %q is not one Hatchyard uses", h.RestartPolicy.Name)
@@ -276,6 +313,10 @@ var hostRules = []hostRule{
 			allowed = []string{"CHOWN", "FOWNER"}
 		case KindCaddy:
 			allowed = []string{"NET_BIND_SERVICE"}
+		case KindNetguard:
+			allowed = []string{"NET_ADMIN"}
+		case KindBackup:
+			allowed = []string{"DAC_READ_SEARCH"}
 		}
 		for _, cp := range h.CapAdd {
 			if !slices.Contains(allowed, capName(cp)) {
@@ -306,8 +347,8 @@ var hostRules = []hostRule{
 	refuseIf("Privileged", func(h HostConfig) bool { return h.Privileged },
 		"it asks to run privileged; Hatchyard never runs privileged containers"),
 	{"ReadonlyRootfs", func(c *checker, h HostConfig) {
-		if c.p.Kind == KindPrepare && !h.ReadonlyRootfs {
-			c.add("volume-prepare runs with a read-only root")
+		if c.p.oneShot() && !h.ReadonlyRootfs {
+			c.add("%s runs with a read-only root", c.p.Kind)
 		}
 	}},
 	{"SecurityOpt", func(c *checker, h HostConfig) {
@@ -412,6 +453,8 @@ func (c *checker) mounts(ms []Mount) {
 				c.add("it mounts an anonymous volume at %s", m.Target)
 			case !slices.Contains(c.p.Volumes, m.Source):
 				c.add("it mounts the volume %s, which is not one of its own", m.Source)
+			case c.p.Kind == KindBackup && !m.ReadOnly && !slices.Contains(c.p.Writable, m.Source):
+				c.add("the backup helper mounts %s read-write; only the backup's own volume is", m.Source)
 			}
 		case "tmpfs":
 			if m.TmpfsOptions == nil || m.TmpfsOptions.SizeBytes <= 0 {

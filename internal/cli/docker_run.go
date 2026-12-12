@@ -254,12 +254,13 @@ func runnerLoop(ctx context.Context, o runnerOptions, io IO) error {
 		return err
 	}
 	state := &dockerruntime.FileState{Dir: o.state}
+	var routes []netip.Prefix
 	alloc := &subnets.Allocator{Store: state, InUse: func(ctx context.Context) ([]netip.Prefix, error) {
 		nets, err := dk.NetworkSubnets(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return subnets.ParsePrefixes(nets), nil
+		return append(subnets.ParsePrefixes(nets), routes...), nil
 	}}
 	rt := &dockerruntime.Runtime{Docker: dk, Proxy: caddyadmin.New(o.caddySock), Subnets: alloc, OwnImage: o.ownImage,
 		Admins: state, Logf: logf}
@@ -267,6 +268,15 @@ func runnerLoop(ctx context.Context, o runnerOptions, io IO) error {
 	if local {
 		rt.ProxyAliases = []string{"console.localhost", "yard.localhost"}
 	}
+
+	// The egress rules, before any app can start.
+	eg := &egress{run: rt.Netguard, alloc: alloc, logf: logf}
+	rt.OnNetwork = eg.apply
+	if routes, err = hostRoutes(ctx, rt.Netguard); err != nil {
+		logf("Could not read the host's routes: %v", err)
+	}
+	_ = eg.apply(ctx)
+	go eg.loop(ctx, egressCheckEvery)
 
 	// The runtime socket, for standalone only.
 	ln, err := listenUnix(filepath.Join(o.run, runtimeSockFile), 0o660)
@@ -316,7 +326,7 @@ func runnerLoop(ctx context.Context, o runnerOptions, io IO) error {
 			continue
 		}
 		if ok {
-			runnerHandle(ctx, op, eng, installID, req, logf)
+			runnerHandle(ctx, op, eng, eg, installID, req, logf)
 		}
 	}
 	return ctx.Err()
@@ -331,7 +341,7 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 
 // runnerHandle runs one request and reports it. Recipe apps are all the
 // Docker edition runs; anything else is refused in plain words.
-func runnerHandle(ctx context.Context, q *client.Client, eng *engine.Engine, installID string, req gateway.InstallRequest, logf func(string, ...any)) {
+func runnerHandle(ctx context.Context, q *client.Client, eng *engine.Engine, eg *egress, installID string, req gateway.InstallRequest, logf func(string, ...any)) {
 	var mu sync.Mutex
 	var lines []string
 	runLog := func(s string) {
@@ -355,6 +365,14 @@ func runnerHandle(ctx context.Context, q *client.Client, eng *engine.Engine, ins
 	case req.Kind != "recipe":
 		finish("failed", fmt.Sprintf("The Docker edition runs catalog apps only; a %s request is not something it does yet, so nothing was run.", orWord(req.Kind, "building block")))
 		return
+	}
+	if reason := eg.refusal(); reason != "" && req.Action != "remove" {
+		finish("failed", reason)
+		return
+	}
+	if eg != nil {
+		// App networks change with the request: the rules follow.
+		defer func() { _ = eg.apply(context.WithoutCancel(ctx)) }()
 	}
 	if reason := (&agent{}).checkRecipe(req); reason != "" {
 		finish("failed", reason)

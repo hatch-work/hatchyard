@@ -37,12 +37,13 @@ type fakeDocker struct {
 	containers map[string]*fakeCtr // by name
 	ids        int
 	// unhealthy images fail their health check.
-	unhealthy   map[string]bool
-	prepareExit int
-	execs       [][]string
-	execIn      []string
-	created     []dockerguard.ContainerSpec
-	ops         []string
+	unhealthy    map[string]bool
+	prepareExit  int
+	netguardExit int
+	execs        [][]string
+	execIn       []string
+	created      []dockerguard.ContainerSpec
+	ops          []string
 }
 
 type fakeCtr struct {
@@ -247,7 +248,7 @@ func (f *fakeDocker) CreateContainer(_ context.Context, spec dockerguard.Contain
 	}
 	f.ids++
 	c := &fakeCtr{id: fmt.Sprintf("%064x", f.ids), name: spec.Name, spec: spec, state: "created", networks: map[string][]string{}}
-	if nm := spec.HostConfig.NetworkMode; nm != "none" {
+	if nm := spec.HostConfig.NetworkMode; nm != "none" && nm != "host" {
 		n, ok := f.networks[nm]
 		if !ok {
 			return "", fmt.Errorf("network %s is not there", nm)
@@ -308,6 +309,10 @@ func (f *fakeDocker) StartContainer(_ context.Context, id string) error {
 		return notFound("container")
 	}
 	f.op("start %s", c.name)
+	if c.spec.Labels[dockerguard.LabelRole] == dockerguard.RoleNetguard {
+		c.state, c.exit = "exited", f.netguardExit
+		return nil
+	}
 	if c.spec.Labels[dockerguard.LabelRole] == dockerguard.RolePrepare {
 		c.state, c.exit = "exited", f.prepareExit
 		return nil
@@ -390,6 +395,9 @@ func (f *fakeDocker) LogTail(_ context.Context, id string, _ int) (string, error
 	c := f.find(id)
 	if c == nil {
 		return "", notFound("container")
+	}
+	if c.spec.Labels[dockerguard.LabelRole] == dockerguard.RoleNetguard {
+		return "ran netguard " + strings.Join(c.spec.Cmd, " "), nil
 	}
 	// A log line that prints the app's environment, secrets and all.
 	return "starting with " + strings.Join(c.spec.Env, " ") + "\nlistening", nil

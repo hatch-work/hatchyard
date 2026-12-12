@@ -52,6 +52,8 @@ const (
 	RoleNetwork    = "network"    // an app network
 	RoleData       = "data"       // an app's named volume
 	RoleCaddy      = "caddy"      // the proxy, made by compose; never removed
+	RoleNetguard   = "netguard"   // the one-shot netguard container
+	RoleBackup     = "backup"     // the one-shot backup helper
 )
 
 // ProbeVolume is the read-only volume holding hy-probe, mounted into every

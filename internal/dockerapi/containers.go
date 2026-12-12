@@ -93,7 +93,9 @@ func (c *Client) CreateContainer(ctx context.Context, spec dockerguard.Container
 			return "", fmt.Errorf("the container %s mounts the volume %s, which is not this app's: %w", spec.Name, m.Source, ErrNotManaged)
 		}
 	}
-	if n := spec.HostConfig.NetworkMode; n != "" && n != "none" {
+	// The host's network is not one Hatchyard made; Check let it through for
+	// the netguard container alone.
+	if n := spec.HostConfig.NetworkMode; n != "" && n != "none" && !(n == "host" && p.Kind == dockerguard.KindNetguard) {
 		net, err := c.inspectNetwork(ctx, n)
 		if err != nil {
 			return "", fmt.Errorf("the container %s joins the network %s: %w", spec.Name, n, err)
