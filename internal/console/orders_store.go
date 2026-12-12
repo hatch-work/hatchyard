@@ -336,6 +336,19 @@ func (s *Store) OrderSizeOf(teamID int64, installRow string) (string, error) {
 	return size, err
 }
 
+// OrderDropletByInstall is the droplet id of the ready order whose server
+// is the install row installRowID; ErrNotFound when the console did not
+// order that server or its droplet is not known.
+func (s *Store) OrderDropletByInstall(installRowID string) (int64, error) {
+	var id int64
+	err := s.db.QueryRow(`SELECT droplet_id FROM orders WHERE install_row = ? AND state = ? AND droplet_id > 0 ORDER BY created_at DESC LIMIT 1`,
+		installRowID, orderReady).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return id, err
+}
+
 // InstallOrdered reports whether the console ordered the server behind
 // the install row: a hosted workspace, which we look after, rather than
 // one the customer runs.

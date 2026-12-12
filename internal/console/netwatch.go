@@ -27,14 +27,16 @@ import (
 // IP), it also checks that the gateway's name and its workspace's names
 // point at that IP (server_address), that its certificate is valid with
 // more than certMinLeft left (server_cert_expiring), and that the internal
-// ports in netClosedPorts refuse connections (server_ports_open). The
+// ports in netClosedPorts refuse connections (server_ports_open). Every
+// netTrafficEvery ticks it reads each ordered server's public traffic in
+// and out from DigitalOcean's monitoring, averaged over trafficWindow. The
 // results are kept in memory only, like the health sweep's; a restart starts
 // them afresh, and the console_problems table records the episodes. Nothing
 // here is shown to customers: the site admin's Servers page draws it.
 //
 // The watch connects only to an install's pinned IP (Install.PinIP), or,
 // for an added install with no pinned IP, to its URL through the console's
-// checked gateway client.
+// checked gateway client. Traffic is read from DigitalOcean's API only.
 const (
 	// netTick is how often the watch runs.
 	netTick = 30 * time.Second
@@ -54,6 +56,28 @@ const (
 	// Let's Encrypt certificates renew 30 days before they end, so under 14
 	// days left means renewing has failed for two weeks.
 	certMinLeft = 14 * 24 * time.Hour
+	// netTrafficEvery is how many ticks apart traffic is read: about every
+	// minute.
+	netTrafficEvery = 2
+	// trafficWindow is how far back each traffic read averages.
+	trafficWindow = 5 * time.Minute
+	// trafficNoAccessRetry is how long a DigitalOcean key without
+	// monitoring scope is left alone before it is asked again. The owner
+	// has parked key-scope changes, so it raises no problem and logs
+	// nothing; the Servers page says why there are no numbers.
+	trafficNoAccessRetry = time.Hour
+)
+
+const (
+	// trafficNoAccess is the traffic note while the key cannot read
+	// monitoring.
+	trafficNoAccess = "Not available: the DigitalOcean key cannot read monitoring."
+	// trafficOff is the traffic note on a console that does not order
+	// servers.
+	trafficOff = "Not available: ordering servers is not set up on this console."
+	// trafficNoAnswer is the traffic note when DigitalOcean did not give
+	// numbers just now; the next read tries again.
+	trafficNoAnswer = "Not available just now: DigitalOcean did not give the numbers. Tried again in a minute."
 )
 
 // netClosedPorts are the server's internal ports that must not accept a
@@ -91,8 +115,19 @@ type netStatus struct {
 	Answering netCheck
 	// Address, HTTPS and Ports are the slow checks.
 	Address, HTTPS, Ports netCheck
+	// Traffic is the last traffic read.
+	Traffic netTraffic
 	// misses is how many liveness checks in a row failed.
 	misses int
+}
+
+// netTraffic is a server's public traffic, in Mbps averaged over
+// trafficWindow, as last read. A non-empty Note says why there are no
+// numbers; a zero Checked is a read not made.
+type netTraffic struct {
+	InMbps, OutMbps float64
+	Checked         time.Time
+	Note            string
 }
 
 // netState is the watch's memory, keyed by install row id. running is set
@@ -102,6 +137,9 @@ type netState struct {
 	mu      sync.Mutex
 	byID    map[string]*netStatus
 	running atomic.Bool
+	// noAccess is when DigitalOcean last refused the key for monitoring;
+	// zero when it has not, or has answered since.
+	noAccess time.Time
 }
 
 // netProblemKinds are the problem kinds the watch raises, with their key
@@ -161,6 +199,9 @@ type netResult struct {
 	// they say it was not checked and why.
 	slow                  bool
 	address, https, ports netCheck
+	// traffic, when traffic was due, is its read.
+	trafficDue bool
+	traffic    netTraffic
 	// aborted is a tick that ended (the console stopping) before the
 	// server's checks finished: nothing it found is recorded.
 	aborted bool
@@ -193,7 +234,7 @@ func (s *Server) netTickOnce(ctx context.Context, n int) {
 				return
 			}
 			defer func() { <-sem }()
-			results[i] = s.netCheckServer(ctx, &installs[i].Install, n%netSlowEvery == 0)
+			results[i] = s.netCheckServer(ctx, &installs[i].Install, n%netSlowEvery == 0, n%netTrafficEvery == 0)
 		}()
 	}
 	wg.Wait()
@@ -225,6 +266,9 @@ func (s *Server) netTickOnce(ctx context.Context, n int) {
 		st.Answering = r.answering
 		if r.slow {
 			st.Address, st.HTTPS, st.Ports = r.address, r.https, r.ports
+		}
+		if r.trafficDue {
+			st.Traffic = r.traffic
 		}
 		if r.answering.OK {
 			st.misses = 0
@@ -294,8 +338,8 @@ func (s *Server) netSlowProblem(ctx context.Context, in *Install, kind string, c
 }
 
 // netCheckServer runs one server's checks for the tick: liveness always,
-// and the slow checks when slow is true.
-func (s *Server) netCheckServer(ctx context.Context, in *Install, slow bool) netResult {
+// the slow checks when slow is true, and traffic when traffic is true.
+func (s *Server) netCheckServer(ctx context.Context, in *Install, slow, traffic bool) netResult {
 	var r netResult
 	r.answering = s.netLiveness(ctx, in)
 	if slow {
@@ -314,10 +358,61 @@ func (s *Server) netCheckServer(ctx context.Context, in *Install, slow bool) net
 			}
 		}
 	}
+	if traffic {
+		r.trafficDue = true
+		r.traffic = s.netTraffic(ctx, in)
+	}
 	if ctx.Err() != nil {
 		r.aborted = true
 	}
 	return r
+}
+
+// netTraffic reads the ordered server's public traffic in and out from
+// DigitalOcean. While the key is known to lack monitoring scope it asks
+// nothing for trafficNoAccessRetry.
+func (s *Server) netTraffic(ctx context.Context, in *Install) netTraffic {
+	droplet, err := s.store.OrderDropletByInstall(in.ID)
+	if errors.Is(err, ErrNotFound) {
+		return netTraffic{Note: netNotOurs}
+	}
+	if err != nil {
+		s.log.ErrorContext(ctx, "network watch: the server's order could not be read", "install_id", in.InstallID, "err", err)
+		return netTraffic{Note: trafficNoAnswer}
+	}
+	if s.provision == nil || s.provision.DO == nil {
+		return netTraffic{Note: trafficOff}
+	}
+	now := s.now()
+	s.netw.mu.Lock()
+	refused := !s.netw.noAccess.IsZero() && now.Sub(s.netw.noAccess) < trafficNoAccessRetry
+	s.netw.mu.Unlock()
+	if refused {
+		return netTraffic{Note: trafficNoAccess}
+	}
+	t := netTraffic{Checked: now}
+	for _, d := range []struct {
+		dir string
+		out *float64
+	}{{"inbound", &t.InMbps}, {"outbound", &t.OutMbps}} {
+		bctx, cancel := context.WithTimeout(ctx, s.netCheckLimit())
+		v, err := s.provision.DO.DropletBandwidth(bctx, droplet, d.dir, now.Add(-trafficWindow), now)
+		cancel()
+		if err != nil {
+			if diskAccessOf(err) == diskAccessNo {
+				s.netw.mu.Lock()
+				s.netw.noAccess = now
+				s.netw.mu.Unlock()
+				return netTraffic{Note: trafficNoAccess}
+			}
+			return netTraffic{Note: trafficNoAnswer}
+		}
+		*d.out = v
+	}
+	s.netw.mu.Lock()
+	s.netw.noAccess = time.Time{}
+	s.netw.mu.Unlock()
+	return t
 }
 
 // netHost is the host name of the install's gateway URL.

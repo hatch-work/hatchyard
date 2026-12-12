@@ -423,3 +423,94 @@ func TestNetNoPinIPSkipsSlowChecks(t *testing.T) {
 		}
 	}
 }
+
+// trafficEnv is netEnv with ordering set up on a fake DigitalOcean and one
+// ordered server, install netIDA on droplet 4242.
+func trafficEnv(t *testing.T) (*testEnv, *fakeDO) {
+	t.Helper()
+	e, acct := netEnv(t)
+	do := newFakeDO()
+	do.bandwidth = map[string]float64{"inbound": 1.25, "outbound": 12.5}
+	e.srv.provision = &ProvisionConfig{DO: do, Region: "nyc3", Size: "s-2vcpu-8gb", Image: "ubuntu-24-04-x64"}
+	netInstall(t, e, acct, netIDA, "203.0.113.5")
+	orderID := strings.Repeat("c", 32)
+	seedOrder(t, e, acct, orderID, "Box", orderReady, time.Hour)
+	if _, err := e.store.db.Exec(`UPDATE orders SET install_row = ?, droplet_id = 4242 WHERE id = ?`, netIDA, orderID); err != nil {
+		t.Fatal(err)
+	}
+	return e, do
+}
+
+func TestNetTrafficRecorded(t *testing.T) {
+	e, do := trafficEnv(t)
+	acct := e.addAccount("added@example.test", "a long test password", false)
+	netInstall(t, e, acct, netIDB, "")
+	e.srv.netTickOnce(context.Background(), 0)
+	sts := e.srv.netStatuses()
+	tr := sts[netIDA].Traffic
+	if tr.InMbps != 1.25 || tr.OutMbps != 12.5 || tr.Note != "" || tr.Checked.IsZero() {
+		t.Fatalf("traffic %+v", tr)
+	}
+	if do.bandwidthCallCount() != 2 {
+		t.Fatalf("%d bandwidth calls, want 2", do.bandwidthCallCount())
+	}
+	if tr := sts[netIDB].Traffic; tr.Note != "Not checked: not a server this console ordered." || !tr.Checked.IsZero() {
+		t.Fatalf("added server's traffic %+v", tr)
+	}
+	if got, err := e.store.OrderDropletByInstall(netIDB); got != 0 || !errors.Is(err, ErrNotFound) {
+		t.Fatalf("added server's droplet %d %v", got, err)
+	}
+}
+
+func TestNetTrafficNoAccessQuiet(t *testing.T) {
+	e, do := trafficEnv(t)
+	do.bandwidthErr = &doError{op: "read bandwidth", status: 403, msg: "You do not have access for the attempted action."}
+	e.log.Reset()
+	e.srv.netTickOnce(context.Background(), 0)
+	tr := e.srv.netStatuses()[netIDA].Traffic
+	if tr.Note != "Not available: the DigitalOcean key cannot read monitoring." {
+		t.Fatalf("traffic %+v", tr)
+	}
+	ps, _ := e.store.OpenProblems()
+	if len(ps) != 0 {
+		t.Fatalf("no access opened problems: %+v", ps)
+	}
+	if strings.Contains(e.log.String(), "level=ERROR") || strings.Contains(e.log.String(), "level=WARN") {
+		t.Fatalf("no access logged: %s", e.log.String())
+	}
+	calls := do.bandwidthCallCount()
+	if calls != 1 {
+		t.Fatalf("%d calls after a 403, want 1", calls)
+	}
+	for _, n := range []int{2, 4, 6} {
+		e.clock.Advance(time.Minute)
+		e.srv.netTickOnce(context.Background(), n)
+	}
+	if do.bandwidthCallCount() != calls {
+		t.Fatal("DigitalOcean was asked again within the hour")
+	}
+	if tr := e.srv.netStatuses()[netIDA].Traffic; tr.Note != "Not available: the DigitalOcean key cannot read monitoring." {
+		t.Fatalf("traffic within the hour %+v", tr)
+	}
+	e.clock.Advance(time.Hour)
+	do.mu.Lock()
+	do.bandwidthErr = nil
+	do.mu.Unlock()
+	e.srv.netTickOnce(context.Background(), 8)
+	if do.bandwidthCallCount() != calls+2 {
+		t.Fatalf("not asked again after an hour: %d calls", do.bandwidthCallCount())
+	}
+	if tr := e.srv.netStatuses()[netIDA].Traffic; tr.Note != "" || tr.OutMbps != 12.5 {
+		t.Fatalf("traffic once allowed %+v", tr)
+	}
+}
+
+func TestNetTrafficEveryOtherTick(t *testing.T) {
+	e, do := trafficEnv(t)
+	for n := range 4 {
+		e.srv.netTickOnce(context.Background(), n)
+	}
+	if got := do.bandwidthCallCount(); got != 4 {
+		t.Fatalf("%d bandwidth calls in 4 ticks, want 4 (in and out on ticks 0 and 2)", got)
+	}
+}

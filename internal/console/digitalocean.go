@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -92,6 +93,11 @@ type DOClient interface {
 	// create with volumes needs). It returns DigitalOcean's error, if any;
 	// the answers themselves are thrown away.
 	CheckVolumeAccess(ctx context.Context) error
+	// DropletBandwidth is the droplet's average public bandwidth in Mbps
+	// between start and end, in direction "inbound" or "outbound", from
+	// DigitalOcean's monitoring. A token without monitoring scope gets
+	// 401 or 403 (diskAccessOf reads it as no access).
+	DropletBandwidth(ctx context.Context, dropletID int64, direction string, start, end time.Time) (float64, error)
 	// There is no call to detach or delete a volume: the console never
 	// deletes a data disk, and DigitalOcean detaches a volume when it
 	// destroys its droplet.
@@ -479,4 +485,57 @@ func (c *doAPI) CreateVolume(ctx context.Context, r VolumeRequest) (Volume, erro
 		return Volume{}, errors.New("DigitalOcean create volume: the answer had no volume id")
 	}
 	return toVolume(out.Volume), nil
+}
+
+// errNoBandwidth is a bandwidth answer with no numbers in it, such as for a
+// droplet made moments ago.
+var errNoBandwidth = errors.New("DigitalOcean read bandwidth: the answer had no numbers")
+
+// DropletBandwidth reads /v2/monitoring/metrics/droplet/bandwidth for the
+// droplet's public interface. The values are in megabits per second:
+// "The metrics in the response body are in megabits per second (Mbps)."
+// (https://docs.digitalocean.com/reference/api/reference/monitoring/, Get
+// Droplet Bandwidth Metrics), so they are averaged as they are. Each value
+// is [unix time, "number as a string"].
+func (c *doAPI) DropletBandwidth(ctx context.Context, dropletID int64, direction string, start, end time.Time) (float64, error) {
+	if direction != "inbound" && direction != "outbound" {
+		return 0, fmt.Errorf("%w: the bandwidth direction must be inbound or outbound", errNotSent)
+	}
+	q := url.Values{
+		"host_id":   {strconv.FormatInt(dropletID, 10)},
+		"interface": {"public"},
+		"direction": {direction},
+		"start":     {strconv.FormatInt(start.Unix(), 10)},
+		"end":       {strconv.FormatInt(end.Unix(), 10)},
+	}
+	var resp struct {
+		Data struct {
+			Result []struct {
+				Values [][2]json.RawMessage `json:"values"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := c.do(ctx, "read bandwidth", http.MethodGet, "/v2/monitoring/metrics/droplet/bandwidth?"+q.Encode(), nil, &resp, http.StatusOK); err != nil {
+		return 0, err
+	}
+	var sum float64
+	var n int
+	for _, r := range resp.Data.Result {
+		for _, v := range r.Values {
+			var text string
+			if err := json.Unmarshal(v[1], &text); err != nil {
+				continue
+			}
+			f, err := strconv.ParseFloat(text, 64)
+			if err != nil || f < 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+				continue
+			}
+			sum += f
+			n++
+		}
+	}
+	if n == 0 {
+		return 0, errNoBandwidth
+	}
+	return sum / float64(n), nil
 }

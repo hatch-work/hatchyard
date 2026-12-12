@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const testDOToken = "dop_v1_generated_test_token_0123456789abcdef"
@@ -337,5 +338,54 @@ func TestDOClientChecksVolumeAccess(t *testing.T) {
 				t.Errorf("request %s %s", r.Method, r.URL)
 			}
 		}
+	}
+}
+
+// The bandwidth read asks for the droplet's public interface in one
+// direction over the window, and averages every value it gets back.
+func TestDropletBandwidthParses(t *testing.T) {
+	start, end := time.Unix(1700000000, 0), time.Unix(1700000300, 0)
+	d, c := newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"direction":"inbound"},"values":[[1700000000,"1.5"],[1700000060,"2.5"],[1700000120,"5"]]}]}}`))
+	})
+	got, err := c.DropletBandwidth(context.Background(), 4242, "inbound", start, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 3 {
+		t.Fatalf("average %v, want 3", got)
+	}
+	r := d.reqs[0]
+	q := r.URL.Query()
+	if r.Method != "GET" || r.URL.Path != "/v2/monitoring/metrics/droplet/bandwidth" || q.Get("host_id") != "4242" || q.Get("interface") != "public" ||
+		q.Get("direction") != "inbound" || q.Get("start") != "1700000000" || q.Get("end") != "1700000300" {
+		t.Fatalf("request %s %s", r.Method, r.URL)
+	}
+	if r.Header.Get("Authorization") != "Bearer "+testDOToken {
+		t.Fatal("no token sent")
+	}
+	// Only inbound and outbound are asked.
+	n := len(d.reqs)
+	if _, err := c.DropletBandwidth(context.Background(), 4242, "sideways", start, end); err == nil || len(d.reqs) != n {
+		t.Fatal("a direction that is not inbound or outbound was sent")
+	}
+}
+
+// A key without monitoring scope is "no access", as for volumes; an answer
+// with no numbers is an error, not zero traffic.
+func TestDropletBandwidthErrors(t *testing.T) {
+	_, c := newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"id":"forbidden","message":"You do not have access for the attempted action."}`))
+	})
+	_, err := c.DropletBandwidth(context.Background(), 4242, "outbound", time.Unix(0, 0), time.Unix(300, 0))
+	if diskAccessOf(err) != diskAccessNo {
+		t.Fatalf("403: %v", err)
+	}
+	_, c = newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"status":"success","data":{"result":[]}}`))
+	})
+	if _, err := c.DropletBandwidth(context.Background(), 4242, "outbound", time.Unix(0, 0), time.Unix(300, 0)); err == nil {
+		t.Fatal("an empty answer gave a number")
 	}
 }

@@ -55,6 +55,11 @@ type fakeDO struct {
 	// calls.
 	accessErr    error
 	accessChecks int
+	// bandwidth is DropletBandwidth's answer by direction, and bandwidthErr
+	// its error; bandwidthCalls counts the calls.
+	bandwidth      map[string]float64
+	bandwidthErr   error
+	bandwidthCalls int
 }
 
 func newFakeDO() *fakeDO {
@@ -167,6 +172,22 @@ func (f *fakeDO) CheckVolumeAccess(context.Context) error {
 	defer f.mu.Unlock()
 	f.accessChecks++
 	return f.accessErr
+}
+
+func (f *fakeDO) DropletBandwidth(_ context.Context, _ int64, direction string, _, _ time.Time) (float64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.bandwidthCalls++
+	if f.bandwidthErr != nil {
+		return 0, f.bandwidthErr
+	}
+	return f.bandwidth[direction], nil
+}
+
+func (f *fakeDO) bandwidthCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bandwidthCalls
 }
 
 // volumeList is every volume the fake holds.
