@@ -17,7 +17,7 @@ const projectAppID = "0123456789abcdef0123456789abcdef"
 
 func projectKube(objs ...runtime.Object) *Kube {
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{appProjectGVR: "AppProjectList", rolloutGVR: "RolloutList"}, objs...)
+		map[schema.GroupVersionResource]string{appProjectGVR: "AppProjectList", rolloutGVR: "RolloutList", middlewareGVR: "MiddlewareList"}, objs...)
 	return newKube(fake.NewClientset(), dyn, testMapper())
 }
 

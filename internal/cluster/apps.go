@@ -231,6 +231,10 @@ func ListNodeIPs(ctx context.Context, c kubernetes.Interface) ([]string, error) 
 
 var rolloutGVR = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "rollouts"}
 
+// middlewareGVR is Traefik's Middleware: an app's allow list
+// (generate.AllowList) is one.
+var middlewareGVR = middlewareGV.WithResource("middlewares")
+
 // AppReady reports whether the app's workload (a Deployment, or an Argo
 // Rollout for blue/green) has every replica of its newest version ready,
 // with a short sentence on where it stands.

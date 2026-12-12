@@ -42,6 +42,24 @@ func (k *Kube) appKinds() []appKind {
 		}, func(ctx context.Context, ns, name string) error {
 			return k.dyn.Resource(rolloutGVR).Namespace(ns).Delete(ctx, name, del)
 		}},
+		{"Middleware", func(ctx context.Context, ns, sel string) ([]string, error) {
+			// Who can reach the app (generate.AllowList): pruned when the
+			// app is open to anyone again.
+			l, err := k.dyn.Resource(middlewareGVR).Namespace(ns).List(ctx, opts(sel))
+			if err != nil {
+				if apierrors.IsNotFound(err) {
+					return nil, nil // the kind is not on this cluster
+				}
+				return nil, err
+			}
+			var out []string
+			for _, o := range l.Items {
+				out = append(out, o.GetName())
+			}
+			return out, nil
+		}, func(ctx context.Context, ns, name string) error {
+			return k.dyn.Resource(middlewareGVR).Namespace(ns).Delete(ctx, name, del)
+		}},
 		{"Deployment", func(ctx context.Context, ns, sel string) ([]string, error) {
 			l, err := c.AppsV1().Deployments(ns).List(ctx, opts(sel))
 			if err != nil {

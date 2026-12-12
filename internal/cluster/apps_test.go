@@ -18,7 +18,7 @@ import (
 func appKube(objs ...runtime.Object) (*Kube, *fake.Clientset) {
 	typed := fake.NewClientset(objs...)
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{rolloutGVR: "RolloutList"})
+		map[schema.GroupVersionResource]string{rolloutGVR: "RolloutList", middlewareGVR: "MiddlewareList"})
 	return newKube(typed, dyn, testMapper()), typed
 }
 

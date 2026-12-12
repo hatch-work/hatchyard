@@ -19,7 +19,7 @@ import (
 func restoreKube(typed []runtime.Object, objs ...runtime.Object) (*Kube, *fake.Clientset) {
 	tc := fake.NewClientset(typed...)
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{rolloutGVR: "RolloutList", applicationGVR: "ApplicationList"}, objs...)
+		map[schema.GroupVersionResource]string{rolloutGVR: "RolloutList", applicationGVR: "ApplicationList", middlewareGVR: "MiddlewareList"}, objs...)
 	k := newKube(tc, dyn, testMapper())
 	k.poll = time.Millisecond
 	return k, tc

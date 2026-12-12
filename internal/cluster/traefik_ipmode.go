@@ -36,13 +36,16 @@ type traefikIPValues struct {
 
 type traefikService struct {
 	// Type is read by older Traefik charts.
-	Type string `json:"type"`
+	Type string `json:"type,omitempty"`
 	// Spec is merged into the Service's spec by current charts.
 	Spec traefikServiceSpec `json:"spec"`
 }
 
 type traefikServiceSpec struct {
-	Type string `json:"type"`
+	Type string `json:"type,omitempty"`
+	// ExternalTrafficPolicy Local keeps the client's own address on
+	// requests (TraefikACME); IP mode's ClusterIP takes none.
+	ExternalTrafficPolicy string `json:"externalTrafficPolicy,omitempty"`
 }
 
 // TraefikIPMode returns the HelmChartConfig kube-system/traefik for IP mode:

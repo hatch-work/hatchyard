@@ -621,6 +621,14 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 		n.objects = objs
 		sets = append(sets, objs)
 	}
+	// Who can reach it: the allow list on every Ingress of the app and its
+	// dependencies, the Middleware in the first set applied.
+	if sets, err = generate.Restrict(app.Namespace, app.Name, app.AllowMode, app.AllowCIDRs(), sets); err != nil {
+		return Result{}, err
+	}
+	for i, n := range nodes {
+		n.objects = sets[i]
+	}
 	if closedPolicy != nil {
 		l := closedPolicy.GetLabels()
 		if l == nil {

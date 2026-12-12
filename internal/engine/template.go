@@ -256,6 +256,17 @@ func (e *Engine) template(ctx context.Context, r *run, pc ProjectCluster, app ga
 			res.URLs = append(res.URLs, "https://"+x)
 		}
 	}
+	// Who can reach it: the allow list on every Ingress, the Middleware
+	// with the guards, which go first.
+	every := append(append([][]generate.Object{guards}, sets...), envs, ings)
+	if every, err = generate.Restrict(ns, app.Name, app.AllowMode, app.AllowCIDRs(), every); err != nil {
+		return Result{}, err
+	}
+	guards, envs, ings = every[0], every[len(every)-2], every[len(every)-1]
+	for i, n := range nodes {
+		n.objects = every[1+i]
+	}
+	sets = every[1 : 1+len(nodes)]
 	if err := generate.CheckNames(append(append(append(sets, guards), envs), ings)...); err != nil {
 		return Result{}, err
 	}

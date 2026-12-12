@@ -89,6 +89,8 @@ func TestTraefikACMEIsStructured(t *testing.T) {
 		{[]string{"metrics", "prometheus", "addServicesLabels"}, true},
 		{[]string{"metrics", "prometheus", "service", "enabled"}, true},
 		{[]string{"metrics", "prometheus", "buckets"}, "0.005,0.01,0.025,0.05,0.1,0.25,0.5,1,2.5,5,10"},
+		// The client's own address reaches Traefik, for apps' allow lists.
+		{[]string{"service", "spec", "externalTrafficPolicy"}, "Local"},
 	}
 	for _, c := range checks {
 		if got := dig(t, v, c.path...); got != c.want {

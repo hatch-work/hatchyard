@@ -60,7 +60,7 @@ func TestTraefikACMEWithoutDNSIsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := traefikValuesOf(t, out)
-	if got := keysOf(v); !slices.Equal(got, []string{"certificatesResolvers", "metrics", "persistence", "podSecurityContext", "ports"}) {
+	if got := keysOf(v); !slices.Equal(got, []string{"certificatesResolvers", "metrics", "persistence", "podSecurityContext", "ports", "service"}) {
 		t.Fatalf("top-level values = %v", got)
 	}
 	if got := keysOf(v["certificatesResolvers"]); !slices.Equal(got, []string{"letsencrypt"}) {

@@ -9,6 +9,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 const (
@@ -285,5 +290,36 @@ func TestPruneAppDeletesOnlyWhatTheRenderDropped(t *testing.T) {
 	}
 	if _, err := k.PruneApp(ctx, "app-status", idB, nil); err == nil {
 		t.Fatal("pruned in a namespace of another app id")
+	}
+}
+
+// The allow list (a Traefik Middleware) goes when a render no longer has
+// it: the app is open to anyone again. Another app id's is left alone.
+func TestPruneAppDeletesTheAllowList(t *testing.T) {
+	mw := func(name, id string) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{}
+		o.SetAPIVersion("traefik.io/v1alpha1")
+		o.SetKind("Middleware")
+		o.SetName(name)
+		o.SetNamespace("app-status")
+		o.SetLabels(map[string]string{ManagedByLabel: "hatchyard", AppIDLabel: id})
+		return o
+	}
+	typed := fake.NewClientset(ownedNS("status", idA, nil))
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{rolloutGVR: "RolloutList", middlewareGVR: "MiddlewareList"},
+		mw("hatchyard-allow", idA), mw("other", idB))
+	k := newKube(typed, dyn, testMapper())
+	ctx := context.Background()
+	gone, err := k.PruneApp(ctx, "app-status", idA, map[string]bool{"Middleware/hatchyard-allow": true})
+	if err != nil || len(gone) != 0 {
+		t.Fatalf("kept while rendered: %v %v", gone, err)
+	}
+	gone, err = k.PruneApp(ctx, "app-status", idA, nil)
+	if err != nil || strings.Join(gone, ",") != "Middleware/hatchyard-allow" {
+		t.Fatalf("pruned %v %v", gone, err)
+	}
+	if _, err := dyn.Resource(middlewareGVR).Namespace("app-status").Get(ctx, "other", metav1.GetOptions{}); err != nil {
+		t.Fatal("another app id's middleware was pruned")
 	}
 }

@@ -347,6 +347,15 @@ type traefikValues struct {
 	Volumes             []traefikVolume          `json:"volumes,omitempty"`
 	AdditionalArguments []string                 `json:"additionalArguments,omitempty"`
 	Deployment          *traefikDeploymentValues `json:"deployment,omitempty"`
+	// Service keeps the client's own address on every request: with the
+	// default policy (Cluster), servicelb's forward replaces it with an
+	// address inside the cluster, so Traefik could not tell one client
+	// from another, and an app's allow list (generate.AllowList) would
+	// refuse everyone. Local keeps it; on a single server Traefik always
+	// runs on the machine the request reached. Changing it on a running
+	// server drops traffic for a moment, so it changes only here, on
+	// install and upgrade, which restart Traefik anyway.
+	Service traefikService `json:"service"`
 }
 
 // traefikMetrics turns on Traefik's request counts per service, on its
@@ -478,6 +487,7 @@ func TraefikACME(email string, dns *DNSChallenge, guard *CookieGuard) ([]byte, e
 		Metrics: traefikMetrics{Prometheus: traefikPrometheus{
 			EntryPoint: "metrics", AddServicesLabels: true, Buckets: TraefikDurationBuckets, Service: traefikMetricsServiceOpt{Enabled: true},
 		}},
+		Service: traefikService{Spec: traefikServiceSpec{ExternalTrafficPolicy: string(corev1.ServiceExternalTrafficPolicyLocal)}},
 	}
 	if dns != nil {
 		env, err := dnsTokenEnvVar(dns.Provider)
