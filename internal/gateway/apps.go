@@ -226,12 +226,17 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	if err := g.checkRoom(room, in.Name, []roomPart{{recipe: r, size: in.Size, deps: deps}}, existing); err != nil {
 		return App{}, err
 	}
+	access, err := g.checkNewAppAccess(in.Access, r.NewAppAccess())
+	if err != nil {
+		return App{}, err
+	}
 	at := g.now().UTC()
 	a := App{
 		ID: randomHex(16), Name: in.Name, Recipe: r.Name, RecipeVersion: r.Version, RecipeRevision: r.Revision,
 		RecipeSHA256: digest, Namespace: AppNamespace(in.Name), Size: in.Size, Config: cfg, State: "new",
 		Hosts: []string{}, CreatedBy: scrubText(in.CreatedBy, maxRequestedBy), CreatedAt: at, UpdatedAt: at, Credentials: []string{},
 		ExtraHosts: extra, Prefixes: prefixes, Wires: wires, Dependencies: deps,
+		Access: access, Members: []int64{},
 	}
 	if err := g.store.InsertApp(a, randomHex(24)); err != nil {
 		if errors.Is(err, store.ErrAppTaken) {
@@ -253,7 +258,8 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	if a.SetupToken, err = g.mintSetupToken(ctx, a.ID); err != nil {
 		return App{}, err
 	}
-	summary := fmt.Sprintf(`{"app":%q,"name":%q,"recipe":%q,"size":%q}`, a.ID, a.Name, a.Recipe, a.Size)
+	g.kickDoor()
+	summary := fmt.Sprintf(`{"app":%q,"name":%q,"recipe":%q,"size":%q,"access":%q}`, a.ID, a.Name, a.Recipe, a.Size, a.Access)
 	if len(wires) > 0 {
 		summary = fmt.Sprintf(`{"app":%q,"name":%q,"recipe":%q,"size":%q,"wires":%q}`, a.ID, a.Name, a.Recipe, a.Size, describeWires(wires))
 	}
@@ -349,6 +355,7 @@ func (g *Gateway) ListApps(ctx context.Context) ([]App, error) {
 	for i := range apps {
 		g.fillSleep(&apps[i])
 		apps[i].AllowFixed = g.ipMode()
+		apps[i].AccessFixed = g.accessFixed()
 	}
 	return apps, nil
 }
@@ -376,6 +383,7 @@ func (g *Gateway) peeredWithSleep(a App) (App, error) {
 	if err == nil {
 		g.fillSleep(&a)
 		a.AllowFixed = g.ipMode()
+		a.AccessFixed = g.accessFixed()
 	}
 	return a, err
 }

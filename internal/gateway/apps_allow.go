@@ -182,6 +182,8 @@ func (g *Gateway) applyAllow(ctx context.Context, p allowPlan) (AppAllowResult, 
 		return AppAllowResult{}, err
 	}
 	g.audit(ctx, keyName, "apps.allow_from", allowSummary(cur, mode, from, wasMode, wasFrom), StatusOK, "")
+	// The door checks the network itself on its own routes.
+	g.invalidateDoorTable()
 	if g.sleepOn() {
 		// The waker checks the list itself for a sleeping app (waker.go).
 		g.refreshWakerTable()

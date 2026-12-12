@@ -89,10 +89,17 @@ func (g *Gateway) apiCreateApp(w http.ResponseWriter, r *http.Request) {
 // ("30m", "2h", "never", or "" for its recipe's), and who can reach it
 // (apps_allow.go): allow_mode "anyone" or "networks", with allow_from the
 // networks. allow_from alone means networks. One request may change both.
+//
+// access ("anyone" or "members") and members (account ids; empty means
+// everyone on the team) are who may open it (apps_access.go): members
+// alone keeps the access, access alone keeps the list. Changing only
+// members needs no deploy and is taken for a stopped app too.
 type AppPatch struct {
 	Sleep     *string       `json:"sleep"`
 	AllowMode *string       `json:"allow_mode"`
 	AllowFrom *[]AllowEntry `json:"allow_from"`
+	Access    *string       `json:"access"`
+	Members   *[]int64      `json:"members"`
 }
 
 // AppPatched is the answer to PATCH /api/apps/{id}: the app, and with a
@@ -110,8 +117,8 @@ func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.Sleep == nil && in.AllowMode == nil && in.AllowFrom == nil {
-		writeError(w, http.StatusBadRequest, "nothing to change: only sleep, allow_mode and allow_from may be set this way")
+	if in.Sleep == nil && in.AllowMode == nil && in.AllowFrom == nil && in.Access == nil && in.Members == nil {
+		writeError(w, http.StatusBadRequest, "nothing to change: only sleep, allow_mode, allow_from, access and members may be set this way")
 		return
 	}
 	id := r.PathValue("id")
@@ -123,8 +130,21 @@ func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Who may open it: checked first too, saved before the allowlist's
+	// deploy so one deploy applies both.
+	var access *accessPlan
+	if in.Access != nil || in.Members != nil {
+		p, err := g.planAccess(r.Context(), key.Name, id, in.Access, in.Members)
+		if err != nil {
+			writeQueueError(w, err)
+			return
+		}
+		access = &p
+	}
 	var out AppPatched
-	if in.AllowMode != nil || in.AllowFrom != nil {
+	allowing := in.AllowMode != nil || in.AllowFrom != nil
+	var allow *allowPlan
+	if allowing {
 		mode := AllowNetworks
 		if in.AllowMode != nil {
 			mode = *in.AllowMode
@@ -141,8 +161,24 @@ func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
 			writeQueueError(w, err)
 			return
 		}
-		res, err := g.applyAllow(r.Context(), p)
+		allow = &p
+	}
+	if access != nil {
+		// When the allowlist deploys the app anyway, that deploy applies
+		// this too.
+		res, err := g.applyAccess(r.Context(), *access, allow == nil || allow.unchanged)
 		if err != nil {
+			writeQueueError(w, err)
+			return
+		}
+		out = AppPatched{App: res.App, Applies: res.Applies, Note: res.Note}
+	}
+	if allow != nil {
+		res, err := g.applyAllow(r.Context(), *allow)
+		if err != nil {
+			if access != nil && access.deploy && !access.unchanged {
+				g.undoAccess(id, *access, access.cur.Access, access.cur.Members)
+			}
 			writeQueueError(w, err)
 			return
 		}

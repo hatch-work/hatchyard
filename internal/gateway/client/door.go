@@ -1,0 +1,66 @@
+package client
+
+// The front door of private apps (gateway/door.go): the door client the
+// console pushes, and who may open an app.
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+)
+
+// SetDoorClient sets the gateway's door client with PUT
+// /api/admin/door-client (an operator key): the console's OAuth client
+// for this server's front door, its secret, the console's issuer, the
+// team and the console's id for this server. The gateway seals the secret
+// and never shows it again. A client that does not pass the gateway's
+// checks is refused with 400; a gateway without a master key, or in IP
+// mode, with 409. A gateway older than the route answers 404
+// (ErrNotFound).
+func (c *Client) SetDoorClient(ctx context.Context, in gateway.DoorClientInput) (gateway.DoorClientView, error) {
+	var out gateway.DoorClientView
+	err := c.do(ctx, http.MethodPut, "/api/admin/door-client", in, &out)
+	return out, err
+}
+
+// DoorClient reads the gateway's door client, without its secret; Set is
+// false when none is set. A gateway older than the route answers 404
+// (ErrNotFound).
+func (c *Client) DoorClient(ctx context.Context) (gateway.DoorClientView, error) {
+	var out gateway.DoorClientView
+	err := c.do(ctx, http.MethodGet, "/api/admin/door-client", nil, &out)
+	return out, err
+}
+
+// ClearDoorClient clears the gateway's door client: every door session
+// ends, and private apps refuse their visitors until a client is set
+// again.
+func (c *Client) ClearDoorClient(ctx context.Context) error {
+	return c.do(ctx, http.MethodDelete, "/api/admin/door-client", nil, nil)
+}
+
+// SetAppAccess sets who may open an app with PATCH /api/apps/{id}: access
+// gateway.AccessAnyone or gateway.AccessMembers (nil keeps it), and the
+// account ids of the members who may (nil keeps the list; empty means
+// everyone on the team). Changing only members applies at once, even
+// while the app is stopped; changing access deploys the app again, and is
+// refused with 409 while it is stopped (reason app_stopped) or, for
+// members, while the server has no door client (reason no_door). The
+// answer's Applies says when it applies (gateway.AllowApplies*), Note the
+// same in a sentence. A gateway from before this answers without access:
+// check App.Access != "" (and !App.AccessFixed) on a read first.
+func (c *Client) SetAppAccess(ctx context.Context, id string, access *string, members *[]int64) (gateway.AppPatched, error) {
+	in := struct {
+		Access  *string  `json:"access,omitempty"`
+		Members *[]int64 `json:"members,omitempty"`
+	}{access, members}
+	if members != nil && *members == nil {
+		empty := []int64{}
+		in.Members = &empty
+	}
+	var out gateway.AppPatched
+	err := c.do(ctx, "PATCH", "/api/apps/"+url.PathEscape(id), in, &out)
+	return out, err
+}

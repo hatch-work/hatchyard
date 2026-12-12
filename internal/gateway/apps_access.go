@@ -1,0 +1,236 @@
+package gateway
+
+// Who may open an app: anyone, or the team's members only (the front
+// door, door.go; model/access.go decides). This file saves and records
+// it, with the allowlist's rules (apps_allow.go):
+//
+//   - Changing Access deploys the app again, so the engine puts the door
+//     on (or takes it off) every one of its addresses. It is refused while
+//     the app is stopped, when a template app's plan cannot run again, in
+//     IP mode, and, for "members", until the server has a door client.
+//     If the deploy cannot be queued the record goes back.
+//   - Changing only Members needs no deploy: the door reads the list on
+//     every request. It is never refused for a stopped app.
+//   - members without access keeps the access; access "members" without
+//     members keeps the list.
+//
+// Every change is recorded in the app's history (apps.access), with the
+// choice and the people before and after.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
+)
+
+// Who may open an app (model.App.Access).
+const (
+	AccessAnyone  = model.AccessAnyone
+	AccessMembers = model.AccessMembers
+)
+
+// Refusals of a change to who may open an app.
+const (
+	accessStoppedText = "Start the app first, then change who can open it."
+	accessNoDoorText  = "Turn on sign-in for this server first: then only your team can open its apps."
+	accessIPModeText  = "Who can open an app can't be set on a server without a domain: every visitor arrives through your own proxy, so limit them there."
+)
+
+// accessPlan is a checked change to who may open an app, not yet made.
+type accessPlan struct {
+	cur       App
+	access    string
+	members   []int64
+	applies   string
+	deploy    bool          // Access changes: deploy the app again
+	work      *TemplateWork // a template app's plan, run again
+	keyName   string
+	unchanged bool
+}
+
+// AppAccessResult is a change to who may open an app: the app as saved,
+// when the change applies (AllowApplies*), and that in a sentence.
+type AppAccessResult = AppAllowResult
+
+// SetAppAccess sets who may open app id. access nil keeps the app's
+// choice and members nil keeps its list (see the top of this file).
+func (g *Gateway) SetAppAccess(ctx context.Context, keyName, id string, access *string, members *[]int64) (AppAccessResult, error) {
+	p, err := g.planAccess(ctx, keyName, id, access, members)
+	if err != nil {
+		return AppAccessResult{}, err
+	}
+	return g.applyAccess(ctx, p, true)
+}
+
+// planAccess checks a change to who may open app id without making it.
+func (g *Gateway) planAccess(ctx context.Context, keyName, id string, access *string, members *[]int64) (accessPlan, error) {
+	if !appIDRe.MatchString(id) {
+		return accessPlan{}, refuse(http.StatusNotFound, "there is no app %s", id)
+	}
+	cur, err := g.GetApp(ctx, id)
+	if err != nil {
+		return accessPlan{}, err
+	}
+	want := cur.Access
+	if access != nil {
+		want = *access
+	}
+	list := slices.Clone(cur.Members)
+	if members != nil {
+		list = *members
+		if list == nil {
+			list = []int64{}
+		}
+	}
+	want, list, err = model.NormalizeAccess(want, list)
+	if err != nil {
+		return accessPlan{}, refuse(http.StatusBadRequest, "%s", sentenceOf(err))
+	}
+	p := accessPlan{cur: cur, access: want, members: list, keyName: keyName, applies: AllowAppliesNow}
+	curAccess := cur.Access
+	if curAccess == "" {
+		curAccess = AccessAnyone
+	}
+	p.deploy = want != curAccess
+	switch {
+	case cur.State == "removing":
+		return accessPlan{}, refuse(http.StatusConflict, "app %s is being removed", cur.Name)
+	case !p.deploy && slices.Equal(cur.Members, list):
+		p.unchanged, p.applies = true, AllowUnchanged
+		return p, nil
+	case !p.deploy:
+		return p, nil // the people only: read on every request
+	case g.ipMode():
+		return accessPlan{}, refuse(http.StatusConflict, "%s", accessIPModeText)
+	case want == AccessMembers && g.doorClientNow() == nil:
+		return accessPlan{}, refuseFor(ReasonNoDoor, http.StatusConflict, "%s", accessNoDoorText)
+	case cur.State == "stopped":
+		return accessPlan{}, refuseFor(ReasonAppStopped, http.StatusConflict, "%s", accessStoppedText)
+	case cur.State == "new", cur.State == "removed", cur.State == "failed" && !cur.Placed:
+		p.applies = AllowAppliesOnInstall
+	case cur.Template != "":
+		if p.work = g.lastTemplateWork(cur.ID); p.work == nil {
+			return accessPlan{}, refuse(http.StatusConflict, "%s", allowNoPlanText)
+		}
+	}
+	return p, nil
+}
+
+// ReasonNoDoor: the server has no door client, so no app can be private.
+const ReasonNoDoor = "no_door"
+
+// applyAccess makes a planned change: saves it, then, when Access changed
+// and deploy is set, deploys the app again. If the deploy cannot be
+// queued the record goes back to what it was.
+func (g *Gateway) applyAccess(ctx context.Context, p accessPlan, deploy bool) (AppAccessResult, error) {
+	cur := p.cur
+	if p.unchanged {
+		return AppAccessResult{App: cur, Applies: AllowUnchanged, Note: "Nothing changed."}, nil
+	}
+	id := cur.ID
+	wasAccess, wasMembers := cur.Access, cur.Members
+	now := g.now().UTC()
+	if _, err := g.store.UpdateApp(id, func(a *App) error {
+		if a.State == "removing" {
+			return refuse(http.StatusConflict, "app %s is being removed", a.Name)
+		}
+		if p.deploy && a.State == "stopped" {
+			return refuseFor(ReasonAppStopped, http.StatusConflict, "%s", accessStoppedText)
+		}
+		a.Access, a.Members, a.UpdatedAt = p.access, p.members, now
+		return nil
+	}); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return AppAccessResult{}, refuse(http.StatusNotFound, "there is no app %s", id)
+		}
+		return AppAccessResult{}, err
+	}
+	g.kickDoor()
+	if p.deploy && deploy {
+		if err := g.deployAllow(ctx, allowPlan{cur: cur, applies: p.applies, work: p.work, keyName: p.keyName}); err != nil {
+			g.undoAccess(id, p, wasAccess, wasMembers)
+			g.audit(ctx, p.keyName, "apps.access", accessSummary(cur, p.access, p.members, wasAccess, wasMembers), StatusRefused, err.Error())
+			return AppAccessResult{}, err
+		}
+	}
+	g.audit(ctx, p.keyName, "apps.access", accessSummary(cur, p.access, p.members, wasAccess, wasMembers), StatusOK, "")
+	if g.sleepOn() {
+		g.refreshWakerTable()
+	}
+	out, err := g.GetApp(ctx, id)
+	if err != nil {
+		return AppAccessResult{}, err
+	}
+	note := "Saved. It applies now."
+	switch {
+	case p.deploy && p.applies == AllowAppliesOnInstall:
+		note = "Saved. It applies when the app is installed."
+	case p.deploy:
+		note = "Saved. It applies in about a minute, once the app is deployed again."
+	}
+	applies := p.applies
+	if !p.deploy {
+		applies = AllowAppliesNow
+	}
+	return AppAccessResult{App: out, Applies: applies, Note: note}, nil
+}
+
+// undoAccess puts back who may open an app after its deploy was refused.
+func (g *Gateway) undoAccess(id string, p accessPlan, wasAccess string, wasMembers []int64) {
+	_, _ = g.store.UpdateApp(id, func(a *App) error {
+		if a.Access != p.access || !slices.Equal(a.Members, p.members) {
+			return errSleepSkip // changed again meanwhile
+		}
+		a.Access, a.Members = wasAccess, wasMembers
+		return nil
+	})
+	g.kickDoor()
+}
+
+// accessSummary is the history line of a change: the choice and the
+// people after and before, so it can be put back by hand.
+func accessSummary(a App, access string, members []int64, wasAccess string, wasMembers []int64) string {
+	b, _ := json.Marshal(map[string]any{
+		"app": a.ID, "name": a.Name,
+		"access": access, "members": members,
+		"was_access": wasAccess, "was_members": wasMembers,
+	})
+	return string(b)
+}
+
+// accessFixed says "members" cannot be chosen on this server now.
+func (g *Gateway) accessFixed() bool { return g.ipMode() || g.doorClientNow() == nil }
+
+// newAppAccess is who may open a new app of a recipe whose default is
+// def: def when the server has sign-in, anyone otherwise.
+func (g *Gateway) newAppAccess(def string) string {
+	if g.accessFixed() {
+		return AccessAnyone
+	}
+	return def
+}
+
+// checkNewAppAccess checks the access a create asks for ("" for the
+// recipe's default).
+func (g *Gateway) checkNewAppAccess(asked, def string) (string, error) {
+	switch asked {
+	case "":
+		return g.newAppAccess(def), nil
+	case AccessAnyone:
+		return AccessAnyone, nil
+	case AccessMembers:
+		if g.ipMode() {
+			return "", refuse(http.StatusConflict, "%s", accessIPModeText)
+		}
+		if g.doorClientNow() == nil {
+			return "", refuseFor(ReasonNoDoor, http.StatusConflict, "%s", accessNoDoorText)
+		}
+		return AccessMembers, nil
+	}
+	return "", refuse(http.StatusBadRequest, "who can open the app is either anyone or members, not %q", asked)
+}

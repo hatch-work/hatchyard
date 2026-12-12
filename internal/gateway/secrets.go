@@ -68,3 +68,23 @@ func (s *Secrets) Get(ctx context.Context, bundle, name string) ([]byte, error) 
 func (s *Secrets) Delete(ctx context.Context, bundle, name string) error {
 	return s.store.DeleteSecret(bundle, name)
 }
+
+// internalAAD is the additional data of a value the gateway seals for its
+// own use (the door's client secret, a door session's refresh token). It
+// starts with a NUL, which no bundle name holds, so it never matches a
+// bundle secret's.
+func internalAAD(purpose, id string) []byte { return []byte("\x00hatchyard/" + purpose + "/" + id) }
+
+// SealInternal seals value for the gateway's own use under purpose and id.
+func (s *Secrets) SealInternal(purpose, id string, value []byte) ([]byte, error) {
+	return s.sealer.Seal(value, internalAAD(purpose, id))
+}
+
+// OpenInternal opens what SealInternal sealed under the same purpose and id.
+func (s *Secrets) OpenInternal(purpose, id string, blob []byte) ([]byte, error) {
+	pt, err := s.sealer.Open(blob, internalAAD(purpose, id))
+	if err != nil {
+		return nil, ErrDecrypt
+	}
+	return pt, nil
+}

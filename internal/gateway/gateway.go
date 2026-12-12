@@ -183,6 +183,8 @@ type Gateway struct {
 	archive archiveState
 	// Template installs and removes an AI asked for (templates_run.go).
 	tmplRuns templateRunState
+	// The front door of private apps (door.go).
+	door doorState
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.
@@ -229,6 +231,9 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 		return nil, err
 	}
 	if err := g.initTrustedIssuer(); err != nil {
+		return nil, err
+	}
+	if err := g.initDoorClient(); err != nil {
 		return nil, err
 	}
 	if err := g.initRecipes(); err != nil {

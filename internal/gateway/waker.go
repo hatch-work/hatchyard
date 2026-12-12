@@ -146,6 +146,13 @@ func (g *Gateway) serveWaker(w http.ResponseWriter, r *http.Request, e wakerEntr
 		http.Error(w, "Too many requests. Wait a minute and try again.", http.StatusTooManyRequests)
 		return
 	}
+	// Then the door: a private app is woken only for someone who may open
+	// it, or for one of its open paths (a webhook wakes it).
+	q := doorRequest{host: hostOnly(r.Host), uri: requestURI(r), method: r.Method, html: acceptsHTML(r), cookie: doorCookieOf(r, DoorCookie)}
+	if v := g.doorDecide(r.Context(), q); v.kind != doorPass {
+		g.writeDoorVerdict(w, q, v)
+		return
+	}
 	if text := HoldText(g.Hold()); text != "" {
 		// Checked first: while the workspace is held, a visit starts
 		// nothing, and says why instead of "starting" or "stopped".
@@ -185,6 +192,14 @@ func (g *Gateway) serveWaker(w http.ResponseWriter, r *http.Request, e wakerEntr
 <p>This page opens it by itself in a few seconds.</p>
 </main></body></html>
 `))
+}
+
+// requestURI is the request's path and query as the client sent them.
+func requestURI(r *http.Request) string {
+	if r.RequestURI != "" && r.RequestURI[0] == '/' {
+		return r.RequestURI
+	}
+	return r.URL.RequestURI()
 }
 
 // serveRefused answers a client outside the app's networks: 403, a plain

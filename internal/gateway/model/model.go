@@ -707,6 +707,10 @@ type AppInput struct {
 	// Wires are values the app takes from other apps on the stack; see
 	// App.Wires. Port is ignored: the gateway sets it.
 	Wires []AppWire `json:"wires,omitempty"`
+	// Access is who may open the app (App.Access): "anyone", "members",
+	// or empty for the recipe's default (default_access), which is
+	// anyone on a server without sign-in. A template install is anyone.
+	Access string `json:"access,omitempty"`
 }
 
 // AppHostsInput sets an app's domains of its own (App.ExtraHosts), the

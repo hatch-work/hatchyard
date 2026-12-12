@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/time/rate"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/registryauth"
 )
@@ -73,6 +74,20 @@ func (g *Gateway) Handler() http.Handler {
 	// The setup host serves the setup proxy and nothing else (setup.go).
 	setupHost := g.setupHost()
 	return trace(requestID(recovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Traefik's forwardAuth for private apps, on the gateway's
+		// in-cluster name only (door.go).
+		if isDoorCheck(r) {
+			g.serveDoorCheck(w, r)
+			return
+		}
+		// A private app's door: start, callback and signout on its own
+		// addresses, whether it runs or sleeps.
+		if strings.HasPrefix(r.URL.Path, model.DoorPrefix) {
+			if e, ok := g.doorEntryFor(hostOnly(r.Host)); ok && e.App.Private() {
+				g.serveDoor(w, r, e)
+				return
+			}
+		}
 		// An app's address that reaches the gateway is the waker's: the
 		// app sleeps (sleep.go). It never reaches the API.
 		if e, ok := g.wakerFor(hostOnly(r.Host)); ok {

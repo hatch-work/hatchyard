@@ -18,8 +18,9 @@ import (
 
 // AppsBundle is the built-in bundle that lets an AI see and install apps:
 //
-//   - read:   apps.list, apps.get, apps.allow_from (reading who can reach
-//     an app; changing it needs admin, apps_allow.go)
+//   - read:   apps.list, apps.get, apps.allow_from and apps.access
+//     (reading who can reach or open an app; changing either needs
+//     admin, apps_allow.go and apps_access.go)
 //   - deploy: read, plus apps.install, apps.restart, apps.stop, apps.start
 //   - admin:  deploy, plus apps.remove, and changing who can reach an app
 //
@@ -53,7 +54,12 @@ func AppsBundle(g *Gateway) Bundle {
 		`"allow_from":{"type":"array","maxItems":` + fmt.Sprint(model.MaxAllowEntries) + `,"description":"With mode networks: the networks that may reach the app, replacing the list. A network is an address (203.0.113.10) or a range (203.0.113.0/24, 2001:db8::/48), with a label such as Head office.",` +
 		`"items":{"type":"object","properties":{"cidr":{"type":"string"},"label":{"type":"string","maxLength":` + fmt.Sprint(model.MaxAllowLabel) + `}},"required":["cidr"],"additionalProperties":false}}` +
 		`},"required":["name"],"additionalProperties":false}`)
-	read := []string{"apps.list", "apps.get", "apps.allow_from"}
+	accessSchema := json.RawMessage(`{"type":"object","properties":{` +
+		`"name":{"type":"string","description":"The app's name"},` +
+		`"access":{"type":"string","enum":["anyone","members"],"description":"Leave out to read who can open the app. anyone: anyone with its address. members: only your team's members, after they sign in with Hatchyard."},` +
+		`"members":{"type":"array","maxItems":` + fmt.Sprint(model.MaxMembers) + `,"items":{"type":"string"},"description":"With members: the email addresses of the team members who may open it, replacing the list. An empty list means everyone on the team. Team admins can always open it."}` +
+		`},"required":["name"],"additionalProperties":false}`)
+	read := []string{"apps.list", "apps.get", "apps.allow_from", "apps.access"}
 	deploy := append(append([]string{}, read...), "apps.install", "apps.set_secret", "apps.restart", "apps.stop", "apps.start")
 	admin := append(append([]string{}, deploy...), "apps.remove")
 	return Bundle{
@@ -130,6 +136,18 @@ func AppsBundle(g *Gateway) Bundle {
 						return nil, errors.New("the arguments must be name, and to change it mode and allow_from (a list of cidr and label)")
 					}
 					return g.mcpAllowFrom(ctxOf(ctx), in.Name, in.Mode, in.AllowFrom)
+				}},
+			{Name: "apps.access", Description: "Read or set who can open an app: anyone with its address, or only your team's members after they sign in with Hatchyard, either everyone on the team or only the people listed (by email). Team admins can always open it. With only name it reads the setting. members alone changes the people and applies at once; changing access deploys the app again, so a stopped app must be started first. The parts an app must keep open (webhooks, a tracking script, public forms) stay open. Only a team admin's key or token may change it, and every change is kept in the app's history.", InputSchema: accessSchema,
+				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+					var in struct {
+						Name    string    `json:"name"`
+						Access  *string   `json:"access"`
+						Members *[]string `json:"members"`
+					}
+					if err := strictJSON(args, &in); err != nil {
+						return nil, errors.New("the arguments must be name, and to change it access and members (a list of email addresses)")
+					}
+					return g.mcpAccess(ctxOf(ctx), in.Name, in.Access, in.Members)
 				}},
 			{Name: "apps.restart", Description: "Restart a running app: its pods are replaced and it keeps running.", InputSchema: controlSchema,
 				Handler: g.mcpAppControl("restart", g.RestartApp, "The restart has started; the app keeps running.")},
@@ -212,6 +230,83 @@ func (g *Gateway) mcpAllowFrom(ctx context.Context, name string, mode *string, f
 		note += " Nobody can reach it yet. Add the networks that may."
 	}
 	return view(res.App, note)
+}
+
+// mcpAccess reads who may open an app or, with access or members, sets
+// it. Setting it needs the apps:admin grant. People are given and shown
+// by email, resolved through the console's list of the team's members.
+func (g *Gateway) mcpAccess(ctx context.Context, name string, access *string, members *[]string) (json.RawMessage, error) {
+	a, err := g.AppByName(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if gone(a) {
+		return nil, fmt.Errorf("there is no app %s: it was removed with its data", a.Name)
+	}
+	view := func(a App, note string) (json.RawMessage, error) {
+		out := map[string]any{"name": a.Name, "access": a.Access}
+		if a.Access == AccessMembers {
+			if len(a.Members) == 0 {
+				out["members"] = "everyone on the team"
+			} else {
+				people := []map[string]any{}
+				team, _ := g.DoorMembers(ctx)
+				for _, id := range a.Members {
+					p := map[string]any{"id": id}
+					for _, m := range team {
+						if m.ID == id {
+							p["email"], p["name"] = m.Email, m.Name
+						}
+					}
+					people = append(people, p)
+				}
+				out["members"] = people
+			}
+		}
+		if g.accessFixed() && a.Access != AccessMembers {
+			out["message"] = accessNoDoorText
+			if g.ipMode() {
+				out["message"] = accessIPModeText
+			}
+		}
+		if note != "" {
+			out["message"] = note
+		}
+		return json.Marshal(out)
+	}
+	if access == nil && members == nil {
+		return view(a, "")
+	}
+	k, _ := keyFrom(ctx)
+	if !slices.Contains(k.Grants, AppsAdminGrant) {
+		return nil, errors.New("only a team admin can change who can open an app; this key or token is not a team admin's. Ask a team admin, or have them change it in the console")
+	}
+	var ids *[]int64
+	if members != nil {
+		team, err := g.DoorMembers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		list := []int64{}
+		for _, e := range *members {
+			found := false
+			for _, m := range team {
+				if strings.EqualFold(strings.TrimSpace(e), m.Email) {
+					list, found = append(list, m.ID), true
+					break
+				}
+			}
+			if !found {
+				return nil, fmt.Errorf("%s is not a member of the team; invite them in the console first", e)
+			}
+		}
+		ids = &list
+	}
+	res, err := g.SetAppAccess(ctx, k.Name, a.ID, access, ids)
+	if err != nil {
+		return nil, err
+	}
+	return view(res.App, res.Note)
 }
 
 // AppsAdminGrant is the grant that may change who can reach an app.

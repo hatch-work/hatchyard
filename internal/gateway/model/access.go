@@ -31,6 +31,15 @@ const MaxMembers = 200
 // app's own addresses. No app ever sees a request for it.
 const DoorPrefix = "/.hatchyard/door/"
 
+// DoorCheckHost is the gateway's name inside the cluster (its Service),
+// and DoorCheckURL the address Traefik's forwardAuth asks before every
+// request to a private app. The gateway answers the check on that name
+// only: no public Ingress serves it.
+const (
+	DoorCheckHost = "hatchyard.hatchyard.svc.cluster.local"
+	DoorCheckURL  = "http://" + DoorCheckHost + "/api/door/check"
+)
+
 // DoorClaims are what the door knows of a signed-in person: their account
 // id (sub), their team and their role in it, from the console's ID token.
 type DoorClaims struct {
