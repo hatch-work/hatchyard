@@ -139,12 +139,16 @@ type orderRow struct {
 	Short string
 	// SuspendReason is shown to site admins only.
 	SuspendReason string
+	// Stopping offers site admins the ways out of a stop that is stuck:
+	// Mark as running and Finish the stop.
+	Stopping bool
 }
 
 func orderRowOf(o Order) orderRow {
 	r := orderRow{ID: o.ID, Name: o.Name, State: o.State, Reason: o.Reason, Created: day(o.CreatedAt), Install: o.InstallRow,
 		Waiting: o.waiting() || o.State == orderDeleting, Deleted: o.State == orderDeleted || o.State == orderDeleting,
-		Region: o.Region, Size: o.Size, DropletID: o.DropletID, Suspended: o.SuspendedAt != nil, Named: o.Slug != "", SuspendReason: o.SuspendReason}
+		Region: o.Region, Size: o.Size, DropletID: o.DropletID, Suspended: o.SuspendedAt != nil, Named: o.Slug != "", SuspendReason: o.SuspendReason,
+		Stopping: o.State == orderStopping}
 	switch o.State {
 	case orderCreating:
 		r.Status = "Creating the server at DigitalOcean"
@@ -954,6 +958,14 @@ func (s *Server) apiProgress(w http.ResponseWriter, r *http.Request) {
 		reason := "Setting up the server stopped at this step: " + label + ". It is still running: delete it below, then order a new one. If it keeps failing, tell the console's admin."
 		if body.Step == "naming" {
 			reason = "The console could not create this workspace's address. It is still running: delete it below, then order again. If it keeps failing, tell the console's admin."
+		}
+		if o.Restarting && body.Step != "booting" && body.Step != "naming" {
+			// A start that failed while installing may have mounted the
+			// kept disk; the step it reached keeps its server from being
+			// removed automatically (sweepRestart).
+			if err := s.store.OrderProgress(o.AccountID, o.ID, body.Step, orderInstalling, s.now()); err != nil && !errors.Is(err, ErrNotFound) {
+				s.log.ErrorContext(r.Context(), "order: the step a failed start reached could not be kept", "order_id", o.ID, "err", err)
+			}
 		}
 		err = s.store.FailOrder(o.AccountID, o.ID, reason, s.now())
 		s.audit(o.AccountID, "order_failed", "order "+o.ID+" step "+body.Step)

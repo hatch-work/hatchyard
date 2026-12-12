@@ -920,6 +920,8 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDelete))
 	handle("POST /admin/servers/{id}/suspend", s.withSiteAdminOrder(s.adminOrderSuspend))
 	handle("POST /admin/servers/{id}/restore", s.withSiteAdminOrder(s.adminOrderRestore))
+	handle("POST /admin/servers/{id}/mark-running", s.withSiteAdminOrder(s.adminMarkRunning))
+	handle("POST /admin/servers/{id}/finish-stop", s.withSiteAdminOrder(s.adminFinishStop))
 	handle("GET /admin/health", s.requireSiteAdmin(s.healthPage))
 	handle("POST /signout", s.requireSignedIn(s.signOut))
 	handle("POST /signout-everywhere", s.requireSignedIn(s.signOutEverywhere))
@@ -1369,10 +1371,13 @@ type page struct {
 	Reach *reachNote
 	// Power is a hosted workspace's server, stopped or running, on its
 	// settings and on the stop and start confirm pages (stopstart.go).
-	Power   *serverPower
-	Message string
-	Email   string
-	Notice  string
+	Power *serverPower
+	// NoRemove, when set, says why the workspace can't be removed from the
+	// console now; the Remove button is then hidden.
+	NoRemove string
+	Message  string
+	Email    string
+	Notice   string
 	// ContactEmail is the public contact address (contactEmail); render
 	// sets it on every page.
 	ContactEmail string

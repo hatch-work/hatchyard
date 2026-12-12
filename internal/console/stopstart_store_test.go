@@ -76,10 +76,22 @@ func TestStopStartStoreSteps(t *testing.T) {
 	if _, err := e.store.OrderByParkRequest(""); !errors.Is(err, ErrNotFound) {
 		t.Fatal("an empty request id found an order")
 	}
+	if err := e.store.MarkParkSafe(o.ID, "other", at); !errors.Is(err, ErrNotFound) {
+		t.Fatal("another request's report was recorded")
+	}
+	if err := e.store.MarkStopped(o.ID, "req1", at); !errors.Is(err, ErrNotFound) {
+		t.Fatal("stopped before a safe report")
+	}
+	later := at.Add(time.Minute)
+	if err := e.store.MarkParkSafe(o.ID, "req1", later); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.MarkParkSafe(o.ID, "req1", later); !errors.Is(err, ErrNotFound) {
+		t.Fatal("the same report was recorded twice")
+	}
 	if err := e.store.MarkStopped(o.ID, "other", at); !errors.Is(err, ErrNotFound) {
 		t.Fatal("another request's report stopped the order")
 	}
-	later := at.Add(time.Minute)
 	if err := e.store.MarkStopped(o.ID, "req1", later); err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +167,9 @@ func TestStoppedDiskNotTakenByAnotherOrder(t *testing.T) {
 	_, _, o := e.readyKeyedServer()
 	at := e.clock.Now()
 	if err := e.store.StartStopping(o.ID, "req1", keyedVersion, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.MarkParkSafe(o.ID, "req1", at); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.store.MarkStopped(o.ID, "req1", at); err != nil {

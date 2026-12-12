@@ -23,7 +23,7 @@
     {{if or (not .Hosted) (and .Account .Account.Admin)}}<dt>Installer agent</dt><dd>{{if .RequestsRead}}Last contact: {{.LastContact}}{{else}}Not known right now.{{end}}</dd>
   {{end}}</dl>
   {{template "techdetails" .}}
-  {{if .TeamAdmin}}<div class="card-foot"><a class="btn btn-danger-ghost" href="/installs/{{.Install.ID}}/remove">Remove from the console</a></div>{{end}}
+  {{if .TeamAdmin}}{{if .NoRemove}}<p class="hint">{{.NoRemove}}</p>{{else}}<div class="card-foot"><a class="btn btn-danger-ghost" href="/installs/{{.Install.ID}}/remove">Remove from the console</a></div>{{end}}{{end}}
 </section>
 {{with .Power}}<section class="card card-narrow" id="server">
   <h2>Server</h2>

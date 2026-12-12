@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -111,7 +112,7 @@ func TestStopOnlyForKeyedDiskServer(t *testing.T) {
 		state string
 	}{
 		{"old release", func() { e.setGatewayVersion("v0.3.21") }, func() { e.setGatewayVersion(keyedVersion) }, lineNoStopVersion, orderReady},
-		{"no recovery key", func() { e.store.db.Exec(`UPDATE orders SET recovery_key = NULL WHERE id = ?`, o.ID) }, func() {}, lineNoStopVersion, orderReady},
+		{"no recovery key", func() { e.store.db.Exec(`UPDATE orders SET recovery_key = NULL WHERE id = ?`, o.ID) }, func() {}, lineNoStopKey, orderReady},
 	}
 	for _, c := range cases {
 		c.set()
@@ -335,25 +336,49 @@ func TestParkReportParkedStopsServer(t *testing.T) {
 	}
 }
 
-// A parked report whose droplet delete fails is answered 503, so the agent
-// sends it again, and the order stays stopping until a later one works.
+// A safe report whose server can't be removed yet is recorded at once:
+// the sweep keeps trying the removal, the operators read what really
+// happened (not that no report came), and once DigitalOcean answers the
+// order is stopped.
 func TestParkReportDeleteFailsIsRetried(t *testing.T) {
 	e := newOrderEnv(t)
 	_, acct, o := e.stoppingServer()
 	e.do.mu.Lock()
 	e.do.deleteErr = &doError{op: "delete droplets", status: 500}
 	e.do.mu.Unlock()
-	if rec := e.sendParkReport(parkedReport(o), gwKeyA); rec.Code != http.StatusServiceUnavailable {
+	if rec := e.sendParkReport(parkedReport(o), gwKeyA); rec.Code != http.StatusNoContent {
 		t.Fatalf("report: %d", rec.Code)
 	}
-	if got := e.order(acct, o.ID); got.State != orderStopping || got.ParkReportedAt != nil {
+	got := e.order(acct, o.ID)
+	if got.State != orderStopping || got.ParkReportedAt == nil || !got.ParkDeletePending {
 		t.Fatalf("order: %+v", got)
+	}
+	var detail string
+	if err := e.store.db.QueryRow(`SELECT detail FROM console_problems WHERE key = ? AND cleared_at IS NULL`, stopFailedKey(o.ID)).Scan(&detail); err != nil ||
+		!strings.Contains(detail, "parked safely") {
+		t.Fatalf("problem: %q %v", detail, err)
+	}
+	// The report came, so no "no report came" problem, however long the
+	// removal takes; the sweep tries again and still fails.
+	e.clock.Advance(parkNoReportAfter + time.Minute)
+	e.srv.SweepOrders(context.Background())
+	if e.problemOpen(stopUnconfirmedKey(o.ID)) || e.order(acct, o.ID).State != orderStopping {
+		t.Fatal("a no-report problem, or the order moved, while the removal fails")
+	}
+	// A second report changes nothing.
+	if rec := e.sendParkReport(parkedReport(o), gwKeyA); rec.Code != http.StatusNoContent || e.order(acct, o.ID).State != orderStopping {
+		t.Fatalf("second report: %d", rec.Code)
 	}
 	e.do.mu.Lock()
 	e.do.deleteErr = nil
 	e.do.mu.Unlock()
-	if rec := e.sendParkReport(parkedReport(o), gwKeyA); rec.Code != http.StatusNoContent || e.order(acct, o.ID).State != orderStopped {
-		t.Fatalf("retry: %d", rec.Code)
+	e.srv.SweepOrders(context.Background())
+	got = e.order(acct, o.ID)
+	if got.State != orderStopped || got.ParkDeletePending || got.VolumeState != volumeKept || e.do.dropletCount() != 0 {
+		t.Fatalf("after the sweep: %+v", got)
+	}
+	if e.problemOpen(stopFailedKey(o.ID)) {
+		t.Fatal("the problem is still open")
 	}
 }
 
@@ -653,7 +678,8 @@ func TestStartFailedIsUndoneBySweep(t *testing.T) {
 		t.Fatalf("start: %d", rec.Code)
 	}
 	tok := e.do.tokenOf(t, 1)
-	if rec := e.progress(tok, "installing_hatchyard", true); rec.Code != http.StatusNoContent {
+	// It never fetched the recovery key, so it never touched the disk.
+	if rec := e.progress(tok, "booting", true); rec.Code != http.StatusNoContent {
 		t.Fatalf("progress: %d", rec.Code)
 	}
 	e.srv.SweepOrders(context.Background())
@@ -677,6 +703,217 @@ func TestStartFailedIsUndoneBySweep(t *testing.T) {
 	}
 	if _, err := e.store.Install(o.TeamID, o.InstallRow); err != nil {
 		t.Fatal("the workspace is gone")
+	}
+}
+
+// A start whose new server fetched the recovery key may have mounted the
+// kept disk, so its server is never removed automatically: when the order
+// expires, and long after, the server stays, the order stays failed, and
+// the operators read that a person must delete it by hand. The same holds
+// for a start that failed while installing, without a key fetch seen.
+func TestStartThatMayHaveMountedIsKept(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		fail func(e *orderEnv, tok string)
+	}{
+		{"key fetched, then expired", func(e *orderEnv, tok string) {
+			if rec := e.recoveryKey(tok); rec.Code != http.StatusOK {
+				t.Fatalf("recovery key: %d", rec.Code)
+			}
+			e.clock.Advance(3 * time.Hour)
+		}},
+		{"failed while installing", func(e *orderEnv, tok string) {
+			if rec := e.progress(tok, "installing_hatchyard", true); rec.Code != http.StatusNoContent {
+				t.Fatalf("progress: %d", rec.Code)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newOrderEnv(t)
+			b, acct, o := e.stoppedServer()
+			if rec := startServer(t, b, o.InstallRow); rec.Code != http.StatusSeeOther {
+				t.Fatalf("start: %d", rec.Code)
+			}
+			c.fail(e, e.do.tokenOf(t, 1))
+			e.srv.SweepOrders(context.Background())
+			if got := e.order(acct, o.ID); got.State != orderFailed || !got.Restarting {
+				t.Fatalf("after the failure: %+v", got)
+			}
+			e.clock.Advance(defaultFailedRetention + time.Hour)
+			e.srv.SweepOrders(context.Background())
+			got := e.order(acct, o.ID)
+			if got.State != orderFailed || !got.Restarting || e.do.dropletCount() != 1 {
+				t.Fatalf("the server was removed: %+v, %d droplets", got, e.do.dropletCount())
+			}
+			var detail string
+			if err := e.store.db.QueryRow(`SELECT detail FROM console_problems WHERE key = ? AND cleared_at IS NULL`, startFailedKey(o.ID)).Scan(&detail); err != nil ||
+				!strings.Contains(detail, "delete it by hand") {
+				t.Fatalf("problem: %q %v", detail, err)
+			}
+		})
+	}
+}
+
+// A hosted workspace whose server is stopping, stopped or starting again
+// can't be removed from the console: the button is replaced by a plain
+// line, the confirm page sends back to the settings, and a post is
+// refused with the workspace kept.
+func TestRemoveRefusedWhileStoppedOrChanging(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		make func(e *orderEnv) (*browser, Order)
+		line string
+	}{
+		{"stopping", func(e *orderEnv) (*browser, Order) { b, _, o := e.stoppingServer(); return b, o }, lineNoRemoveStopping},
+		{"stopped", func(e *orderEnv) (*browser, Order) { b, _, o := e.stoppedServer(); return b, o }, lineNoRemoveStopped},
+		{"starting", func(e *orderEnv) (*browser, Order) {
+			b, _, o := e.stoppedServer()
+			if rec := startServer(e.t, b, o.InstallRow); rec.Code != http.StatusSeeOther {
+				e.t.Fatalf("start: %d", rec.Code)
+			}
+			return b, o
+		}, lineNoRemoveStarting},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newOrderEnv(t)
+			b, o := c.make(e)
+			row := o.InstallRow
+			page := settingsOf(t, b, row)
+			if !strings.Contains(page, htmlText(c.line)) || strings.Contains(page, "/remove\"") {
+				t.Fatalf("settings: the line is missing or the button is shown")
+			}
+			if rec := b.do("GET", "/installs/"+row+"/remove", nil); rec.Code != http.StatusSeeOther {
+				t.Fatalf("confirm page: %d", rec.Code)
+			}
+			rec := b.do("POST", "/installs/"+row+"/remove", url.Values{"csrf": {b.csrf("/installs/" + row + "/edit")}})
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), htmlText(c.line)) {
+				t.Fatalf("remove: %d", rec.Code)
+			}
+			if _, err := e.store.Install(o.TeamID, row); err != nil {
+				t.Fatal("the workspace was removed")
+			}
+		})
+	}
+	// A running hosted workspace keeps its Remove button.
+	e := newOrderEnv(t)
+	b, _, o := e.readyKeyedServer()
+	if page := settingsOf(t, b, o.InstallRow); !strings.Contains(page, "/installs/"+o.InstallRow+"/remove\"") {
+		t.Fatal("a running workspace has no Remove button")
+	}
+}
+
+// postStuck posts a site admin's way out of a stuck stop for order o.
+func postStuck(b *browser, o Order, action string, form url.Values) *httptest.ResponseRecorder {
+	form.Set("csrf", b.csrf("/admin/servers"))
+	return b.do("POST", "/admin/servers/"+o.ID+"/"+action, form)
+}
+
+// Mark as running puts a stuck stop back to ready only while the gateway
+// answers at the pinned address, and clears the problems.
+func TestAdminMarkRunning(t *testing.T) {
+	e := newOrderEnv(t)
+	b, acct, o := e.stoppingServer()
+	rep := parkedReport(o)
+	rep.State, rep.SafeToDelete, rep.ServerStopped = gateway.ParkStateFailed, false, true
+	if rec := e.sendParkReport(rep, gwKeyA); rec.Code != http.StatusNoContent || !e.problemOpen(stopFailedKey(o.ID)) {
+		t.Fatalf("report: %d", rec.Code)
+	}
+	if page := b.do("GET", "/servers/"+o.ID, nil).Body.String(); !strings.Contains(page, "mark-running") || !strings.Contains(page, "finish-stop") {
+		t.Fatal("the server page does not offer the ways out")
+	}
+	answers := false
+	e.srv.netHealth = func(_ context.Context, in *Install) error {
+		if in.PinIP == "" {
+			t.Error("checked without the pinned address")
+		}
+		if answers {
+			return nil
+		}
+		return errors.New("no answer")
+	}
+	if rec := postStuck(b, o, "mark-running", url.Values{}); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), htmlText(lineStuckNotRunning)) {
+		t.Fatalf("down: %d", rec.Code)
+	}
+	if e.order(acct, o.ID).State != orderStopping {
+		t.Fatal("marked running while down")
+	}
+	// A team member who is not a site admin can't.
+	dev, _ := joinTeam(t, b, "dev@example.test", "admin", "", "192.0.2.91")
+	if rec := dev.do("POST", "/admin/servers/"+o.ID+"/mark-running", url.Values{"csrf": {dev.csrf("/installs/" + o.InstallRow + "/edit")}}); rec.Code == http.StatusSeeOther {
+		t.Fatal("a team admin marked it running")
+	}
+	answers = true
+	if rec := postStuck(b, o, "mark-running", url.Values{}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("mark running: %d %s", rec.Code, rec.Body.String())
+	}
+	got := e.order(acct, o.ID)
+	if got.State != orderReady || got.ParkRequestID != "" || got.ParkReportedAt != nil || e.problemOpen(stopFailedKey(o.ID)) {
+		t.Fatalf("after: %+v", got)
+	}
+	if e.do.dropletCount() != 1 {
+		t.Fatal("something was deleted")
+	}
+	if e.audited(t, "order_marked_running") == 0 {
+		t.Error("not audited")
+	}
+	// Only a stopping order.
+	if rec := postStuck(b, o, "mark-running", url.Values{}); rec.Code != http.StatusConflict {
+		t.Fatalf("a ready order: %d", rec.Code)
+	}
+}
+
+// Finish the stop needs the box ticked and a gateway that does not answer;
+// it then removes the server and its records, keeps the disk, and the
+// order is stopped and can start again.
+func TestAdminFinishStop(t *testing.T) {
+	e := newOrderEnv(t)
+	b, acct, o := e.stoppingServer()
+	answers := true
+	e.srv.netHealth = func(context.Context, *Install) error {
+		if answers {
+			return nil
+		}
+		return errors.New("no answer")
+	}
+	if rec := postStuck(b, o, "finish-stop", url.Values{}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), htmlText(lineStuckConfirm)) {
+		t.Fatalf("no box: %d", rec.Code)
+	}
+	ticked := url.Values{"parked": {"yes"}}
+	if rec := postStuck(b, o, "finish-stop", ticked); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), htmlText(lineStuckAnswers)) {
+		t.Fatalf("answers: %d", rec.Code)
+	}
+	if e.order(acct, o.ID).State != orderStopping || e.do.dropletCount() != 1 || len(e.storedRecords(o.ID)) != 2 {
+		t.Fatal("a refused finish changed something")
+	}
+	answers = false
+	e.do.mu.Lock()
+	e.do.deleteErr = &doError{op: "delete droplets", status: 500}
+	e.do.mu.Unlock()
+	if rec := postStuck(b, o, "finish-stop", ticked); rec.Code != http.StatusBadGateway || e.order(acct, o.ID).State != orderStopping {
+		t.Fatalf("delete fails: %d", rec.Code)
+	}
+	e.do.mu.Lock()
+	e.do.deleteErr = nil
+	e.do.mu.Unlock()
+	if rec := postStuck(b, o, "finish-stop", ticked); rec.Code != http.StatusSeeOther {
+		t.Fatalf("finish: %d %s", rec.Code, rec.Body.String())
+	}
+	got := e.order(acct, o.ID)
+	if got.State != orderStopped || got.VolumeState != volumeKept || got.DropletID != 0 || e.do.dropletCount() != 0 || len(e.storedRecords(o.ID)) != 0 {
+		t.Fatalf("after: %+v", got)
+	}
+	if _, ok := e.volumeOf(o.ID); !ok {
+		t.Fatal("the disk is gone")
+	}
+	if e.audited(t, "order_stop_finished") == 0 {
+		t.Error("not audited")
+	}
+	if rec := postStuck(b, o, "finish-stop", ticked); rec.Code != http.StatusConflict {
+		t.Fatalf("a stopped order: %d", rec.Code)
+	}
+	// It starts again as any stopped server does.
+	if rec := startServer(t, b, o.InstallRow); rec.Code != http.StatusSeeOther {
+		t.Fatalf("start: %d", rec.Code)
 	}
 }
 
@@ -769,5 +1006,23 @@ func TestWorkspaceWordsServerStopped(t *testing.T) {
 	got, err := e.srv.teamWorkspace(o.TeamID, RoleAdmin)
 	if err != nil || got.Line != lineServerStoppedAdmin {
 		t.Fatalf("a stopped team's workspace: %+v %v", got, err)
+	}
+}
+
+// A droplet with a stopped order's tag, still listed just after the stop
+// while DigitalOcean deletes it, is not a second server; one still there
+// after stoppedListGrace is.
+func TestStoppedServerListedAfterDeleteIsNoAlarm(t *testing.T) {
+	e := newOrderEnv(t)
+	_, _, o := e.stoppedServer()
+	e.do.addDroplet(orderTag(o.ID))
+	e.srv.SweepOrders(context.Background())
+	if e.problemOpen(extraServerKey(o.ID)) {
+		t.Fatal("an alarm for the droplet just deleted")
+	}
+	e.clock.Advance(stoppedListGrace + time.Minute)
+	e.srv.SweepOrders(context.Background())
+	if !e.problemOpen(extraServerKey(o.ID)) {
+		t.Fatal("no alarm for a server long after the stop")
 	}
 }

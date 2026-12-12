@@ -116,6 +116,9 @@ type Order struct {
 	// Restarting is true while the order brings its stopped server back,
 	// on this same row, from the kept disk.
 	Restarting bool
+	// ParkDeletePending is true once a checked report said the park is
+	// safe and until the server is removed; the sweep keeps trying.
+	ParkDeletePending bool
 }
 
 // How a paid order's last try at creating its droplet ended.
@@ -137,7 +140,7 @@ const orderColumns = `id, COALESCE(team_id, 0), account_id, name, state, step, r
 	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(failed_at, ''), COALESCE(deleted_at, ''), slug, suspended_at, suspend_reason,
 	COALESCE(paid_ref, ''), create_attempts, last_create_outcome, tag_absent_checks, volume_id, volume_name, volume_gb, volume_state,
 	COALESCE(volume_detached_at, ''), park_request_id, COALESCE(park_requested_at, ''), COALESCE(park_reported_at, ''), COALESCE(stopped_at, ''),
-	stopped_version, restarting`
+	stopped_version, restarting, park_delete_pending`
 
 // optTS is a stored time that may be empty: nil when it is.
 func optTS(s string) *time.Time {
@@ -155,7 +158,7 @@ func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	dest := []any{&o.ID, &o.TeamID, &o.AccountID, &o.Name, &o.State, &o.Step, &o.Reason, &o.TokenHash, &expires, &o.DropletID,
 		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &failed, &deleted, &o.Slug, &suspended, &o.SuspendReason,
 		&o.PaidRef, &o.CreateAttempts, &o.LastCreateOutcome, &o.TagAbsentChecks, &o.VolumeID, &o.VolumeName, &o.VolumeGB, &o.VolumeState,
-		&detached, &o.ParkRequestID, &parkRequested, &parkReported, &stopped, &o.StoppedVersion, &o.Restarting}
+		&detached, &o.ParkRequestID, &parkRequested, &parkReported, &stopped, &o.StoppedVersion, &o.Restarting, &o.ParkDeletePending}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Order{}, ErrNotFound

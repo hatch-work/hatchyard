@@ -131,8 +131,10 @@ func (s *Server) SweepOrders(ctx context.Context) {
 			// create whose answer was lost, then a retry) is reported,
 			// never deleted: a delete by tag would take the real one too.
 			// A stopped order has no server: one with its tag is a start
-			// whose answer was lost, reported the same way.
-			if (o.DropletID != 0 && d.ID != o.DropletID) || o.State == orderStopped {
+			// whose answer was lost, reported the same way; not in the
+			// first minutes after the stop, while DigitalOcean may still
+			// list the droplet it was asked to delete.
+			if (o.DropletID != 0 && d.ID != o.DropletID) || (o.State == orderStopped && s.now().Sub(o.UpdatedAt) >= stoppedListGrace) {
 				key := extraServerKey(o.ID)
 				extra[key] = true
 				failed(fmt.Sprintf("droplet %d carries the tag of an order whose server is droplet %d", d.ID, o.DropletID), "order_id", o.ID)

@@ -56,18 +56,75 @@ func (s *Store) StartStopping(id, reqID, version string, at time.Time) error {
 		orderStopping, reqID, ts(at), version, ts(at), id, orderReady))
 }
 
-// MarkStopped records the park report of request reqID for the stopping
-// order id that said the server is parked and was then deleted: the order
-// is stopped, its droplet is gone, and its data disk is kept, detached
-// since at. ErrNotFound when the report was already handled or the order
-// is not stopping with that request.
+// MarkParkSafe records the park report of request reqID for the stopping
+// order id that said the server is parked and safe to delete, before the
+// server is removed: the report is handled (a second one changes nothing)
+// and the removal is pending until MarkStopped. ErrNotFound when the
+// report was already handled or the order is not stopping with that
+// request.
+func (s *Store) MarkParkSafe(id, reqID string, at time.Time) error {
+	return oneRow(s.db.Exec(`UPDATE orders SET park_reported_at = ?, park_delete_pending = 1, updated_at = ?
+		WHERE id = ? AND state = ? AND park_request_id = ? AND park_reported_at IS NULL`,
+		ts(at), ts(at), id, orderStopping, reqID))
+}
+
+// MarkStopped records that the stopping order id's server, whose park of
+// request reqID was reported safe (MarkParkSafe), is removed: the order is
+// stopped, its droplet is gone, its data disk is kept, detached since at,
+// and its install row no longer points at the old server's address, which
+// DigitalOcean may give someone else. ErrNotFound when it is not stopping
+// with that request and a removal pending.
 func (s *Store) MarkStopped(id, reqID string, at time.Time) error {
-	return oneRow(s.db.Exec(`UPDATE orders SET state = ?, park_reported_at = ?, stopped_at = ?, droplet_id = 0, step = '', updated_at = ?,
+	return s.stopOrder(id, at, `park_request_id = ? AND park_delete_pending = 1`, reqID)
+}
+
+// ForceStopped is MarkStopped for a stop a site admin finished by hand
+// ("Finish the stop"): any stopping order, whatever its report.
+func (s *Store) ForceStopped(id string, at time.Time) error {
+	return s.stopOrder(id, at, `1 = 1`)
+}
+
+func (s *Store) stopOrder(id string, at time.Time, where string, args ...any) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	q := `UPDATE orders SET state = ?, park_reported_at = COALESCE(park_reported_at, ?), park_delete_pending = 0, stopped_at = ?, droplet_id = 0,
+		step = '', updated_at = ?,
 		volume_detached_at = CASE WHEN volume_id != '' AND volume_state = ? THEN ? ELSE volume_detached_at END,
 		volume_state = CASE WHEN volume_id != '' AND volume_state = ? THEN ? ELSE volume_state END
-		WHERE id = ? AND state = ? AND park_request_id = ? AND park_reported_at IS NULL`,
-		orderStopped, ts(at), ts(at), ts(at), volumeWithServer, ts(at), volumeWithServer, volumeKept,
-		id, orderStopping, reqID))
+		WHERE id = ? AND state = ? AND ` + where
+	all := append([]any{orderStopped, ts(at), ts(at), ts(at), volumeWithServer, ts(at), volumeWithServer, volumeKept, id, orderStopping}, args...)
+	if err := oneRow(tx.Exec(q, all...)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE installs SET pin_ip = '' WHERE id = (SELECT install_row FROM orders WHERE id = ?)
+		AND team_id = (SELECT team_id FROM orders WHERE id = ?)`, id, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// MarkRunningAgain puts the stopping order id back to ready, for a server
+// a site admin found running again ("Mark as running"): the park's
+// fields are cleared, so a late report of it finds nothing.
+func (s *Store) MarkRunningAgain(id string, at time.Time) error {
+	return oneRow(s.db.Exec(`UPDATE orders SET state = ?, park_request_id = '', park_requested_at = NULL, park_reported_at = NULL,
+		park_delete_pending = 0, updated_at = ? WHERE id = ? AND state = ?`, orderReady, ts(at), id, orderStopping))
+}
+
+// RestartMayHaveMounted reports whether the restarting order id's new
+// server may have mounted the kept disk: it fetched the recovery key after
+// the start began, or reported a step past naming (the key is fetched,
+// and the disk mounted, while it installs). Such a server is never removed
+// automatically.
+func (s *Store) RestartMayHaveMounted(id string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM orders WHERE id = ? AND (
+		(recovery_key_fetched_at IS NOT NULL AND restart_started_at IS NOT NULL AND recovery_key_fetched_at >= restart_started_at)
+		OR step NOT IN ('', 'booting', 'naming'))`, id).Scan(&n)
+	return n > 0, err
 }
 
 // ParkFailedRunning records the park report of request reqID that said
@@ -101,9 +158,10 @@ func (s *Store) StartRestart(id, tokenHash string, expires, at time.Time) error 
 	defer tx.Rollback()
 	if err := oneRow(tx.Exec(`UPDATE orders SET state = ?, restarting = 1, token_hash = ?, token_expires_at = ?, droplet_id = 0,
 		step = '', reason = '', failed_at = NULL, park_request_id = '', park_requested_at = NULL, park_reported_at = NULL,
+		park_delete_pending = 0, restart_started_at = ?,
 		volume_state = CASE WHEN volume_state = ? THEN ? ELSE volume_state END, volume_detached_at = NULL, updated_at = ?
 		WHERE id = ? AND state = ?`,
-		orderCreating, tokenHash, ts(expires), volumeKept, volumeWithServer, ts(at), id, orderStopped)); err != nil {
+		orderCreating, tokenHash, ts(expires), ts(at), volumeKept, volumeWithServer, ts(at), id, orderStopped)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM order_tokens WHERE order_id = ?`, id); err != nil {

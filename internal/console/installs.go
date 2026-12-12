@@ -553,6 +553,7 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 	if p.Hosted {
 		if o, ok := s.orderOfInstall(r.Context(), in); ok {
 			p.Power = s.powerOf(r.Context(), &o, in)
+			p.NoRemove = removeRefusal(&o)
 		}
 	}
 	if !p.Hosted || (st.account != nil && st.account.Admin) {
@@ -616,6 +617,11 @@ func (s *Server) installRemovePage(w http.ResponseWriter, r *http.Request, in *I
 		s.teamAdminRefused(w)
 		return
 	}
+	if s.removeRefused(r, in) != "" {
+		// The settings page says why.
+		http.Redirect(w, r, "/installs/"+in.ID+"/edit", http.StatusSeeOther)
+		return
+	}
 	st := stateOf(r)
 	row := rowOf(*in)
 	s.render(w, http.StatusOK, "install_remove", page{Title: "Remove " + in.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row})
@@ -624,6 +630,10 @@ func (s *Server) installRemovePage(w http.ResponseWriter, r *http.Request, in *I
 func (s *Server) installRemove(w http.ResponseWriter, r *http.Request, in *Install) {
 	if !s.canAdmin(r) {
 		s.teamAdminRefused(w)
+		return
+	}
+	if why := s.removeRefused(r, in); why != "" {
+		s.renderSettings(w, r, http.StatusConflict, in, why, "", in.Name, nil)
 		return
 	}
 	st := stateOf(r)

@@ -66,6 +66,10 @@ const (
 	// powerTimeout bounds the gateway and DigitalOcean calls of one stop
 	// or start.
 	powerTimeout = 30 * time.Second
+	// stoppedListGrace is how long after a stop a droplet with the
+	// order's tag is still taken for the one just deleted, not a second
+	// server: DigitalOcean deletes in the background.
+	stoppedListGrace = 15 * time.Minute
 )
 
 // Console problem kinds of stopping and starting a server. Each has a
@@ -85,6 +89,7 @@ func startFailedKey(orderID string) string     { return "start-failed:" + orderI
 const (
 	lineNoStopDisk      = "This server can't be stopped and started again: its data is not on a disk of its own."
 	lineNoStopVersion   = "This server can't be stopped and started again until it is updated. Updates happen on their own; check back later."
+	lineNoStopKey       = "This server can't be stopped and started again: it was set up before servers could be."
 	lineNoStopReach     = "This server can't be stopped right now because it isn't answering. Try again in a few minutes."
 	lineNoStopConsole   = "Servers can't be stopped from this console right now. Nothing was changed. We've been told."
 	lineNoStopSuspended = "This workspace is suspended, so its server can't be stopped."
@@ -125,7 +130,9 @@ func (s *Server) stopRefusal(o *Order, version string) string {
 		return lineNoStopConsole
 	}
 	if _, err := s.store.OrderRecoveryKey(o.ID); err != nil {
-		return lineNoStopVersion
+		// Keys are made only when a server is ordered, so an update never
+		// gives this one a key.
+		return lineNoStopKey
 	}
 	if version == "" {
 		return lineNoStopReach
@@ -206,6 +213,160 @@ func (s *Server) orderOfInstall(ctx context.Context, in *Install) (Order, bool) 
 	return o, true
 }
 
+// The lines that say why a workspace can't be removed from the console
+// while its server is stopping, stopped or starting again: removing it
+// would leave the server, or its kept disk, where nothing can reach it.
+const (
+	lineNoRemoveStopped  = "This workspace's server is stopped. Start it and wait until it is Running before you remove the workspace."
+	lineNoRemoveStopping = "This workspace's server is stopping. Wait until it is Stopped, start it, and wait until it is Running before you remove the workspace."
+	lineNoRemoveStarting = "This workspace's server is starting. Wait until it is Running before you remove the workspace."
+)
+
+// removeRefusal is why the workspace of order o can't be removed from the
+// console now, or "" when it can.
+func removeRefusal(o *Order) string {
+	switch {
+	case o.Restarting:
+		return lineNoRemoveStarting
+	case o.State == orderStopping:
+		return lineNoRemoveStopping
+	case o.State == orderStopped:
+		return lineNoRemoveStopped
+	}
+	return ""
+}
+
+// removeRefused is removeRefusal for the workspace in, when the console
+// ordered its server; "" for any other workspace.
+func (s *Server) removeRefused(r *http.Request, in *Install) string {
+	o, ok := s.orderOfInstall(r.Context(), in)
+	if !ok {
+		return ""
+	}
+	return removeRefusal(&o)
+}
+
+// --- a stop that is stuck: the site admins' ways out ---
+
+const (
+	lineStuckNotStopping = "That server is not stopping."
+	lineStuckNoAddress   = "The console has no address for that server's gateway, so it can't check it. Nothing was changed."
+	lineStuckNotRunning  = "The gateway does not answer at the server's address, so it is not marked as running. Start it on the server (sudo hatchyard up --data-disk auto) and try again."
+	lineStuckAnswers     = "The gateway still answers at the server's address, so the stop is not finished. Park it on the server (sudo hatchyard park) and try again."
+	lineStuckConfirm     = "Tick the box once you have run sudo hatchyard park on the server and it said it is parked."
+	lineStuckRemoveLater = "DigitalOcean did not remove the server just now, so the stop is not finished. Try again in a moment."
+)
+
+// stuckGateway reads the install of the stopping order o and checks its
+// gateway's /healthz at the pinned address. ok is false when the order has
+// no install or no pinned address, so nothing can be checked.
+func (s *Server) stuckGateway(ctx context.Context, o *Order) (answers, ok bool) {
+	if o.InstallRow == "" {
+		return false, false
+	}
+	in, err := s.store.Install(o.TeamID, o.InstallRow)
+	if err != nil {
+		return false, false
+	}
+	if _, pinned := netPinIP(&in); !pinned {
+		return false, false
+	}
+	hctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+	defer cancel()
+	return s.netHealthz(hctx, &in) == nil, true
+}
+
+// adminMarkRunning puts a stopping order back to ready, for a server an
+// operator found running (or started again): only while its gateway
+// answers at the pinned address right now.
+func (s *Server) adminMarkRunning(w http.ResponseWriter, r *http.Request, o *Order) {
+	st := stateOf(r)
+	s.powerMu.Lock()
+	defer s.powerMu.Unlock()
+	if cur, err := s.store.AnyOrder(o.ID); err == nil {
+		o = &cur
+	}
+	if o.State != orderStopping {
+		s.renderAdminServers(w, r, http.StatusConflict, lineStuckNotStopping)
+		return
+	}
+	answers, ok := s.stuckGateway(r.Context(), o)
+	switch {
+	case !ok:
+		s.renderAdminServers(w, r, http.StatusConflict, lineStuckNoAddress)
+		return
+	case !answers:
+		s.renderAdminServers(w, r, http.StatusConflict, lineStuckNotRunning)
+		return
+	}
+	if err := s.store.MarkRunningAgain(o.ID, s.now()); errors.Is(err, ErrNotFound) {
+		s.renderAdminServers(w, r, http.StatusConflict, lineStuckNotStopping)
+		return
+	} else if err != nil {
+		panic(err)
+	}
+	s.clearProblem(r.Context(), stopUnconfirmedKey(o.ID))
+	s.clearProblem(r.Context(), stopFailedKey(o.ID))
+	s.audit(st.account.ID, "order_marked_running", "order "+o.ID)
+	http.Redirect(w, r, "/admin/servers", http.StatusSeeOther)
+}
+
+// adminFinishStop finishes a stop whose report never came or was not safe,
+// once an operator confirms the server is parked: only while its gateway
+// does not answer at the pinned address. It deletes the droplet by the
+// order's tag and its DNS records, keeps the data disk, and marks the order
+// stopped.
+func (s *Server) adminFinishStop(w http.ResponseWriter, r *http.Request, o *Order) {
+	st := stateOf(r)
+	s.powerMu.Lock()
+	defer s.powerMu.Unlock()
+	if cur, err := s.store.AnyOrder(o.ID); err == nil {
+		o = &cur
+	}
+	switch {
+	case o.State != orderStopping:
+		s.renderAdminServers(w, r, http.StatusConflict, lineStuckNotStopping)
+		return
+	case r.PostForm.Get("parked") != "yes":
+		s.renderAdminServers(w, r, http.StatusBadRequest, lineStuckConfirm)
+		return
+	case s.provision == nil:
+		s.renderAdminServers(w, r, http.StatusServiceUnavailable, orderingOff)
+		return
+	}
+	answers, ok := s.stuckGateway(r.Context(), o)
+	switch {
+	case !ok:
+		s.renderAdminServers(w, r, http.StatusConflict, lineStuckNoAddress)
+		return
+	case answers:
+		s.renderAdminServers(w, r, http.StatusConflict, lineStuckAnswers)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), doTimeout)
+	defer cancel()
+	if err := s.dropRecords(ctx, o.ID); err != nil {
+		s.logRecordsKept(r.Context(), o.ID, err)
+		s.renderAdminServers(w, r, http.StatusBadGateway, lineStuckRemoveLater)
+		return
+	}
+	if err := s.provision.DO.DeleteDropletsByTag(ctx, orderTag(o.ID)); err != nil {
+		s.log.ErrorContext(r.Context(), "stop: DigitalOcean did not delete the server of a stop finished by hand", "order_id", o.ID, "err", err)
+		s.renderAdminServers(w, r, http.StatusBadGateway, lineStuckRemoveLater)
+		return
+	}
+	if err := s.store.ForceStopped(o.ID, s.now()); errors.Is(err, ErrNotFound) {
+		s.renderAdminServers(w, r, http.StatusConflict, lineStuckNotStopping)
+		return
+	} else if err != nil {
+		panic(err)
+	}
+	s.clearProblem(r.Context(), stopUnconfirmedKey(o.ID))
+	s.clearProblem(r.Context(), stopFailedKey(o.ID))
+	s.audit(st.account.ID, "order_stop_finished", "order "+o.ID+" volume "+o.VolumeID)
+	http.Redirect(w, r, "/admin/servers", http.StatusSeeOther)
+}
+
 // --- the pages ---
 
 // powerPage draws the confirm page for confirm ("stop" or "start"). A
@@ -259,12 +420,17 @@ func (s *Server) serverStop(w http.ResponseWriter, r *http.Request, in *Install)
 	again := func(status int, msg string) {
 		s.renderPower(w, r, status, in, &serverPower{Word: "Running", Confirm: "stop"}, msg)
 	}
-	if o.State == orderStopping || o.State == orderStopped {
+	s.powerMu.Lock()
+	defer s.powerMu.Unlock()
+	// Read again under the lock, so a second click sees the first one's
+	// stop.
+	if cur, err := s.store.AnyOrder(o.ID); err == nil {
+		o = cur
+	}
+	if o.State == orderStopping || o.State == orderStopped || o.Restarting {
 		http.Redirect(w, r, "/installs/"+in.ID+"/edit", http.StatusSeeOther)
 		return
 	}
-	s.powerMu.Lock()
-	defer s.powerMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), powerTimeout)
 	defer cancel()
 	version := s.gatewayVersion(ctx, in)
@@ -388,12 +554,22 @@ func (s *Server) apiParkReport(w http.ResponseWriter, r *http.Request) {
 	msg := shorten(obs.HidePII(strings.TrimSpace(rep.Message)))
 	switch {
 	case rep.State == gateway.ParkStateParked && rep.SafeToDelete:
-		if err := s.finishStop(ctx, &o); err != nil {
-			// The agent sends it again after a 5xx, for about 15 minutes;
-			// after that the no-report sweep tells the operators.
-			apiError(w, http.StatusServiceUnavailable, "the server could not be removed yet; send the report again")
+		// The safe report is recorded first, so it counts even when the
+		// removal fails now: the sweep keeps trying it (sweepStops), and the
+		// operators read what really happened.
+		if err := s.store.MarkParkSafe(o.ID, rep.InstallRequest, s.now()); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			s.log.ErrorContext(ctx, "stop: a safe park report could not be recorded", "order_id", o.ID, "err", err)
+			apiError(w, http.StatusServiceUnavailable, "the report could not be recorded yet; send it again")
 			return
 		}
+		s.audit(o.AccountID, "order_park_reported", "order "+o.ID+" request "+rep.InstallRequest)
+		o.ParkDeletePending = true
+		s.clearProblem(ctx, stopUnconfirmedKey(o.ID))
+		s.finishStop(ctx, &o)
 	case rep.State == gateway.ParkStateFailed && !rep.ServerStopped:
 		if err := s.store.ParkFailedRunning(o.ID, rep.InstallRequest, s.now()); err != nil && !errors.Is(err, ErrNotFound) {
 			panic(err)
@@ -414,30 +590,37 @@ func (s *Server) apiParkReport(w http.ResponseWriter, r *http.Request) {
 		s.audit(o.AccountID, "order_stop_stuck", "order "+o.ID)
 		s.clearProblem(ctx, stopUnconfirmedKey(o.ID))
 		s.raiseProblem(ctx, stopFailedKey(o.ID), problemStopFailed, o.TeamID,
-			fmt.Sprintf("Server stopped part way (order %s); someone must run sudo hatchyard up --data-disk auto on it. Nothing was deleted. The park said: %s", o.ID, msg))
+			fmt.Sprintf("Server stopped part way (order %s); someone must run sudo hatchyard up --data-disk auto on it, then press Mark as running on its server page. Nothing was deleted. The park said: %s", o.ID, msg))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // finishStop removes the server of the stopping order o after a park that
-// is safe: its DNS records by their stored ids, then its droplet by the
-// order's tag, and marks the order stopped with its disk kept. The address
-// stays the order's, so it comes back at the same name. Any error leaves
-// the order stopping, so the report can be sent again.
+// was reported safe (MarkParkSafe): its DNS records by their stored ids,
+// then its droplet by the order's tag, and marks the order stopped with
+// its disk kept. The address stays the order's, so it comes back at the
+// same name. Any error leaves the order stopping with the removal pending,
+// tells the operators, and the next sweep tries again.
 func (s *Server) finishStop(ctx context.Context, o *Order) error {
+	pending := func(err error) error {
+		s.raiseProblem(ctx, stopFailedKey(o.ID), problemStopFailed, o.TeamID,
+			fmt.Sprintf("Order %s parked safely, but the console could not remove its server yet: %s. Its data disk is safe; the console tries again every sweep.",
+				o.ID, shorten(obs.HidePII(err.Error()))))
+		return err
+	}
 	if s.provision == nil {
 		s.log.ErrorContext(ctx, "stop: ordering is off, so the parked server can't be removed", "order_id", o.ID)
-		return errOrderingOff
+		return pending(errOrderingOff)
 	}
 	dctx, cancel := context.WithTimeout(ctx, doTimeout)
 	defer cancel()
 	if err := s.dropRecords(dctx, o.ID); err != nil {
 		s.logRecordsKept(ctx, o.ID, err)
-		return err
+		return pending(err)
 	}
 	if err := s.provision.DO.DeleteDropletsByTag(dctx, orderTag(o.ID)); err != nil {
 		s.log.ErrorContext(ctx, "stop: DigitalOcean did not delete the parked server", "order_id", o.ID, "err", err)
-		return err
+		return pending(err)
 	}
 	if err := s.store.MarkStopped(o.ID, o.ParkRequestID, s.now()); err != nil && !errors.Is(err, ErrNotFound) {
 		s.log.ErrorContext(ctx, "stop: the server is removed but the order could not be marked stopped", "order_id", o.ID, "err", err)
@@ -450,15 +633,26 @@ func (s *Server) finishStop(ctx context.Context, o *Order) error {
 	return nil
 }
 
-// sweepStops runs from SweepOrders: a stopping order with no report
-// parkNoReportAfter after its park was queued gets a problem for the
-// operators. Nothing is deleted and the order stays stopping. The problem
-// clears once the order moves on.
+// sweepStops runs from SweepOrders. A stopping order whose park was
+// reported safe but whose server could not be removed yet has the removal
+// tried again. One with no report parkNoReportAfter after its park was
+// queued gets a problem for the operators; nothing is deleted and the
+// order stays stopping. That problem clears once the order moves on.
 func (s *Server) sweepStops(ctx context.Context, all []adminOrder) {
 	open := map[string]bool{}
 	now := s.now()
 	for _, ao := range all {
 		o := ao.Order
+		if o.State == orderStopping && o.ParkDeletePending {
+			s.powerMu.Lock()
+			if cur, err := s.store.AnyOrder(o.ID); err == nil && cur.State == orderStopping && cur.ParkDeletePending {
+				if s.finishStop(ctx, &cur) == nil {
+					s.log.InfoContext(ctx, "sweep: removed the server of a park reported safe earlier", "order_id", o.ID)
+				}
+			}
+			s.powerMu.Unlock()
+			continue
+		}
 		if o.State != orderStopping || o.ParkReportedAt != nil || o.ParkRequestedAt == nil || now.Sub(*o.ParkRequestedAt) < parkNoReportAfter {
 			continue
 		}
@@ -515,6 +709,11 @@ func (s *Server) startRefusal(o *Order) string {
 	}
 	if _, err := s.store.OrderRecoveryKey(o.ID); err != nil {
 		return "the order has no recovery key"
+	}
+	// Start is the one place that makes a server without a payment, so a
+	// team on hold (or whose hold can't be read) can't.
+	if _, _, err := s.store.Hold(o.TeamID); !errors.Is(err, ErrNotFound) {
+		return "the team's plan is on hold"
 	}
 	return ""
 }
@@ -704,6 +903,20 @@ func (s *Server) restoreRegister(w http.ResponseWriter, r *http.Request, o *Orde
 // records, then the droplet by tag) and the order is stopped again, with
 // its data disk and address kept. Nothing else is deleted.
 func (s *Server) sweepRestart(ctx context.Context, o *Order, retention time.Duration) {
+	// A new server that fetched the key, or got past naming, may have
+	// mounted the customer's disk: removing it would cut the power on a
+	// live disk. Only a person removes it.
+	mounted, err := s.store.RestartMayHaveMounted(o.ID)
+	if err != nil || mounted {
+		if err != nil {
+			s.log.ErrorContext(ctx, "sweep: whether a failed start's server touched its disk could not be read, so it is kept", "order_id", o.ID, "err", err)
+		}
+		s.raiseProblem(ctx, startFailedKey(o.ID), problemStartFailed, o.TeamID,
+			fmt.Sprintf("A start of the stopped server of order %s did not finish: %s The new server may have mounted the data disk, so the console keeps it. "+
+				"A person must check the server, park it if it runs (sudo hatchyard park), delete it by hand, and then set the order back to stopped.",
+				o.ID, o.Reason))
+		return
+	}
 	s.raiseProblem(ctx, startFailedKey(o.ID), problemStartFailed, o.TeamID,
 		fmt.Sprintf("A start of the stopped server of order %s did not finish: %s The new server is kept for reading its log; %d hours after it failed it is removed, its data disk kept, and the order is stopped again.",
 			o.ID, o.Reason, int(retention.Hours())))
@@ -725,5 +938,7 @@ func (s *Server) sweepRestart(ctx context.Context, o *Order, retention time.Dura
 		return
 	}
 	s.audit(o.AccountID, "order_start_undone", "order "+o.ID)
+	// Stopped again, as it was: the team can start it once more.
+	s.clearProblem(ctx, startFailedKey(o.ID))
 	s.log.InfoContext(ctx, "sweep: removed the server of a start that failed; the order is stopped again with its data disk kept", "order_id", o.ID)
 }

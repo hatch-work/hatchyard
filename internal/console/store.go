@@ -1010,14 +1010,20 @@ CREATE INDEX mcp_refresh_grant ON mcp_refresh_tokens(grant_id);
 -- report of the same park changes nothing). stopped_at is when the server
 -- was removed with its data disk kept, and stopped_version the release it
 -- ran then: it is started again only on that release or a newer one.
+-- park_delete_pending is 1 once a checked report said the park is safe and
+-- before the server is removed: the sweep keeps trying the removal.
 -- restarting is 1 while the order is bringing a stopped server back, on
--- the same order row, from its kept disk.
+-- the same order row, from its kept disk; restart_started_at is when that
+-- start began (a key fetched after it means the new server may have
+-- mounted the disk, so it is never removed automatically).
 ALTER TABLE orders ADD COLUMN park_request_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE orders ADD COLUMN park_requested_at TEXT;
 ALTER TABLE orders ADD COLUMN park_reported_at TEXT;
 ALTER TABLE orders ADD COLUMN stopped_at TEXT;
 ALTER TABLE orders ADD COLUMN stopped_version TEXT NOT NULL DEFAULT '';
 ALTER TABLE orders ADD COLUMN restarting INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN park_delete_pending INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN restart_started_at TEXT;
 CREATE INDEX orders_park_request ON orders(park_request_id) WHERE park_request_id != '';
 `,
 }
