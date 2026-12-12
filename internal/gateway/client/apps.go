@@ -162,3 +162,21 @@ func (c *Client) SetupSession(ctx context.Context) (gateway.SetupSession, error)
 	err := c.do(ctx, "GET", "/api/setup-session", nil, &out)
 	return out, err
 }
+
+// SetAppAllow sets who can reach an app: mode gateway.AllowAnyone (from
+// must be empty) or gateway.AllowNetworks with the networks in from (none
+// means nobody yet). The gateway checks the list, saves it and deploys the
+// app again to apply it; note says when it applies, in a sentence. A
+// gateway from before this answers without allow_mode: check
+// App.AllowMode != "" on a read first.
+func (c *Client) SetAppAllow(ctx context.Context, id, mode string, from []gateway.AllowEntry) (gateway.App, string, error) {
+	if from == nil {
+		from = []gateway.AllowEntry{}
+	}
+	var out gateway.AppPatched
+	err := c.do(ctx, "PATCH", "/api/apps/"+url.PathEscape(id), struct {
+		Mode string               `json:"allow_mode"`
+		From []gateway.AllowEntry `json:"allow_from"`
+	}{mode, from}, &out)
+	return out.App, out.Note, err
+}

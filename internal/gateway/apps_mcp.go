@@ -8,17 +8,20 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
 // AppsBundle is the built-in bundle that lets an AI see and install apps:
 //
-//   - read:   apps.list, apps.get
+//   - read:   apps.list, apps.get, apps.allow_from (reading who can reach
+//     an app; changing it needs admin, apps_allow.go)
 //   - deploy: read, plus apps.install, apps.restart, apps.stop, apps.start
-//   - admin:  deploy, plus apps.remove
+//   - admin:  deploy, plus apps.remove, and changing who can reach an app
 //
 // The tools go through the same records and queue as the console. They
 // never show a credential value, and they cannot bind one: an app whose
@@ -44,7 +47,13 @@ func AppsBundle(g *Gateway) Bundle {
 		`},"required":["app","name","value"],"additionalProperties":false}`)
 	controlSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"}},"required":["name"],"additionalProperties":false}`)
 	removeSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"},"purge":{"type":"boolean","description":"Delete the app's data at once. Without it the data is kept until the app is removed again with purge."}},"required":["name"],"additionalProperties":false}`)
-	read := []string{"apps.list", "apps.get"}
+	allowSchema := json.RawMessage(`{"type":"object","properties":{` +
+		`"name":{"type":"string","description":"The app's name"},` +
+		`"mode":{"type":"string","enum":["anyone","networks"],"description":"Leave out to read who can reach the app. anyone: every network. networks: only the networks in allow_from; with none listed, nobody can reach it."},` +
+		`"allow_from":{"type":"array","maxItems":` + fmt.Sprint(model.MaxAllowEntries) + `,"description":"With mode networks: the networks that may reach the app, replacing the list. A network is an address (203.0.113.10) or a range (203.0.113.0/24, 2001:db8::/48), with a label such as Head office.",` +
+		`"items":{"type":"object","properties":{"cidr":{"type":"string"},"label":{"type":"string","maxLength":` + fmt.Sprint(model.MaxAllowLabel) + `}},"required":["cidr"],"additionalProperties":false}}` +
+		`},"required":["name"],"additionalProperties":false}`)
+	read := []string{"apps.list", "apps.get", "apps.allow_from"}
 	deploy := append(append([]string{}, read...), "apps.install", "apps.set_secret", "apps.restart", "apps.stop", "apps.start")
 	admin := append(append([]string{}, deploy...), "apps.remove")
 	return Bundle{
@@ -110,6 +119,18 @@ func AppsBundle(g *Gateway) Bundle {
 					defer func() { in.Value = "" }()
 					return g.mcpSetSecret(ctxOf(ctx), in.App, in.Name, in.Value)
 				}},
+			{Name: "apps.allow_from", Description: "Read or set who can reach an app's addresses: anyone, or only the networks listed (a client's office, for example). With only name it reads the setting. With mode it replaces it, and the app is deployed again to apply it; only a team admin's key or token may change it. Anyone else gets a plain 403 page, and a sleeping app is not woken for them. Every change is kept in the app's history.", InputSchema: allowSchema,
+				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+					var in struct {
+						Name      string        `json:"name"`
+						Mode      *string       `json:"mode"`
+						AllowFrom *[]AllowEntry `json:"allow_from"`
+					}
+					if err := strictJSON(args, &in); err != nil {
+						return nil, errors.New("the arguments must be name, and to change it mode and allow_from (a list of cidr and label)")
+					}
+					return g.mcpAllowFrom(ctxOf(ctx), in.Name, in.Mode, in.AllowFrom)
+				}},
 			{Name: "apps.restart", Description: "Restart a running app: its pods are replaced and it keeps running.", InputSchema: controlSchema,
 				Handler: g.mcpAppControl("restart", g.RestartApp, "The restart has started; the app keeps running.")},
 			{Name: "apps.stop", Description: "Stop an app until it is started again: it uses no CPU or memory, its address says it is stopped, and its data and backups stay. Refused while other apps use it.", InputSchema: controlSchema,
@@ -143,6 +164,55 @@ func AppsBundle(g *Gateway) Bundle {
 		Scopes: map[string][]string{"read": read, "deploy": deploy, "admin": admin},
 	}
 }
+
+// mcpAllowFrom reads who can reach an app or, with mode, sets it. Setting
+// it needs the apps:admin grant: only team admins' keys and tokens carry
+// it (the console gives it by role).
+func (g *Gateway) mcpAllowFrom(ctx context.Context, name string, mode *string, from *[]AllowEntry) (json.RawMessage, error) {
+	a, err := g.AppByName(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if gone(a) {
+		return nil, fmt.Errorf("there is no app %s: it was removed with its data", a.Name)
+	}
+	view := func(a App, note string) (json.RawMessage, error) {
+		out := map[string]any{"name": a.Name, "allow_mode": a.AllowMode, "allow_from": a.AllowFrom}
+		if a.AllowMode == AllowNetworks && len(a.AllowFrom) == 0 {
+			out["message"] = "Nobody can reach it yet. Add the networks that may."
+		}
+		if note != "" {
+			out["message"] = note
+		}
+		return json.Marshal(out)
+	}
+	if mode == nil && from == nil {
+		return view(a, "")
+	}
+	k, _ := keyFrom(ctx)
+	if !slices.Contains(k.Grants, AppsAdminGrant) {
+		return nil, errors.New("only a team admin can change who can reach an app; this key or token is not a team admin's. Ask a team admin, or have them change it in the console")
+	}
+	m, list := AllowNetworks, []AllowEntry{}
+	if mode != nil {
+		m = *mode
+	}
+	if from != nil {
+		list = *from
+	}
+	res, err := g.SetAppAllow(ctx, k.Name, a.ID, m, list)
+	if err != nil {
+		return nil, err
+	}
+	note := res.Note
+	if res.App.AllowMode == AllowNetworks && len(res.App.AllowFrom) == 0 {
+		note += " Nobody can reach it yet. Add the networks that may."
+	}
+	return view(res.App, note)
+}
+
+// AppsAdminGrant is the grant that may change who can reach an app.
+const AppsAdminGrant = "apps:admin"
 
 // mcpAppControl is the handler of apps.restart, apps.stop or apps.start:
 // the app by name, then do with the calling key's name.

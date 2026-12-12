@@ -15,9 +15,16 @@ package gateway
 //   - while the workspace is held (hold.go), starts nothing for any app
 //     and answers the same way with the hold's sentence.
 //
-// It reads nothing from the request but its method, its host and its
-// Accept header, proxies nothing, and names nothing but the app of that
-// host: never another app, a state or an error.
+// Before any of that, an app only some networks may reach (apps_allow.go)
+// answers anyone else 403 with a plain page that names no address, and
+// starts nothing: a refused visit never wakes the app. Traefik checks the
+// same list on the app's own routes; the waker's route has no such
+// middleware, so the waker checks it here, by the client address Traefik
+// adds to X-Forwarded-For.
+//
+// It reads nothing from the request but its method, its host, its Accept
+// header and the client address, proxies nothing, and names nothing but the
+// app of that host: never another app, a state or an error.
 
 import (
 	"context"
@@ -27,6 +34,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
@@ -49,7 +57,13 @@ type wakerEntry struct {
 	Asleep bool
 	// Stopped says a person stopped the app: a visit never starts it.
 	Stopped bool
+	// AllowMode and AllowFrom are who can reach the app (model.AllowsAddr).
+	AllowMode string
+	AllowFrom []AllowEntry
 }
+
+// RefusedPageText is the 403 a client outside an app's networks gets.
+const RefusedPageText = "This app is only available from approved networks. If you should have access, contact the people who run it."
 
 // refreshWakerTable rebuilds the host table from the records: every host
 // of every app on the box, so a request for an app's host that reaches
@@ -67,7 +81,7 @@ func (g *Gateway) refreshWakerTable() {
 		}
 		for _, h := range a.Hosts {
 			t[strings.ToLower(h)] = wakerEntry{ID: a.ID, Name: a.Name, State: a.State, Asleep: a.Asleep != nil && withSleepRecord(a.State),
-				Stopped: a.Stopped != nil && a.State == "stopped"}
+				Stopped: a.Stopped != nil && a.State == "stopped", AllowMode: a.AllowMode, AllowFrom: a.AllowFrom}
 		}
 	}
 	g.sleep.table.Store(&t)
@@ -121,6 +135,12 @@ func wakerHeaders(w http.ResponseWriter) {
 // serveWaker answers one request for app host e.
 func (g *Gateway) serveWaker(w http.ResponseWriter, r *http.Request, e wakerEntry) {
 	wakerHeaders(w)
+	if !model.AllowsAddr(e.AllowMode, e.AllowFrom, clientAddr(r)) {
+		// First: someone outside the app's networks learns nothing, and
+		// starts nothing.
+		serveRefused(w, r)
+		return
+	}
 	if !g.visitorLimiter(clientAddr(r)).Allow() {
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "Too many requests. Wait a minute and try again.", http.StatusTooManyRequests)
@@ -167,6 +187,16 @@ func (g *Gateway) serveWaker(w http.ResponseWriter, r *http.Request, e wakerEntr
 `))
 }
 
+// serveRefused answers a client outside the app's networks: 403, a plain
+// page for a browser's GET and the same sentence as text for anything else.
+func serveRefused(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet || !acceptsHTML(r) {
+		http.Error(w, RefusedPageText, http.StatusForbidden)
+		return
+	}
+	writePlainPage(w, http.StatusForbidden, "Not available", "This app is only available from approved networks.", "If you should have access, contact the people who run it.")
+}
+
 // serveStopped answers a visit of a stopped app: 503 with no Retry-After
 // (it does not come back by itself), a calm page for a browser's GET and
 // the same sentence as plain text for anything else.
@@ -181,8 +211,14 @@ func serveStopped(w http.ResponseWriter, r *http.Request, e wakerEntry) {
 // writeCalmPage writes a 503 page with no Retry-After and nothing of
 // Hatchyard on it: a title, a heading and one line, each escaped.
 func writeCalmPage(w http.ResponseWriter, title, heading, line string) {
+	writePlainPage(w, http.StatusServiceUnavailable, title, heading, line)
+}
+
+// writePlainPage writes a page with status code: a title, a heading and
+// one line, each escaped, and nothing of Hatchyard on it.
+func writePlainPage(w http.ResponseWriter, code int, title, heading, line string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusServiceUnavailable)
+	w.WriteHeader(code)
 	_, _ = w.Write([]byte(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">

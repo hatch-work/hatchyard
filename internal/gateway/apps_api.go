@@ -86,9 +86,20 @@ func (g *Gateway) apiCreateApp(w http.ResponseWriter, r *http.Request) {
 }
 
 // AppPatch is what PATCH /api/apps/{id} may change: the app's own sleep
-// ("30m", "2h", "never", or "" for its recipe's).
+// ("30m", "2h", "never", or "" for its recipe's), and who can reach it
+// (apps_allow.go): allow_mode "anyone" or "networks", with allow_from the
+// networks. allow_from alone means networks. One request may change both.
 type AppPatch struct {
-	Sleep *string `json:"sleep"`
+	Sleep     *string       `json:"sleep"`
+	AllowMode *string       `json:"allow_mode"`
+	AllowFrom *[]AllowEntry `json:"allow_from"`
+}
+
+// AppPatched is the answer to PATCH /api/apps/{id}: the app, and with a
+// change to who can reach it, Note: when it applies, in a sentence.
+type AppPatched struct {
+	App
+	Note string `json:"note,omitempty"`
 }
 
 func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
@@ -97,16 +108,36 @@ func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.Sleep == nil {
-		writeError(w, http.StatusBadRequest, "nothing to change: only sleep may be set this way")
+	if in.Sleep == nil && in.AllowMode == nil && in.AllowFrom == nil {
+		writeError(w, http.StatusBadRequest, "nothing to change: only sleep, allow_mode and allow_from may be set this way")
 		return
 	}
-	a, err := g.SetAppSleep(r.Context(), key.Name, r.PathValue("id"), *in.Sleep)
-	if err != nil {
-		writeQueueError(w, err)
-		return
+	id := r.PathValue("id")
+	var a App
+	var note string
+	if in.AllowMode != nil || in.AllowFrom != nil {
+		mode, from := AllowNetworks, []AllowEntry{}
+		if in.AllowMode != nil {
+			mode = *in.AllowMode
+		}
+		if in.AllowFrom != nil {
+			from = *in.AllowFrom
+		}
+		res, err := g.SetAppAllow(r.Context(), key.Name, id, mode, from)
+		if err != nil {
+			writeQueueError(w, err)
+			return
+		}
+		a, note = res.App, res.Note
 	}
-	writeJSON(w, http.StatusOK, a)
+	if in.Sleep != nil {
+		var err error
+		if a, err = g.SetAppSleep(r.Context(), key.Name, id, *in.Sleep); err != nil {
+			writeQueueError(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, AppPatched{App: a, Note: note})
 }
 
 func (g *Gateway) apiWakeApp(w http.ResponseWriter, r *http.Request) {
