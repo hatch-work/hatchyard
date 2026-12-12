@@ -50,11 +50,43 @@ func TestDeleteAppFollowsWhatIsOnTheBox(t *testing.T) {
 		t.Fatalf("delete after purge: %d %s", code, raw)
 	}
 
+	// An app removed with its data kept is purged later by a remove with
+	// purge: over the API, and with apps.remove over MCP. Nothing else
+	// deletes its data.
+	d := h.createApp(t, "keeper", "uptime-kuma")
+	status(d, map[string]any{"state": "installing", "placed": true})
+	status(d, map[string]any{"state": "removed", "data_kept": true})
+	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "recipe", "action": "remove", "app": d, "purge": true}); code != http.StatusCreated || !strings.Contains(raw, `"purge":true`) {
+		t.Fatalf("purge a removed app with kept data: %d %s", code, raw)
+	}
+
 	// A failed app can be queued for removal.
 	c := h.createApp(t, "third", "uptime-kuma")
 	status(c, map[string]any{"state": "failed"})
 	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "recipe", "action": "remove", "app": c}); code != http.StatusCreated {
 		t.Fatalf("remove a failed app: %d %s", code, raw)
+	}
+}
+
+// A new app may not take the name of a removed app whose data is kept
+// (it would never get that data anyway): the refusal says why and how to
+// free the name. The same app installed again keeps its data.
+func TestKeptDataHoldsTheName(t *testing.T) {
+	h := newAppsHarness(t)
+	id := h.createApp(t, "status", "uptime-kuma")
+	for _, st := range []map[string]any{{"state": "installing", "placed": true}, {"state": "removed", "data_kept": true}} {
+		if code, _, raw := h.do(t, h.agent, "POST", "/api/apps/"+id+"/status", st); code != http.StatusOK {
+			t.Fatalf("status %v: %d %s", st, code, raw)
+		}
+	}
+	code, _, raw := h.do(t, h.operator, "POST", "/api/apps", map[string]any{"name": "status", "recipe": "open-webui", "size": "small"})
+	if code != http.StatusConflict || !strings.Contains(raw, "its data is kept") || !strings.Contains(raw, "remove status again with purge") {
+		t.Fatalf("create over kept data: %d %s", code, raw)
+	}
+	deploy := appsSession(t, h, "apps:deploy")
+	text, isErr := callText(t, deploy, "apps.install", map[string]any{"recipe": "open-webui", "name": "status"})
+	if !isErr || !strings.Contains(text, "its data is kept") || !strings.Contains(text, "purge") {
+		t.Fatalf("apps.install over kept data: %s", text)
 	}
 }
 

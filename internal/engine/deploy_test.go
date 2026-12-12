@@ -139,7 +139,7 @@ func (c *fakeCluster) AppLogTail(ctx context.Context, ns, app string, lines int)
 	return c.logTail
 }
 
-func (c *fakeCluster) RemoveApp(ctx context.Context, ns, appID string, purge bool, now time.Time) (bool, error) {
+func (c *fakeCluster) RemoveApp(ctx context.Context, ns, appID string, purge bool) (bool, error) {
 	c.removed = append(c.removed, ns+"/"+appID)
 	c.purged = purge
 	return !purge && !c.nothingThere, nil
@@ -431,7 +431,7 @@ func TestRemoveKeepsDataUnlessPurged(t *testing.T) {
 		t.Fatalf("removed %v purge %v", h.c.removed, h.c.purged)
 	}
 	last := h.g.reports[len(h.g.reports)-1]
-	if last.State != "removed" || last.Purged || !last.DataKept || !strings.Contains(last.Message, "kept until") {
+	if last.State != "removed" || last.Purged || !last.DataKept || last.Message != "removed; its data is kept until you delete it" {
 		t.Fatalf("last report %+v", last)
 	}
 	req := request("remove", app)

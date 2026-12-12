@@ -190,9 +190,6 @@ func newAgentHarness(t *testing.T, installed map[string]config.Installed) *agent
 	h.q.cancel = cancel
 	saved := agentDeps
 	t.Cleanup(func() { agentDeps = saved })
-	savedSweep := sweepRetained
-	t.Cleanup(func() { sweepRetained = savedSweep })
-	sweepRetained = func(ctx context.Context, cfg *config.Install) ([]string, error) { return nil, nil }
 	agentDeps.newQueue = func(url, key string) installQueue {
 		if url != "https://yard.example.com" {
 			t.Errorf("agent talks to %q", url)

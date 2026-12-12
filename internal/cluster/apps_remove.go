@@ -3,7 +3,6 @@ package cluster
 import (
 	"context"
 	"fmt"
-	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -167,9 +166,10 @@ func (k *Kube) deleteAppObjects(ctx context.Context, ns, appID string, keep map[
 // namespace must be the app's (made by Hatchyard, labelled with this id);
 // any other is refused and left alone. A namespace that is not there
 // counts as already removed. With purge, the namespace and its volumes go
-// at once. Without, the volumes stay, labelled with the day after which
-// SweepRetained deletes them; kept reports whether anything was kept.
-func (k *Kube) RemoveApp(ctx context.Context, ns, appID string, purge bool, now time.Time) (kept bool, err error) {
+// at once. Without, the volumes stay, marked with DataKeptLabel, until the
+// app is removed again with purge: nothing deletes them on its own. kept
+// reports whether anything was kept.
+func (k *Kube) RemoveApp(ctx context.Context, ns, appID string, purge bool) (kept bool, err error) {
 	found, err := k.ownedNamespace(ctx, ns, appID)
 	if err != nil || !found {
 		return false, err
@@ -180,7 +180,7 @@ func (k *Kube) RemoveApp(ctx context.Context, ns, appID string, purge bool, now 
 	if _, err := k.deleteAppObjects(ctx, ns, appID, nil); err != nil {
 		return false, err
 	}
-	return true, k.markRetained(ctx, ns, appID, now.AddDate(0, 0, RetainDays))
+	return true, k.markKept(ctx, ns, appID)
 }
 
 // PruneApp deletes the app's objects an upgrade no longer renders. keep
@@ -194,11 +194,10 @@ func (k *Kube) PruneApp(ctx context.Context, ns, appID string, keep map[string]b
 	return k.deleteAppObjects(ctx, ns, appID, keep)
 }
 
-// markRetained labels the app's volumes and its namespace with the day
-// after which they go.
-func (k *Kube) markRetained(ctx context.Context, ns, appID string, until time.Time) error {
-	day := until.UTC().Format("2006-01-02")
-	patch := []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:%q}}}`, DeleteAfterLabel, day))
+// markKept labels the app's volumes and its namespace as kept data. It
+// takes off the legacy delete-after day too: kept data has no day.
+func (k *Kube) markKept(ctx context.Context, ns, appID string) error {
+	patch := []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:"true",%q:null}}}`, DataKeptLabel, DeleteAfterLabel))
 	pvcs := k.typed.CoreV1().PersistentVolumeClaims(ns)
 	list, err := pvcs.List(ctx, metav1.ListOptions{LabelSelector: appSelector(appID)})
 	if err != nil {
@@ -216,23 +215,33 @@ func (k *Kube) markRetained(ctx context.Context, ns, appID string, until time.Ti
 	return nil
 }
 
-// KeepAppData takes the delete-after mark off the volumes of the app with
-// this id, for an install over its own kept data. Volumes of any other app
-// id are never touched.
+// KeepAppData takes the kept-data marks (DataKeptLabel and the legacy
+// DeleteAfterLabel) off the volumes of the app with this id, for an
+// install over its own kept data. Volumes of any other app id are never
+// touched.
 func (k *Kube) KeepAppData(ctx context.Context, ns, appID string) error {
 	if !appIDRe.MatchString(appID) {
 		return fmt.Errorf("%q is not an app id", appID)
 	}
-	patch := []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:null}}}`, DeleteAfterLabel))
+	patch := []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:null,%q:null}}}`, DataKeptLabel, DeleteAfterLabel))
 	pvcs := k.typed.CoreV1().PersistentVolumeClaims(ns)
-	list, err := pvcs.List(ctx, metav1.ListOptions{LabelSelector: DeleteAfterLabel + "," + appSelector(appID)})
+	list, err := pvcs.List(ctx, metav1.ListOptions{LabelSelector: appSelector(appID)})
 	if err != nil {
 		return fmt.Errorf("could not list the storage volumes in namespace %s: %w", ns, err)
 	}
 	for _, p := range list.Items {
+		if !keptData(p.Labels) {
+			continue
+		}
 		if _, err := pvcs.Patch(ctx, p.Name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
 			return fmt.Errorf("could not keep storage volume %s: %w", p.Name, err)
 		}
 	}
 	return nil
+}
+
+// keptData reports whether labels mark kept data: DataKeptLabel, or the
+// legacy DeleteAfterLabel of older versions.
+func keptData(labels map[string]string) bool {
+	return labels[DataKeptLabel] != "" || labels[DeleteAfterLabel] != ""
 }

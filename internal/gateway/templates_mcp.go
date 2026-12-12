@@ -316,7 +316,7 @@ func installRunSteps(p *templates.Plan) []templateStep {
 
 // removeRunSteps are a remove's steps.
 func removeRunSteps(purge bool) []templateStep {
-	what := "Remove the install's space on the server; its data is kept for 7 days"
+	what := "Remove the install's space on the server; its data is kept until it is removed again with purge"
 	ref := ""
 	if purge {
 		what, ref = "Remove the install's space on the server and delete its data", "purge"
@@ -355,7 +355,7 @@ func (g *Gateway) removeTemplateApp(ctx context.Context, keyName string, a App, 
 	}
 	g.kickTemplates()
 	g.audit(ctx, keyName, "templates.remove", fmt.Sprintf(`{"app":%q,"name":%q,"purge":%t}`, a.ID, a.Name, purge), StatusOK, "")
-	msg := "The remove has started: ArgoCD stops deploying the install, then its space on the server goes; its data is kept 7 days. Its repository stays in Gitea. Follow it with apps.get."
+	msg := "The remove has started: ArgoCD stops deploying the install, then its space on the server goes; its data is kept until it is removed again with purge. Its repository stays in Gitea. Follow it with apps.get."
 	if purge {
 		msg = "The remove has started: ArgoCD stops deploying the install, then its space on the server and its data go. Its repository stays in Gitea. Follow it with apps.get."
 	}

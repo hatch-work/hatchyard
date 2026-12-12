@@ -706,7 +706,8 @@ type AppStatus struct {
 	Purged bool `json:"purged,omitempty"`
 	// Placed, while installing, says the app's namespace now exists.
 	Placed bool `json:"placed,omitempty"`
-	// DataKept, with state removed, says volumes were kept for 7 days.
+	// DataKept, with state removed, says volumes were kept, until a remove
+	// with purge.
 	DataKept bool `json:"data_kept,omitempty"`
 	// RecipeSHA256 is the digest of the recipe the agent deployed, sent
 	// with running, needs-setup or failed at the end of an upgrade to a

@@ -128,8 +128,9 @@ to see the building blocks on this gateway and the tools its own key can call.
   app with `apps.install`. Calling `templates.install` again for an install that
   stopped on a failed step tries again from that step. `apps.remove`
   (`apps:admin`) removes an install an AI made: the ArgoCD applications it made
-  go first (no other), then its space (its data is kept 7 days unless `purge`
-  is true); its repository stays. An install made in the console is removed in
+  go first (no other), then its space. With `purge` its data is deleted at
+  once; without, its data is kept until it is removed again with `purge`.
+  Nothing deletes kept data on its own. Its repository stays. An install made in the console is removed in
   the console.
 
 After `hatchyard upgrade` of a building block, its new tools appear without a new key.

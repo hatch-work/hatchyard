@@ -834,7 +834,7 @@ func (g *Gateway) stepForgetRecord(ctx context.Context, run *templateRun, sp *te
 		return runResult{state: runRunning, detail: "The install's record could not be read; trying again."}
 	}
 	if a.State == "removed" && a.DataKept {
-		return runResult{state: runDone, detail: "Removed. Its data is kept for 7 days (remove it again with purge to delete it now), and its repository stays in Gitea: it is your code."}
+		return runResult{state: runDone, detail: "Removed. Its data is kept until you delete it (remove it again with purge to delete it), and its repository stays in Gitea: it is your code."}
 	}
 	if err := g.DeleteApp(ctx, run.Key, a.ID); err != nil && !isNotFound(err) {
 		return toolProblem("The install's record could not be forgotten", err)

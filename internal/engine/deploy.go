@@ -36,7 +36,7 @@ type Cluster interface {
 	NodeIPs(ctx context.Context) ([]string, error)
 	AppReady(ctx context.Context, ns, name, kind string) (bool, string, error)
 	AppLogTail(ctx context.Context, ns, app string, lines int) string
-	RemoveApp(ctx context.Context, ns, appID string, purge bool, now time.Time) (kept bool, err error)
+	RemoveApp(ctx context.Context, ns, appID string, purge bool) (kept bool, err error)
 	KeepAppData(ctx context.Context, ns, appID string) error
 	PruneApp(ctx context.Context, ns, appID string, keep map[string]bool) ([]string, error)
 	// AppRequest sends one HTTP request to a ready pod of the app, for
@@ -437,9 +437,9 @@ func (e *Engine) remove(ctx context.Context, r *run, app gateway.App, purge bool
 	if purge {
 		r.logf("Removing %s and deleting its data…", app.Name)
 	} else {
-		r.logf("Removing %s; its data is kept %d days…", app.Name, cluster.RetainDays)
+		r.logf("Removing %s; its data is kept until you delete it…", app.Name)
 	}
-	kept, err := e.Cluster.RemoveApp(ctx, app.Namespace, app.ID, purge, e.now())
+	kept, err := e.Cluster.RemoveApp(ctx, app.Namespace, app.ID, purge)
 	var keptShared bool
 	if err == nil {
 		// After the app's pods are gone: its databases on the shared
@@ -451,16 +451,16 @@ func (e *Engine) remove(ctx context.Context, r *run, app gateway.App, purge bool
 		e.report(ctx, r, app.ID, gateway.AppStatus{State: "failed", Message: msg})
 		return errors.New(msg)
 	}
-	msg := fmt.Sprintf("removed; the data is kept until %s", e.now().AddDate(0, 0, cluster.RetainDays).UTC().Format("2006-01-02"))
+	// Kept data has no day: nothing deletes it until the app is removed
+	// again with its data deleted (purge).
+	msg := "removed; its data is kept until you delete it"
 	switch {
 	case purge:
 		msg = "removed with its data"
 	case keptShared && !kept:
 		msg = "removed; its database is kept until you delete its data"
 	case keptShared:
-		msg += ", and its database until you delete its data"
-		// Shared databases have no day of their own: they stay until a
-		// remove with delete data.
+		msg = "removed; its data and its database are kept until you delete them"
 	case !kept:
 		msg = "removed; there was nothing on the box"
 	}

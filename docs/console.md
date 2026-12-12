@@ -369,9 +369,9 @@ step follows the newest commit, so push a fix first). Installs on different
 stacks move at the same time; those on one stack take turns. When it is done
 the page says where the site is live and what to ask your AI. **Remove**
 deletes the ArgoCD applications with what they run and waits until their
-pods are gone, then removes the namespace (its data is kept for a week unless
-you ask to delete it now; the stack keeps a record of the kept data until
-then) and forgets the console's record; the page says what was kept. The
+pods are gone, then removes the namespace (its data is kept until you ask
+to delete it: nothing deletes it on its own, and the stack keeps a record of
+the kept data until then) and forgets the console's record; the page says what was kept. The
 repository always stays in Gitea, since it is your code. A removed install's
 name can be used again.
 

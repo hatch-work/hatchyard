@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -79,7 +78,7 @@ func TestEnsureAppNamespaceIsAClosedException(t *testing.T) {
 }
 
 func TestEnsureAppNamespaceNeverLowersAndClearsRetention(t *testing.T) {
-	k, typed := appKube(ownedNS("status", idA, map[string]string{"pod-security.kubernetes.io/enforce": "restricted", DeleteAfterLabel: "2026-12-01"}))
+	k, typed := appKube(ownedNS("status", idA, map[string]string{"pod-security.kubernetes.io/enforce": "restricted", DataKeptLabel: "true", DeleteAfterLabel: "2026-12-01"}))
 	ctx := context.Background()
 	if err := k.EnsureAppNamespace(ctx, "app-status", idA, appLabels("status")); err != nil {
 		t.Fatal(err)
@@ -89,46 +88,60 @@ func TestEnsureAppNamespaceNeverLowersAndClearsRetention(t *testing.T) {
 		t.Fatalf("lowered to %q", ns.Labels["pod-security.kubernetes.io/enforce"])
 	}
 	if _, ok := ns.Labels[DeleteAfterLabel]; ok {
-		t.Fatal("the delete-after mark stayed on a reinstalled app")
+		t.Fatal("the legacy delete-after mark stayed on a reinstalled app")
+	}
+	if _, ok := ns.Labels[DataKeptLabel]; ok {
+		t.Fatal("the data-kept mark stayed on a reinstalled app")
 	}
 }
 
 func TestANewAppNeverAdoptsAnOldOnesData(t *testing.T) {
-	k, typed := appKube(
-		ownedNS("status", idA, map[string]string{DeleteAfterLabel: "2026-12-11"}),
-		&corev1.PersistentVolumeClaim{ObjectMeta: func() metav1.ObjectMeta {
-			m := owned("status-v-data", idA)
-			m.Labels[DeleteAfterLabel] = "2026-12-11"
-			return m
-		}()},
-	)
-	ctx := context.Background()
-	err := k.EnsureAppNamespace(ctx, "app-status", idB, appLabels("status"))
-	if err == nil || !strings.Contains(err.Error(), "kept data of an earlier app") {
+	// The data-kept mark, and the legacy delete-after mark of a server
+	// upgraded from an older version.
+	for _, mark := range []map[string]string{{DataKeptLabel: "true"}, {DeleteAfterLabel: "2026-12-11"}} {
+		pvcMeta := owned("status-v-data", idA)
+		for key, v := range mark {
+			pvcMeta.Labels[key] = v
+		}
+		k, typed := appKube(ownedNS("status", idA, mark), &corev1.PersistentVolumeClaim{ObjectMeta: pvcMeta})
+		ctx := context.Background()
+		err := k.EnsureAppNamespace(ctx, "app-status", idB, appLabels("status"))
+		if err == nil || !strings.Contains(err.Error(), "its data is kept") || !strings.Contains(err.Error(), "purge") || strings.Contains(err.Error(), "2026") {
+			t.Fatalf("%v: err %v", mark, err)
+		}
+		// KeepAppData for another id leaves the old volume marked.
+		if err := k.KeepAppData(ctx, "app-status", idB); err != nil {
+			t.Fatal(err)
+		}
+		pvc, _ := typed.CoreV1().PersistentVolumeClaims("app-status").Get(ctx, "status-v-data", metav1.GetOptions{})
+		if !keptData(pvc.Labels) {
+			t.Fatalf("%v: another app id took the mark off the old volume", mark)
+		}
+		// Only the old id can remove or purge it.
+		if _, err := k.RemoveApp(ctx, "app-status", idB, true); err == nil || !strings.Contains(err.Error(), "not this app's") {
+			t.Fatalf("purge by another id: %v", err)
+		}
+		if _, err := typed.CoreV1().Namespaces().Get(ctx, "app-status", metav1.GetOptions{}); err != nil {
+			t.Fatal("another id deleted the namespace")
+		}
+		// Its own id takes the marks off.
+		if err := k.KeepAppData(ctx, "app-status", idA); err != nil {
+			t.Fatal(err)
+		}
+		pvc, _ = typed.CoreV1().PersistentVolumeClaims("app-status").Get(ctx, "status-v-data", metav1.GetOptions{})
+		if keptData(pvc.Labels) {
+			t.Fatalf("%v: the app's own id could not keep its volume: %v", mark, pvc.Labels)
+		}
+	}
+}
+
+// A namespace of an earlier app of the same name whose data is gone (no
+// kept mark) is refused too, with the same way out.
+func TestANewAppIsRefusedAnEarlierAppsNamespace(t *testing.T) {
+	k, _ := appKube(ownedNS("status", idA, nil))
+	err := k.EnsureAppNamespace(context.Background(), "app-status", idB, appLabels("status"))
+	if err == nil || !strings.Contains(err.Error(), "taken by an earlier app named status") || !strings.Contains(err.Error(), "purge") {
 		t.Fatalf("err %v", err)
-	}
-	// KeepAppData for another id leaves the old volume marked.
-	if err := k.KeepAppData(ctx, "app-status", idB); err != nil {
-		t.Fatal(err)
-	}
-	pvc, _ := typed.CoreV1().PersistentVolumeClaims("app-status").Get(ctx, "status-v-data", metav1.GetOptions{})
-	if pvc.Labels[DeleteAfterLabel] != "2026-12-11" {
-		t.Fatal("another app id took the mark off the old volume")
-	}
-	// Only the old id can remove or purge it.
-	if _, err := k.RemoveApp(ctx, "app-status", idB, true, time.Now()); err == nil || !strings.Contains(err.Error(), "not this app's") {
-		t.Fatalf("purge by another id: %v", err)
-	}
-	if _, err := typed.CoreV1().Namespaces().Get(ctx, "app-status", metav1.GetOptions{}); err != nil {
-		t.Fatal("another id deleted the namespace")
-	}
-	// Its own id takes the mark off.
-	if err := k.KeepAppData(ctx, "app-status", idA); err != nil {
-		t.Fatal(err)
-	}
-	pvc, _ = typed.CoreV1().PersistentVolumeClaims("app-status").Get(ctx, "status-v-data", metav1.GetOptions{})
-	if _, ok := pvc.Labels[DeleteAfterLabel]; ok {
-		t.Fatal("the app's own id could not keep its volume")
 	}
 }
 
@@ -139,7 +152,7 @@ func TestRemoveAppLeavesANamespaceItDoesNotOwn(t *testing.T) {
 	k, typed := appKube(foreign, dep, pvc)
 	ctx := context.Background()
 	for _, purge := range []bool{false, true} {
-		_, err := k.RemoveApp(ctx, "app-foo", idA, purge, time.Now())
+		_, err := k.RemoveApp(ctx, "app-foo", idA, purge)
 		if err == nil || !strings.Contains(err.Error(), "leaves it alone") {
 			t.Fatalf("purge=%v: %v", purge, err)
 		}
@@ -155,7 +168,7 @@ func TestRemoveAppLeavesANamespaceItDoesNotOwn(t *testing.T) {
 		t.Fatalf("the foreign volume was labelled: %v", p.Labels)
 	}
 	ns, _ := typed.CoreV1().Namespaces().Get(ctx, "app-foo", metav1.GetOptions{})
-	if _, ok := ns.Labels[DeleteAfterLabel]; ok {
+	if keptData(ns.Labels) {
 		t.Fatal("the foreign namespace was labelled")
 	}
 }
@@ -163,14 +176,16 @@ func TestRemoveAppLeavesANamespaceItDoesNotOwn(t *testing.T) {
 func TestRemoveAppWithNoNamespaceIsAlreadyRemoved(t *testing.T) {
 	k, _ := appKube()
 	for _, purge := range []bool{false, true} {
-		kept, err := k.RemoveApp(context.Background(), "app-never", idA, purge, time.Now())
+		kept, err := k.RemoveApp(context.Background(), "app-never", idA, purge)
 		if err != nil || kept {
 			t.Fatalf("purge=%v: kept %v err %v", purge, kept, err)
 		}
 	}
 }
 
-func TestRemoveAppKeepsVolumesSevenDays(t *testing.T) {
+// A remove without purge keeps the volumes with a plain data-kept mark and
+// no day: nothing deletes them until a remove with purge.
+func TestRemoveAppKeepsVolumesUntilPurged(t *testing.T) {
 	k, typed := appKube(
 		ownedNS("status", idA, nil),
 		&appsv1.Deployment{ObjectMeta: owned("status", idA)},
@@ -178,11 +193,15 @@ func TestRemoveAppKeepsVolumesSevenDays(t *testing.T) {
 		&corev1.Secret{ObjectMeta: owned("status", idA)},
 		&corev1.ConfigMap{ObjectMeta: owned("status-env", idA)},
 		&networkingv1.Ingress{ObjectMeta: owned("status-h-http", idA)},
-		&corev1.PersistentVolumeClaim{ObjectMeta: owned("status-v-data", idA)},
+		&corev1.PersistentVolumeClaim{ObjectMeta: func() metav1.ObjectMeta {
+			// A volume an older version once marked with a day.
+			m := owned("status-v-data", idA)
+			m.Labels[DeleteAfterLabel] = "2026-12-01"
+			return m
+		}()},
 	)
 	ctx := context.Background()
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	kept, err := k.RemoveApp(ctx, "app-status", idA, false, now)
+	kept, err := k.RemoveApp(ctx, "app-status", idA, false)
 	if err != nil || !kept {
 		t.Fatalf("kept %v err %v", kept, err)
 	}
@@ -196,31 +215,49 @@ func TestRemoveAppKeepsVolumesSevenDays(t *testing.T) {
 		t.Fatal("the ingress stayed")
 	}
 	pvc, err := typed.CoreV1().PersistentVolumeClaims("app-status").Get(ctx, "status-v-data", metav1.GetOptions{})
-	if err != nil || pvc.Labels[DeleteAfterLabel] != "2026-12-11" {
+	if err != nil || pvc.Labels[DataKeptLabel] != "true" {
 		t.Fatalf("volume %+v %v", pvc.Labels, err)
 	}
-	ns, _ := typed.CoreV1().Namespaces().Get(ctx, "app-status", metav1.GetOptions{})
-	if ns.Labels[DeleteAfterLabel] != "2026-12-11" {
-		t.Fatalf("namespace labels %v", ns.Labels)
+	if _, ok := pvc.Labels[DeleteAfterLabel]; ok {
+		t.Fatalf("the volume still has a day: %v", pvc.Labels)
 	}
-	if gone, err := k.SweepRetained(ctx, now.AddDate(0, 0, 7)); err != nil || len(gone) != 0 {
-		t.Fatalf("sweep on the day: %v %v", gone, err)
+	ns, err := typed.CoreV1().Namespaces().Get(ctx, "app-status", metav1.GetOptions{})
+	if err != nil || ns.Labels[DataKeptLabel] != "true" {
+		t.Fatalf("namespace labels %v %v", ns.Labels, err)
 	}
-	if gone, err := k.SweepRetained(ctx, now.AddDate(0, 0, 8)); err != nil || len(gone) != 1 || gone[0] != "app-status" {
-		t.Fatalf("sweep after the day: %v %v", gone, err)
+	if _, ok := ns.Labels[DeleteAfterLabel]; ok {
+		t.Fatalf("the namespace has a day: %v", ns.Labels)
+	}
+}
+
+// Kept data is deleted only by a later remove with purge, by the same id.
+func TestRemoveAppPurgesDataKeptEarlier(t *testing.T) {
+	k, typed := appKube(ownedNS("status", idA, nil), &corev1.PersistentVolumeClaim{ObjectMeta: owned("status-v-data", idA)})
+	ctx := context.Background()
+	if kept, err := k.RemoveApp(ctx, "app-status", idA, false); err != nil || !kept {
+		t.Fatalf("kept %v err %v", kept, err)
+	}
+	if _, err := typed.CoreV1().Namespaces().Get(ctx, "app-status", metav1.GetOptions{}); err != nil {
+		t.Fatal("a remove without purge deleted the namespace")
+	}
+	if kept, err := k.RemoveApp(ctx, "app-status", idA, true); err != nil || kept {
+		t.Fatalf("purge: kept %v err %v", kept, err)
+	}
+	if _, err := typed.CoreV1().Namespaces().Get(ctx, "app-status", metav1.GetOptions{}); err == nil {
+		t.Fatal("the purge left the namespace")
 	}
 }
 
 func TestRemoveAppPurgeDeletesItsOwnNamespace(t *testing.T) {
 	k, typed := appKube(ownedNS("status", idA, nil))
 	ctx := context.Background()
-	if _, err := k.RemoveApp(ctx, "app-status", idA, true, time.Now()); err != nil {
+	if _, err := k.RemoveApp(ctx, "app-status", idA, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := typed.CoreV1().Namespaces().Get(ctx, "app-status", metav1.GetOptions{}); err == nil {
 		t.Fatal("the namespace stayed")
 	}
-	if _, err := k.RemoveApp(ctx, "gitea", idA, true, time.Now()); err == nil {
+	if _, err := k.RemoveApp(ctx, "gitea", idA, true); err == nil {
 		t.Fatal("removed a namespace that is not an app's")
 	}
 }

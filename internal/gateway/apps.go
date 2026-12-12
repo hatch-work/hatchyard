@@ -235,6 +235,9 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	}
 	if err := g.store.InsertApp(a, randomHex(24)); err != nil {
 		if errors.Is(err, store.ErrAppTaken) {
+			if old, err := g.store.AppByName(in.Name); err == nil && keepsData(old) {
+				return App{}, refuse(http.StatusConflict, "%s", keptDataHoldsName(old))
+			}
 			return App{}, refuse(http.StatusConflict, "an app named %s already exists", in.Name)
 		}
 		return App{}, fmt.Errorf("the app could not be stored: %w", err)
@@ -387,6 +390,17 @@ func (g *Gateway) AppByName(ctx context.Context, name string) (App, error) {
 	g.markWithdrawn(&a)
 	g.fillDependencies(&a)
 	return g.peeredWithSleep(a)
+}
+
+// keepsData reports whether a is removed with its data kept on the box.
+func keepsData(a App) bool { return a.State == "removed" && a.DataKept }
+
+// keptDataHoldsName says, in plain words, why a new app may not take the
+// name of a removed app whose data is kept, and how to free it. A new app
+// never takes over another app's data.
+func keptDataHoldsName(a App) string {
+	return fmt.Sprintf("the name %s is taken: an app of that name (recipe %s) was removed and its data is kept. "+
+		"Choose another name, install %s again to use its data, or remove %s again with purge to delete its data and free the name", a.Name, a.Recipe, a.Name, a.Name)
 }
 
 // DeleteApp forgets an app and every value kept for it. Only an app with

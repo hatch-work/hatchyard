@@ -1957,7 +1957,7 @@ Needs the right `apps:read`. 2 tools. The template's own key does not hold this 
 
 #### `apps.list`
 
-List the apps on this stack: name, recipe, version, size, state and addresses. A removed app whose data is kept is listed with the day its data is deleted (data\_kept\_until); one removed with its data is not listed.
+List the apps on this stack: name, recipe, version, size, state and addresses. A removed app whose data is kept is listed with data\_kept: its data stays until it is removed again with purge. One removed with its data is not listed.
 
 No inputs.
 
@@ -2127,12 +2127,12 @@ Needs the right `apps:admin`. 1 tool. The template's own key does not hold this 
 
 #### `apps.remove`
 
-Remove an app, or a template install made with templates.install (the ArgoCD applications it made go first; its Git repository stays; one made in the console is removed there). Its data is kept 7 days unless purge is true.
+Remove an app, or a template install made with templates.install (the ArgoCD applications it made go first; its Git repository stays; one made in the console is removed there). With purge its data is deleted at once; without, its data is kept until it is removed again with purge.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
 | `name` | string | required | The app's name |
-| `purge` | boolean | optional | Delete the app's data at once instead of keeping it 7 days |
+| `purge` | boolean | optional | Delete the app's data at once. Without it the data is kept until the app is removed again with purge. |
 
 Example call:
 

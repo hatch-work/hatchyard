@@ -82,7 +82,7 @@ func TestLiveUptimeKuma(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := &Engine{Cluster: kube, Gateway: inProcess{g}, Recipes: recipesfs.FS, Domain: domain, Log: func(s string) { t.Log(s) }}
-	t.Cleanup(func() { _, _ = kube.RemoveApp(context.Background(), app.Namespace, app.ID, true, time.Now()) })
+	t.Cleanup(func() { _, _ = kube.RemoveApp(context.Background(), app.Namespace, app.ID, true) })
 
 	req := gateway.InstallRequest{ID: "live-1", Kind: "recipe", Action: "add", App: app.ID, Recipe: app.Recipe + "@" + app.RecipeVersion}
 	res, err := e.Run(ctx, req)

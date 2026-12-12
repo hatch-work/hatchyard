@@ -214,8 +214,6 @@ type agent struct {
 	// agentKey is the box's agent key once a recipe request loaded it; it
 	// is scrubbed like the operator key.
 	agentKey string
-	// lastSweep is when kept app data was last swept.
-	lastSweep time.Time
 	// nextBackupLook is when the agent next looks whether a backup round
 	// is due.
 	nextBackupLook time.Time
@@ -383,7 +381,6 @@ func (a *agent) loop(ctx context.Context) {
 	a.logf(ctx, slog.LevelInfo, "waiting for install requests from %s", a.url)
 	b := backoff{}
 	for ctx.Err() == nil {
-		obs.Safely(ctx, "the sweep of kept app data", func() { a.maybeSweep(ctx) })
 		obs.Safely(ctx, "the backup round", func() { a.maybeBackup(ctx) })
 		obs.Safely(ctx, "the count of database connections", func() { a.maybeCountConnections(ctx) })
 		obs.Safely(ctx, "the look at the data disk", func() { a.maybeReportDataDisk(ctx) })

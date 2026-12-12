@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -26,8 +25,14 @@ import (
 const (
 	AppLabel       = "hatchyard.dev/app"
 	ManagedByLabel = "app.kubernetes.io/managed-by"
-	// DeleteAfterLabel marks a kept volume (and its namespace) with the day
-	// after which the sweep deletes it, as YYYY-MM-DD.
+	// DataKeptLabel ("true") marks the volumes and namespace of a removed
+	// app whose data is kept. Nothing deletes them on its own: they stay
+	// until the app is removed again with purge.
+	DataKeptLabel = "hatchyard.dev/data-kept"
+	// DeleteAfterLabel is the legacy mark older versions put on kept data,
+	// with a day after which they deleted it. Servers upgraded from them
+	// still carry it. Nothing acts on its day any more; it counts as kept
+	// data and is cleared with DataKeptLabel.
 	DeleteAfterLabel = "hatchyard.dev/delete-after"
 	// AppNamespacePrefix starts every app namespace.
 	AppNamespacePrefix = "app-"
@@ -62,9 +67,6 @@ func (k *Kube) ownedNamespace(ctx context.Context, ns, appID string) (bool, erro
 	}
 	return true, nil
 }
-
-// RetainDays is how long a removed app's volumes are kept.
-const RetainDays = 7
 
 var appNamespaceRe = regexp.MustCompile(`^app-[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?$`)
 
@@ -134,10 +136,10 @@ func (k *Kube) EnsureAppNamespace(ctx context.Context, ns, appID string, labels 
 		return fmt.Errorf("namespace %s already exists and is not app %s's; choose another app name", ns, app)
 	}
 	if got.Labels[AppIDLabel] != appID {
-		if day := got.Labels[DeleteAfterLabel]; day != "" {
-			return fmt.Errorf("namespace %s holds the kept data of an earlier app named %s until %s; choose another app name, or wait until then", ns, app, day)
+		if keptData(got.Labels) {
+			return fmt.Errorf("the name %s is taken: an earlier app named %s was removed and its data is kept. Choose another app name, or remove that app again with its data deleted (purge) to free the name", app, app)
 		}
-		return fmt.Errorf("namespace %s belongs to an earlier app named %s; choose another app name", ns, app)
+		return fmt.Errorf("the name %s is taken by an earlier app named %s. Choose another app name, or remove that app with its data deleted (purge) to free the name", app, app)
 	}
 	if got.Labels == nil {
 		got.Labels = map[string]string{}
@@ -150,6 +152,7 @@ func (k *Kube) EnsureAppNamespace(ctx context.Context, ns, appID string, labels 
 		}
 		got.Labels[key] = v
 	}
+	delete(got.Labels, DataKeptLabel)
 	delete(got.Labels, DeleteAfterLabel)
 	if _, err := nss.Update(ctx, got, metav1.UpdateOptions{FieldManager: fieldManager}); err != nil {
 		return fmt.Errorf("could not label namespace %s: %w", ns, err)
@@ -297,27 +300,4 @@ func (k *Kube) AppLogTail(ctx context.Context, ns, app string, lines int) string
 		return ""
 	}
 	return scrubLog(strings.TrimRight(string(raw), "\n"))
-}
-
-// SweepRetained deletes the kept app namespaces (with their volumes) whose
-// day has passed, and returns their names. Only namespaces named app-<name>,
-// made by Hatchyard and marked by RemoveApp are touched.
-func (k *Kube) SweepRetained(ctx context.Context, now time.Time) ([]string, error) {
-	list, err := k.typed.CoreV1().Namespaces().List(ctx, metav1.ListOptions{LabelSelector: DeleteAfterLabel + "," + ManagedByLabel + "=hatchyard"})
-	if err != nil {
-		return nil, fmt.Errorf("could not list the kept app namespaces: %w", err)
-	}
-	today := now.UTC().Format("2006-01-02")
-	var out []string
-	for _, ns := range list.Items {
-		day := ns.Labels[DeleteAfterLabel]
-		if !appNamespaceRe.MatchString(ns.Name) || day == "" || day >= today {
-			continue
-		}
-		if err := k.DeleteNamespace(ctx, ns.Name); err != nil {
-			return out, err
-		}
-		out = append(out, ns.Name)
-	}
-	return out, nil
 }

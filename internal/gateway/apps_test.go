@@ -352,7 +352,8 @@ func TestAppsToolsFollowScopes(t *testing.T) {
 }
 
 // apps.list leaves out an app removed with its data, and shows one whose
-// data is kept with the day it is deleted.
+// data is kept with no deletion day: an older agent's day is not true any
+// more, so it is worded away.
 func TestAppsListLeavesOutPurgedApps(t *testing.T) {
 	h := newAppsHarness(t)
 	kept := h.createApp(t, "kept", "uptime-kuma")
@@ -368,7 +369,8 @@ func TestAppsListLeavesOutPurgedApps(t *testing.T) {
 	read := appsSession(t, h, "apps:read")
 	text, isErr := callText(t, read, "apps.list", map[string]any{})
 	if isErr || strings.Contains(text, `"purged"`) || !strings.Contains(text, `"name":"kept"`) ||
-		!strings.Contains(text, `"data_kept":true,"data_kept_until":"2026-12-18"`) {
+		!strings.Contains(text, `"data_kept":true`) || strings.Contains(text, "data_kept_until") || strings.Contains(text, "2026-12-18") ||
+		!strings.Contains(text, "removed; its data is kept until you delete it") {
 		t.Fatalf("apps.list: %s", text)
 	}
 	if text, isErr := callText(t, read, "apps.get", map[string]any{"name": "purged"}); !isErr || !strings.Contains(text, "removed with its data") {

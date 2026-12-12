@@ -43,14 +43,14 @@ func AppsBundle(g *Gateway) Bundle {
 		`"value":{"type":"string","description":"Its value. Write-only: never shown or logged."}` +
 		`},"required":["app","name","value"],"additionalProperties":false}`)
 	controlSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"}},"required":["name"],"additionalProperties":false}`)
-	removeSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"},"purge":{"type":"boolean","description":"Delete the app's data at once instead of keeping it 7 days"}},"required":["name"],"additionalProperties":false}`)
+	removeSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"},"purge":{"type":"boolean","description":"Delete the app's data at once. Without it the data is kept until the app is removed again with purge."}},"required":["name"],"additionalProperties":false}`)
 	read := []string{"apps.list", "apps.get"}
 	deploy := append(append([]string{}, read...), "apps.install", "apps.set_secret", "apps.restart", "apps.stop", "apps.start")
 	admin := append(append([]string{}, deploy...), "apps.remove")
 	return Bundle{
 		Name: "apps",
 		Tools: []Tool{
-			{Name: "apps.list", Description: "List the apps on this stack: " + listWords + ". A removed app whose data is kept is listed with the day its data is deleted (data_kept_until); one removed with its data is not listed.", InputSchema: json.RawMessage(`{"type":"object"}`),
+			{Name: "apps.list", Description: "List the apps on this stack: " + listWords + ". A removed app whose data is kept is listed with data_kept: its data stays until it is removed again with purge. One removed with its data is not listed.", InputSchema: json.RawMessage(`{"type":"object"}`),
 				Handler: func(ctx HandlerContext, _ json.RawMessage) (json.RawMessage, error) {
 					apps, err := g.ListApps(context.Background())
 					if err != nil {
@@ -116,7 +116,7 @@ func AppsBundle(g *Gateway) Bundle {
 				Handler: g.mcpAppControl("stop", g.StopApp, "The app is stopped. Start it with apps.start.")},
 			{Name: "apps.start", Description: "Start an app that was stopped. Nothing happens for an app that runs.", InputSchema: controlSchema,
 				Handler: g.mcpAppControl("start", g.StartApp, "The app is starting; check on it with apps.get.")},
-			{Name: "apps.remove", Description: "Remove an app, or a template install made with templates.install (the ArgoCD applications it made go first; its Git repository stays; one made in the console is removed there). Its data is kept 7 days unless purge is true.", InputSchema: removeSchema,
+			{Name: "apps.remove", Description: "Remove an app, or a template install made with templates.install (the ArgoCD applications it made go first; its Git repository stays; one made in the console is removed there). With purge its data is deleted at once; without, its data is kept until it is removed again with purge.", InputSchema: removeSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Name  string `json:"name"`
@@ -228,11 +228,9 @@ type appView struct {
 	Message     string            `json:"message,omitempty"`
 	URLs        []string          `json:"urls"`
 	Credentials []string          `json:"credentials_bound"`
-	// DataKept says a removed app's data is kept; DataKeptUntil is the
-	// day after which it is deleted, when it has one (a database on the
-	// server's shared instance is kept until its data is deleted).
-	DataKept      bool   `json:"data_kept,omitempty"`
-	DataKeptUntil string `json:"data_kept_until,omitempty"`
+	// DataKept says a removed app's data is kept. It has no day: the
+	// data stays until the app is removed again with purge.
+	DataKept bool `json:"data_kept,omitempty"`
 	// Progress is a template install's run that an AI started
 	// (templates.install, apps.remove): its steps and how far it got.
 	Progress *templateProgress `json:"progress,omitempty"`
@@ -243,9 +241,10 @@ type appView struct {
 // it out; the record stays until the console forgets it.
 func gone(a App) bool { return a.State == "removed" && !a.DataKept }
 
-// keptUntilRe finds the day in the message the agent reports for a
-// removed app whose data is kept (engine.remove).
-var keptUntilRe = regexp.MustCompile(`kept until (\d{4}-\d{2}-\d{2})`)
+// oldKeptUntilRe finds the deletion day older agents put in the message
+// of a removed app whose data is kept. Nothing deletes kept data any
+// more, so that day is not true: viewOf words it as it is now.
+var oldKeptUntilRe = regexp.MustCompile(`the data is kept until \d{4}-\d{2}-\d{2}`)
 
 // sizesHidden says the server allows only the smallest size, as a hosted
 // standard plan does: there is no size to choose, so the MCP tools leave
@@ -276,9 +275,7 @@ func (g *Gateway) viewOf(a App) appView {
 	}
 	if a.State == "removed" && a.DataKept {
 		v.DataKept = true
-		if m := keptUntilRe.FindStringSubmatch(a.Message); m != nil {
-			v.DataKeptUntil = m[1]
-		}
+		v.Message = oldKeptUntilRe.ReplaceAllString(a.Message, "its data is kept until you delete it")
 	}
 	return v
 }
@@ -315,6 +312,9 @@ func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, con
 	switch {
 	case err == nil:
 		if a.Recipe != recipe {
+			if keepsData(a) {
+				return nil, errors.New(keptDataHoldsName(a))
+			}
 			return nil, fmt.Errorf("an app named %s already exists with recipe %s; choose another name", name, a.Recipe)
 		}
 		if a.State != "new" && a.State != "removed" && a.State != "failed" {

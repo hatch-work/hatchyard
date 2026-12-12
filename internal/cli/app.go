@@ -295,7 +295,7 @@ func appRemove(args []string, io IO) int {
 	fs := newFlagSet("app remove", io)
 	var f installFlags
 	f.bind(fs)
-	purge := fs.Bool("purge", false, "delete the app's data at once instead of keeping it 7 days")
+	purge := fs.Bool("purge", false, "delete the app's data at once; without it the data is kept until the app is removed again with --purge")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2

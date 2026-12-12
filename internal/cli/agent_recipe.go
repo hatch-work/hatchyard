@@ -9,12 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	recipesfs "github.com/hatch-work/hatchyard/recipes"
 	templatesfs "github.com/hatch-work/hatchyard/templates"
@@ -30,10 +28,6 @@ import (
 // recipeCatalogFS is the recipe catalog the box trusts: the one built into
 // hatchyard. Tests replace it.
 var recipeCatalogFS fs.FS = recipesfs.FS
-
-// agentSweepEvery is how often the agent deletes kept app data whose day
-// has passed.
-const agentSweepEvery = 24 * time.Hour
 
 var appIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
@@ -94,16 +88,6 @@ var newRecipeRunner = func(cfg *config.Install, opKey, agentKey string, log func
 		Wildcard:     cfg.WildcardZone(),
 		Log:          log,
 	}}, nil
-}
-
-// sweepRetained deletes the kept data of removed apps whose day has
-// passed. Tests replace it.
-var sweepRetained = func(ctx context.Context, cfg *config.Install) ([]string, error) {
-	kube, _, err := cluster.Connect(cfg.Kubeconfig)
-	if err != nil {
-		return nil, err
-	}
-	return kube.SweepRetained(ctx, time.Now())
 }
 
 // agentKey is HATCHYARD_AGENT_KEY, or the key hatchyard up saved in dir,
@@ -263,24 +247,4 @@ func (b agentBlocks) EnsureBlock(ctx context.Context, name string) (bool, error)
 		return false, err
 	}
 	return true, nil
-}
-
-// maybeSweep deletes expired kept app data once a day.
-func (a *agent) maybeSweep(ctx context.Context) {
-	if !a.lastSweep.IsZero() && time.Since(a.lastSweep) < agentSweepEvery {
-		return
-	}
-	a.lastSweep = time.Now()
-	cfg, err := config.LoadInstall(a.dir)
-	if err != nil {
-		a.logf(ctx, slog.LevelError, "could not read the install to delete kept app data: %s", sentence(err))
-		return
-	}
-	gone, err := sweepRetained(ctx, cfg)
-	for _, ns := range gone {
-		a.logf(ctx, slog.LevelInfo, "deleted the kept data of removed app namespace %s", ns)
-	}
-	if err != nil {
-		a.logf(ctx, slog.LevelError, "could not delete kept app data: %s", a.scrub(sentence(err)))
-	}
 }
