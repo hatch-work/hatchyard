@@ -326,7 +326,7 @@ func appRemove(args []string, io IO) int {
 	if err != nil {
 		return fail(io, err)
 	}
-	kept := fmt.Sprintf("its data is kept %d days", 7)
+	kept := "its data is kept until you remove it again with --purge"
 	if *purge {
 		kept = "its data is deleted too"
 	}
