@@ -50,11 +50,7 @@ func (s *Server) signInSettingFor(ctx context.Context, in *Install, hosted bool)
 		var ready bool
 		ready, err = s.store.issuerReady(in.ID, gatewayAudience(in.URL))
 		if err == nil {
-			v := &signInSetting{Hosted: hosted, On: on, Ready: ready}
-			if !hosted && !on {
-				v.Blocked = s.signInBlocked(in)
-			}
-			return v
+			return &signInSetting{Hosted: hosted, On: on, Ready: ready, Blocked: s.signInBlocked(in)}
 		}
 	}
 	s.log.ErrorContext(ctx, "the workspace's sign-in setting could not be read", "install_id", in.ID, "err", err)
@@ -106,13 +102,20 @@ func (s *Server) signInOn(w http.ResponseWriter, r *http.Request, in *Install, a
 	} else if err != nil {
 		panic(err)
 	}
-	g, err := s.pushIssuer(r.Context(), *in)
+	g, err := s.pushIssuer(r.Context(), *in, false)
 	if err != nil || g.SetAt.IsZero() {
 		if err2 := s.store.setInstallSignIn(in.TeamID, in.ID, false); err2 != nil && !errors.Is(err2, ErrNotFound) {
 			panic(err2)
 		}
 		if err2 := s.store.clearIssuerSet(in.ID); err2 != nil {
 			panic(err2)
+		}
+		// The gateway may have taken the policy before the failure (an
+		// answer lost on the way back): take it back, when it is ours.
+		if err != nil && !errors.Is(err, errForeignIssuer) {
+			if err2 := s.clearOwnIssuer(r.Context(), in); err2 != nil {
+				s.log.WarnContext(r.Context(), "a policy a failed turn-on may have left could not be cleared", "install_id", in.ID, "err", err2)
+			}
 		}
 		msg := "This workspace's gateway is too old for sign-in. Upgrade the server with sudo hatchyard upgrade, then turn sign-in on again."
 		if err != nil {
@@ -142,33 +145,24 @@ func (s *Server) signInOff(w http.ResponseWriter, r *http.Request, in *Install, 
 	if err != nil {
 		panic(err)
 	}
-	cleared := false
-	var gwErr error
-	if c, ok := s.installClient(in); !ok {
-		gwErr = errKeyUnopened
-	} else {
-		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
-		gwErr = c.ClearTrustedIssuer(ctx)
-		cancel()
-		if client.StatusCode(gwErr) == http.StatusNotFound {
-			// A gateway older than access tokens never took a policy.
-			gwErr = nil
-		}
-		cleared = gwErr == nil
-	}
+	// Only a policy this console set for this workspace is cleared: one
+	// for another issuer is not the console's to remove.
+	gwErr := s.clearOwnIssuer(r.Context(), in)
+	cleared := gwErr == nil
 	detail := "install " + in.ID + ": " + strconv.Itoa(ended) + " signed-in apps disconnected"
 	if !cleared {
 		detail += "; the gateway could not be told"
 	}
 	s.audit(accountID, "gateway_signin_off", detail)
-	apps := "No app was signed in."
+	apps := "No app had signed in on a Hatchyard page."
 	switch ended {
 	case 0:
 	case 1:
-		apps = "1 app signed in to it was disconnected."
+		apps = "1 app that signed in on a Hatchyard page was disconnected."
 	default:
-		apps = strconv.Itoa(ended) + " apps signed in to it were disconnected."
+		apps = strconv.Itoa(ended) + " apps that signed in on a Hatchyard page were disconnected."
 	}
+	apps += " No app, Hatch included, gets a new sign-in token for it."
 	if !cleared {
 		s.log.WarnContext(r.Context(), "a workspace's gateway could not be told to stop accepting sign-in tokens", "install_id", in.ID, "err", gwErr)
 		s.renderInstallEditNotice(w, r, in, "Sign-in is off: the console makes no more sign-in tokens for this workspace. "+apps+
@@ -178,11 +172,49 @@ func (s *Server) signInOff(w http.ResponseWriter, r *http.Request, in *Install, 
 	s.renderInstallEditNotice(w, r, in, "Sign-in is off. "+apps+" AI apps connect to this workspace with API keys only.")
 }
 
+// clearOwnIssuer clears in's gateway's trusted issuer policy when it is
+// the one this console set for in (its issuer and install id); any other
+// policy, or none, is left as it is.
+func (s *Server) clearOwnIssuer(ctx context.Context, in *Install) error {
+	var id int64
+	err := s.store.db.QueryRow(`SELECT id FROM mcp_gateways WHERE install_row = ?`, in.ID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Never pushed: the console set nothing there.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	c, ok := s.installClient(in)
+	if !ok {
+		return errKeyUnopened
+	}
+	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+	defer cancel()
+	have, err := c.TrustedIssuer(ctx)
+	if err != nil {
+		if client.StatusCode(err) == http.StatusNotFound {
+			return nil
+		}
+		return err
+	}
+	if have == nil || have.Issuer != s.publicURL || have.InstallID != id {
+		return nil
+	}
+	if err := c.ClearTrustedIssuer(ctx); err != nil && client.StatusCode(err) != http.StatusNotFound {
+		return err
+	}
+	return nil
+}
+
 // signInGatewayProblem says in plain words why the gateway did not take a
 // sign-in change.
 func signInGatewayProblem(err error) string {
 	if errors.Is(err, errKeyUnopened) {
 		return keyUnreadable
+	}
+	if errors.Is(err, errForeignIssuer) {
+		return "This workspace's gateway already accepts sign-in tokens from another console, or for another entry of this same server here. The console does not change that. Its operator can clear it with DELETE /api/admin/trusted-issuer, then turn sign-in on here."
 	}
 	switch gatewayProblem(err) {
 	case problemKey:
@@ -223,12 +255,23 @@ func (s *Store) setInstallSignIn(teamID int64, installRow string, on bool) error
 	return nil
 }
 
-// signInWanted says whether installRow's gateway should trust this
-// console: a live order registered it, or a team admin turned sign-in on.
-func (s *Store) signInWanted(installRow string) (bool, error) {
+// signInStateOf says whether a live order registered installRow
+// (ordered) and whether a team admin turned sign-in on for it (optedIn).
+func (s *Store) signInStateOf(installRow string) (ordered, optedIn bool, err error) {
+	var o, on int
+	err = s.db.QueryRow(`SELECT i.mcp_signin, EXISTS (SELECT 1 FROM orders o WHERE o.install_row = i.id AND o.state != ?)
+		FROM installs i WHERE i.id = ?`, orderDeleted, installRow).Scan(&on, &o)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	return o == 1, on == 1, err
+}
+
+// audienceTakenElsewhere says whether another of this console's gateway
+// rows with g's address holds the policy: the same server added twice.
+func (s *Store) audienceTakenElsewhere(g mcpGateway) (bool, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT count(*) FROM installs i WHERE i.id = ? AND (i.mcp_signin = 1
-		OR EXISTS (SELECT 1 FROM orders o WHERE o.install_row = i.id AND o.state != ?))`, installRow, orderDeleted).Scan(&n)
+	err := s.db.QueryRow(`SELECT count(*) FROM mcp_gateways WHERE audience = ? AND id != ? AND issuer_set_at IS NOT NULL`, g.Audience, g.ID).Scan(&n)
 	return n > 0, err
 }
 

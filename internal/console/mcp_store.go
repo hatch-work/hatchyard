@@ -177,7 +177,8 @@ func (s *Store) deleteMCPRequest(idHash string) error {
 // the grant g and the code (by hash) bound to the request's redirect
 // address and PKCE challenge, and marks the client used, in one
 // transaction. ErrNotFound when the request is gone or names another
-// client, so of two finishes only one gets a code.
+// client, so of two finishes only one gets a code, or when the gateway no
+// longer takes sign-in tokens.
 func (s *Store) issueMCPCode(reqHash string, g mcpGrant, codeHash string, expires time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -191,6 +192,13 @@ func (s *Store) issueMCPCode(reqHash string, g mcpGrant, codeHash string, expire
 	}
 	if err != nil {
 		return err
+	}
+	// The gateway may have been turned off while the member chose: no
+	// grant for a gateway that takes no tokens.
+	if gw, err := gatewayByID(tx, g.TeamID, g.GatewayID); err != nil {
+		return err
+	} else if gw.SetAt.IsZero() {
+		return ErrNotFound
 	}
 	if _, err := tx.Exec(`DELETE FROM mcp_requests WHERE id_hash = ?`, reqHash); err != nil {
 		return err

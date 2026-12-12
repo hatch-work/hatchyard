@@ -2,12 +2,14 @@ package console
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
@@ -233,5 +235,91 @@ func TestSignInUnreachableStaysOff(t *testing.T) {
 	}
 	if optedIn(t, f.e, h.row) {
 		t.Fatal("sign-in was left on for a gateway that never took it")
+	}
+}
+
+// A hand-added gateway that already trusts another issuer is left alone:
+// Turn on refuses, and Turn off does not clear the other policy.
+func TestSignInLeavesAForeignIssuer(t *testing.T) {
+	f := newMCPFix(t)
+	h := f.newHandGateway(t, "Shared", "f", true)
+	foreign := gateway.TrustedIssuer{Issuer: "https://other.example.test", JWKSURI: "https://other.example.test/jwks",
+		Audience: h.srv.URL, InstallID: 77, KidPrefix: "at-", Typ: "at+jwt", MaxTTL: 600}
+	if err := h.g.SetTrustedIssuer(&foreign); err != nil {
+		t.Fatal(err)
+	}
+	// Off on a never-enabled workspace: nothing of the other issuer's goes.
+	if rec := f.signIn(f.admin, h.row, "off"); rec.Code != http.StatusOK {
+		t.Fatalf("off: %d", rec.Code)
+	}
+	if p := h.g.TrustedIssuerPolicy(); p == nil || *p != foreign {
+		t.Fatalf("turning off cleared another issuer's policy: %+v", p)
+	}
+	rec := f.signIn(f.admin, h.row, "on")
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "another console") {
+		t.Fatalf("on over a foreign policy: %d %s", rec.Code, rec.Body.String())
+	}
+	if p := h.g.TrustedIssuerPolicy(); p == nil || *p != foreign || optedIn(t, f.e, h.row) {
+		t.Fatalf("a foreign policy was replaced: %+v", p)
+	}
+	// The sweep leaves it too, even with the row set by hand.
+	if err := f.e.store.setInstallSignIn(f.team, h.row, true); err != nil {
+		t.Fatal(err)
+	}
+	f.e.srv.SweepIssuers(context.Background())
+	if p := h.g.TrustedIssuerPolicy(); p == nil || *p != foreign {
+		t.Fatalf("the sweep replaced a foreign policy: %+v", p)
+	}
+}
+
+// A consent page opened before Turn off gives no code after it.
+func TestSignInOffDuringConsent(t *testing.T) {
+	f := newMCPFix(t)
+	h := f.newHandGateway(t, "Lab", "9", true)
+	if rec := f.signIn(f.admin, h.row, "on"); rec.Code != http.StatusOK {
+		t.Fatalf("on: %d", rec.Code)
+	}
+	if rec := f.admin.do("GET", f.authorizeURL(h.srv.URL, nil), nil); rec.Header().Get("Location") != consentPath {
+		t.Fatalf("authorize: %d", rec.Code)
+	}
+	body := f.admin.do("GET", consentPath, nil).Body.String()
+	if rec := f.signIn(f.admin, h.row, "off"); rec.Code != http.StatusOK {
+		t.Fatalf("off: %d", rec.Code)
+	}
+	ans := f.admin.do("POST", consentPath, url.Values{"csrf": {csrfField.FindStringSubmatch(body)[1]}, "scope": {hiddenField(t, body, "scope")},
+		"request": {hiddenField(t, body, "request")}, "decision": {"allow"}})
+	if strings.Contains(ans.Header().Get("Location"), "code=") {
+		t.Fatalf("a code was given for a gateway turned off: %q", ans.Header().Get("Location"))
+	}
+	var n int
+	if err := f.e.store.db.QueryRow(`SELECT count(*) FROM mcp_grants g JOIN mcp_gateways w ON w.id = g.gateway_id WHERE w.install_row = ? AND g.revoked_at IS NULL`, h.row).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("live grants after off: %d %v", n, err)
+	}
+}
+
+// The store refuses a code for a gateway that no longer takes sign-in,
+// even when the page's own check came before Turn off.
+func TestIssueCodeChecksTheGateway(t *testing.T) {
+	f := newMCPFix(t)
+	h := f.newHandGateway(t, "Lab", "8", true)
+	if rec := f.signIn(f.admin, h.row, "on"); rec.Code != http.StatusOK {
+		t.Fatalf("on: %d", rec.Code)
+	}
+	var gwID int64
+	if err := f.e.store.db.QueryRow(`SELECT id FROM mcp_gateways WHERE install_row = ?`, h.row).Scan(&gwID); err != nil {
+		t.Fatal(err)
+	}
+	now := f.e.clock.Now()
+	if err := f.e.store.putMCPRequest("", mcpRequest{IDHash: "req-hash", ClientID: f.client, RedirectURI: mcpRedirect, State: mcpState,
+		CodeChallenge: pkceChallenge(mcpVerifier), Resource: h.srv.URL, Scope: gateway.GatewayScope, CreatedAt: now, ExpiresAt: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.signIn(f.admin, h.row, "off"); rec.Code != http.StatusOK {
+		t.Fatalf("off: %d", rec.Code)
+	}
+	g := mcpGrant{ID: strings.Repeat("ab", 16), ClientID: f.client, AccountID: f.adminID, TeamID: f.team, Role: RoleAdmin, GatewayID: gwID,
+		Scope: "apps:read", CreatedAt: now, LastUsedAt: now}
+	if err := f.e.store.issueMCPCode("req-hash", g, "code-hash", now.Add(time.Minute)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a code for a gateway turned off: %v", err)
 	}
 }

@@ -43,6 +43,10 @@ const (
 // errKeyUnopened is the install's stored operator key not opening.
 var errKeyUnopened = errors.New("the stored operator key could not be opened")
 
+// errForeignIssuer is a hand-added gateway that already trusts another
+// issuer, or this console for another of its rows: it is left alone.
+var errForeignIssuer = errors.New("the gateway already trusts another issuer")
+
 // mcpGateway is one row of mcp_gateways, with its install.
 type mcpGateway struct {
 	ID       int64
@@ -127,13 +131,19 @@ func (s *Store) signInInstalls() ([]Install, error) {
 	return out, rows.Err()
 }
 
+// signInLive is the condition, on installs i, that the install should
+// take sign-in tokens: a live order registered it (its one argument is
+// orderDeleted), or a team admin turned sign-in on. A gateway that fails
+// it is no resource a token is made for, whatever issuer_set_at says.
+const signInLive = `(i.mcp_signin = 1 OR EXISTS (SELECT 1 FROM orders o WHERE o.install_row = i.id AND o.state != ?))`
+
 // teamGatewayFor is the gateway of one of teamID's installs whose audience
 // is audience and whose policy is in place, or ErrNotFound.
 func (s *Store) teamGatewayFor(teamID int64, audience string) (mcpGateway, error) {
 	var g mcpGateway
 	var set string
 	err := s.db.QueryRow(`SELECT g.id, g.audience, g.issuer_set_at, i.id FROM mcp_gateways g JOIN installs i ON i.id = g.install_row
-		WHERE i.team_id = ? AND g.audience = ? AND g.issuer_set_at IS NOT NULL`, teamID, audience).Scan(&g.ID, &g.Audience, &set, &g.Install.ID)
+		WHERE i.team_id = ? AND g.audience = ? AND g.issuer_set_at IS NOT NULL AND `+signInLive, teamID, audience, orderDeleted).Scan(&g.ID, &g.Audience, &set, &g.Install.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return mcpGateway{}, ErrNotFound
 	}
@@ -153,7 +163,7 @@ func gatewayByID(q queryRower, teamID, id int64) (mcpGateway, error) {
 	var g mcpGateway
 	var set sql.NullString
 	err := q.QueryRow(`SELECT g.id, g.audience, g.issuer_set_at, i.id, i.name FROM mcp_gateways g JOIN installs i ON i.id = g.install_row
-		WHERE g.id = ? AND i.team_id = ?`, id, teamID).Scan(&g.ID, &g.Audience, &set, &g.Install.ID, &g.Install.Name)
+		WHERE g.id = ? AND i.team_id = ? AND `+signInLive, id, teamID, orderDeleted).Scan(&g.ID, &g.Audience, &set, &g.Install.ID, &g.Install.Name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return mcpGateway{}, ErrNotFound
 	}
@@ -181,9 +191,14 @@ func resourceAudience(resource string) string {
 
 // pushIssuer makes in's gateway trust this console, when in has an https
 // address and this console has one too. The caller holds issuerMu and has
-// checked that in should have sign-in (signInWanted). It reports the
+// checked that in should have sign-in (signInStateOf). It reports the
 // gateway row (SetAt zero when the policy is not in place).
-func (s *Server) pushIssuer(ctx context.Context, in Install) (mcpGateway, error) {
+//
+// takeOver is true for a server the console ordered: its gateway is the
+// console's own to set. A workspace added by hand is false: a policy for
+// another issuer, or for another of this console's rows with the same
+// address, is left alone and errForeignIssuer returned.
+func (s *Server) pushIssuer(ctx context.Context, in Install, takeOver bool) (mcpGateway, error) {
 	audience := gatewayAudience(in.URL)
 	if audience == "" || !strings.HasPrefix(s.publicURL, "https://") {
 		// No address a token can name: no token is made for it.
@@ -192,6 +207,13 @@ func (s *Server) pushIssuer(ctx context.Context, in Install) (mcpGateway, error)
 	g, err := s.store.ensureGateway(in, audience)
 	if err != nil {
 		return mcpGateway{}, err
+	}
+	if !takeOver {
+		if other, err := s.store.audienceTakenElsewhere(g); err != nil {
+			return g, err
+		} else if other {
+			return g, errForeignIssuer
+		}
 	}
 	c, ok := s.installClient(&in)
 	if !ok {
@@ -204,12 +226,16 @@ func (s *Server) pushIssuer(ctx context.Context, in Install) (mcpGateway, error)
 	if err != nil {
 		return g, err
 	}
+	if have != nil && !takeOver && (have.Issuer != want.Issuer || have.InstallID != want.InstallID) {
+		return g, errForeignIssuer
+	}
 	if have == nil || *have != want {
 		if err := c.SetTrustedIssuer(ctx, want); err != nil {
 			if client.StatusCode(err) == http.StatusNotFound {
 				// A gateway older than access tokens: keys only, until it
 				// is upgraded.
-				return g, nil
+				g.SetAt = time.Time{}
+				return g, s.store.clearIssuerSet(in.ID)
 			}
 			return g, err
 		}
@@ -228,7 +254,7 @@ func (s *Server) pushIssuer(ctx context.Context, in Install) (mcpGateway, error)
 func (s *Server) pushIssuerAfterRegister(ctx context.Context, in Install) {
 	s.issuerMu.Lock()
 	defer s.issuerMu.Unlock()
-	if _, err := s.pushIssuer(ctx, in); err != nil {
+	if _, err := s.pushIssuer(ctx, in, true); err != nil {
 		s.log.WarnContext(ctx, "a new server could not be told to accept sign-in tokens yet; the issuer sweep tries again", "install", in.ID, "err", err)
 	}
 }
@@ -258,15 +284,23 @@ func (s *Server) SweepIssuers(ctx context.Context) {
 }
 
 // sweepOne pushes in's policy under issuerMu, when in still should have
-// sign-in: a team admin may have turned it off since the list was read.
-func (s *Server) sweepOne(ctx context.Context, in Install) error {
+// sign-in: a team admin may have turned it off, or the install changed,
+// since the list was read.
+func (s *Server) sweepOne(ctx context.Context, listed Install) error {
 	s.issuerMu.Lock()
 	defer s.issuerMu.Unlock()
-	want, err := s.store.signInWanted(in.ID)
-	if err != nil || !want {
+	in, err := s.store.Install(listed.TeamID, listed.ID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	_, err = s.pushIssuer(ctx, in)
+	ordered, optedIn, err := s.store.signInStateOf(in.ID)
+	if err != nil || (!ordered && !optedIn) {
+		return err
+	}
+	_, err = s.pushIssuer(ctx, in, ordered)
 	return err
 }
 
