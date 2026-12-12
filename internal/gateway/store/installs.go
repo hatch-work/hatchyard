@@ -291,6 +291,30 @@ func (s *Store) TrustedIssuer() (string, error) {
 	return v, err
 }
 
+// ConsoleLink is the console link, as the JSON the gateway saved, or ""
+// for none. It is "" until InstallID has made the install's row.
+func (s *Store) ConsoleLink() (string, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT console_link FROM install WHERE one = 1`).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
+// SetConsoleLink saves the console link ("" clears it). The install's row
+// must exist (InstallID).
+func (s *Store) SetConsoleLink(v string) error {
+	res, err := s.db.Exec(`UPDATE install SET console_link = ? WHERE one = 1`, v)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errors.New("the install has no id yet")
+	}
+	return nil
+}
+
 // SetTrustedIssuer saves the issuer policy ("" clears it). The install's
 // row must exist (InstallID).
 func (s *Store) SetTrustedIssuer(v string) error {

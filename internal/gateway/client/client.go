@@ -489,6 +489,21 @@ func (c *Client) TrustedIssuer(ctx context.Context) (*gateway.TrustedIssuer, err
 	return &p, nil
 }
 
+// SetConsoleLink sets where the gateway's installer agent checks in, with
+// PUT /api/admin/console-link (an operator key). A gateway older than the
+// route answers 404 (StatusCode).
+func (c *Client) SetConsoleLink(ctx context.Context, l gateway.ConsoleLink) error {
+	return c.do(ctx, http.MethodPut, "/api/admin/console-link", l, nil)
+}
+
+// ConsoleLink reads the gateway's console link; its fields are empty when
+// none is set. A gateway older than the route answers 404 (ErrNotFound).
+func (c *Client) ConsoleLink(ctx context.Context) (gateway.ConsoleLink, error) {
+	var l gateway.ConsoleLink
+	err := c.do(ctx, http.MethodGet, "/api/admin/console-link", nil, &l)
+	return l, err
+}
+
 // QueueUpgrade queues a {kind: upgrade} request: the installer agent
 // downloads the hatchyard release version (such as v0.3.12) from GitHub,
 // checks the Sigstore signature on the release's SHA256SUMS, checks the

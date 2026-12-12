@@ -1,0 +1,120 @@
+package cli
+
+// Check-ins: the installer agent tells the console that keeps this server
+// where its gateway answers now, so a server moved with hatchyard move
+// --domain is found again without anyone typing its new address.
+//
+// The console sets the gateway's console link (gateway/console_link.go):
+// its check-in address and its own id for this install. The agent reads
+// the link from its gateway and, when one is set, POSTs a gateway.Checkin
+// there, signed with the operator key (gateway.SignCheckin), as soon as it
+// starts and then every agentCheckinEvery, give or take
+// agentCheckinJitter. hatchyard move restarts the agent once the gateway
+// answers at its new address, and an upgrade the agent ran restarts it
+// into the new release, so both are told to the console at once. The body
+// carries the address the agent reaches its gateway at (hatchyard.yaml
+// gateway.url when it started); the console does not take it on its word,
+// but checks that the gateway answers there with the key it keeps.
+//
+// A check-in that does not get through is tried again after
+// agentCheckinRetry; nothing else waits on it.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
+)
+
+const (
+	agentCheckinEvery  = 5 * time.Minute
+	agentCheckinJitter = 30 * time.Second
+	agentCheckinRetry  = time.Minute
+)
+
+// agentCheckinDeps is how the agent reads its console link and sends a
+// check-in. Tests replace it.
+var agentCheckinDeps = struct {
+	link func(ctx context.Context, url, key string) (gateway.ConsoleLink, error)
+	post func(ctx context.Context, url string, body []byte, sig string) (int, error)
+	now  func() time.Time
+}{
+	link: func(ctx context.Context, url, key string) (gateway.ConsoleLink, error) {
+		return client.New(url, key).ConsoleLink(ctx)
+	},
+	post: postSigned,
+	now:  time.Now,
+}
+
+// checkinState is when the agent next checks in, and whether the last
+// try failed (said once, until one gets through).
+type checkinState struct {
+	next    time.Time
+	failing bool
+}
+
+// maybeCheckIn checks in when one is due.
+func (a *agent) maybeCheckIn(ctx context.Context) {
+	now := agentCheckinDeps.now()
+	if !a.checkin.next.IsZero() && now.Before(a.checkin.next) {
+		return
+	}
+	jitter := time.Duration(rand.Int64N(int64(2*agentCheckinJitter))) - agentCheckinJitter
+	a.checkin.next = now.Add(agentCheckinEvery + jitter)
+	where, err := a.checkIn(ctx, now)
+	switch {
+	case err != nil:
+		a.checkin.next = now.Add(agentCheckinRetry)
+		if !a.checkin.failing {
+			a.logf(ctx, slog.LevelWarn, "could not check in with the console: %s Trying again every minute.", sentence(err))
+		}
+		a.checkin.failing = true
+	case a.checkin.failing && where != "":
+		a.logf(ctx, slog.LevelInfo, "checked in with the console at %s again", where)
+		a.checkin.failing = false
+	default:
+		a.checkin.failing = false
+	}
+}
+
+// checkIn sends one check-in, when the gateway has a console link. It
+// returns the console's host, or "" when there is no link.
+func (a *agent) checkIn(ctx context.Context, now time.Time) (string, error) {
+	lctx, cancel := context.WithTimeout(ctx, agentReportTimeout)
+	l, err := agentCheckinDeps.link(lctx, a.url, a.key)
+	cancel()
+	if err != nil {
+		if client.StatusCode(err) == 404 {
+			// A gateway older than the console link: nothing to do.
+			return "", nil
+		}
+		return "", fmt.Errorf("could not read the console link from the gateway: %s", a.scrub(sentence(err)))
+	}
+	if l.CheckinURL == "" {
+		return "", nil
+	}
+	if err := gateway.CheckConsoleLink(l); err != nil {
+		return "", fmt.Errorf("the gateway's console link is not one the agent uses: %s", sentence(err))
+	}
+	body, err := json.Marshal(gateway.Checkin{InstallID: a.installID, ConsoleInstall: l.ConsoleInstall,
+		GatewayURL: a.url, Version: Version, At: now.UTC().Truncate(time.Second)})
+	if err != nil {
+		return "", err
+	}
+	host := reportHostOf(l.CheckinURL)
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentReportTimeout)
+	defer cancel()
+	code, err := agentCheckinDeps.post(pctx, l.CheckinURL, body, gateway.SignCheckin(a.key, body))
+	if err != nil {
+		return "", fmt.Errorf("%s did not take the check-in: %s", host, a.scrub(sentence(err)))
+	}
+	if code < 200 || code > 299 {
+		return "", fmt.Errorf("%s refused the check-in with HTTP %d", host, code)
+	}
+	return host, nil
+}

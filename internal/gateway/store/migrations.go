@@ -365,4 +365,10 @@ CREATE TABLE template_runs (
 -- and on every other request.
 ALTER TABLE install_requests ADD COLUMN blocks_json TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- The console link (gateway/console_link.go): where the installer agent
+-- checks in, and the console's id for this install there, as the JSON the
+-- console set, or '' for none.
+ALTER TABLE install ADD COLUMN console_link TEXT NOT NULL DEFAULT '';
+`,
 }

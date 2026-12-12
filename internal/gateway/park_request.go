@@ -212,14 +212,30 @@ func strictParkBody(body []byte) error {
 // SignParkReport is the ParkSignatureHeader value for body: "sha256="
 // and the hex HMAC-SHA256 of body keyed with the operator key.
 func SignParkReport(operatorKey string, body []byte) string {
-	m := hmac.New(sha256.New, []byte(operatorKey))
-	m.Write(body)
-	return "sha256=" + hex.EncodeToString(m.Sum(nil))
+	return signBody(operatorKey, "", body)
 }
 
 // VerifyParkReport says sig is the signature of body under the operator
 // key, compared in constant time. An empty key never verifies.
 func VerifyParkReport(operatorKey string, body []byte, sig string) bool {
+	return verifyBody(operatorKey, "", body, sig)
+}
+
+// signBody is "sha256=" and the hex HMAC-SHA256, keyed with the operator
+// key, of context followed by body. Each kind of body the agent signs has
+// its own context ("" for a park report, which came first), so a body
+// signed as one kind never verifies as another.
+func signBody(operatorKey, context string, body []byte) string {
+	m := hmac.New(sha256.New, []byte(operatorKey))
+	m.Write([]byte(context))
+	m.Write(body)
+	return "sha256=" + hex.EncodeToString(m.Sum(nil))
+}
+
+// verifyBody says sig is signBody's signature of body under the operator
+// key and context, compared in constant time. An empty key never
+// verifies.
+func verifyBody(operatorKey, context string, body []byte, sig string) bool {
 	if operatorKey == "" {
 		return false
 	}
@@ -232,6 +248,7 @@ func VerifyParkReport(operatorKey string, body []byte, sig string) bool {
 		return false
 	}
 	m := hmac.New(sha256.New, []byte(operatorKey))
+	m.Write([]byte(context))
 	m.Write(body)
 	return hmac.Equal(raw, m.Sum(nil))
 }

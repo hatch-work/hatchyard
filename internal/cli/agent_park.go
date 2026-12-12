@@ -69,7 +69,7 @@ var agentParkDeps = struct {
 	// it; its output goes to out.
 	parkOutside func(ctx context.Context, dir, id string, out io.Writer) error
 }{
-	post:         postParkReport,
+	post:         postSigned,
 	patience:     15 * time.Minute,
 	underSystemd: func() bool { return agentUpgradeDeps.underSystemd() },
 	parkOutside:  parkInTransientUnit,
@@ -255,7 +255,9 @@ func publicIP(ip net.IP) bool {
 		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || sharedAddressSpace.Contains(ip))
 }
 
-func postParkReport(ctx context.Context, url string, body []byte, sig string) (int, error) {
+// postSigned POSTs a signed JSON body (a park report or a check-in) to url
+// with parkReportClient and returns the HTTP status.
+func postSigned(ctx context.Context, url string, body []byte, sig string) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return 0, err

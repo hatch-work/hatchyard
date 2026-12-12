@@ -264,6 +264,9 @@ type agent struct {
 	// serverStopped is set by a park request that stopped the apps, did
 	// not finish, and could not start the server again.
 	serverStopped bool
+	// checkin is when the agent next checks in with the console
+	// (agent_checkin.go).
+	checkin checkinState
 }
 
 // lockedWriter writes to w holding mu.
@@ -401,6 +404,7 @@ func (a *agent) loop(ctx context.Context) {
 		obs.Safely(ctx, "the look at the data disk", func() { a.maybeReportDataDisk(ctx) })
 		obs.Safely(ctx, "the retiring of unused shared databases", func() { a.maybeRetireShared(ctx) })
 		obs.Safely(ctx, "the setup record", func() { a.maybeWriteRecord(ctx) })
+		obs.Safely(ctx, "the check-in with the console", func() { a.maybeCheckIn(ctx) })
 		req, ok, err := a.q.NextInstall(ctx, agentWait)
 		if ctx.Err() != nil {
 			break
