@@ -448,6 +448,11 @@ func startFromDisk(io IO, f fromDisk, in *config.Install, restored *setuprecord.
 	if _, err := upDeps.ensureK3s(ctx, log); err != nil {
 		return fail(io, withNextStep(err, again))
 	}
+	// A new server needs the firewall too: the record does not carry
+	// /etc/systemd, so put the rules and their units in place here.
+	if err := closeControlPorts(ctx, io, f.dir, in, log); err != nil {
+		return fail(io, withNextStep(err, again))
+	}
 	if err := restoreDeps.letAppsRun(ctx, log); err != nil {
 		if ctx.Err() != nil {
 			return fail(io, ctx.Err())
