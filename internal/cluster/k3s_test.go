@@ -724,8 +724,8 @@ func TestApplyTraefikACMEWaitsForTraefikRestart(t *testing.T) {
 	if got := atomic.LoadInt32(n); got < 5 {
 		t.Fatalf("looked at the Deployment %d times, want at least 5: it must wait until the old pod is gone", got)
 	}
-	if len(logs) != 1 || !strings.Contains(logs[0], "Traefik") {
-		t.Fatalf("logs = %q, want one line about waiting for Traefik", logs)
+	if len(logs) != 2 || !strings.Contains(logs[0], "Traefik") || !strings.Contains(logs[1], "door strip") {
+		t.Fatalf("logs = %q, want a line about waiting for Traefik, then the strip's check", logs)
 	}
 	if len(h.applies()) != 1 {
 		t.Fatalf("applied %d objects, want 1", len(h.applies()))

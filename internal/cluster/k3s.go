@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	sigsyaml "sigs.k8s.io/yaml"
 
+	"github.com/hatch-work/hatchyard/internal/cluster/doorstrip"
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/ingress"
 )
@@ -464,6 +465,12 @@ type helmChartConfigValues struct {
 // Secret's name is in these settings, never the token. With guard it also
 // runs the cookie guard on every route (cookieguard.go).
 func TraefikACME(email string, dns *DNSChallenge, guard *CookieGuard) ([]byte, error) {
+	return traefikACME(email, dns, guard, true)
+}
+
+// traefikACME is TraefikACME, with the door strip only when strip is
+// set: without it is the rollback when Traefik cannot load the strip.
+func traefikACME(email string, dns *DNSChallenge, guard *CookieGuard, strip bool) ([]byte, error) {
 	if err := config.ValidateEmail(email); err != nil {
 		return nil, err
 	}
@@ -499,13 +506,18 @@ func TraefikACME(email string, dns *DNSChallenge, guard *CookieGuard) ([]byte, e
 	}
 	// The door strip is always on (doorstrip.go); the cookie guard with a
 	// zone. Both run on the websecure entry point, the strip first.
-	addDoorStrip(&values)
-	entry := []string{doorStripRef}
+	var entry []string
+	if strip {
+		addDoorStrip(&values)
+		entry = append(entry, doorStripRef)
+	}
 	if guard != nil {
 		addCookieGuard(&values)
 		entry = append(entry, cookieGuardRef)
 	}
-	values.AdditionalArguments = append(values.AdditionalArguments, "--entryPoints.websecure.http.middlewares="+strings.Join(entry, ","))
+	if len(entry) > 0 {
+		values.AdditionalArguments = append(values.AdditionalArguments, "--entryPoints.websecure.http.middlewares="+strings.Join(entry, ","))
+	}
 	return traefikHelmChartConfig(values)
 }
 
@@ -610,7 +622,22 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 	// Encrypt for certificates before traffic reaches it. Nothing that
 	// needs a certificate may be created until the restart is over.
 	log("Waiting for Traefik to restart with the new settings…")
-	return k.waitTraefikRollout(ctx, before)
+	if err := k.waitTraefikRollout(ctx, before); err != nil {
+		return err
+	}
+	// A door strip Traefik cannot load takes down every route on the
+	// websecure entry point, so a new or changed one is checked, and put
+	// back out when it fails (doorstrip.go).
+	if stripAnnotation(live) == doorstrip.Hash() {
+		return nil
+	}
+	log("Checking that Traefik loaded the door strip…")
+	err = k.waitDoorStripLoaded(ctx)
+	if err == nil {
+		return nil
+	}
+	log("Traefik did not load the door strip (" + guardSentence(err) + "); taking it out again…")
+	return k.undoDoorStrip(ctx, u, email, dns, runsCookieGuard(live), err)
 }
 
 const (

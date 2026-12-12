@@ -16,10 +16,17 @@
 // (internal/cluster/doorstrip.go). So it imports the standard library
 // only, and stays with plain Go that Yaegi runs: no generics, no unsafe.
 //
+// Header names are compared with _ read as -, as many servers (and CGI)
+// do, so X-Hatchyard_User is removed too.
+//
 // Requests that ask for a protocol upgrade (WebSocket) have their headers
-// and cookies stripped too, but their responses pass unfiltered: Yaegi
-// hands Traefik a writer without Hijack, which would break them, and a
-// 101 response sets no cookie a browser keeps.
+// and cookies stripped too, but their responses pass unfiltered: Traefik
+// gives a plugin no hook on a 101's headers, and wrapping the writer
+// would break the upgrade (Yaegi passes Traefik a writer without Hijack).
+// A browser may keep a Set-Cookie from a 101, so an app could plant a
+// cookie of the door's name that way. The gateway takes it only when it
+// names a live session of that same app, so the most an app can do is
+// sign a visitor in as a member of its own team who signed in there.
 package doorstrip
 
 import (
@@ -80,9 +87,9 @@ func announce(line string) {
 // every route that uses the middleware.
 func New(ctx context.Context, next http.Handler, config *Config, name string) (http.Handler, error) {
 	s := &Strip{next: next, keep: map[string]bool{}}
-	s.headerPrefix = strings.ToLower(strings.TrimSpace(config.HeaderPrefix))
+	s.headerPrefix = headerKey(config.HeaderPrefix)
 	for _, k := range config.Keep {
-		s.keep[strings.ToLower(strings.TrimSpace(k))] = true
+		s.keep[headerKey(k)] = true
 	}
 	s.cookiePrefix = strings.TrimSpace(config.CookiePrefix)
 	if s.headerPrefix == "" && s.cookiePrefix == "" {
@@ -115,11 +122,17 @@ func (s *Strip) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	s.next.ServeHTTP(w, req)
 }
 
+// headerKey is a header name as compared: trimmed, lower case, with _
+// read as -.
+func headerKey(k string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(k)), "_", "-")
+}
+
 // stripHeaders removes every header that starts with the prefix, whatever
-// its case, but those kept.
+// its case and with _ for -, but those kept.
 func (s *Strip) stripHeaders(h http.Header) {
 	for k := range h {
-		lk := strings.ToLower(k)
+		lk := headerKey(k)
 		if strings.HasPrefix(lk, s.headerPrefix) && !s.keep[lk] {
 			delete(h, k)
 		}

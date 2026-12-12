@@ -30,11 +30,14 @@ func TestForgedHeadersAreRemoved(t *testing.T) {
 	req.Header.Set("X-Hatchyard-User", "ceo@example.com")
 	req.Header["x-hatchyard-role"] = []string{"admin"}
 	req.Header["X-HATCHYARD-USER"] = []string{"ceo@example.com"}
+	req.Header["X-Hatchyard_User"] = []string{"ceo@example.com"}
+	req.Header["x_hatchyard_role"] = []string{"admin"}
+	req.Header["X-Hatchyard_Passive"] = []string{"1"}
 	req.Header.Set("X-Hatchyard-Passive", "1")
 	req.Header.Set("X-Other", "kept")
 	h.ServeHTTP(httptest.NewRecorder(), req)
 	for k := range seen {
-		if strings.HasPrefix(strings.ToLower(k), "x-hatchyard-") && k != "X-Hatchyard-Passive" {
+		if lk := strings.ReplaceAll(strings.ToLower(k), "_", "-"); strings.HasPrefix(lk, "x-hatchyard-") && lk != "x-hatchyard-passive" {
 			t.Fatalf("%s reached the app: %v", k, seen)
 		}
 	}
