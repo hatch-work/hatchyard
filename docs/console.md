@@ -220,6 +220,19 @@ server at DigitalOcean), set up as in [Install Hatchyard](install.md).
 Until the agent runs, anything you queue in the marketplace waits, and the
 request page says "No agent has picked this up yet".
 
+**Upgrading it.** A server the console ordered is kept on the console's own
+release by the console. A workspace you connected is upgraded only when you
+ask: on **Workspace settings**, a team admin sees under **Hatchyard version**
+the release it runs and, when it is older than the console's release, an
+**Upgrade server** button. It sends one upgrade request to the console's
+release (`requested_by` `console:upgrade-button`; see
+[Upgrade from the console](install.md#upgrade-from-the-console)); the agent
+restarts Hatchyard to upgrade, which takes a few minutes, and puts the old
+version back by itself if the upgrade fails. While a request is open the page
+says the upgrade is in progress. A gateway older than v0.3.14, or a local
+build, cannot take the request: the page gives the steps to run on the server
+instead. A console that is not a release build offers no button.
+
 ## Order a server
 
 When the console has a DigitalOcean token (`HATCHYARD_CONSOLE_DO_TOKEN_FILE`)
@@ -956,8 +969,13 @@ console's address as issuer, its token key set at
 `/api/oauth/gateway-jwks`, the gateway's own address as audience, a numeric
 install id, the key id prefix `at-` and the type `at+jwt`. It sends the
 policy only when it differs, so the sweep changes nothing on a server that is
-already right. Servers connected by hand (self-hosted) are never told; they
-keep working with keys.
+already right. Servers connected by hand (self-hosted) are told only once a
+team admin turns sign-in on in the workspace's settings; until then they keep
+working with keys. When such a gateway answers the setting with 404, the
+console asks it which release it runs (`GET /api/install`): a gateway that
+answers is too old, and the page names its release and the way to upgrade
+it; one that does not is said to be unreachable at its saved address, as
+after a move to a new domain.
 
 **The flow** (RFC 9728, 8414, 7591, 8707, PKCE S256):
 

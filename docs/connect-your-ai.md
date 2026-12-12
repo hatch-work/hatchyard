@@ -70,8 +70,12 @@ operator key, a team admin turns it on first:
 The gateway address must start with `https://`: a token names the one server
 it is for, and it must travel encrypted. A server reached only by its IP
 address over http cannot have sign-in; give it a domain with
-`sudo hatchyard move --domain` first. A gateway too old for sign-in says so; upgrade it with
-`sudo hatchyard upgrade`. **Turn off** clears the setting on the gateway and
+`sudo hatchyard move --domain` first. A gateway too old for sign-in says so,
+with the release it runs; upgrade it with **Upgrade server** on the same page
+(or, for a release older than v0.3.14, with `sudo hatchyard upgrade` on the
+server). When the console cannot reach the gateway at its saved address, it
+says that instead: if the server moved to a new domain, a site admin saves the
+new address under **Moved to a new address** first. **Turn off** clears the setting on the gateway and
 disconnects every app signed in this way; API keys keep working.
 
 Then give your AI the address alone, with no header:

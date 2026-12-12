@@ -1504,6 +1504,9 @@ type page struct {
 	Domains *domainsInfo
 	// SignInSetting is the settings page's sign-in part (mcp_signin.go).
 	SignInSetting *signInSetting
+	// Upgrade is the settings page's Hatchyard version part, for a team
+	// admin on a workspace added by hand (upgrade_button.go).
+	Upgrade *serverUpgrade
 	// Login is an app's admin login, on the one page that shows it.
 	Login *shownLogin
 	// SetupNotice says which app's private setup page is open on the

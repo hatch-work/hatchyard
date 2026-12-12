@@ -25,7 +25,21 @@
   {{template "techdetails" .}}
   {{if .TeamAdmin}}{{if .NoRemove}}<p class="hint">{{.NoRemove}}</p>{{else}}<div class="card-foot"><a class="btn btn-danger-ghost" href="/installs/{{.Install.ID}}/remove">Remove from the console</a></div>{{end}}{{end}}
 </section>
-{{with .Power}}<section class="card card-narrow" id="server">
+{{with .Upgrade}}<section class="card card-narrow" id="upgrade">
+  <h2>Hatchyard version</h2>
+  <dl class="meta">
+    {{if .From}}<dt>Running</dt><dd>{{.From}}</dd>
+    {{end}}<dt>Latest for this console</dt><dd>{{.To}}</dd>
+  </dl>
+  {{if .Open}}<p class="callout">Upgrade to {{.Open}} in progress. The server restarts Hatchyard to upgrade, which takes a few minutes. Reload this page to see when it is done.</p>
+  {{else if .CanUpgrade}}<p>Upgrading restarts Hatchyard on the server, which takes a few minutes. Its apps and data are kept. If the upgrade fails, the server puts the old version back by itself.</p>
+  <form method="post" action="/installs/{{$.Install.ID}}/upgrade" class="form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit">Upgrade server</button>
+  </form>
+  {{else if .Manual}}<p class="hint">{{.Manual}}</p>{{end}}
+</section>
+{{end}}{{with .Power}}<section class="card card-narrow" id="server">
   <h2>Server</h2>
   <dl class="meta">
     <dt>State</dt><dd><strong>{{.Word}}</strong></dd>

@@ -117,10 +117,12 @@ func (s *Server) signInOn(w http.ResponseWriter, r *http.Request, in *Install, a
 				s.log.WarnContext(r.Context(), "a policy a failed turn-on may have left could not be cleared", "install_id", in.ID, "err", err2)
 			}
 		}
-		msg := "This workspace's gateway is too old for sign-in. Upgrade the server with sudo hatchyard upgrade, then turn sign-in on again."
+		var msg string
 		if err != nil {
 			s.log.WarnContext(r.Context(), "a workspace could not be told to accept sign-in tokens", "install_id", in.ID, "err", err)
-			msg = signInGatewayProblem(err)
+			msg = s.signInGatewayProblem(r.Context(), in, err)
+		} else {
+			msg = s.signInNotKnown(r.Context(), in)
 		}
 		s.audit(accountID, "gateway_signin_failed", "install "+in.ID)
 		again(http.StatusBadGateway, msg+" Sign-in stays off.")
@@ -166,7 +168,7 @@ func (s *Server) signInOff(w http.ResponseWriter, r *http.Request, in *Install, 
 	if !cleared {
 		s.log.WarnContext(r.Context(), "a workspace's gateway could not be told to stop accepting sign-in tokens", "install_id", in.ID, "err", gwErr)
 		s.renderInstallEditNotice(w, r, in, "Sign-in is off: the console makes no more sign-in tokens for this workspace. "+apps+
-			" "+signInGatewayProblem(gwErr)+" Tokens already given out stop working within 10 minutes. To clear the gateway's setting too, turn sign-in off again once it answers.")
+			" "+s.signInGatewayProblem(r.Context(), in, gwErr)+" Tokens already given out stop working within 10 minutes. To clear the gateway's setting too, turn sign-in off again once it answers.")
 		return
 	}
 	s.renderInstallEditNotice(w, r, in, "Sign-in is off. "+apps+" AI apps connect to this workspace with API keys only.")
@@ -207,9 +209,13 @@ func (s *Server) clearOwnIssuer(ctx context.Context, in *Install) error {
 	return nil
 }
 
-// signInGatewayProblem says in plain words why the gateway did not take a
+// signInKeyRefused is the sign-in answer for a gateway that refused the
+// operator key the console keeps.
+const signInKeyRefused = "The gateway refused the operator key the console keeps. Reconnect the workspace with a current operator key, then try again."
+
+// signInGatewayProblem says in plain words why in's gateway did not take a
 // sign-in change.
-func signInGatewayProblem(err error) string {
+func (s *Server) signInGatewayProblem(ctx context.Context, in *Install, err error) string {
 	if errors.Is(err, errKeyUnopened) {
 		return keyUnreadable
 	}
@@ -218,11 +224,68 @@ func signInGatewayProblem(err error) string {
 	}
 	switch gatewayProblem(err) {
 	case problemKey:
-		return "The gateway refused the operator key the console keeps. Reconnect the workspace with a current operator key, then try again."
+		return signInKeyRefused
 	case problemUnreachable:
-		return "The console could not reach the gateway. Check that the server is running and try again in a minute."
+		return "The console could not reach the gateway at this workspace's saved address, " + in.URL + ". Check that the server is running and try again in a minute. " + movedHint
 	}
-	return "The gateway did not take the change. Try again in a minute; if it keeps failing, upgrade the server with sudo hatchyard upgrade."
+	msg := "The gateway did not take the change. Try again in a minute."
+	if u := s.serverUpgradeFor(ctx, in); u != nil && u.CanUpgrade {
+		msg += " If it keeps failing, upgrade the server to " + u.To + " with Upgrade server under Hatchyard version on this page."
+	} else if u != nil && u.Manual != "" {
+		msg += " If it keeps failing, upgrade the server: " + manualUpgrade + "."
+	}
+	return msg
+}
+
+// movedHint is what to do when a workspace's server moved to a new domain
+// and the console still holds its old address.
+const movedHint = `If the server moved to a new domain, a site admin saves its new address under "Moved to a new address" on this page.`
+
+// signInNotKnown says why in's gateway answered the sign-in setting with
+// 404, as a gateway older than sign-in does. Something else at the saved
+// address may answer every path so, as a web server at a domain the
+// server has left does: the gateway is asked who it is (GET /api/install)
+// before the console says it is too old.
+func (s *Server) signInNotKnown(ctx context.Context, in *Install) string {
+	c, ok := s.installClient(in)
+	if !ok {
+		return keyUnreadable
+	}
+	readCtx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+	defer cancel()
+	info, err := c.Install(readCtx)
+	if err != nil {
+		s.log.WarnContext(ctx, "a workspace's gateway did not answer at its saved address after refusing the sign-in setting", "install_id", in.ID, "err", err)
+		if errors.Is(err, errKeyUnopened) {
+			return keyUnreadable
+		}
+		if gatewayProblem(err) == problemKey {
+			return signInKeyRefused
+		}
+		return "The console cannot reach this workspace's gateway at its saved address, " + in.URL + ". " + movedHint + " Then turn sign-in on again."
+	}
+	v := info.Version
+	pin := s.upgradePin()
+	runs := "Hatchyard " + v
+	switch {
+	case v == "":
+		runs = "a Hatchyard release older than " + upgradeSince
+	case !releaseVersion.MatchString(v):
+		runs = "a local build of Hatchyard"
+	}
+	switch {
+	case pin != "" && versionAtLeast(v, pin):
+		// As new as this console, so it knows sign-in: something in front
+		// of it hides the setting.
+		return "This workspace's gateway runs " + runs + ", but did not take the sign-in setting: something in front of the gateway may block /api/admin/trusted-issuer. Check the server's proxy settings, then turn sign-in on again."
+	case pin != "" && versionAtLeast(v, upgradeSince):
+		if u := s.serverUpgradeFor(ctx, in); u != nil && u.Open != "" {
+			return "This workspace's gateway runs " + runs + ", which is too old for sign-in. Its upgrade to " + u.Open + " is in progress; turn sign-in on again once it is done."
+		} else if u != nil && u.CanUpgrade {
+			return "This workspace's gateway runs " + runs + ", which is too old for sign-in. Upgrade it to " + pin + " with Upgrade server under Hatchyard version on this page, then turn sign-in on again."
+		}
+	}
+	return "This workspace's gateway runs " + runs + ", which is too old for sign-in. Upgrade the server: " + manualUpgrade + ". Then turn sign-in on again."
 }
 
 // --- store ---
