@@ -84,6 +84,27 @@ type CheckinMetrics struct {
 	IntervalS int    `json:"interval_s"`
 }
 
+// CheckinAnswer is what a console may answer a check-in with (HTTP 200 and
+// JSON); a console with nothing to say answers 204 with no body.
+type CheckinAnswer struct {
+	// SSHCA is the console's SSH certificate authority public key, in
+	// authorized_keys form, for a server the console created and runs:
+	// the agent makes the server's sshd trust it for the one principal
+	// SSHPrincipal, mapped to root. Empty: the server trusts no console
+	// key, and the agent removes one it set before.
+	SSHCA string `json:"ssh_ca,omitempty"`
+	// SSHPrincipal is the principal a certificate must name to sign in as
+	// root on this server: SSHPrincipalFor its install id.
+	SSHPrincipal string `json:"ssh_principal,omitempty"`
+}
+
+// MaxCheckinAnswerBytes caps a check-in answer the agent reads.
+const MaxCheckinAnswerBytes = 8 << 10
+
+// SSHPrincipalFor is the SSH certificate principal for the server whose
+// gateway has install id installID.
+func SSHPrincipalFor(installID string) string { return "hatchyard-" + installID }
+
 // CheckMetrics refuses a reading with a value out of its range.
 func CheckMetrics(m *CheckinMetrics) error {
 	pct := func(v float64) bool { return v >= 0 && v <= 100 }

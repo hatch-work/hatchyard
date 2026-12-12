@@ -220,6 +220,9 @@ func (s *Server) PruneSessions() error {
 	if err := s.endExpiredViews(now); err != nil {
 		return err
 	}
+	if err := s.store.pruneOps(now); err != nil {
+		return err
+	}
 	if err := s.store.pruneMetrics(now); err != nil {
 		return err
 	}

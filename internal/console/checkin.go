@@ -336,8 +336,8 @@ func (s *Server) apiCheckin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.checkins.newer(in.ID, c.At) {
-		// Sent again: taken already.
-		w.WriteHeader(http.StatusNoContent)
+		// Sent again: taken already. The answer is the same.
+		writeCheckinAnswer(w, s.sshAnswer(&in))
 		return
 	}
 	if err := s.store.recordCheckin(in.InstallID, c.Version, now); err != nil {
@@ -352,7 +352,7 @@ func (s *Server) apiCheckin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.checkinAddress(context.WithoutCancel(r.Context()), &in, string(key), c.GatewayURL)
-	w.WriteHeader(http.StatusNoContent)
+	writeCheckinAnswer(w, s.sshAnswer(&in))
 }
 
 // checkinAddress moves in to the gateway address a good check-in named,

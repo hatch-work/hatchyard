@@ -112,6 +112,7 @@ var pageSections = map[string]string{
 	"server_delete":     "hosting",
 	"admin_servers":     "hosting",
 	"admin_server":      "hosting",
+	"ops_device":        "hosting",
 	"team":              "team",
 	"credentials":       "credentials",
 	"credential_new":    "credentials",

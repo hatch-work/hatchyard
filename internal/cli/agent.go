@@ -243,6 +243,7 @@ type agent struct {
 	// noMetrics says the console refused a check-in with one (it is older
 	// than the field), so the agent stops sending it until it restarts.
 	metrics   *metricsReader
+	sshWarned bool
 	noMetrics bool
 	// mu guards writing to out and errOut, and every capture.
 	mu     *sync.Mutex
@@ -999,6 +1000,7 @@ func agentInstall(args []string, io IO) int {
 	if err != nil {
 		return fail(io, fmt.Errorf("%s Then run again: sudo hatchyard agent install", sentence(err)))
 	}
+	ensureSSHTrustDir()
 	unit := agentUnit(exe, dir)
 
 	changed := readErr != nil || string(old) != unit
@@ -1089,6 +1091,9 @@ func agentUnit(exe, dir string) string {
 	// back when a new one does not start (agent_rollback.go). Its "-" lets
 	// the start go on when there is no program from before. A program
 	// anywhere else, such as /usr/local/bin, stays read-only.
+	// The service may also write /etc/ssh/hatchyard (made when the unit is
+	// written, by ensureSSHTrustDir) and /etc/ssh/sshd_config.d, and nothing
+	// else of /etc/ssh: support sign-in (agent_ssh.go).
 	rw, pre := systemdArg(dir), ""
 	if bin := path.Dir(filepath.ToSlash(exe)); bin == filepath.ToSlash(programLayout.dir) {
 		rw += " " + systemdArg(bin)
@@ -1109,6 +1114,7 @@ ProtectSystem=full
 ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=%s
+ReadWritePaths=-/etc/ssh/hatchyard -/etc/ssh/sshd_config.d
 Environment=XDG_CACHE_HOME=/var/cache
 EnvironmentFile=-%s
 

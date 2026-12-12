@@ -20,11 +20,14 @@ package cli
 // agentCheckinRetry; nothing else waits on it.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net/http"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
@@ -44,13 +47,13 @@ const (
 // check-in. Tests replace it.
 var agentCheckinDeps = struct {
 	link func(ctx context.Context, url, key string) (gateway.ConsoleLink, error)
-	post func(ctx context.Context, url string, body []byte, sig string) (int, error)
+	post func(ctx context.Context, url string, body []byte, sig string) (int, []byte, error)
 	now  func() time.Time
 }{
 	link: func(ctx context.Context, url, key string) (gateway.ConsoleLink, error) {
 		return client.New(url, key).ConsoleLink(ctx)
 	},
-	post: postSigned,
+	post: postSignedAnswer,
 	now:  time.Now,
 }
 
@@ -112,20 +115,20 @@ func (a *agent) checkIn(ctx context.Context, now time.Time) (string, error) {
 	host := reportHostOf(l.CheckinURL)
 	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentCheckinTimeout)
 	defer cancel()
-	send := func() (int, error) {
+	send := func() (int, []byte, error) {
 		body, err := json.Marshal(c)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		return agentCheckinDeps.post(pctx, l.CheckinURL, body, gateway.SignCheckin(a.key, body))
 	}
-	code, err := send()
+	code, answer, err := send()
 	if err == nil && code == 400 && c.Metrics != nil {
 		// A console older than the reading takes no field it does not
 		// know: the check-in goes again without it, and so do the next.
 		a.noMetrics = true
 		c.Metrics = nil
-		code, err = send()
+		code, answer, err = send()
 	}
 	if err != nil {
 		return "", fmt.Errorf("%s did not take the check-in: %s", host, a.scrub(sentence(err)))
@@ -133,5 +136,39 @@ func (a *agent) checkIn(ctx context.Context, now time.Time) (string, error) {
 	if code < 200 || code > 299 {
 		return "", fmt.Errorf("%s refused the check-in with HTTP %d", host, code)
 	}
+	// The answer: whether this server trusts the console's support
+	// certificates (agent_ssh.go). A 204 says it does not; an answer that
+	// cannot be read changes nothing.
+	switch code {
+	case 204:
+		a.applySSHTrust(ctx, nil)
+	case 200:
+		var ans gateway.CheckinAnswer
+		if json.Unmarshal(answer, &ans) == nil {
+			a.applySSHTrust(ctx, &ans)
+		}
+	}
 	return host, nil
+}
+
+// postSignedAnswer is postSigned that also returns the answer's body, at
+// most gateway.MaxCheckinAnswerBytes of it.
+func postSignedAnswer(ctx context.Context, url string, body []byte, sig string) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "hatchyard-agent/"+Version)
+	req.Header.Set(gateway.CheckinSignatureHeader, sig)
+	resp, err := parkReportClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, gateway.MaxCheckinAnswerBytes))
+	if err != nil {
+		return resp.StatusCode, nil, nil
+	}
+	return resp.StatusCode, answer, nil
 }

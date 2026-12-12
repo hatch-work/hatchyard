@@ -1,6 +1,6 @@
 # Operations panel
 
-Date: 2026-12-12. Status: Phase 1 built; Phases 2 and 3 specified.
+Date: 2026-12-12. Status: Phases 1 and 2 built; Phase 3 specified.
 
 Hatchyard's site admins (the owner and staff) need one place to see every
 server Hatchyard runs, how each is doing, which workspaces are on it and
@@ -185,7 +185,9 @@ is there:
 It checks the result with `sshd -t` and only then reloads sshd
 (`systemctl reload ssh`, else `sshd`). A failed check removes the drop-in
 and leaves sshd as it was. The agent's unit may write only these two
-folders (`ReadWritePaths=-/etc/ssh/hatchyard -/etc/ssh/sshd_config.d`).
+folders (`ReadWritePaths=-/etc/ssh/hatchyard -/etc/ssh/sshd_config.d`);
+`/etc/ssh/hatchyard` is made, as root, when the unit is written (agent
+install, or the unit refresh in `hatchyard upgrade`).
 A server whose unit is older keeps working; the agent says once that
 `sudo hatchyard upgrade` brings the unit up to date.
 
@@ -242,8 +244,9 @@ alias (the server's name). The CLI never prints the address.
 4. Runs the system `ssh` with `-i key -o CertificateFile=... -o
    HostKeyAlias=<server name> -o UserKnownHostsFile=<config>/ops_known_hosts
    -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -o
-   LogLevel=ERROR root@<address>`; ssh's own error lines may name the
-   address it could not reach.
+   LogLevel=QUIET root@<address>`. QUIET keeps ssh from naming the address
+   in its own errors; when ssh ends with 255 the command says in plain words
+   that the connection failed, without the address.
 5. Removes the folder when ssh ends.
 
 Host certificates (so the first connection is checked, not trusted on

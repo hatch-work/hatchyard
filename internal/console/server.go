@@ -420,6 +420,11 @@ type Server struct {
 	issuerMu sync.Mutex
 	// checkins is the servers' check-ins and console links (checkin.go).
 	checkins checkinState
+	// sshCA is the console's SSH certificate key and its limits
+	// (ops_ssh.go); opsDevices caps command line sign-ins per address
+	// (ops_device.go).
+	sshCA      sshCAState
+	opsDevices *rateLimit
 	// mail is Config.Mail (nil: no email); resets holds the forgotten-
 	// password limits and background sends (reset.go).
 	mail   mail.Sender
@@ -523,6 +528,7 @@ func New(cfg Config) (*Server, error) {
 		catalog:              cat,
 
 		apiCalls:        newRateLimit(apiPerWindow, apiWindow),
+		opsDevices:      newRateLimit(opsDevicesPerHour, time.Hour),
 		orderGatewayURL: orderGatewayURL,
 		overviewTimeout: overviewStackTimeout,
 		overviewSem:     make(chan struct{}, overviewGlobal),
@@ -547,6 +553,7 @@ func New(cfg Config) (*Server, error) {
 		mail:             cfg.Mail,
 		resets:           newPasswordResets(),
 	}
+	s.sshCA.certs = newRateLimit(sshCertsPerHour, time.Hour)
 	for n := range recs {
 		s.recipeNames = append(s.recipeNames, n)
 	}
@@ -662,7 +669,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	for _, page := range []string{"landing", "signin", "signup", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "server_power", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
-		"servers", "server_new", "server", "server_delete", "admin_servers", "admin_server", "health",
+		"servers", "server_new", "server", "server_delete", "admin_servers", "admin_server", "ops_device", "health",
 		"ended", "oauth", "oauth_consent", "logout", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
@@ -937,6 +944,15 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /admin/accounts/{id}/view-as", s.requireSiteAdmin(s.viewAsStart))
 	handle("POST "+viewAsExitPath, s.requireSignedIn(s.viewAsExit))
 	handle("GET /admin/servers/{id}", s.requireSiteAdmin(s.fleetServerPage))
+	// Support shells (ops_ssh.go, ops_device.go): the command line's
+	// device sign-in and certificates. The /api/ calls carry an ops token
+	// (or, to start a sign-in, nothing); the page is for site admins.
+	handle("GET "+OpsDevicePath, s.requireSiteAdmin(s.opsDevicePage))
+	handle("POST "+OpsDevicePath, s.requireSiteAdmin(s.opsDeviceSubmit))
+	handle("POST /api/ops/device", s.apiOpsDevice)
+	handle("POST /api/ops/device/token", s.apiOpsDeviceToken)
+	handle("POST /api/ops/ssh-cert", s.apiSSHCert)
+	handle("POST /api/ops/logout", s.apiOpsLogout)
 	handle("GET /admin/servers", s.requireAdmin(s.adminServersPage))
 	handle("GET /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDeletePage))
 	handle("POST /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDelete))

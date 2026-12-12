@@ -260,6 +260,12 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"POST /api/orders/recovery-key": http.StatusUnsupportedMediaType,
 		"POST /api/orders/park-report":  http.StatusUnsupportedMediaType,
 		"POST /api/servers/checkin":     http.StatusUnsupportedMediaType,
+		// The command line's ops sign-in and certificates (ops_device.go,
+		// ops_ssh.go): JSON only, and an ops token where one is needed.
+		"POST /api/ops/device":       http.StatusUnsupportedMediaType,
+		"POST /api/ops/device/token": http.StatusUnsupportedMediaType,
+		"POST /api/ops/ssh-cert":     http.StatusUnauthorized,
+		"POST /api/ops/logout":       http.StatusUnauthorized,
 		// Marketplace icons, the same for everyone.
 		"GET /marketplace/assets/{recipe}/{file}":             http.StatusOK,
 		"GET /marketplace/assets/tools/{bundle}/{file}":       http.StatusOK,
@@ -320,6 +326,8 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"GET /signin": true, "POST /signin": true, "GET /signup": true, "POST /signup": true, "GET /invite/{token}": true, "POST /invite/{token}": true,
 		"GET /password/forgot": true, "POST /password/forgot": true, "GET /password/reset/{token}": true, "GET /password/reset": true, "POST /password/reset": true,
 		"GET /account": true, "POST /account/password": true, "POST /account/name": true, "POST /account/avatar/photo": true, "POST /account/avatar/photo/remove": true, "POST /account/avatar": true, "POST /signout": true, "POST /signout-everywhere": true, "POST /view-as/exit": true,
+		// Ops API calls carry no account ids; a browser session is not an ops token.
+		"POST /api/ops/device": true, "POST /api/ops/device/token": true, "POST /api/ops/ssh-cert": true, "POST /api/ops/logout": true,
 		"GET /{$}": true, "GET /workspaces": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
 		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,
 		"GET /apps": true, "GET /map": true, "GET /marketplace": true, "GET /connect": true, "GET /activity": true, "GET /builds": true, "GET /backups": true, "GET /search": true,

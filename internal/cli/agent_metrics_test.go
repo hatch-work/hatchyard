@@ -104,12 +104,12 @@ func TestAgentCheckinMetricsFallBack(t *testing.T) {
 		t.Fatalf("check-ins %+v", f.checkins)
 	}
 	saved := agentCheckinDeps.post
-	agentCheckinDeps.post = func(ctx context.Context, url string, body []byte, sig string) (int, error) {
-		code, err := saved(ctx, url, body, sig)
+	agentCheckinDeps.post = func(ctx context.Context, url string, body []byte, sig string) (int, []byte, error) {
+		code, ans, err := saved(ctx, url, body, sig)
 		if bytes.Contains(body, []byte(`"metrics"`)) {
-			return 400, err
+			return 400, nil, err
 		}
-		return code, err
+		return code, ans, err
 	}
 	f.now = f.now.Add(6 * time.Minute)
 	a.maybeCheckIn(ctx)

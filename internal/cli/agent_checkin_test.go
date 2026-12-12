@@ -27,6 +27,7 @@ type checkinFake struct {
 	linkErr  error
 	status   int
 	postErr  error
+	answer   []byte
 	links    int
 	sent     []sentReport
 	checkins []gateway.Checkin
@@ -45,14 +46,14 @@ func newCheckinFake(t *testing.T) *checkinFake {
 		}
 		return f.link, f.linkErr
 	}
-	agentCheckinDeps.post = func(_ context.Context, url string, body []byte, sig string) (int, error) {
+	agentCheckinDeps.post = func(_ context.Context, url string, body []byte, sig string) (int, []byte, error) {
 		var c gateway.Checkin
 		if err := json.Unmarshal(body, &c); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		f.sent = append(f.sent, sentReport{url: url, sig: sig, body: append([]byte(nil), body...)})
 		f.checkins = append(f.checkins, c)
-		return f.status, f.postErr
+		return f.status, f.answer, f.postErr
 	}
 	return f
 }

@@ -53,6 +53,7 @@ func refreshAgentUnit(io IO) bool {
 	if real, err := filepath.EvalSymlinks(exe); err == nil && path.IsAbs(filepath.ToSlash(real)) {
 		exe = filepath.ToSlash(real)
 	}
+	ensureSSHTrustDir()
 	unit := agentUnit(exe, dir)
 	if unit == old {
 		return false

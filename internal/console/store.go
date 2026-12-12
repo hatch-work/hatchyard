@@ -1083,6 +1083,34 @@ CREATE TABLE support_access (
 );
 CREATE INDEX support_access_team ON support_access(team_id, at);
 `,
+	`
+-- Support shells (ops_ssh.go, ops_device.go). ssh_ca is the console's SSH
+-- certificate key: its ed25519 seed sealed with the master key, made on
+-- first use; public is its authorized_keys line.
+CREATE TABLE ssh_ca (
+  only       INTEGER PRIMARY KEY CHECK (only = 1),
+  sealed     BLOB NOT NULL,
+  public     TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+-- A command line's device sign-in: hashes of its device code and user
+-- code; account_id is the site admin who allowed it, NULL until then.
+CREATE TABLE ops_devices (
+  device_hash TEXT PRIMARY KEY,
+  user_hash   TEXT NOT NULL UNIQUE,
+  account_id  INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
+  approved_at TEXT,
+  created_at  TEXT NOT NULL,
+  expires_at  TEXT NOT NULL
+);
+-- Ops tokens a signed-in command line holds, by hash.
+CREATE TABLE ops_tokens (
+  token_hash TEXT PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also
