@@ -35,6 +35,12 @@ type Image struct {
 	Architecture string   `json:"Architecture"`
 	Os           string   `json:"Os"`
 	Size         int64    `json:"Size"`
+	Config       struct {
+		// Volumes are the image's own VOLUME lines. Docker makes an
+		// anonymous volume for each one that no mount covers, so the
+		// runtime reads them after the pull (section 11 of the spec).
+		Volumes map[string]struct{} `json:"Volumes"`
+	} `json:"Config"`
 }
 
 // splitRef splits an image reference pinned by digest into the repository

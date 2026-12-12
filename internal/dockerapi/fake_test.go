@@ -3,6 +3,7 @@ package dockerapi
 import (
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,6 +32,12 @@ type fakeDaemon struct {
 	// health is what a container's health reads as, by name; the next
 	// state after each read comes from healthSeq.
 	healthSeq map[string][]string
+
+	// execs are the commands of exec calls; execIn the last one's stdin;
+	// execExit the exit code every exec reads as.
+	execs    [][]string
+	execIn   string
+	execExit int
 
 	calls   []string
 	queries []string
@@ -205,10 +212,47 @@ func (f *fakeDaemon) serve(w http.ResponseWriter, r *http.Request) {
 		case r.Method == http.MethodDelete && op == "":
 			delete(f.containers, ct.ID)
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && op == "exec":
+			var body struct {
+				AttachStdin bool
+				Cmd         []string
+				User        string
+				Env         []string
+				Privileged  bool
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, `{"message":"bad body"}`, http.StatusBadRequest)
+				return
+			}
+			f.execs = append(f.execs, body.Cmd)
+			w.WriteHeader(http.StatusCreated)
+			f.writeJSON(w, map[string]string{"Id": "exec1"})
 		default:
 			http.Error(w, `{"message":"unknown call"}`, http.StatusNotImplemented)
 		}
 
+	case p == "/exec/exec1/start":
+		// Take over the connection as the daemon does: 101, then read
+		// stdin to its end and answer with framed output.
+		_, _ = io.ReadAll(r.Body)
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, `{"message":"no hijack"}`, http.StatusInternalServerError)
+			return
+		}
+		conn, rw, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+		_ = rw.Flush()
+		in, _ := io.ReadAll(rw)
+		f.execIn = string(in)
+		_, _ = conn.Write(frame(1, "out:"+string(in)))
+		_, _ = conn.Write(frame(2, "warn"))
+	case p == "/exec/exec1/json":
+		f.writeJSON(w, map[string]any{"Running": false, "ExitCode": f.execExit})
 	case p == "/networks/create":
 		var body struct {
 			Name   string

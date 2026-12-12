@@ -77,6 +77,9 @@ func (e *APIError) Is(target error) bool {
 type Client struct {
 	hc   *http.Client
 	base string
+	// dial opens a raw connection to the daemon, for the one call that
+	// takes over the connection: an exec's stdin and output (exec.go).
+	dial func(ctx context.Context) (net.Conn, error)
 	// Timeout is the deadline of a call whose context has none.
 	Timeout time.Duration
 	// PullTimeout is the deadline of an image pull whose context has none.
@@ -98,10 +101,13 @@ func New(socket string) (*Client, error) {
 	if strings.Contains(socket, "://") {
 		return nil, fmt.Errorf("the Docker daemon address %q is not a unix socket path", socket)
 	}
+	dial := func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", socket)
+	}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", socket)
+			return dial(ctx)
 		},
 		MaxIdleConns:          4,
 		IdleConnTimeout:       30 * time.Second,
@@ -109,13 +115,22 @@ func New(socket string) (*Client, error) {
 		DisableCompression:    true,
 	}
 	// The host part is never resolved: every request is dialled to the socket.
-	return newHTTP("http://docker", &http.Client{Transport: tr}), nil
+	c := newHTTP("http://docker", &http.Client{Transport: tr})
+	c.dial = dial
+	return c, nil
 }
 
 // newHTTP is a client for a daemon at base, an http URL. Tests use it with
 // an httptest server.
 func newHTTP(base string, hc *http.Client) *Client {
-	return &Client{hc: hc, base: strings.TrimSuffix(base, "/") + "/v" + APIVersion, Timeout: DefaultTimeout, PullTimeout: DefaultPullTimeout}
+	c := &Client{hc: hc, base: strings.TrimSuffix(base, "/") + "/v" + APIVersion, Timeout: DefaultTimeout, PullTimeout: DefaultPullTimeout}
+	if u, err := url.Parse(base); err == nil {
+		c.dial = func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", u.Host)
+		}
+	}
+	return c
 }
 
 // idRe is an object id or name Hatchyard passes in a URL path.
