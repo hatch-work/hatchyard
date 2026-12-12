@@ -34,7 +34,7 @@ func newAccessFix(t *testing.T) *accessFix {
 	f.conID = con.ID
 	f.appID, f.appPath = controlApp(t, f.appTeam, "uptime-kuma", "crm", "running")
 	f.g.changeApp(f.appID, func(a *gateway.App) {
-		a.Access, a.Members, a.AllowMode = gateway.AccessMembers, []int64{f.adminID}, gateway.AllowAnyone
+		a.Access, a.MemberScope, a.Members, a.AllowMode = gateway.AccessMembers, gateway.MemberScopeListed, nil, gateway.AllowAnyone
 	})
 	f.gw = readyDoor(t, f.e, f.team, f.adminIn)
 	f.rawGW = gwNum(f.gw)
@@ -241,7 +241,7 @@ func TestAccessApprovedForAWeekEnds(t *testing.T) {
 	if r.code != http.StatusOK || !strings.Contains(r.body, "Approved. They can open crm now") {
 		t.Fatalf("approve: %d %s", r.code, r.body)
 	}
-	want := "- " + itoa(f.adminID) + "," + itoa(f.devID)
+	want := "add=" + itoa(f.devID)
 	if sets := f.accessSets(); !slices.Equal(sets, []string{want}) {
 		t.Fatalf("sets %v, want %v", sets, want)
 	}
@@ -269,7 +269,7 @@ func TestAccessApprovedForAWeekEnds(t *testing.T) {
 	if len(ended) != 1 || ended[0].ID != id {
 		t.Fatalf("ended %+v", ended)
 	}
-	if sets := f.accessSets(); len(sets) != 2 || sets[1] != "- "+itoa(f.adminID) {
+	if sets := f.accessSets(); len(sets) != 2 || sets[1] != "remove="+itoa(f.devID) {
 		t.Fatalf("sets %v", sets)
 	}
 	var n int
@@ -341,7 +341,7 @@ func TestReachCardWhoAndPeople(t *testing.T) {
 	if r := post(f.admin, url.Values{"action": {"who"}, "access": {"members"}}); r.code != http.StatusSeeOther {
 		t.Fatalf("members: %d %s", r.code, r.body)
 	}
-	if s := sets(); !slices.Equal(s, []string{"members -"}) {
+	if s := sets(); !slices.Equal(s, []string{"access=members"}) {
 		t.Fatalf("sets %v", s)
 	}
 	body = f.admin.do("GET", path, nil).Body.String()
@@ -355,23 +355,154 @@ func TestReachCardWhoAndPeople(t *testing.T) {
 	if r := post(f.admin, url.Values{"action": {"people"}, "people": {"some"}, "member": {itoa(outID)}}); r.code != http.StatusBadRequest {
 		t.Fatalf("an outsider ticked: %d", r.code)
 	}
-	if r := post(f.admin, url.Values{"action": {"people"}, "people": {"some"}, "member": {itoa(f.devID)}}); r.code != http.StatusSeeOther {
+	if r := post(f.admin, url.Values{"action": {"people"}, "people": {"some"}, "member": {itoa(f.devID), itoa(f.adminID)}}); r.code != http.StatusSeeOther {
 		t.Fatalf("people: %d %s", r.code, r.body)
 	}
-	ids := []int64{f.adminID, f.devID}
-	slices.Sort(ids)
-	want := "- " + itoa(ids[0]) + "," + itoa(ids[1])
-	// With nobody ticked, the admins alone stay: never an empty list.
-	if r := post(f.admin, url.Values{"action": {"people"}, "people": {"some"}}); r.code != http.StatusSeeOther {
+	// The scope and the list, admins never stored.
+	if s := sets(); s[len(s)-1] != "scope=listed members="+itoa(f.devID) {
+		t.Fatalf("listed: %v", s)
+	}
+	if body := f.admin.do("GET", path, nil).Body.String(); !strings.Contains(body, `name="was" value="`+itoa(f.devID)+`"`) {
+		t.Fatal("the card does not say who was ticked")
+	}
+	// Meanwhile someone else is added (an approval); a save of the form
+	// drawn before keeps them: only what the admin changed is sent.
+	con, _ := f.e.store.AccountByEmail("con@example.test")
+	f.g.changeApp(appID, func(a *gateway.App) { a.Members = []int64{f.devID, con.ID} })
+	n := len(sets())
+	if r := post(f.admin, url.Values{"action": {"people"}, "people": {"some"}, "member": {itoa(f.devID)}, "was": {itoa(f.devID)}}); r.code != http.StatusSeeOther {
+		t.Fatalf("unchanged save: %d", r.code)
+	}
+	if len(sets()) != n {
+		t.Fatalf("an unchanged save sent %v", sets()[n:])
+	}
+	// Nobody ticked: the dev comes off, the con stays; admins alone and
+	// the con may open it.
+	if r := post(f.admin, url.Values{"action": {"people"}, "people": {"some"}, "was": {itoa(f.devID)}}); r.code != http.StatusSeeOther {
 		t.Fatalf("nobody: %d", r.code)
 	}
-	if s := sets(); len(s) != 3 || s[1] != want || s[2] != "- "+itoa(f.adminID) {
-		t.Fatalf("sets %v, want [... %s, - %d]", s, want, f.adminID)
+	if s := sets(); s[len(s)-1] != "remove="+itoa(f.devID) {
+		t.Fatalf("remove: %v", s)
 	}
 	if r := post(f.admin, url.Values{"action": {"people"}, "people": {"everyone"}}); r.code != http.StatusSeeOther {
 		t.Fatalf("everyone: %d", r.code)
 	}
-	if s := sets(); s[len(s)-1] != "- " {
+	if s := sets(); s[len(s)-1] != "scope=team" {
 		t.Fatalf("everyone: %v", s)
+	}
+
+}
+
+// A person already listed for good keeps their place: approving them for
+// a time records no end. Ticking someone whose access was for a time
+// makes it last.
+func TestAccessTimedNeverEndsALastingPlace(t *testing.T) {
+	f := newAccessFix(t)
+	f.g.changeApp(f.appID, func(a *gateway.App) { a.Members = []int64{f.devID} })
+	in, _ := f.e.store.Install(f.team, f.adminIn)
+	req, err := f.e.store.createAccessRequest(accessRequest{TeamID: f.team, StackID: in.InstallID, AppID: f.appID, AppName: "crm", AccountID: f.devID}, f.e.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := f.decide(req.ID, url.Values{"decision": {"approve"}, "for": {"7"}}); r.code != http.StatusOK {
+		t.Fatalf("approve: %d %s", r.code, r.body)
+	}
+	got, _ := f.e.store.accessRequestOf(f.team, req.ID)
+	if got.State != reqApproved || !got.EndsAt.IsZero() || len(f.accessSets()) != 0 {
+		t.Fatalf("a lasting place got an end: %+v, sets %v", got, f.accessSets())
+	}
+
+	// The contributor is approved for 7 days, then ticked on the card.
+	f.ask(f.con, "", "")
+	id := f.requests(reqOpen)[0].ID
+	if r := f.decide(id, url.Values{"decision": {"approve"}, "for": {"7"}}); r.code != http.StatusOK {
+		t.Fatalf("approve con: %d", r.code)
+	}
+	if g, _ := f.e.store.accessRequestOf(f.team, id); g.EndsAt.IsZero() {
+		t.Fatal("the contributor's approval has no end")
+	}
+	// The card was drawn with only the dev listed; the admin ticks the
+	// contributor too.
+	f.g.changeApp(f.appID, func(a *gateway.App) { a.Members = []int64{f.devID} })
+	tok := f.admin.csrf(f.appPath)
+	rec := f.admin.do("POST", f.appPath+"/reach", url.Values{"csrf": {tok}, "action": {"people"}, "people": {"some"},
+		"member": {itoa(f.devID), itoa(f.conID)}, "was": {itoa(f.devID)}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("tick: %d %s", rec.Code, rec.Body.String())
+	}
+	if g, _ := f.e.store.accessRequestOf(f.team, id); g.State != reqApproved || !g.EndsAt.IsZero() {
+		t.Fatalf("ticking did not make it last: %+v", g)
+	}
+	f.e.clock.Advance(8 * 24 * time.Hour)
+	f.e.srv.SweepAccess(t.Context())
+	if s := f.accessSets(); slices.Contains(s, "remove="+itoa(f.conID)) {
+		t.Fatalf("the sweep took a lasting place away: %v", s)
+	}
+}
+
+// The admins' email key names the whole batch.
+func TestAccessMailKeyIsTheBatch(t *testing.T) {
+	f := newAccessFix(t)
+	f.ask(f.dev, "", "")
+	f.ask(f.con, "", "")
+	open := f.requests(reqOpen)
+	ids := []string{open[0].ID, open[1].ID}
+	slices.Sort(ids)
+	f.e.clock.Advance(accessMailWait)
+	f.e.srv.SweepAccess(t.Context())
+	key := "access-asked:" + hashToken(strings.Join(ids, ",")) + ":" + itoa(f.adminID)
+	if n := f.mails(key); n != 1 {
+		t.Fatalf("%d emails with key %s", n, key)
+	}
+}
+
+// Someone removed from the team comes off the team's apps at the next
+// push sweep, and their grants end; a server that refuses keeps it for
+// the sweep after.
+func TestRemovedMemberComesOffApps(t *testing.T) {
+	f := newAccessFix(t)
+	f.ask(f.dev, "", "")
+	id := f.requests(reqOpen)[0].ID
+	f.decide(id, url.Values{"decision": {"approve"}, "for": {"30"}})
+	f.g.mu.Lock()
+	f.g.allowRefuse = "not now"
+	f.g.mu.Unlock()
+	if _, err := f.e.store.RemoveMember(f.team, f.devID, f.e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.e.srv.SweepIssuers(t.Context())
+	drops, _ := f.e.store.memberDrops(10)
+	if len(drops) != 1 || drops[0].AccountID != f.devID {
+		t.Fatalf("drops %+v", drops)
+	}
+	f.g.mu.Lock()
+	f.g.allowRefuse = ""
+	f.g.mu.Unlock()
+	f.e.srv.SweepIssuers(t.Context())
+	if s := f.accessSets(); s[len(s)-1] != "remove="+itoa(f.devID) {
+		t.Fatalf("sets %v", s)
+	}
+	if drops, _ := f.e.store.memberDrops(10); len(drops) != 0 {
+		t.Fatalf("drops left %+v", drops)
+	}
+	if g, _ := f.e.store.accessRequestOf(f.team, id); g.State != reqEnded {
+		t.Fatalf("their grant: %s", g.State)
+	}
+}
+
+// The request page reads a server's apps at most every 30 seconds.
+func TestAccessRequestPageKeepsAppsAWhile(t *testing.T) {
+	f := newAccessFix(t)
+	path := accessRequestPath + "?" + url.Values{"install": {f.rawGW}, "app": {"later"}}.Encode()
+	if rec := f.dev.do("GET", path, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("no such app: %d", rec.Code)
+	}
+	f.g.changeApp(f.appID, func(a *gateway.App) { a.Name = "later" })
+	if rec := f.dev.do("GET", path, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("read again within 30 seconds: %d", rec.Code)
+	}
+	f.e.clock.Advance(appsCacheFor)
+	if rec := f.dev.do("GET", path, nil); rec.Code != http.StatusOK {
+		t.Fatalf("after 30 seconds: %d", rec.Code)
 	}
 }

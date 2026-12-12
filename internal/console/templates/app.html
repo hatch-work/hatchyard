@@ -199,7 +199,7 @@ a member types into are outside them. */}}
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <label class="check"><input type="radio" name="people" value="everyone"{{if not .People}} checked{{end}}> Everyone on the team</label>
       <label class="check"><input type="radio" name="people" value="some"{{if .People}} checked{{end}}> Only these people</label>
-      <ul class="reach-people">{{range .PeopleRows}}<li><label class="check"><input type="checkbox" name="member" value="{{.ID}}"{{if .Ticked}} checked{{end}}{{if .Admin}} disabled{{end}}> <span>{{.Name}}<br><span class="em">{{.Email}}{{if .Admin}} · admin, always included{{end}}</span></span></label></li>{{end}}</ul>
+      {{$listed := .People}}<ul class="reach-people">{{range .PeopleRows}}<li>{{if and $listed .Ticked (not .Admin)}}<input type="hidden" name="was" value="{{.ID}}">{{end}}<label class="check"><input type="checkbox" name="member" value="{{.ID}}"{{if .Ticked}} checked{{end}}{{if .Admin}} disabled{{end}}> <span>{{.Name}}<br><span class="em">{{.Email}}{{if .Admin}} · admin, always included{{end}}</span></span></label></li>{{end}}</ul>
       <button type="submit" name="action" value="people" class="btn btn-secondary btn-sm">Save people</button>
     </form>{{else if .People}}<ul class="reach-people">{{range .PeopleRows}}{{if .Ticked}}<li>{{.Name}} <span class="em">{{.Email}}{{if .Admin}} · admin{{end}}</span></li>{{end}}{{end}}</ul>{{else}}<p class="l">Everyone on the team.</p>{{end}}{{end}}
     {{else}}{{if .CanEdit}}<form method="post" action="{{.Action}}" class="field">

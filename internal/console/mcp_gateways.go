@@ -303,6 +303,8 @@ func (s *Server) SweepIssuers(ctx context.Context) {
 		if err := s.store.PruneMCP(s.now()); err != nil {
 			s.log.ErrorContext(ctx, "old MCP sign-in records could not be removed", "err", err)
 		}
+		// People who left a team come off its private apps (door_members.go).
+		s.dropLeftMembers(ctx)
 	}()
 	ins, err := s.store.signInInstalls()
 	if err != nil {

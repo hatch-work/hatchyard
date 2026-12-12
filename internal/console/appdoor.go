@@ -7,11 +7,11 @@ package console
 //   - Anyone, or Team members only: a Hatchyard sign-in of the team is
 //     needed. Only these networks stays a checkbox, so it can go with
 //     either.
-//   - Under Team members only: Everyone on the team, or Only these people,
-//     a checklist of the team's members. Team admins always pass, so they
-//     are shown ticked and always included; they are also kept on the
-//     list the workspace holds, so it is never empty (an empty list means
-//     everyone on the team).
+//   - Under Team members only: Everyone on the team (member scope "team"),
+//     or Only these people ("listed"), a checklist of the team's members.
+//     Team admins always pass, so they are shown ticked and always
+//     included, but never stored: "listed" with nobody listed admits the
+//     team's admins only.
 //   - Team members only cannot be chosen before the server has its door
 //     client (door_client.go): for a server added by hand, a team admin
 //     turns sign-in on first, in its settings.
@@ -52,7 +52,7 @@ func (s *Server) doorBoxOf(r *http.Request, in *Install, a gateway.App, b *reach
 	}
 	b.Door = true
 	b.Members = a.Access == gateway.AccessMembers
-	b.People = b.Members && len(a.Members) > 0
+	b.People = b.Members && a.MemberScope == gateway.MemberScopeListed
 	if why, href := s.doorOff(in); why != "" {
 		b.DoorOff, b.DoorHref = why, href
 	}
@@ -186,6 +186,7 @@ func (s *Server) reachWho(w http.ResponseWriter, r *http.Request, in *Install, c
 	}
 	s.freshDrop(in.ID)
 	s.readsDrop(in.ID)
+	s.accessApps.drop(in.ID)
 	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"?done="+reachDone(applies), http.StatusSeeOther)
 }
 
@@ -200,8 +201,13 @@ func laterApplies(a, b string) string {
 
 // reachPeople saves the card's people: Everyone on the team, or Only these
 // people, the members ticked. Only the team's members may be ticked; its
-// admins are always kept on the list. A person taken off loses any grant
-// for a time they had, which is recorded as ended.
+// admins are always included and never stored. Switching to Only these
+// people sends the whole list; on a list already saved, only the people
+// ticked or unticked since the page was drawn (the form's "was") are sent,
+// as additions and removals, so a change made meanwhile (an approval, an
+// access that ended) is kept. A person ticked gets a lasting place: a
+// grant for a time they had no longer ends it. A person unticked loses
+// any grant for a time, recorded as ended.
 func (s *Server) reachPeople(w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App) {
 	if a.Access == "" || a.AccessFixed {
 		s.renderApp(w, r, in, c, a, http.StatusConflict, oldGatewayText, "")
@@ -215,48 +221,78 @@ func (s *Server) reachPeople(w http.ResponseWriter, r *http.Request, in *Install
 	if err != nil {
 		panic(err)
 	}
-	members := []int64{}
-	switch r.PostForm.Get("people") {
-	case "everyone":
-	case "some":
-		for _, raw := range r.PostForm["member"] {
+	ids := func(field string) ([]int64, bool) {
+		var out []int64
+		for _, raw := range r.PostForm[field] {
 			id, err := strconv.ParseInt(raw, 10, 64)
 			i := slices.IndexFunc(ms, func(m doorMember) bool { return m.ID == id })
 			if err != nil || i < 0 {
-				s.renderApp(w, r, in, c, a, http.StatusBadRequest, "Tick only people on your team. Nothing was changed.", "")
-				return
+				return nil, false
 			}
-			if !slices.Contains(members, id) {
-				members = append(members, id)
-			}
-		}
-		for _, m := range ms {
-			if m.Role == string(RoleAdmin) && !slices.Contains(members, m.ID) {
-				members = append(members, m.ID)
+			if ms[i].Role != string(RoleAdmin) && !slices.Contains(out, id) {
+				out = append(out, id)
 			}
 		}
-		slices.Sort(members)
+		slices.Sort(out)
+		return out, true
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	var added, removed []int64
+	var res gateway.AppPatched
+	switch r.PostForm.Get("people") {
+	case "everyone":
+		scope := gateway.MemberScopeTeam
+		res, err = c.SetAppMemberAccess(ctx, a.ID, nil, &scope, nil)
+	case "some":
+		ticked, ok := ids("member")
+		if !ok {
+			s.renderApp(w, r, in, c, a, http.StatusBadRequest, "Tick only people on your team. Nothing was changed.", "")
+			return
+		}
+		if a.MemberScope != gateway.MemberScopeListed {
+			scope := gateway.MemberScopeListed
+			added = ticked
+			res, err = c.SetAppMemberAccess(ctx, a.ID, nil, &scope, &ticked)
+			break
+		}
+		was, _ := ids("was") // a person no longer on the team is not sent back
+		for _, id := range ticked {
+			if !slices.Contains(was, id) {
+				added = append(added, id)
+			}
+		}
+		for _, id := range was {
+			if !slices.Contains(ticked, id) {
+				removed = append(removed, id)
+			}
+		}
+		res.Applies = gateway.AllowUnchanged
+		if len(added) > 0 {
+			res, err = c.AddAppMembers(ctx, a.ID, added)
+		}
+		if err == nil && len(removed) > 0 {
+			res, err = c.RemoveAppMembers(ctx, a.ID, removed)
+		}
 	default:
 		s.renderApp(w, r, in, c, a, http.StatusBadRequest, "Choose Everyone on the team or Only these people. Nothing was changed.", "")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
-	defer cancel()
-	res, err := c.SetAppAccess(ctx, a.ID, nil, &members)
 	if err != nil {
 		status, msg := s.reachProblem(r, in, a, err)
 		s.renderApp(w, r, in, c, a, status, msg, "")
 		return
 	}
 	account := stateOf(r).account.ID
-	s.endGrantsOffList(r.Context(), in, a.ID, members)
+	s.grantsAfterSave(r.Context(), in, a.ID, added, removed)
 	who := "everyone on the team"
-	if len(members) > 0 {
-		who = strconv.Itoa(len(members)) + " people"
+	if r.PostForm.Get("people") == "some" {
+		who = "listed, " + strconv.Itoa(len(added)) + " added, " + strconv.Itoa(len(removed)) + " removed"
 	}
 	s.audit(account, "app_access_people", "stack "+in.InstallID+" app "+a.ID+" "+who)
 	s.freshDrop(in.ID)
 	s.readsDrop(in.ID)
+	s.accessApps.drop(in.ID)
 	done := "people-saved"
 	if res.Applies == gateway.AllowUnchanged {
 		done = reachDone(gateway.AllowUnchanged)
@@ -264,21 +300,26 @@ func (s *Server) reachPeople(w http.ResponseWriter, r *http.Request, in *Install
 	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"?done="+done, http.StatusSeeOther)
 }
 
-// endGrantsOffList records as ended the app's grants for a time whose
-// person is no longer on its list (every grant when the list is empty:
-// everyone on the team may open it, so no grant ends anything later).
-func (s *Server) endGrantsOffList(ctx context.Context, in *Install, appID string, members []int64) {
+// grantsAfterSave brings the app's grants for a time in line with a save
+// of its people: a person added keeps their place for good (their grant
+// no longer ends it), a person removed has their grant recorded as ended.
+func (s *Server) grantsAfterSave(ctx context.Context, in *Install, appID string, added, removed []int64) {
 	gs, err := s.store.runningAccessGrants(in.TeamID, in.InstallID, appID)
 	if err != nil {
 		s.log.ErrorContext(ctx, "an app's grants for a time could not be read", "err", err)
 		return
 	}
 	for _, g := range gs {
-		if len(members) > 0 && slices.Contains(members, g.AccountID) {
+		switch {
+		case slices.Contains(added, g.AccountID):
+			err = s.store.keepAccessGrant(g.ID)
+		case slices.Contains(removed, g.AccountID):
+			_, err = s.store.endAccessGrant(g.ID, s.now())
+		default:
 			continue
 		}
-		if _, err := s.store.endAccessGrant(g.ID, s.now()); err != nil {
-			s.log.ErrorContext(ctx, "an app's grant for a time could not be ended", "err", err)
+		if err != nil {
+			s.log.ErrorContext(ctx, "an app's grant for a time could not be changed", "err", err)
 		}
 	}
 }

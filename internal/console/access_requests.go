@@ -30,6 +30,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -149,9 +150,7 @@ func (s *Server) accessCheck(r *http.Request, rawInstall, appName string) (acces
 	if !ok {
 		return accessTarget{}, http.StatusServiceUnavailable, accessCantReadText
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
-	defer cancel()
-	apps, err := c.ListApps(ctx)
+	apps, err := s.accessApps.get(r.Context(), d.InstallRow, s.now(), c)
 	if err != nil {
 		s.log.WarnContext(r.Context(), "an app's server could not be read for a request to open it", "install_id", d.InstallRow, "err", err)
 		return accessTarget{}, http.StatusServiceUnavailable, accessCantReadText
@@ -166,7 +165,7 @@ func (s *Server) accessCheck(r *http.Request, rawInstall, appName string) (acces
 
 // mayOpen says whether member m passes app a's door now.
 func mayOpen(a gateway.App, m *Membership) bool {
-	return a.Access != gateway.AccessMembers || m.Role == RoleAdmin || len(a.Members) == 0 || slices.Contains(a.Members, m.AccountID)
+	return a.Access != gateway.AccessMembers || m.Role == RoleAdmin || a.MemberScope != gateway.MemberScopeListed || slices.Contains(a.Members, m.AccountID)
 }
 
 // appOpenURL is the address an Open button takes for app a, "" when it
@@ -510,9 +509,14 @@ func (s *Server) approveAccess(w http.ResponseWriter, r *http.Request, req acces
 	} else if err != nil {
 		panic(err)
 	}
-	if status, msg := s.addToApp(ctx, req); status != 0 {
+	lasting, status, msg := s.addToApp(ctx, req)
+	if status != 0 {
 		s.renderDecide(w, r, status, req, msg, "")
 		return
+	}
+	if lasting {
+		// Already on the list for good: a time would take that away.
+		ends = time.Time{}
 	}
 	got, err := s.store.decideAccess(req.TeamID, req.ID, reqApproved, admin, "", ends, s.now())
 	if errors.Is(err, errAccessDecided) {
@@ -542,40 +546,105 @@ func (s *Server) accessApp(ctx context.Context, req accessRequest) (*client.Clie
 	if !ok {
 		return nil, gateway.App{}, errKeyUnopened
 	}
+	// The app's people are about to change: the request page reads them
+	// again.
+	s.accessApps.drop(in.ID)
 	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	defer cancel()
 	a, err := c.App(ctx, req.AppID)
 	return c, a, err
 }
 
-// addToApp puts req's asker on the app's people. Nothing is changed when
-// they can open it already. It answers a status and the page's words when
-// it could not.
-func (s *Server) addToApp(ctx context.Context, req accessRequest) (int, string) {
+// addToApp puts req's asker on the app's people, as an addition the
+// server makes to its list as saved (no read-modify-write). lasting
+// reports that they already had a place for good there, or need none
+// (everyone on the team may open it): an approval for a time must then
+// not end it. It answers a status and the page's words when it could not.
+func (s *Server) addToApp(ctx context.Context, req accessRequest) (lasting bool, status int, msg string) {
 	c, a, err := s.accessApp(ctx, req)
 	if errors.Is(err, ErrNotFound) || client.StatusCode(err) == http.StatusNotFound || (err == nil && appGone(a.State)) {
-		return http.StatusConflict, "This app is no longer on the team's servers. Nothing was changed."
+		return false, http.StatusConflict, "This app is no longer on the team's servers. Nothing was changed."
 	}
 	if err != nil {
 		s.log.WarnContext(ctx, "an app's server could not be read to approve a request", "err", err)
-		return http.StatusBadGateway, accessCantReadText + " Nothing was changed."
+		return false, http.StatusBadGateway, accessCantReadText + " Nothing was changed."
 	}
-	if a.Access != gateway.AccessMembers || len(a.Members) == 0 || slices.Contains(a.Members, req.AccountID) {
-		return 0, ""
+	if a.Access != gateway.AccessMembers || a.MemberScope != gateway.MemberScopeListed {
+		return true, 0, ""
 	}
-	members := append(slices.Clone(a.Members), req.AccountID)
+	if slices.Contains(a.Members, req.AccountID) {
+		timed, err := s.store.hasRunningGrant(req.TeamID, req.StackID, req.AppID, req.AccountID)
+		if err != nil {
+			panic(err)
+		}
+		if !timed {
+			return true, 0, ""
+		}
+	}
 	cctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	defer cancel()
-	if _, err := c.SetAppAccess(cctx, a.ID, nil, &members); err != nil {
+	if _, err := c.AddAppMembers(cctx, a.ID, []int64{req.AccountID}); err != nil {
 		if client.StatusCode(err) == http.StatusBadRequest {
 			if t := client.RefusalText(err); t != "" {
-				return http.StatusBadRequest, sentence(t) + " Nothing was changed."
+				return false, http.StatusBadRequest, sentence(t) + " Nothing was changed."
 			}
 		}
 		s.log.WarnContext(ctx, "an app's server did not take a new person", "err", err)
-		return http.StatusBadGateway, "The app's server did not take the change. Try again in a minute. Nothing was changed."
+		return false, http.StatusBadGateway, "The app's server did not take the change. Try again in a minute. Nothing was changed."
 	}
-	return 0, ""
+	return false, 0, ""
+}
+
+// appsCacheFor is how long the request page keeps a server's apps: a
+// page anyone on the team may load must not call the server each time.
+const appsCacheFor = 30 * time.Second
+
+// appsCache is each server's app list, by install row, for appsCacheFor.
+type appsCache struct {
+	mu sync.Mutex
+	m  map[string]cachedApps
+}
+
+type cachedApps struct {
+	apps []gateway.App
+	at   time.Time
+}
+
+// get is install row's apps, read through c when not kept or older than
+// appsCacheFor. The lock is not held while the server is read, so a slow
+// server holds up no other.
+func (k *appsCache) get(ctx context.Context, row string, now time.Time, c *client.Client) ([]gateway.App, error) {
+	k.mu.Lock()
+	e, ok := k.m[row]
+	k.mu.Unlock()
+	if ok && now.Sub(e.at) < appsCacheFor && !now.Before(e.at) {
+		return e.apps, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+	defer cancel()
+	apps, err := c.ListApps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.m == nil {
+		k.m = map[string]cachedApps{}
+	}
+	for r, e := range k.m { // forget the old ones
+		if now.Sub(e.at) >= appsCacheFor {
+			delete(k.m, r)
+		}
+	}
+	k.m[row] = cachedApps{apps: apps, at: now}
+	return apps, nil
+}
+
+// drop forgets install row's apps, after a change made here.
+func (k *appsCache) drop(row string) {
+	k.mu.Lock()
+	delete(k.m, row)
+	k.mu.Unlock()
 }
 
 // --- mail ---
@@ -654,6 +723,11 @@ func (s *Server) mailAccessAsked(ctx context.Context) {
 			l += "\nDecide: " + s.publicURL + "/access/requests/" + q.ID
 			lines = append(lines, l)
 		}
+		// The email's key names the whole batch, so a batch that differs
+		// in any request is a new email.
+		sorted := slices.Clone(ids)
+		slices.Sort(sorted)
+		batch := hashToken(strings.Join(sorted, ","))
 		ok := true
 		if len(lines) > 0 {
 			ms, err := s.store.TeamMembers(team)
@@ -670,7 +744,7 @@ func (s *Server) mailAccessAsked(ctx context.Context) {
 				if m.Role != RoleAdmin || m.Expired(now) {
 					continue
 				}
-				if err := s.enqueueMail("access-asked:"+ids[0]+":"+subjectOf(m.AccountID), m.Email, subject, body); err != nil {
+				if err := s.enqueueMail("access-asked:"+batch+":"+subjectOf(m.AccountID), m.Email, subject, body); err != nil {
 					s.log.ErrorContext(ctx, "an email about requests to open apps could not be queued", "err", err)
 					ok = false
 				}
@@ -738,10 +812,9 @@ func (s *Server) endAccessGrants(ctx context.Context) {
 	}
 }
 
-// removeFromApp takes g's person off the app's people. An app or server
-// that is gone needs nothing. The list is never left empty, which would
-// mean everyone on the team: the team's admins, who pass anyway, stay on
-// it.
+// removeFromApp takes g's person off the app's people, as a removal the
+// server makes to its list as saved. An app or server that is gone needs
+// nothing. With nobody left listed, the team's admins alone may open it.
 func (s *Server) removeFromApp(ctx context.Context, g accessRequest) error {
 	c, a, err := s.accessApp(ctx, g)
 	if errors.Is(err, ErrNotFound) || client.StatusCode(err) == http.StatusNotFound || (err == nil && appGone(a.State)) {
@@ -753,17 +826,8 @@ func (s *Server) removeFromApp(ctx context.Context, g accessRequest) error {
 	if !slices.Contains(a.Members, g.AccountID) {
 		return nil
 	}
-	members := slices.DeleteFunc(slices.Clone(a.Members), func(id int64) bool { return id == g.AccountID })
-	if len(members) == 0 {
-		if members, err = s.teamAdminIDs(g.TeamID); err != nil {
-			return err
-		}
-		if len(members) == 0 {
-			return errors.New("the team has no admin to keep on the app's list")
-		}
-	}
 	cctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	defer cancel()
-	_, err = c.SetAppAccess(cctx, a.ID, nil, &members)
+	_, err = c.RemoveAppMembers(cctx, a.ID, []int64{g.AccountID})
 	return err
 }

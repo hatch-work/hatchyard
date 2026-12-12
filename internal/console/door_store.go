@@ -56,10 +56,22 @@ CREATE TABLE access_requests (
   ended_at   TEXT,
   mailed_at  TEXT,
   created_at TEXT NOT NULL);
-CREATE UNIQUE INDEX access_requests_open ON access_requests(stack_id, app_id, account_id) WHERE state = 'open';
+CREATE UNIQUE INDEX access_requests_open ON access_requests(team_id, stack_id, app_id, account_id) WHERE state = 'open';
 CREATE INDEX access_requests_due ON access_requests(ends_at) WHERE state = 'approved' AND ends_at IS NOT NULL;
 CREATE INDEX access_requests_app ON access_requests(team_id, stack_id, app_id, created_at);
 CREATE INDEX access_requests_unmailed ON access_requests(team_id, created_at) WHERE mailed_at IS NULL;
+-- People who left a team, still to be taken off its apps' lists of people
+-- on its servers (door_members.go), so an invite back does not quietly
+-- give back what they could open. The trigger fills it on every way a
+-- membership ends; the push sweep empties it, trying again until each
+-- server took the change. No foreign keys: a team or account deleted
+-- leaves nothing to do, and the sweep drops the row.
+CREATE TABLE door_member_drops (
+  team_id    INTEGER NOT NULL,
+  account_id INTEGER NOT NULL,
+  PRIMARY KEY (team_id, account_id));
+CREATE TRIGGER door_member_left AFTER DELETE ON memberships
+BEGIN INSERT OR IGNORE INTO door_member_drops (team_id, account_id) VALUES (OLD.team_id, OLD.account_id); END;
 `
 
 // --- door clients ---

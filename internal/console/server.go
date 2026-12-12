@@ -417,6 +417,9 @@ type Server struct {
 	// (access_requests.go).
 	doorCalls  *rateLimit
 	accessAsks *rateLimit
+	// accessApps keeps each server's apps for the request page a short
+	// while (access_requests.go).
+	accessApps appsCache
 	// Sign-in for MCP clients (mcp_*.go): mcpRegisters caps client
 	// registrations per address; mcpBundles keeps each gateway's building
 	// blocks a minute.

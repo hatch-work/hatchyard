@@ -185,6 +185,23 @@ func (s *Store) endAccessGrant(id string, at time.Time) (bool, error) {
 	return n == 1, err
 }
 
+// keepAccessGrant makes approval id last for good: the person was given
+// a lasting place another way (a team admin ticked them), so the end of
+// its time takes nothing away.
+func (s *Store) keepAccessGrant(id string) error {
+	_, err := s.db.Exec(`UPDATE access_requests SET ends_at = NULL WHERE id = ? AND state = ?`, id, reqApproved)
+	return err
+}
+
+// hasRunningGrant says whether account has an approval for a time, not yet
+// ended, to open the app.
+func (s *Store) hasRunningGrant(teamID int64, stackID, appID string, account int64) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM access_requests WHERE team_id = ? AND stack_id = ? AND app_id = ? AND account_id = ?
+		AND state = ? AND ends_at IS NOT NULL`, teamID, stackID, appID, account, reqApproved).Scan(&n)
+	return n > 0, err
+}
+
 // accessMailTeams are the teams with requests their admins were not told
 // of, the oldest of which was made at or before cutoff.
 func (s *Store) accessMailTeams(cutoff time.Time) ([]int64, error) {

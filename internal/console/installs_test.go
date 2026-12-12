@@ -118,7 +118,8 @@ type fakeGateway struct {
 	// allowStopped, when set, refuses them as a stopped app's.
 	allowStopped bool
 	// accessSets are the changes PATCH /api/apps/{id} got to who may open
-	// an app ("<access> <id>,<id>", "-" for a part not sent); accessNoDoor,
+	// an app ("access=members scope=listed members=1,2", "add=3",
+	// "remove=3": the parts sent); accessNoDoor,
 	// when set, refuses access "members" as a server without a door client.
 	accessSets   []string
 	accessNoDoor bool
@@ -815,30 +816,57 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 				g.apps[i].AllowMode, g.apps[i].AllowFrom = *in.AllowMode, from
 				note, applies = "Saved. It applies in about a minute, once the app is deployed again.", gateway.AllowAppliesNow
 			}
-			if in.Access != nil || in.Members != nil {
-				access, members := "-", "-"
+			if in.Access != nil || in.MemberScope != nil || in.Members != nil || in.MembersAdd != nil || in.MembersRemove != nil {
+				if in.Members != nil && (in.MembersAdd != nil || in.MembersRemove != nil) {
+					w.WriteHeader(http.StatusBadRequest)
+					writeJSON(w, map[string]string{"error": "send either members or members_add and members_remove, not both"})
+					return
+				}
+				ids := func(l []int64) string {
+					var out []string
+					for _, m := range l {
+						out = append(out, strconv.FormatInt(m, 10))
+					}
+					return strings.Join(out, ",")
+				}
+				var parts []string
 				if in.Access != nil {
 					if *in.Access == gateway.AccessMembers && g.accessNoDoor {
 						w.WriteHeader(http.StatusConflict)
 						writeJSON(w, map[string]string{"error": "Turn on sign-in for this server first: then only your team can open its apps.", "reason": gateway.ReasonNoDoor})
 						return
 					}
-					access = *in.Access
+					parts = append(parts, "access="+*in.Access)
 					g.apps[i].Access = *in.Access
 					note, applies = "Saved. It applies in about a minute, once the app is deployed again.", gateway.AllowAppliesNow
 				}
+				if in.MemberScope != nil {
+					parts = append(parts, "scope="+*in.MemberScope)
+					g.apps[i].MemberScope = *in.MemberScope
+				}
+				list := slices.Clone(g.apps[i].Members)
 				if in.Members != nil {
-					var ids []string
-					for _, m := range *in.Members {
-						ids = append(ids, strconv.FormatInt(m, 10))
-					}
-					members = strings.Join(ids, ",")
-					g.apps[i].Members = slices.Clone(*in.Members)
-					if applies == "" {
-						note, applies = "Saved. It applies at once.", gateway.AllowAppliesNow
+					parts = append(parts, "members="+ids(*in.Members))
+					list = slices.Clone(*in.Members)
+				}
+				if in.MembersAdd != nil {
+					parts = append(parts, "add="+ids(*in.MembersAdd))
+					for _, m := range *in.MembersAdd {
+						if !slices.Contains(list, m) {
+							list = append(list, m)
+						}
 					}
 				}
-				g.accessSets = append(g.accessSets, access+" "+members)
+				if in.MembersRemove != nil {
+					parts = append(parts, "remove="+ids(*in.MembersRemove))
+					list = slices.DeleteFunc(list, func(m int64) bool { return slices.Contains(*in.MembersRemove, m) })
+				}
+				slices.Sort(list)
+				g.apps[i].Members = list
+				if applies == "" {
+					note, applies = "Saved. It applies at once.", gateway.AllowAppliesNow
+				}
+				g.accessSets = append(g.accessSets, strings.Join(parts, " "))
 			}
 			writeJSON(w, gateway.AppPatched{App: g.apps[i], Applies: applies, Note: note})
 			return
