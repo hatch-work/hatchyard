@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -17,6 +18,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 // The network watch checks every server from the outside, the way its
@@ -286,13 +289,11 @@ func (s *Server) netTickOnce(ctx context.Context, n int) {
 	s.netw.mu.Unlock()
 
 	for _, c := range changes {
-		key := netProblemKey(problemServerDown, c.in.ID)
 		switch {
 		case c.down:
-			s.raiseProblem(ctx, key, problemServerDown, c.in.TeamID,
-				c.in.Name+" did not answer the last checks in a row (about a minute or more): "+c.st.Answering.Detail)
+			s.netDown(ctx, c.in, c.in.Name+" did not answer the last checks in a row (about a minute or more): "+c.st.Answering.Detail)
 		case c.st.Answering.OK:
-			s.clearProblem(ctx, key)
+			s.netUp(ctx, c.in)
 		}
 		if c.slow {
 			s.netSlowProblem(ctx, c.in, problemServerAddress, c.st.Address)
@@ -301,6 +302,50 @@ func (s *Server) netTickOnce(ctx context.Context, n int) {
 		}
 	}
 	s.netClearRemoved(ctx, known)
+}
+
+// netDown opens server_down for in. The owner wants to know at once when a
+// server goes down, so a new episode is alerted here, not at the health
+// sweep's next run (up to HealthEvery later). The alert goes through the
+// same capture and key ("console:<key>") the sweep uses, and the sweep's
+// episode is marked alerted, so the sweep does not alert it again. An
+// episode already open only has its detail brought up to date.
+func (s *Server) netDown(ctx context.Context, in *Install, detail string) {
+	key := netProblemKey(problemServerDown, in.ID)
+	opened, err := s.store.OpenProblemOpened(key, problemServerDown, in.TeamID, detail, s.now())
+	if err == nil && !opened {
+		err = s.store.SetProblemDetail(key, detail)
+	}
+	if err != nil {
+		s.log.ErrorContext(ctx, "a console problem could not be recorded", "problem_key", key, "err", err)
+		return
+	}
+	if !opened {
+		return
+	}
+	p := consoleHealthProblem(consoleProblemRow{key: key, kind: problemServerDown, teamID: in.TeamID,
+		Label: problemLabel(problemServerDown), Detail: shorten(obs.HidePII(detail))})
+	s.health.mu.Lock()
+	if _, seen := s.health.since[p.key]; !seen {
+		s.health.since[p.key] = s.now()
+	}
+	s.health.alerted[p.key] = true
+	s.health.mu.Unlock()
+	s.capture(ctx, p.msg, p.key, append(p.attrs, slog.String("install_id", in.InstallID))...)
+}
+
+// netUp clears server_down for in, and notes in the log when that ends an
+// episode.
+func (s *Server) netUp(ctx context.Context, in *Install) {
+	key := netProblemKey(problemServerDown, in.ID)
+	cleared, err := s.store.ClearProblemCleared(key, s.now())
+	if err != nil {
+		s.log.ErrorContext(ctx, "a console problem could not be cleared", "problem_key", key, "err", err)
+		return
+	}
+	if cleared {
+		s.log.InfoContext(ctx, "network watch: server answering again", "install_id", in.InstallID)
+	}
 }
 
 // netClearRemoved clears the watch's open problems of servers that are no

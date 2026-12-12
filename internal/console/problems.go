@@ -83,15 +83,27 @@ type consoleProblemRow struct {
 // cleared key opens again with kind, team, detail and time at. teamID 0 is
 // no team.
 func (s *Store) OpenProblem(key, kind string, teamID int64, detail string, at time.Time) error {
+	_, err := s.OpenProblemOpened(key, kind, teamID, detail, at)
+	return err
+}
+
+// OpenProblemOpened is OpenProblem that also reports whether this call
+// opened the problem, starting a new episode: false when key was already
+// open.
+func (s *Store) OpenProblemOpened(key, kind string, teamID int64, detail string, at time.Time) (bool, error) {
 	var team any
 	if teamID != 0 {
 		team = teamID
 	}
-	_, err := s.db.Exec(`INSERT INTO console_problems (key, kind, team_id, detail, opened_at) VALUES (?, ?, ?, ?, ?)
+	res, err := s.db.Exec(`INSERT INTO console_problems (key, kind, team_id, detail, opened_at) VALUES (?, ?, ?, ?, ?)
 ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, team_id = excluded.team_id, detail = excluded.detail,
   opened_at = excluded.opened_at, cleared_at = NULL
 WHERE console_problems.cleared_at IS NOT NULL`, key, kind, team, detail, ts(at))
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // SetProblemDetail changes the open problem key's detail; a cleared or
@@ -111,8 +123,19 @@ func (s *Store) ProblemKnown(key string) (bool, error) {
 
 // ClearProblem clears the problem key at at, if it is open.
 func (s *Store) ClearProblem(key string, at time.Time) error {
-	_, err := s.db.Exec(`UPDATE console_problems SET cleared_at = ? WHERE key = ? AND cleared_at IS NULL`, ts(at), key)
+	_, err := s.ClearProblemCleared(key, at)
 	return err
+}
+
+// ClearProblemCleared is ClearProblem that also reports whether this call
+// cleared the problem: false when key was not open.
+func (s *Store) ClearProblemCleared(key string, at time.Time) (bool, error) {
+	res, err := s.db.Exec(`UPDATE console_problems SET cleared_at = ? WHERE key = ? AND cleared_at IS NULL`, ts(at), key)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // OpenProblems lists the open problems, oldest first.

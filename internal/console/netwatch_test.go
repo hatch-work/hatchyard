@@ -562,3 +562,67 @@ func TestAdminServersShowsChecks(t *testing.T) {
 		t.Fatalf("a customer saw the Servers page: %d", rec.Code)
 	}
 }
+
+// A new server_down episode alerts at once, under the health sweep's key,
+// and the sweep run right after does not alert it again.
+func TestNetDownAlertsImmediately(t *testing.T) {
+	e, acct := netEnv(t)
+	c := &captureLog{}
+	e.srv.capture = c.capture
+	e.srv.healthTimeout = 300 * time.Millisecond
+	netInstall(t, e, acct, netIDA, "203.0.113.5")
+	healthScript(e, map[string][]bool{netIDA: {false, false, true}})
+	ctx := context.Background()
+	e.srv.netTickOnce(ctx, 0)
+	if c.n() != 0 {
+		t.Fatalf("one miss alerted: %d", c.n())
+	}
+	e.srv.netTickOnce(ctx, 1)
+	if c.n() != 1 {
+		t.Fatalf("%d alerts after two misses, want 1", c.n())
+	}
+	c.mu.Lock()
+	key, msg := c.keys[0], c.msgs[0]
+	c.mu.Unlock()
+	if key != consoleProblemKey("server-down:"+netIDA) || !strings.Contains(msg, "Server not answering") {
+		t.Fatalf("alert %q %q", key, msg)
+	}
+	e.srv.sweepHealthOnce(ctx, e.clock.Now())
+	if c.n() != 1 {
+		t.Fatalf("the health sweep alerted the episode again: %d alerts", c.n())
+	}
+	// Coming back is noted in the log at Info.
+	e.log.Reset()
+	e.srv.netTickOnce(ctx, 2)
+	if l := e.log.String(); !strings.Contains(l, "server answering again") || !strings.Contains(l, "level=INFO") || !strings.Contains(l, netIDA) {
+		t.Fatalf("log after coming back: %s", l)
+	}
+	e.log.Reset()
+	e.srv.netTickOnce(ctx, 3)
+	if strings.Contains(e.log.String(), "server answering again") {
+		t.Fatal("a server already answering was logged as coming back")
+	}
+}
+
+// While server_down stays open, more misses do not alert again; a new
+// episode after it cleared does.
+func TestNetDownNoRealertWhileOpen(t *testing.T) {
+	e, acct := netEnv(t)
+	c := &captureLog{}
+	e.srv.capture = c.capture
+	netInstall(t, e, acct, netIDA, "203.0.113.5")
+	healthScript(e, map[string][]bool{netIDA: {false, false, false, false, false, true, false, false}})
+	ctx := context.Background()
+	for n := range 5 {
+		e.srv.netTickOnce(ctx, n)
+	}
+	if c.n() != 1 {
+		t.Fatalf("%d alerts in one episode, want 1", c.n())
+	}
+	for n := 5; n < 8; n++ {
+		e.srv.netTickOnce(ctx, n)
+	}
+	if c.n() != 2 {
+		t.Fatalf("%d alerts after a second episode, want 2", c.n())
+	}
+}
