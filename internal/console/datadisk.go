@@ -407,7 +407,9 @@ func (s *Server) raiseDiskKept(ctx context.Context, o *Order) {
 
 // sweepKeptVolumes runs from SweepOrders. A deleted order whose disk is
 // still recorded as with its server is marked kept, and every kept disk has
-// its problem open; a disk taken again has its problem cleared.
+// its problem open; a disk taken again has its problem cleared. A stopped
+// server's disk is kept on purpose, to start it again (stopstart.go), so
+// it has no problem.
 func (s *Server) sweepKeptVolumes(ctx context.Context, all []adminOrder) {
 	open := map[string]bool{}
 	for _, ao := range all {
@@ -415,7 +417,7 @@ func (s *Server) sweepKeptVolumes(ctx context.Context, all []adminOrder) {
 		if o.State == orderDeleted && o.VolumeID != "" && o.VolumeState == volumeWithServer {
 			s.keepVolume(ctx, &o)
 		}
-		if o.VolumeState == volumeKept {
+		if o.VolumeState == volumeKept && o.State != orderStopped && o.State != orderStopping {
 			open[diskKeptKey(o.ID)] = true
 			s.raiseDiskKept(ctx, &o)
 		}

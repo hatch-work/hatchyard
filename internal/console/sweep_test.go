@@ -203,6 +203,9 @@ func newSweepWorldOn(t *testing.T, e *testEnv) *sweepWorld {
 		return method, path
 	}
 	w.e, w.g, w.do, w.a, w.acctA, w.id, w.orderID, w.credID = e, g, do, a, acctA, id, orderID, credID
+	// The stop and start confirm pages send a workspace the console did
+	// not order back to its settings.
+	w.sendsOn = map[string]bool{"GET /installs/{id}/stop": true, "GET /installs/{id}/start": true}
 	return w
 }
 
@@ -255,6 +258,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"POST /api/register":            http.StatusUnsupportedMediaType,
 		"POST /api/register/progress":   http.StatusUnsupportedMediaType,
 		"POST /api/orders/recovery-key": http.StatusUnsupportedMediaType,
+		"POST /api/orders/park-report":  http.StatusUnsupportedMediaType,
 		// Marketplace icons, the same for everyone.
 		"GET /marketplace/assets/{recipe}/{file}":             http.StatusOK,
 		"GET /marketplace/assets/tools/{bundle}/{file}":       http.StatusOK,
@@ -318,7 +322,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"GET /{$}": true, "GET /workspaces": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
 		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,
 		"GET /apps": true, "GET /map": true, "GET /marketplace": true, "GET /connect": true, "GET /activity": true, "GET /builds": true, "GET /backups": true, "GET /search": true,
-		"POST /api/register": true, "POST /api/register/progress": true, "POST /api/orders/recovery-key": true,
+		"POST /api/register": true, "POST /api/register/progress": true, "POST /api/orders/recovery-key": true, "POST /api/orders/park-report": true,
 		"GET /marketplace/assets/{recipe}/{file}": true, "GET /marketplace/assets/tools/{bundle}/{file}": true,
 		"GET /marketplace/assets/templates/{template}/{file}": true,
 		"GET /marketplace/templates/{name}":                   true, "GET /marketplace/apps/{name}": true, "GET /marketplace/tools/{name}": true,
@@ -575,7 +579,7 @@ func newSweepWorldWithBilling(t *testing.T) *sweepWorld {
 		"POST /billing/plan": true, "POST /billing/portal": true, "POST " + StripeWebhookPath: true,
 	}
 	// The return page sends the first account on to its workspaces.
-	w.sendsOn = map[string]bool{"GET /billing/return": true}
+	w.sendsOn = map[string]bool{"GET /billing/return": true, "GET /installs/{id}/stop": true, "GET /installs/{id}/start": true}
 	w.firstTeam = func() string { return teamBillingRows(t, w.e.store.db, team) }
 	return w
 }

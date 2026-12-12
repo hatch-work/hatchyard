@@ -206,6 +206,10 @@ var problemLabels = map[string]string{
 	problemServerPorts:   "Internal ports open to the internet",
 	problemServerCert:    "Certificate close to expiring or not valid",
 	problemServerAddress: "Address does not point at the server",
+	// Stopping and starting servers (stopstart.go).
+	problemStopUnconfirmed: "Park not confirmed: a server asked to stop sent no report",
+	problemStopFailed:      "Server stop did not finish",
+	problemStartFailed:     "Server start did not finish",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this
@@ -392,6 +396,9 @@ func (s *Server) healthReportLogs(ctx context.Context, now time.Time, deadline t
 	if err != nil {
 		s.log.ErrorContext(ctx, "health: the installs could not be read", "err", err)
 	}
+	// A server stopped on purpose is not unreachable; its order shows on
+	// All servers.
+	installs = s.withoutParked(ctx, installs)
 	answers := make([]gatewayAnswer, len(installs))
 	due := make([]bool, len(installs))
 	for i, ai := range installs {

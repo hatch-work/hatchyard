@@ -25,6 +25,17 @@
   {{template "techdetails" .}}
   {{if .TeamAdmin}}<div class="card-foot"><a class="btn btn-danger-ghost" href="/installs/{{.Install.ID}}/remove">Remove from the console</a></div>{{end}}
 </section>
+{{with .Power}}<section class="card card-narrow" id="server">
+  <h2>Server</h2>
+  <dl class="meta">
+    <dt>State</dt><dd><strong>{{.Word}}</strong></dd>
+  </dl>
+  {{if .Line}}<p class="hint">{{.Line}}</p>{{end}}
+  {{if $.TeamAdmin}}{{if .CanStop}}<p>Stopping the server takes its sites offline. Its apps and data are kept, and starting it again brings it back at the same address.</p>
+  <div class="card-foot"><a class="btn btn-secondary" href="/installs/{{$.Install.ID}}/stop">Stop the server</a></div>
+  {{else if .CanStart}}<div class="card-foot"><a class="btn" href="/installs/{{$.Install.ID}}/start">Start the server</a></div>
+  {{else if .Why}}<p class="hint">{{.Why}}</p>{{end}}{{end}}
+</section>{{end}}
 <section class="card card-narrow">
   <h2>Domain</h2>
   {{with .Domains}}<h3>Base domain for new apps</h3>

@@ -162,6 +162,8 @@ func installRoutes(s *Server) []installRoute {
 		{"GET /installs/{id}/backups", s.backupsPage},
 		{"POST /installs/{id}/backups/restore", s.backupRestore},
 		{"POST /installs/{id}/backups/now", s.backupNow},
+		{"GET /installs/{id}/stop", s.serverStopPage},
+		{"POST /installs/{id}/stop", s.serverStop},
 	}
 }
 
@@ -428,6 +430,11 @@ func (s *Server) reachNoteOf(r *http.Request, in *Install, errs ...error) *reach
 		s.log.WarnContext(r.Context(), "a workspace could not be read; the customer sees a calm note", "install_id", in.ID, "err", err)
 	}
 	n.Detail = strings.Join(slices.Compact(slices.Sorted(slices.Values(details))), "; ") + "."
+	// A server stopped on purpose does not answer: the customer reads
+	// that, not that it is setting up.
+	if t := s.parkedLine(r.Context(), in); t != "" {
+		n.Text, n.NeedsInput = t, false
+	}
 	return n
 }
 
@@ -541,6 +548,11 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 	// The installer agent is the customer's to look after only on a
 	// server they run; site admins see it on every workspace.
 	p.Hosted = s.hosted(r.Context(), in)
+	if p.Hosted {
+		if o, ok := s.orderOfInstall(r.Context(), in); ok {
+			p.Power = s.powerOf(r.Context(), &o, in)
+		}
+	}
 	if !p.Hosted || (st.account != nil && st.account.Admin) {
 		p.LastContact = s.agentLastContact(r.Context(), in)
 		p.RequestsRead = p.LastContact != ""

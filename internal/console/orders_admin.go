@@ -88,6 +88,7 @@ func (s *Server) SweepOrders(ctx context.Context) {
 	s.sweepOrphanRecords(ctx)
 	if all, err := s.store.AllOrders(); err == nil {
 		s.sweepKeptVolumes(ctx, all)
+		s.sweepStops(ctx, all)
 	} else {
 		failed("the orders could not be read again for their data disks", "err", err)
 	}

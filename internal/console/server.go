@@ -307,6 +307,10 @@ type Server struct {
 	// namesMu serialises the console's DNS writes, so two calls never make
 	// the same record twice.
 	namesMu sync.Mutex
+	// powerMu serialises stopping and starting servers (stopstart.go): park
+	// reports, stop and start requests, so a report sent twice, or two
+	// clicks, act once.
+	powerMu sync.Mutex
 	// resolver is the DNS resolver for gateway names; nil means the
 	// system's. Only tests set it.
 	resolver *net.Resolver
@@ -640,7 +644,7 @@ func New(cfg Config) (*Server, error) {
 		s.log.WarnContext(context.Background(), "dev sign-in clients are allowed (HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS=1). Never set this on a console people use.")
 	}
 	for _, page := range []string{"landing", "signin", "signup", "setup", "home", "message", "invite", "account", "admin",
-		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
+		"install_new", "install", "install_edit", "install_remove", "server_power", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers", "health",
 		"ended", "oauth", "oauth_consent", "logout", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
@@ -962,6 +966,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /api/register", s.apiRegister)
 	handle("POST /api/register/progress", s.apiProgress)
 	handle("POST /api/orders/recovery-key", s.apiRecoveryKey)
+	// A park's report (stopstart.go): its signature with the server's own
+	// operator key is the only credential.
+	handle("POST "+parkReportPath, s.apiParkReport)
 	if s.billingOn() {
 		// Billing (billing.go): team admins only; everyone else gets the
 		// catch-all's 404. Stripe sends the browser back to the three GET
@@ -1359,7 +1366,10 @@ type page struct {
 	// and keys are ours to look after.
 	Hosted bool
 	// Reach is the calm note when the workspace could not be read.
-	Reach   *reachNote
+	Reach *reachNote
+	// Power is a hosted workspace's server, stopped or running, on its
+	// settings and on the stop and start confirm pages (stopstart.go).
+	Power   *serverPower
 	Message string
 	Email   string
 	Notice  string

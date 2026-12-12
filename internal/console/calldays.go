@@ -75,7 +75,10 @@ func (s *Server) orderedInstalls(ctx context.Context, what string) (ordered map[
 	ordered = map[string]Order{}
 	for _, ao := range orders {
 		o := ao.Order
-		if o.InstallRow != "" && o.State != orderDeleting && o.State != orderDeleted && o.DeletedAt.IsZero() {
+		// A server stopping, stopped or starting again is left alone: it
+		// does not answer, and gets its settings when it is back.
+		if o.InstallRow != "" && o.State != orderDeleting && o.State != orderDeleted && o.DeletedAt.IsZero() &&
+			o.State != orderStopping && o.State != orderStopped && !o.Restarting {
 			ordered[o.InstallRow] = o
 		}
 	}

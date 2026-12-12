@@ -294,6 +294,8 @@ func (s *Server) netLiveTick(ctx context.Context) {
 		s.log.ErrorContext(ctx, "network watch: the installs could not be read", "err", err)
 		return
 	}
+	// A server stopped on purpose is not down.
+	installs = s.withoutParked(ctx, installs)
 	results := make([]netCheck, len(installs))
 	skipped := netPool(ctx, len(installs), func(i int) {
 		results[i] = s.netLiveness(ctx, &installs[i].Install)
@@ -391,6 +393,7 @@ func (s *Server) netSlowTick(ctx context.Context, slow, traffic bool) {
 		s.log.ErrorContext(ctx, "network watch: the installs could not be read", "err", err)
 		return
 	}
+	installs = s.withoutParked(ctx, installs)
 	// down is each server whose last liveness check missed: its
 	// certificate is not checked while it does not answer.
 	down := make([]bool, len(installs))

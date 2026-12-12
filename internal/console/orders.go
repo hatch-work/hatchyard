@@ -166,6 +166,15 @@ func orderRowOf(o Order) orderRow {
 		r.Status = "Deleting: the server is removed as soon as DigitalOcean has finished making it"
 	case orderDeleted:
 		r.Status = "Deleted " + day(o.DeletedAt)
+	case orderStopping:
+		// Hosting and All servers are for site admins only, so they read
+		// how (stopstart.go).
+		r.Status = "Stopping: a park is queued and the server is removed once it reports"
+	case orderStopped:
+		r.Status = "Stopped: the server is removed; its data disk and address are kept"
+		if o.StoppedAt != nil {
+			r.Status = "Stopped " + day(*o.StoppedAt) + ": the server is removed; its data disk and address are kept"
+		}
 	default:
 		r.Status = o.State
 	}

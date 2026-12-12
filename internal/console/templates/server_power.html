@@ -1,0 +1,25 @@
+{{define "content"}}{{with .Power}}<section class="card card-narrow">
+<form method="post" action="/installs/{{$.Install.ID}}/{{.Confirm}}" class="form">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  {{if eq .Confirm "start"}}<h2>Start the server of {{$.Install.Name}}?</h2>
+  <ul>
+    <li>Starting takes a few minutes.</li>
+    <li>Its apps and data come back as they were when it stopped.</li>
+    <li>Its sites come back at the same address.</li>
+  </ul>
+  <div class="btn-row">
+    <button type="submit">Start the server</button>
+    <a class="btn btn-secondary" href="/installs/{{$.Install.ID}}/edit">Not now</a>
+  </div>{{else}}<h2>Stop the server of {{$.Install.Name}}?</h2>
+  <ul>
+    <li>The server stops, and its sites are offline while it is stopped.</li>
+    <li>Its apps and data are kept.</li>
+    <li>Starting it again brings it back at the same address in a few minutes.</li>
+    <li>It stays on its plan while it is stopped.</li>
+  </ul>
+  <div class="btn-row">
+    <button type="submit" class="btn-danger">Stop the server</button>
+    <a class="btn btn-secondary" href="/installs/{{$.Install.ID}}/edit">Keep it running</a>
+  </div>{{end}}
+</form>
+</section>{{end}}{{end}}

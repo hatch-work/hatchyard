@@ -87,6 +87,7 @@ var pageSections = map[string]string{
 	"domain":            "domains",
 	"install_edit":      "",
 	"install_remove":    "",
+	"server_power":      "",
 	"market":            "marketplace",
 	"market_app":        "marketplace",
 	"marketplace":       "marketplace",
@@ -274,7 +275,7 @@ func (s *Server) crumbsFor(name string, p *page, n navInfo) []crumb {
 		if p.ChangePlan {
 			return []crumb{root, here}
 		}
-	case "install_edit", "install_remove":
+	case "install_edit", "install_remove", "server_power":
 		if p.Install != nil {
 			return []crumb{{"All workspaces", "/workspaces"}, {p.Install.Name, "/installs/" + p.Install.ID}, here}
 		}
