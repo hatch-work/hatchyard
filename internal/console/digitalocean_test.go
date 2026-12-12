@@ -292,3 +292,24 @@ func TestDOClientCreatesABlankVolume(t *testing.T) {
 		t.Fatal("a request for another volume reached DigitalOcean")
 	}
 }
+
+// The volume access check lists one volume; 401 and 403 are no access,
+// another failure is unknown.
+func TestDOClientChecksVolumeAccess(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		want   diskAccess
+	}{{http.StatusOK, diskAccessYes}, {http.StatusForbidden, diskAccessNo}, {http.StatusUnauthorized, diskAccessNo}, {http.StatusBadGateway, diskAccessUnknown}} {
+		d, cl := newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(c.status)
+			w.Write([]byte(`{"volumes":[]}`))
+		})
+		err := cl.CheckVolumeAccess(context.Background())
+		if got := diskAccessOf(err); got != c.want {
+			t.Errorf("status %d: access %d (%v)", c.status, got, err)
+		}
+		if r := d.reqs[0]; r.Method != "GET" || r.URL.Path != "/v2/volumes" || r.URL.Query().Get("per_page") != "1" {
+			t.Errorf("request %s %s", r.Method, r.URL)
+		}
+	}
+}

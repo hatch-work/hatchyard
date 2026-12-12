@@ -184,9 +184,17 @@ func (s *Server) createPaid(ctx context.Context, o *Order, email, tok string) (i
 		return 0, "the team's plan could not be read", true
 	}
 	version := pinnedVersion(s.provision.Version)
+	// Whether this try's server gets a data disk is decided once: the same
+	// answer gives the volume and the --data-disk flag. The payment is
+	// made, so a caller that goes away does not cut it short.
+	disk, err := s.orderDataDisk(context.WithoutCancel(ctx), version)
+	if err != nil {
+		s.log.ErrorContext(ctx, "paid order: it is not known whether the server can have a data disk", "order_id", o.ID, "attempts", o.CreateAttempts, "err", err)
+		return 0, "DigitalOcean did not answer whether the console's token may use block storage", true
+	}
 	retain, visible := callDaysFor(plan, version)
 	userData, err := renderUserData(userDataInput{OrderID: o.ID, ConsoleURL: s.publicURL, Token: tok, Email: email, Version: version,
-		Domain: o.Slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan), DataDisk: dataDiskOn(version)})
+		Domain: o.Slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan), DataDisk: disk})
 	if err != nil {
 		return 0, "the server's setup could not be written: " + err.Error(), true
 	}
@@ -194,7 +202,7 @@ func (s *Server) createPaid(ctx context.Context, o *Order, email, tok string) (i
 	// short. The data disk comes first; one an earlier try made is reused,
 	// and none is ever deleted here. Without it no droplet is created, so
 	// the try is refused and retried like any other.
-	volumes, err := s.orderVolumes(context.WithoutCancel(ctx), o, plan, version)
+	volumes, err := s.orderVolumes(context.WithoutCancel(ctx), o, plan, disk)
 	if err != nil {
 		s.log.ErrorContext(ctx, "paid order: DigitalOcean did not create the server's data disk", "order_id", o.ID, "attempts", o.CreateAttempts, "err", err)
 		return 0, "DigitalOcean did not create the server's data disk", true

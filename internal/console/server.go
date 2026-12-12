@@ -327,6 +327,9 @@ type Server struct {
 	overviewFlights map[string]<-chan struct{}
 	overviewFlight  singleflight.Group
 	overviewSem     chan struct{}
+	// diskAccess is whether the DigitalOcean token may use block storage,
+	// so new servers get a data disk (datadisk.go).
+	diskAccess diskAccessState
 	// certs caches certificate probe answers per host.
 	certs certCache
 	// bell caches whether each team's bell is lit (teamNeedsAttention).

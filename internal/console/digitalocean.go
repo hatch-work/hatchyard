@@ -86,6 +86,10 @@ type DOClient interface {
 	VolumesByName(ctx context.Context, name, region string) ([]Volume, error)
 	// CreateVolume creates one blank block storage volume.
 	CreateVolume(ctx context.Context, req VolumeRequest) (Volume, error)
+	// CheckVolumeAccess lists at most one block storage volume, only to
+	// learn whether the token may use volumes. It returns DigitalOcean's
+	// error, if any; the answer itself is thrown away.
+	CheckVolumeAccess(ctx context.Context) error
 	// There is no call to detach or delete a volume: the console never
 	// deletes a data disk, and DigitalOcean detaches a volume when it
 	// destroys its droplet.
@@ -424,6 +428,10 @@ func (c *doAPI) VolumesByName(ctx context.Context, name, region string) ([]Volum
 		}
 	}
 	return out, nil
+}
+
+func (c *doAPI) CheckVolumeAccess(ctx context.Context) error {
+	return c.do(ctx, "list volumes", http.MethodGet, "/v2/volumes?per_page=1", nil, nil, http.StatusOK)
 }
 
 func (c *doAPI) CreateVolume(ctx context.Context, r VolumeRequest) (Volume, error) {

@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/url"
@@ -414,5 +415,228 @@ func TestOlderReleaseGetsNoDataDisk(t *testing.T) {
 	e.do.mu.Unlock()
 	if len(e.do.volumeList()) != 0 || len(created.Volumes) != 0 || strings.Contains(created.UserData, "--data-disk") {
 		t.Fatalf("an older release got a data disk: %v", created.Volumes)
+	}
+}
+
+// forbiddenVolumes is DigitalOcean's answer to a token without the block
+// storage scope.
+func forbiddenVolumes() error {
+	return &doError{op: "list volumes", status: http.StatusForbidden, id: "forbidden", msg: "You are not authorized to perform this operation"}
+}
+
+// setAccess sets the fake's answer to the volume access check.
+func (e *orderEnv) setAccess(err error) {
+	e.do.mu.Lock()
+	e.do.accessErr = err
+	e.do.mu.Unlock()
+}
+
+// accessChecks is how many volume access checks reached the fake.
+func (e *orderEnv) accessChecks() int {
+	e.do.mu.Lock()
+	defer e.do.mu.Unlock()
+	return e.do.accessChecks
+}
+
+// noAccessProblem is the open problemDiskNoAccess's detail, and whether it
+// is open.
+func (e *orderEnv) noAccessProblem() (string, bool) {
+	e.t.Helper()
+	var kind, detail string
+	var team sql.NullInt64
+	err := e.store.db.QueryRow(`SELECT kind, team_id, detail FROM console_problems WHERE key = ? AND cleared_at IS NULL`, diskNoAccessKey).Scan(&kind, &team, &detail)
+	if err != nil {
+		return "", false
+	}
+	if kind != problemDiskNoAccess || team.Valid {
+		e.t.Fatalf("problem %q for team %v", kind, team)
+	}
+	return detail, true
+}
+
+// lastCreated is the newest droplet request, checked so its volumes and its
+// --data-disk flag agree.
+func (e *orderEnv) lastCreated() DropletRequest {
+	e.t.Helper()
+	e.do.mu.Lock()
+	defer e.do.mu.Unlock()
+	if len(e.do.created) == 0 {
+		e.t.Fatal("no server was created")
+	}
+	r := e.do.created[len(e.do.created)-1]
+	if disk, flag := len(r.Volumes) > 0, strings.Contains(r.UserData, "--data-disk"); disk != flag {
+		e.t.Fatalf("volumes %v but --data-disk %t", r.Volumes, flag)
+	}
+	return r
+}
+
+// A token DigitalOcean refuses for block storage gives servers made as
+// before data disks: no volume, no --data-disk, and the operators see why.
+func TestNoDiskAccessMakesServerWithoutDisk(t *testing.T) {
+	e := newOrderEnv(t)
+	e.setAccess(forbiddenVolumes())
+	acct, team := e.paidBuyer("buyer@example.test")
+	o := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_noaccess"))
+	if got := e.anyOrder(o.ID); got.State != orderBooting || got.VolumeID != "" {
+		t.Fatalf("paid order: %+v", got)
+	}
+	if r := e.lastCreated(); len(r.Volumes) != 0 {
+		t.Fatalf("paid order volumes %v", r.Volumes)
+	}
+	b, facct := e.signedInSiteAdmin("form@example.test", "192.0.2.83")
+	id := b.mustOrder("Team server")
+	if got := e.order(facct, id); got.State == orderFailed || got.VolumeID != "" {
+		t.Fatalf("form order: %+v", got)
+	}
+	if r := e.lastCreated(); len(r.Volumes) != 0 {
+		t.Fatalf("form order volumes %v", r.Volumes)
+	}
+	if len(e.do.volumeList()) != 0 {
+		t.Fatal("a volume was made")
+	}
+	detail, ok := e.noAccessProblem()
+	if !ok || !strings.Contains(detail, "block storage read and write scope") {
+		t.Fatalf("problem open %t: %s", ok, detail)
+	}
+	if problemLabels[problemDiskNoAccess] != "New servers get no data disk: the DigitalOcean token cannot use block storage" {
+		t.Fatalf("label %q", problemLabels[problemDiskNoAccess])
+	}
+	// "No access" is kept for diskRecheck: the second order asked nothing.
+	if n := e.accessChecks(); n != 1 {
+		t.Fatalf("%d access checks", n)
+	}
+}
+
+// With access, the server gets its disk and the flag, and the check is
+// made once.
+func TestDiskAccessGivesDiskAndFlag(t *testing.T) {
+	e := newOrderEnv(t)
+	for i, email := range []string{"a@example.test", "b@example.test"} {
+		acct, team := e.paidBuyer(email)
+		o := e.mustPlacePaid(paidReq(acct, team, email, "cs_test_access_"+strconv.Itoa(i)))
+		v, ok := e.volumeOf(o.ID)
+		if r := e.lastCreated(); !ok || !slices.Equal(r.Volumes, []string{v.ID}) {
+			t.Fatalf("%s: volumes %v", email, r.Volumes)
+		}
+	}
+	if _, open := e.noAccessProblem(); open || e.accessChecks() != 1 {
+		t.Fatalf("problem open %t, %d checks", open, e.accessChecks())
+	}
+}
+
+// When DigitalOcean does not answer the check, the try is refused like a
+// data disk error, and the retry makes the server with its disk.
+func TestUnknownDiskAccessRefusesAndRetries(t *testing.T) {
+	for _, fail := range []error{errors.New("context deadline exceeded"), &doError{op: "list volumes", status: http.StatusInternalServerError}} {
+		e := newOrderEnv(t)
+		e.setAccess(fail)
+		acct, team := e.paidBuyer("buyer@example.test")
+		o := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_unknown"))
+		got := e.anyOrder(o.ID)
+		if got.State != orderCreating || got.CreateAttempts != 1 || got.LastCreateOutcome != outcomeRefused || e.do.createdCount() != 0 {
+			t.Fatalf("%v: after the try: %+v, %d droplets", fail, got, e.do.createdCount())
+		}
+		if _, open := e.noAccessProblem(); open {
+			t.Fatalf("%v: an unknown answer opened the problem", fail)
+		}
+		e.setAccess(nil)
+		e.clock.Advance(paidRetryAfter(1))
+		e.srv.SweepBilling(context.Background())
+		v, ok := e.volumeOf(o.ID)
+		if got := e.anyOrder(o.ID); !ok || got.State != orderBooting || !slices.Equal(e.lastCreated().Volumes, []string{v.ID}) {
+			t.Fatalf("%v: after the retry: %+v", fail, got)
+		}
+		// A form order fails, as with any data disk error.
+		e.setAccess(fail)
+		e.srv.diskAccess = diskAccessState{}
+		b, facct := e.signedInSiteAdmin("form@example.test", "192.0.2.84")
+		id := b.mustOrder("Team server")
+		if got := e.order(facct, id); got.State != orderFailed || e.do.createdCount() != 1 {
+			t.Fatalf("%v: form order %s, %d droplets", fail, got.State, e.do.createdCount())
+		}
+	}
+}
+
+// Once the scope is added, the next check (after diskRecheck, from the
+// sweep) clears the problem and new servers get their disk again, with no
+// restart.
+func TestDiskAccessAddedLaterTurnsDisksOn(t *testing.T) {
+	e := newOrderEnv(t)
+	ctx := context.Background()
+	e.setAccess(forbiddenVolumes())
+	e.srv.SweepOrders(ctx) // the startup check
+	if _, open := e.noAccessProblem(); !open {
+		t.Fatal("no problem after a refused check")
+	}
+	e.setAccess(nil)
+	// Within diskRecheck the refusal is kept.
+	e.clock.Advance(diskRecheck - time.Minute)
+	e.srv.SweepOrders(ctx)
+	acct, team := e.paidBuyer("a@example.test")
+	e.mustPlacePaid(paidReq(acct, team, "a@example.test", "cs_test_later_a"))
+	if r := e.lastCreated(); len(r.Volumes) != 0 {
+		t.Fatalf("volumes %v before the recheck", r.Volumes)
+	}
+	if _, open := e.noAccessProblem(); !open || e.accessChecks() != 1 {
+		t.Fatalf("problem open %t, %d checks", open, e.accessChecks())
+	}
+	e.clock.Advance(2 * time.Minute)
+	e.srv.SweepOrders(ctx)
+	if _, open := e.noAccessProblem(); open {
+		t.Fatal("the problem is still open with access")
+	}
+	acct, team = e.paidBuyer("b@example.test")
+	o := e.mustPlacePaid(paidReq(acct, team, "b@example.test", "cs_test_later_b"))
+	v, ok := e.volumeOf(o.ID)
+	if r := e.lastCreated(); !ok || !slices.Equal(r.Volumes, []string{v.ID}) {
+		t.Fatalf("volumes %v after access", r.Volumes)
+	}
+	// Access is kept: later sweeps ask nothing.
+	n := e.accessChecks()
+	e.clock.Advance(time.Hour)
+	e.srv.SweepOrders(ctx)
+	if e.accessChecks() != n {
+		t.Fatal("access was checked again")
+	}
+}
+
+// A scope taken away after the check refuses that try, opens the problem,
+// and the retry makes the server without a disk.
+func TestDiskAccessTakenAwayTurnsDisksOff(t *testing.T) {
+	e := newOrderEnv(t)
+	acct, team := e.paidBuyer("buyer@example.test")
+	e.srv.SweepOrders(context.Background()) // access
+	e.do.mu.Lock()
+	e.do.createVolumeErr = forbiddenVolumes()
+	e.do.mu.Unlock()
+	o := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_taken"))
+	if got := e.anyOrder(o.ID); got.State != orderCreating || e.do.createdCount() != 0 {
+		t.Fatalf("after the refused disk: %+v", got)
+	}
+	if _, open := e.noAccessProblem(); !open {
+		t.Fatal("no problem after the refused disk")
+	}
+	e.clock.Advance(paidRetryAfter(1))
+	e.srv.SweepBilling(context.Background())
+	if got := e.anyOrder(o.ID); got.State != orderBooting || len(e.lastCreated().Volumes) != 0 {
+		t.Fatalf("after the retry: %+v", got)
+	}
+}
+
+// The volume list and the --data-disk flag agree for every answer and
+// release.
+func TestDataDiskFlagMatchesVolumes(t *testing.T) {
+	for _, version := range []string{"v0.3.18", "v0.3.19", "v1.2.3"} {
+		for _, access := range []error{nil, forbiddenVolumes(), &doError{op: "list volumes", status: http.StatusUnauthorized}} {
+			e := newOrderEnv(t)
+			e.srv.provision.Version = version
+			e.setAccess(access)
+			acct, team := e.paidBuyer("buyer@example.test")
+			e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_agree"))
+			r := e.lastCreated()
+			if want := access == nil && version != "v0.3.18"; (len(r.Volumes) > 0) != want {
+				t.Errorf("%s, %v: volumes %v", version, access, r.Volumes)
+			}
+		}
 	}
 }

@@ -462,6 +462,10 @@ func (s *Server) placeOrder(ctx context.Context, req orderRequest) (Order, error
 	var userData string
 	var limit *errOrderLimit
 	version := pinnedVersion(s.provision.Version)
+	// Whether the server gets a data disk is decided once: the same answer
+	// gives the volume and the --data-disk flag. When it is not known, the
+	// order fails below like a data disk that could not be made.
+	disk, diskErr := s.orderDataDisk(ctx, version)
 	for try := 0; ; try++ {
 		if try == slugTries {
 			s.log.ErrorContext(ctx, "order: no free workspace address was found", "tries", slugTries)
@@ -475,7 +479,7 @@ func (s *Server) placeOrder(ctx context.Context, req orderRequest) (Order, error
 			continue
 		}
 		retain, visible := callDaysFor(plan, version)
-		userData, err = renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: req.Email, Version: version, SentryDSN: req.SentryDSN, Domain: slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan), DataDisk: dataDiskOn(version)})
+		userData, err = renderUserData(userDataInput{OrderID: id, ConsoleURL: s.publicURL, Token: tok, Email: req.Email, Version: version, SentryDSN: req.SentryDSN, Domain: slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan), DataDisk: disk})
 		if err != nil {
 			return Order{}, err
 		}
@@ -499,7 +503,11 @@ func (s *Server) placeOrder(ctx context.Context, req orderRequest) (Order, error
 	s.audit(req.AccountID, "order_created", "order "+id)
 	// The data disk comes first. If it fails, the order fails like any
 	// other create; the disk is deleted only when the order is.
-	volumes, err := s.orderVolumes(ctx, &o, plan, version)
+	var volumes []string
+	err = diskErr
+	if err == nil {
+		volumes, err = s.orderVolumes(ctx, &o, plan, disk)
+	}
 	var dropletID int64
 	if err == nil {
 		doCtx, cancel := context.WithTimeout(ctx, doTimeout)

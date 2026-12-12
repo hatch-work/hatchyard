@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync"
+	"time"
 )
 
 // The data disk of an ordered server. Before the console creates a droplet,
@@ -74,20 +77,164 @@ func (s *Server) dataDiskSize(teamID int64, tier string) (int, error) {
 	return dataDiskGB["standard"], nil
 }
 
+// Whether the console's DigitalOcean token may use block storage. A token
+// made without the block storage scope gets 403 from /v2/volumes; then new
+// servers are made without a data disk, exactly as before data disks, and
+// problemDiskNoAccess tells the operators. Adding the scope turns disks on
+// again within diskRecheck, with no restart.
+type diskAccess int
+
+const (
+	diskAccessUnknown diskAccess = iota // not checked, or the check failed
+	diskAccessYes                       // the token may use volumes
+	diskAccessNo                        // DigitalOcean refused the token
+)
+
+// diskAccessState is the last check's answer and when it was made.
+type diskAccessState struct {
+	mu      sync.Mutex
+	access  diskAccess
+	checked time.Time
+}
+
+// diskRecheck is how long a "no access" answer is kept before it is checked
+// again; diskCheckTimeout bounds one check.
+const (
+	diskRecheck      = 10 * time.Minute
+	diskCheckTimeout = 10 * time.Second
+)
+
+// problemDiskNoAccess is open while the token cannot use block storage. It
+// is for the operators only.
+const (
+	problemDiskNoAccess = "data_disk_no_access"
+	diskNoAccessKey     = "data-disk-no-access"
+	diskNoAccessDetail  = "DigitalOcean refuses the console's token for block storage (volumes), so new servers are made without a data disk. " +
+		"Give the token block storage read and write scope. The console checks again every 10 minutes and gives new servers a data disk once it can."
+)
+
+// errDiskAccessUnknown refuses a try while it is not known whether the
+// token may use block storage; the try is made again later.
+var errDiskAccessUnknown = errors.New("DigitalOcean did not answer whether the console's token may use block storage")
+
+// diskAccessOf reads a volume request's error: 401 or 403 is no access, no
+// error is access, anything else is unknown.
+func diskAccessOf(err error) diskAccess {
+	if err == nil {
+		return diskAccessYes
+	}
+	var de *doError
+	if errors.As(err, &de) && (de.status == http.StatusUnauthorized || de.status == http.StatusForbidden) {
+		return diskAccessNo
+	}
+	return diskAccessUnknown
+}
+
+// checkDiskAccess asks DigitalOcean whether the token may use block storage,
+// keeps the answer, and opens or clears problemDiskNoAccess.
+func (s *Server) checkDiskAccess(ctx context.Context) diskAccess {
+	cctx, cancel := context.WithTimeout(ctx, diskCheckTimeout)
+	err := s.provision.DO.CheckVolumeAccess(cctx)
+	cancel()
+	a := diskAccessOf(err)
+	if a == diskAccessUnknown {
+		s.log.WarnContext(ctx, "data disks: DigitalOcean did not answer whether the token may use block storage; checked again when needed", "err", err)
+	}
+	s.setDiskAccess(ctx, a)
+	return a
+}
+
+// setDiskAccess keeps a, checked now, and opens or clears
+// problemDiskNoAccess to match. An unknown answer leaves the problem as it
+// is.
+func (s *Server) setDiskAccess(ctx context.Context, a diskAccess) {
+	st := &s.diskAccess
+	st.mu.Lock()
+	was := st.access
+	st.access, st.checked = a, s.now()
+	st.mu.Unlock()
+	switch a {
+	case diskAccessNo:
+		if was != diskAccessNo {
+			s.log.ErrorContext(ctx, "data disks: DigitalOcean refuses the token for block storage, so new servers get no data disk; give the token block storage read and write scope")
+		}
+		s.raiseProblem(ctx, diskNoAccessKey, problemDiskNoAccess, 0, diskNoAccessDetail)
+	case diskAccessYes:
+		if was != diskAccessYes {
+			s.log.InfoContext(ctx, "data disks: the token may use block storage, so new servers get a data disk")
+		}
+		s.clearProblem(ctx, diskNoAccessKey)
+	}
+}
+
+// diskAccessNow is whether the token may use block storage, as a new
+// server needs it now: "access" is kept, "no access" is checked again once
+// diskRecheck has passed, and "unknown" is checked again every time.
+func (s *Server) diskAccessNow(ctx context.Context) diskAccess {
+	st := &s.diskAccess
+	st.mu.Lock()
+	a, at := st.access, st.checked
+	st.mu.Unlock()
+	if a == diskAccessYes || (a == diskAccessNo && s.now().Sub(at) < diskRecheck) {
+		return a
+	}
+	return s.checkDiskAccess(ctx)
+}
+
+// sweepDiskAccess runs from SweepOrders, so the first check is made at
+// startup, in the background, and the problem clears once the scope is
+// added even with no order waiting. It checks only while disks are on for
+// the pinned release and access is not known to be there.
+func (s *Server) sweepDiskAccess(ctx context.Context) {
+	if !dataDiskOn(pinnedVersion(s.provision.Version)) {
+		return
+	}
+	s.diskAccessNow(ctx)
+}
+
+// orderDataDisk is whether a new server installing release version gets a
+// data disk: when the release takes --data-disk and the token may use
+// block storage. Its answer goes both to orderVolumes and to the server's
+// first-boot script, so the volume list and the --data-disk flag always
+// agree. errDiskAccessUnknown refuses the try.
+func (s *Server) orderDataDisk(ctx context.Context, version string) (bool, error) {
+	if !dataDiskOn(version) {
+		return false, nil
+	}
+	switch s.diskAccessNow(ctx) {
+	case diskAccessYes:
+		return true, nil
+	case diskAccessNo:
+		return false, nil
+	}
+	return false, errDiskAccessUnknown
+}
+
+// noteDiskErr turns data disks off when a volume request of an order is
+// refused for the token (401 or 403): the scope was taken away after the
+// last check. This try is still refused; the next goes without a disk.
+func (s *Server) noteDiskErr(ctx context.Context, err error) error {
+	if err != nil && diskAccessOf(err) == diskAccessNo {
+		s.setDiskAccess(ctx, diskAccessNo)
+	}
+	return err
+}
+
 // orderVolumes is what the droplet of order o attaches at create: its data
-// disk, or nothing when the release it installs does not take --data-disk.
+// disk, or nothing when disk is false (orderDataDisk decides it, and the
+// same answer sets --data-disk in the server's first-boot script).
 // The disk is, in order: the one already recorded on o (an earlier try
 // found or made it), a disk kept from an earlier server of the team in the
 // same region, a disk carrying o's own name (an earlier try made it but
 // could not record it), or a new blank one of the plan's size. tier is the
 // team's plan. Any error means no droplet may be created on this try.
-func (s *Server) orderVolumes(ctx context.Context, o *Order, tier, version string) ([]string, error) {
-	if !dataDiskOn(version) {
+func (s *Server) orderVolumes(ctx context.Context, o *Order, tier string, disk bool) ([]string, error) {
+	if !disk {
 		return nil, nil
 	}
 	if o.VolumeName != "" {
 		if v, ok, err := s.volumeByName(ctx, o.VolumeName, o.Region); err != nil {
-			return nil, err
+			return nil, s.noteDiskErr(ctx, err)
 		} else if ok {
 			return []string{v.ID}, nil
 		}
@@ -102,14 +249,14 @@ func (s *Server) orderVolumes(ctx context.Context, o *Order, tier, version strin
 	name := volumeName(o.ID)
 	v, ok, err := s.volumeByName(ctx, name, o.Region)
 	if err != nil {
-		return nil, err
+		return nil, s.noteDiskErr(ctx, err)
 	}
 	if !ok {
 		cctx, cancel := context.WithTimeout(ctx, doTimeout)
 		v, err = s.provision.DO.CreateVolume(cctx, VolumeRequest{Name: name, Region: o.Region, SizeGB: gb, Tags: []string{orderTag(o.ID)}})
 		cancel()
 		if err != nil {
-			return nil, err
+			return nil, s.noteDiskErr(ctx, err)
 		}
 		if v.Name == "" {
 			v.Name = name

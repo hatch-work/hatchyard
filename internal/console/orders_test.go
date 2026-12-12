@@ -51,6 +51,10 @@ type fakeDO struct {
 	createVolumeErr  error
 	lostVolumeAnswer error
 	nextVolume       int
+	// accessErr is CheckVolumeAccess's answer; accessChecks counts the
+	// calls.
+	accessErr    error
+	accessChecks int
 }
 
 func newFakeDO() *fakeDO {
@@ -156,6 +160,13 @@ func (f *fakeDO) CreateVolume(_ context.Context, r VolumeRequest) (Volume, error
 		return Volume{}, f.lostVolumeAnswer
 	}
 	return *v, nil
+}
+
+func (f *fakeDO) CheckVolumeAccess(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.accessChecks++
+	return f.accessErr
 }
 
 // volumeList is every volume the fake holds.

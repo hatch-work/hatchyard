@@ -33,6 +33,10 @@ func (s *Server) SweepOrders(ctx context.Context) {
 	// Names that are configured but off (their check failed) are checked
 	// again, and turned on when the check passes.
 	s.checkNames(ctx)
+	// Whether the token may use block storage, for new servers' data
+	// disks: checked at the first sweep, at startup, and again while not
+	// known to be there.
+	s.sweepDiskAccess(ctx)
 	// Every line says it came from the sweep. Failures are Error; what the
 	// sweep did is Info. An order failing is logged by expireOrder.
 	failed := func(msg string, args ...any) { s.log.ErrorContext(ctx, "sweep: "+msg, args...) }

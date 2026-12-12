@@ -173,6 +173,7 @@ var problemLabels = map[string]string{
 	problemPaidUnplaced:      "Payment with no server ordered",
 	problemExtraServer:       "Second server for one order",
 	problemDiskKept:          "Data disk kept without a server",
+	problemDiskNoAccess:      "New servers get no data disk: the DigitalOcean token cannot use block storage",
 	problemStripeVersion:     "Stripe sends a different API version",
 	problemPlanUnknown:       "Subscription to a plan this console does not know",
 	problemPriceMismatch:     "Stripe price does not match the plan",
