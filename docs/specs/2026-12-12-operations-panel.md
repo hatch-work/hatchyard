@@ -10,7 +10,9 @@ vulnerabilities as soon as they are known.
 
 Customers never create or order servers. Hatchyard runs the whole fleet:
 when a customer provisions something, Hatchyard puts it on a server, adds
-servers when the fleet is full and resizes them. Placement and scaling are
+servers when the fleet is full, and moves or resizes a workspace's server
+only at a time the workspace's admins choose (no automatic restarts of
+customer work, owner decision 2026-12-12). Placement and scaling are
 specified in [2026-12-12-fleet-placement.md](2026-12-12-fleet-placement.md).
 Today each paid plan gets one server the console creates. A server added by
 hand to a console someone runs themselves is marked "self-hosted"; nothing
