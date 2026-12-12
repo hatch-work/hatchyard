@@ -221,6 +221,21 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
   apply it (about a minute). A stopped app must be started first, and a
   server without a domain cannot limit it. A visitor from another network gets a
   `403 Forbidden`, and a sleeping app is not woken for them.
+- **Who can open an app** (`apps.access`): with only a name (`{"name":
+  "wiki"}`) it says whether anyone with the address can open the app or only
+  the team, and which people; any key with `apps:read` may ask. To change it,
+  the key must be a team admin's (`apps:admin`): `{"name": "wiki", "access":
+  "members"}` asks everyone to sign in with their Hatchyard account first,
+  `{"name": "wiki", "members": ["pat@example.com"]}` lets only those people in
+  (team admins always can), `{"name": "wiki", "members": []}` lets the whole
+  team in again, and `{"name": "wiki", "access": "anyone"}` opens it to
+  everyone. People are named by the email of their account; someone who is
+  not on the team is refused. Up to 200 people. Changing who on the team may
+  open it applies at once; changing between anyone and the team deploys the
+  app again (about a minute). It needs sign-in for the server to be on (the
+  console turns it on), a domain, and a started app. Some apps keep a few
+  addresses open for things that cannot sign in, such as a status page's
+  badges or a form's webhooks.
 - **Scans:** read the newest scan of a repository and its findings.
 - **Gateway:** `hatchyard.installed` lists the installed building blocks and your tools;
   `hatchyard.where` says where things live (see above).

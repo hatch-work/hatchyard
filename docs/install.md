@@ -1430,6 +1430,63 @@ When the app replaces a SOAP service other systems already call:
   seconds for it to wake.
 - Run two copies with rolling updates, and give it a health check path.
 
+## Who can open an app
+
+An app can ask people to sign in with their Hatchyard account before they
+open it, so only the team, or only some people on it, can use it. A team
+admin chooses it on the app's page (Who can open it), or an AI with an admin
+key calls `apps.access` (see [Connect your AI](connect-your-ai.md)). It needs
+a domain; a server on its IP address only cannot ask.
+
+The console turns sign-in on for a server when it connects to it: it gives
+the gateway an app login of the server's own (`PUT /api/admin/door-client`
+with the operator key; `GET` shows it without its secret, `DELETE` turns
+sign-in off and signs everyone out). Until then apps stay open to anyone with
+the address, and asking for the team is refused with the reason `no_door`.
+The operator key may set who can open an app too:
+
+```sh
+curl -X PATCH -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+  -d '{"access": "members", "members": []}' \
+  https://hatchyard.example.com/api/apps/<app id>
+```
+
+`members` lists the people (their account numbers) who may open it; empty
+means the whole team. Team admins may always open it. A change of `members`
+applies at once; a change of `access` deploys the app again (about a minute),
+and a stopped app is refused until it is started.
+
+How it works:
+
+- Every address of a private app first asks the gateway whether the visitor
+  is signed in (Traefik's `forwardAuth`, to
+  `http://hatchyard.hatchyard.svc.cluster.local/api/door/check`; the check
+  answers on that name only, inside the cluster). A visitor who is not is sent
+  to `/.hatchyard/door/start` on the app's own address, signs in at the
+  console, and comes back to the page they asked for.
+- The gateway asks the console again every 10 minutes whether the person is
+  still on the team. Someone removed from the team is locked out at the next
+  check. If the console cannot be reached, people already signed in keep
+  working for 20 minutes more, then see "We can't check your sign-in right
+  now" until it answers again.
+- The app gets `X-Hatchyard-User` (the person's email) and `X-Hatchyard-Role`.
+  A plugin of Traefik's, `doorstrip`, removes every `X-Hatchyard-` header a
+  visitor sends, on every address of the server, and removes the sign-in's
+  own cookie before a request reaches the app. Like the cookie guard below it
+  is built into the `hatchyard` program and mounted from a ConfigMap
+  (`traefik-doorstrip`, with a Middleware `doorstrip`, in `kube-system`); it
+  is installed by `hatchyard up` and by an upgrade, and Traefik restarts once
+  when it is first added or changes.
+- The sign-in pages are routed by one Ingress of the gateway's own,
+  `hatchyard/hatchyard-door`, and the network limit of the app applies to them
+  too.
+- A sleeping private app is not woken for someone who is not signed in.
+- Some apps keep addresses open that cannot sign in: a status page's public
+  pages and badges, an analytics script, a newsletter's subscription pages,
+  webhooks. Each app's recipe lists them (`open_paths`). Apps that their own phone or
+  desktop programs sign in to (Vaultwarden, Immich) and public sites (Ghost)
+  start open to anyone.
+
 ## Remove a tool
 
 ```sh
