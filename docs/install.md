@@ -492,7 +492,7 @@ itself, so it does not depend on a firewall at your server provider:
 | 2379, 2380, 2381 | etcd, when k3s uses it |
 | 5001 | k3s's embedded image registry, when it is on |
 | 6444, 10010, 10248, 10249, 10256, 10257, 10258, 10259 | k3s's other inner ports (most answer on 127.0.0.1 only; closed anyway) |
-| 8472/udp, 51820/udp, 51821/udp | The pod network between machines (flannel) |
+| 8472/udp | The pod network between machines (flannel's VXLAN) |
 
 If k3s's settings move the API to another port (`https-listen-port`), that
 port is closed too.
@@ -505,7 +505,9 @@ Still let through to those ports:
   settings (`cluster-cidr` and `service-cidr` in
   `/etc/rancher/k3s/config.yaml` or `k3s.service`), or k3s's defaults,
   `10.42.0.0/16` and `10.43.0.0/16`. Apps reach the Kubernetes API through
-  its service address, and that traffic comes from the pod network;
+  its service address, and that traffic comes from the pod network. These
+  two ranges are let through for TCP only, so a packet that only pretends to
+  come from them cannot reach the pod network over 8472/udp;
 - the addresses in `firewallAllow` (below).
 
 Nothing else is touched: ports 80 and 443, SSH, and IP mode's 8080 and
@@ -555,7 +557,7 @@ firewallAllow:
   - 198.51.100.0/28    # a small range
 ```
 
-Each entry is an address or a range. A range wider than `/8` (IPv4) or `/32`
+Each entry is an address or a range. A range wider than `/16` (IPv4) or `/48`
 (IPv6) is refused: that would open the ports to a large part of the internet.
 The Kubernetes API still asks for credentials; the entry only lets the
 machine reach it. Opening the ports to every address is not offered.

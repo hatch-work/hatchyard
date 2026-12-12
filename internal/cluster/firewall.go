@@ -5,7 +5,7 @@ package cluster
 // k3s listens on all of the server's addresses for its API (6443) and the
 // kubelet (10250), and, depending on its settings, for etcd (2379, 2380),
 // kube-proxy's health port (10256), the embedded registry (5001) and the
-// flannel overlay (UDP 8472, or 51820 and 51821 with WireGuard). None of
+// flannel VXLAN overlay (UDP 8472). None of
 // them is meant for the internet, and a server ordered from a cloud gets no
 // cloud firewall in front of it. So Hatchyard drops them on the host
 // itself, in a chain of its own, HATCHYARD-INPUT, jumped to from INPUT:
@@ -21,6 +21,9 @@ package cluster
 //     masquerade mark is for sources outside it). So INPUT sees a packet
 //     from 10.42.x.x to port 6443, which must pass.
 //   - traffic from the service network passes (the install's own range).
+//     Both ranges pass for TCP only: a source address is easy to forge,
+//     and a forged TCP connection never gets its answer, but a forged
+//     VXLAN packet (UDP, one way) would land in the pod network.
 //   - traffic from the addresses in firewallAllow passes: the other
 //     machines of a cluster of several (none today), and any machine an
 //     operator lets in on purpose.
@@ -93,9 +96,12 @@ const (
 var FirewallTCPPorts = []int{2379, 2380, 2381, 5001, 6443, 6444, 10010, 10248, 10249, 10250, 10256, 10257, 10258, 10259}
 
 // FirewallUDPPorts are the UDP ports closed: flannel's VXLAN overlay
-// (8472), which would take packets into the pod network from anyone, and
-// its WireGuard ports (51820, 51821).
-var FirewallUDPPorts = []int{8472, 51820, 51821}
+// (8472), which would take packets into the pod network from anyone.
+// flannel's WireGuard ports (51820, 51821) are left out on purpose: they
+// sit in Linux's range for the server's own outgoing ports, so dropping
+// them could drop the answer to one of its DNS queries, and WireGuard
+// answers nobody without its key.
+var FirewallUDPPorts = []int{8472}
 
 // The k3s defaults, used when its settings name no others.
 var (
@@ -165,6 +171,9 @@ type iptables struct {
 	cmd, restore, save string
 }
 
+// firewallAllowLabel marks the ranges that come from firewallAllow.
+const firewallAllowLabel = "firewallAllow"
+
 // firewallPlan is what the rules are made from.
 type firewallPlan struct {
 	allowV4, allowV6 []netip.Prefix
@@ -207,7 +216,7 @@ func (f *HostFirewall) plan() (*firewallPlan, error) {
 		if err != nil {
 			return nil, err
 		}
-		add(pr, "firewallAllow")
+		add(pr, firewallAllowLabel)
 	}
 	p.tcp = append([]int(nil), FirewallTCPPorts...)
 	if net.apiPort != 0 && !containsInt(p.tcp, net.apiPort) {
@@ -441,7 +450,9 @@ func ParseFirewallAllow(s string) (netip.Prefix, error) {
 		return netip.Prefix{}, fmt.Errorf("firewallAllow: %q is not an address or an address range, such as 192.0.2.7 or 192.0.2.0/24", s)
 	}
 	p = p.Masked()
-	if tooWide(p) {
+	// Stricter than for k3s's own ranges: these are machines on the
+	// internet, not a private network.
+	if (p.Addr().Is4() && p.Bits() < 16) || (!p.Addr().Is4() && p.Bits() < 48) {
 		return netip.Prefix{}, fmt.Errorf("firewallAllow: %s is too wide: it would open the Kubernetes ports to a large part of the internet. Name the machines that need them, such as 192.0.2.7", p)
 	}
 	return p, nil
@@ -463,7 +474,13 @@ func (p *firewallPlan) rules(v6 bool) string {
 	b.WriteString(":" + FirewallChain + " - [0:0]\n")
 	b.WriteString("-A " + FirewallChain + ` -i lo -m comment --comment "hatchyard: this server itself" -j RETURN` + "\n")
 	for _, pr := range allow {
-		fmt.Fprintf(&b, "-A %s -s %s -m comment --comment \"hatchyard: %s\" -j RETURN\n", FirewallChain, pr, p.labels[pr])
+		// The cluster's own ranges pass for TCP only (see the top of
+		// this file); the machines in firewallAllow for both.
+		proto := " -p tcp"
+		if p.labels[pr] == firewallAllowLabel {
+			proto = ""
+		}
+		fmt.Fprintf(&b, "-A %s -s %s%s -m comment --comment \"hatchyard: %s\" -j RETURN\n", FirewallChain, pr, proto, p.labels[pr])
 	}
 	fmt.Fprintf(&b, "-A %s -p tcp -m multiport --dports %s -m comment --comment \"hatchyard: Kubernetes control ports\" -j DROP\n", FirewallChain, joinPorts(p.tcp))
 	fmt.Fprintf(&b, "-A %s -p udp -m multiport --dports %s -m comment --comment \"hatchyard: Kubernetes overlay ports\" -j DROP\n", FirewallChain, joinPorts(p.udp))
@@ -754,7 +771,9 @@ func firewallGap(save string, allow []netip.Prefix, tcp, udp []int) string {
 			if len(cond) == 2 && cond[0] == "-i" && cond[1] == "lo" {
 				continue
 			}
-			if len(cond) == 2 && (cond[0] == "-s" || cond[0] == "--source") {
+			// -s <range>, alone or for TCP only.
+			tcpOnly := len(cond) == 4 && (cond[2] == "-p" || cond[2] == "--protocol") && cond[3] == "tcp"
+			if (len(cond) == 2 || tcpOnly) && (cond[0] == "-s" || cond[0] == "--source") {
 				if pr, err := parseSaveSource(cond[1]); err == nil && allowed[pr] {
 					continue
 				}

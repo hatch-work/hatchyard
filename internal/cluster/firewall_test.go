@@ -258,7 +258,7 @@ func TestParseFirewallAllow(t *testing.T) {
 			t.Errorf("%q = %v, %v; want %s", in, p, err, want)
 		}
 	}
-	for _, bad := range []string{"", "example.com", "0.0.0.0/0", "10.0.0.0/7", "::/0", "192.0.2.7; rm -rf /"} {
+	for _, bad := range []string{"", "example.com", "0.0.0.0/0", "10.0.0.0/7", "203.0.0.0/15", "2001:db8::/32", "::/0", "192.0.2.7; rm -rf /"} {
 		if _, err := ParseFirewallAllow(bad); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
@@ -275,11 +275,11 @@ func TestFirewallRules(t *testing.T) {
 	want := `*filter
 :HATCHYARD-INPUT - [0:0]
 -A HATCHYARD-INPUT -i lo -m comment --comment "hatchyard: this server itself" -j RETURN
--A HATCHYARD-INPUT -s 10.42.0.0/16 -m comment --comment "hatchyard: pods" -j RETURN
--A HATCHYARD-INPUT -s 10.43.0.0/16 -m comment --comment "hatchyard: services" -j RETURN
+-A HATCHYARD-INPUT -s 10.42.0.0/16 -p tcp -m comment --comment "hatchyard: pods" -j RETURN
+-A HATCHYARD-INPUT -s 10.43.0.0/16 -p tcp -m comment --comment "hatchyard: services" -j RETURN
 -A HATCHYARD-INPUT -s 192.0.2.7/32 -m comment --comment "hatchyard: firewallAllow" -j RETURN
 -A HATCHYARD-INPUT -p tcp -m multiport --dports 2379,2380,2381,5001,6443,6444,10010,10248,10249,10250,10256,10257,10258,10259 -m comment --comment "hatchyard: Kubernetes control ports" -j DROP
--A HATCHYARD-INPUT -p udp -m multiport --dports 8472,51820,51821 -m comment --comment "hatchyard: Kubernetes overlay ports" -j DROP
+-A HATCHYARD-INPUT -p udp -m multiport --dports 8472 -m comment --comment "hatchyard: Kubernetes overlay ports" -j DROP
 COMMIT
 `
 	got := p.rules(false)
@@ -328,7 +328,7 @@ func verdict(t *testing.T, rules string, pk packet) string {
 			if p != pk.proto {
 				continue
 			}
-			hit := false
+			hit := after(r, "--dports") == ""
 			for _, port := range strings.Split(after(r, "--dports"), ",") {
 				if n, _ := strconv.Atoi(port); n == pk.dport {
 					hit = true
@@ -374,6 +374,10 @@ func TestFirewallRulesPaths(t *testing.T) {
 		{"internet to kube-proxy's health port", packet{"eth0", "198.51.100.9", "tcp", 10256}, "DROP"},
 		{"internet to flannel's VXLAN", packet{"eth0", "198.51.100.9", "udp", 8472}, "DROP"},
 		{"private network to the API", packet{"eth1", "192.0.2.50", "tcp", 6443}, "DROP"},
+		// A forged pod address gets no TCP answer, but VXLAN is one way.
+		{"forged pod address to flannel's VXLAN", packet{"eth0", "10.42.0.17", "udp", 8472}, "DROP"},
+		{"forged service address to flannel's VXLAN", packet{"eth0", "10.43.0.1", "udp", 8472}, "DROP"},
+		{"internet to WireGuard (an outgoing port's answer)", packet{"eth0", "198.51.100.9", "udp", 51820}, ""},
 		// Untouched: ingress, SSH, IP mode's public ports.
 		{"internet to https", packet{"eth0", "198.51.100.9", "tcp", 443}, ""},
 		{"internet to http", packet{"eth0", "198.51.100.9", "tcp", 80}, ""},
@@ -394,6 +398,10 @@ func TestFirewallRulesPaths(t *testing.T) {
 	}
 	if got := verdict(t, p.rules(false), packet{"eth1", "192.0.2.50", "tcp", 6443}); got != "RETURN" {
 		t.Fatalf("peer: %q, want RETURN", got)
+	}
+	// A peer's overlay traffic too.
+	if got := verdict(t, p.rules(false), packet{"eth1", "192.0.2.50", "udp", 8472}); got != "RETURN" {
+		t.Fatalf("peer VXLAN: %q, want RETURN", got)
 	}
 }
 
@@ -551,9 +559,10 @@ func TestFirewallGap(t *testing.T) {
 		{"accept all first", "*filter\n", "*filter\n-A INPUT -j ACCEPT\n", nil, "accepts everything before the jump"},
 		{"jump narrowed", "-A INPUT -j " + FirewallChain + "\n", "-A INPUT -i eth1 -j " + FirewallChain + "\n", nil, "INPUT does not jump"},
 		{"port left out", "10249,10250,", "10249,", nil, "these ports are not closed: 10250"},
-		{"udp left out", "8472,", "", nil, "these ports are not closed: 8472/udp"},
+		{"udp left out", "--dports 8472 ", "--dports 8473 ", nil, "these ports are not closed: 8472/udp"},
 		{"extra return", "-A HATCHYARD-INPUT -i lo", "-A HATCHYARD-INPUT -p tcp --dport 6443 -j RETURN\n-A HATCHYARD-INPUT -i lo", nil, "lets through traffic Hatchyard did not put there (-p tcp --dport 6443)"},
-		{"unknown range", "", "", narrow, "lets through traffic Hatchyard did not put there (-s 10.43.0.0/16)"},
+		{"unknown range", "", "", narrow, "lets through traffic Hatchyard did not put there (-s 10.43.0.0/16 -p tcp)"},
+		{"range for udp", "-s 10.42.0.0/16 -p tcp", "-s 10.42.0.0/16 -p udp", nil, "lets through traffic Hatchyard did not put there (-s 10.42.0.0/16 -p udp)"},
 		{"drop narrowed", "-p tcp -m multiport", "-i eth0 -p tcp -m multiport", nil, "narrowed in a way"},
 		{"other target", "-j DROP\n-A HATCHYARD-INPUT -p udp", "-j DROP\n-A HATCHYARD-INPUT -j ACCEPT\n-A HATCHYARD-INPUT -p udp", nil, "lets through traffic"},
 		{"log", "-j DROP\n-A HATCHYARD-INPUT -p udp", "-j DROP\n-A HATCHYARD-INPUT -j LOG\n-A HATCHYARD-INPUT -p udp", nil, "does something Hatchyard did not put there (-j LOG)"},
@@ -605,5 +614,21 @@ func TestFirewallRulesPathInUnit(t *testing.T) {
 	}
 	if err := h.firewall("/srv/it's", nil).Ensure(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "quote") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Hatchyard's chain, jumped to first, does not hide kube-proxy's guard
+// for 127.0.0.0/8 from IP mode's check (loopback.go).
+func TestFirewallKeepsLoopbackGuard(t *testing.T) {
+	h := newFakeHost()
+	p, err := h.firewall("/etc/hatchyard", []string{"192.0.2.7"}).plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.load("iptables", p.rules(false))
+	h.jump("iptables")
+	on := map[string]string{"/proc/sys/net/ipv4/conf/all/route_localnet": "1"}
+	if err := fakeProbe(on, h.save("iptables"), nil).check(context.Background()); err != nil {
+		t.Fatalf("the loopback guard is no longer seen: %v", err)
 	}
 }
