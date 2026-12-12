@@ -742,3 +742,32 @@ func TestStopStartCustomerWords(t *testing.T) {
 		}
 	}
 }
+
+// The workspace's state for Hatch and the billing overview: a stopped
+// server is Stopped and a starting one Setting up, in the four known
+// words, with a line that says what happens.
+func TestWorkspaceWordsServerStopped(t *testing.T) {
+	cases := []struct {
+		name         string
+		f            workspaceFacts
+		role         Role
+		status, line string
+	}{
+		{"stopping", workspaceFacts{Servers: true, ServerStopping: true}, RoleDeveloper, "Stopped", lineServerStopping},
+		{"stopped, admin", workspaceFacts{Servers: true, ServerStopped: true}, RoleAdmin, "Stopped", lineServerStoppedAdmin},
+		{"stopped, developer", workspaceFacts{Servers: true, ServerStopped: true}, RoleDeveloper, "Stopped", lineServerStoppedMember},
+		{"starting", workspaceFacts{Servers: true, ServerStarting: true}, RoleAdmin, "Setting up", lineServerStarting},
+		{"held outranks stopped", workspaceFacts{Servers: true, ServerStopped: true, Held: holdUnpaid}, RoleAdmin, "Stopped", lineUnpaidAdmin},
+	}
+	for _, c := range cases {
+		if got := workspaceWords(c.f, c.role); got.Status != c.status || got.Line != c.line || !got.ServerExists {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+	}
+	e := newOrderEnv(t)
+	_, _, o := e.stoppedServer()
+	got, err := e.srv.teamWorkspace(o.TeamID, RoleAdmin)
+	if err != nil || got.Line != lineServerStoppedAdmin {
+		t.Fatalf("a stopped team's workspace: %+v %v", got, err)
+	}
+}

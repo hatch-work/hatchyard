@@ -43,6 +43,11 @@ const (
 	// data is never deleted automatically, so the line gives no date.
 	lineEndedAdmin  = "Your plan has ended, so your workspace's apps are stopped. Their data is kept. Choose a plan to start them again."
 	lineEndedMember = "Your team's plan has ended, so the workspace's apps are stopped. Their data is kept. Ask a team admin to choose a plan in Billing."
+	// A server a team admin stopped, or started again (stopstart.go).
+	lineServerStopping      = "Your workspace's server is stopping. Its apps and data are kept."
+	lineServerStoppedAdmin  = "Your workspace's server is stopped. Its apps and data are kept. Start it again in the workspace's settings."
+	lineServerStoppedMember = "Your workspace's server is stopped. Its apps and data are kept. Ask a team admin to start it again."
+	lineServerStarting      = "Your workspace's server is starting. This takes a few minutes."
 )
 
 // billingDate is how billing's pages and lines write a date: 12 Jan 2027.
@@ -77,6 +82,9 @@ type workspaceFacts struct {
 	PastDue, Ended bool
 	// Held is why billing stops the workspace: "", holdUnpaid or holdEnded.
 	Held string
+	// ServerStopping, ServerStopped and ServerStarting: a team admin
+	// stopped the workspace's server, or started it again (stopstart.go).
+	ServerStopping, ServerStopped, ServerStarting bool
 }
 
 // workspaceWords is the state for f, as a member with role reads it: a
@@ -102,6 +110,16 @@ func workspaceWords(f workspaceFacts, role Role) workspaceState {
 		return workspaceState{shownLabel(shownNeedsInput), linePastDueAdmin, f.Servers}
 	case f.PastDue:
 		return workspaceState{shownLabel(shownNeedsInput), linePastDueMember, f.Servers}
+	// A stopped server keeps its workspace: the words are the four known
+	// ones, and the line says what happens.
+	case f.ServerStarting:
+		return workspaceState{shownLabel(shownSettingUp), lineServerStarting, true}
+	case f.ServerStopping:
+		return workspaceState{shownLabel(shownStopped), lineServerStopping, true}
+	case f.ServerStopped && admin:
+		return workspaceState{shownLabel(shownStopped), lineServerStoppedAdmin, true}
+	case f.ServerStopped:
+		return workspaceState{shownLabel(shownStopped), lineServerStoppedMember, true}
 	case f.Servers && f.AllStopped && (role == RoleAdmin || role == RoleDeveloper):
 		return workspaceState{shownLabel(shownStopped), lineStopped, true}
 	case f.Servers && f.AllStopped:
@@ -146,9 +164,14 @@ func (s *Server) teamWorkspace(teamID int64, role Role) (workspaceState, error) 
 		return workspaceState{}, err
 	}
 	for _, o := range orders {
-		f.Waiting = f.Waiting || o.waiting()
-		f.Failed = f.Failed || o.State == orderFailed
+		// A start of a stopped server, even one that did not finish, is
+		// that server starting: never an order that went wrong.
+		f.Waiting = f.Waiting || (o.waiting() && !o.Restarting)
+		f.Failed = f.Failed || (o.State == orderFailed && !o.Restarting)
 		f.Slow = f.Slow || s.paidOrderSlow(o)
+		f.ServerStarting = f.ServerStarting || o.Restarting
+		f.ServerStopping = f.ServerStopping || o.State == orderStopping
+		f.ServerStopped = f.ServerStopped || o.State == orderStopped
 	}
 	p, err := s.teamPlan(teamID)
 	if err != nil {
