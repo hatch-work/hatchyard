@@ -151,7 +151,7 @@ func (g Guard) ipt(ctx context.Context, args ...string) ([]byte, error) {
 // with its iptables firewall backend only.
 func (g Guard) dockerChain(ctx context.Context) error {
 	if out, err := g.ipt(ctx, "-S", DockerChain); err != nil {
-		return fmt.Errorf("Docker's %s chain is not there (%s): Hatchyard's egress rules need Docker's iptables firewall backend. Docker's nftables backend, \"iptables\": false in daemon.json, or another firewall manager are not supported yet: start Docker with its default firewall settings and start Hatchyard again", DockerChain, strings.TrimSpace(firstLine(out, err)))
+		return fmt.Errorf("Docker's %s chain is not there (%s): Hatchyard's egress rules need Docker's own iptables firewall, and no app runs without them. Docker's nftables backend (\"firewall-backend\": \"nftables\"), \"iptables\": false in /etc/docker/daemon.json, or another firewall manager are not supported yet. Remove those settings, restart Docker (sudo systemctl restart docker), check that sudo iptables -S %s lists the chain, then restart the runner: docker compose -p hatchyard restart runner", DockerChain, strings.TrimSpace(firstLine(out, err)), DockerChain)
 	}
 	return nil
 }

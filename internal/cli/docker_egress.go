@@ -185,4 +185,4 @@ func (g *egress) refusal() string {
 }
 
 // egressHelp is what to do when the rules cannot be put in place.
-const egressHelp = "Hatchyard needs Docker's own iptables firewall, with its DOCKER-USER chain: Docker Engine 20.10 or newer with iptables left on (no \"iptables\": false in /etc/docker/daemon.json). Check with: sudo iptables -S DOCKER-USER. Fix that, then restart the runner with: docker compose -p hatchyard restart runner. It also tries again every 5 minutes."
+const egressHelp = "Fix the cause, then restart the runner with: docker compose -p hatchyard restart runner. It also tries again every 5 minutes."

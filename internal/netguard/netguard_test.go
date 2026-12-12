@@ -211,7 +211,7 @@ func TestRefusals(t *testing.T) {
 	}
 	delete(ft.chains, DockerChain)
 	err := Guard{Run: ft.run, GOOS: "linux"}.Apply(ctx, cfg)
-	if err == nil || !strings.Contains(err.Error(), "DOCKER-USER") || !strings.Contains(err.Error(), "nftables") {
+	if err == nil || !strings.Contains(err.Error(), "DOCKER-USER") || !strings.Contains(err.Error(), "nftables") || !strings.Contains(err.Error(), "systemctl restart docker") || !strings.Contains(err.Error(), "restart runner") {
 		t.Errorf("no DOCKER-USER: %v", err)
 	}
 	if _, ok := ft.chains[EgressChain]; ok {

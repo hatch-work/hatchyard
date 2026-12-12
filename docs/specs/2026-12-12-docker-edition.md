@@ -119,8 +119,9 @@ No `.env` means local mode:
   (http on localhost is allowed for both the resource and the redirect).
   Clients that run in the cloud cannot reach a laptop; the page says so
   instead of offering them.
-- The health page carries one line: "Local mode: for trying Hatchyard on this
-  computer. Apps can reach your local network." (section 4.5 says why).
+- The egress rules of section 4.5 are required here too: Docker Desktop's
+  VM keeps Docker's `DOCKER-USER` chain, and the runner applies the same
+  rules there. Where it cannot, no app starts and the health page says why.
 
 ### 2.3 TLS: Caddy (Ruling D2)
 
@@ -413,9 +414,32 @@ Hatchyard's own image and profile). For traffic from the Hatchyard /16:
   ranges as `generate.BlockedV4/BlockedV6`;
 - allow the internet.
 
-The runner applies them at start and checks them every 5 minutes (Docker
-rebuilds its chains on restart). If it cannot (an unknown firewall backend),
-it refuses to start apps and the health page says why and what to do.
+The rules are required in every mode, local mode included: no app runs
+without them. That is the safer choice, and it is the same code path
+everywhere.
+
+It fails closed, also across reboots:
+
+- App, dependency and shared database containers have restart policy `no`
+  (the guard refuses `unless-stopped` for them), so Docker never starts one by
+  itself, not even at boot. The runner keeps what should run in its state
+  (`/state/apps.json`: each app's hosts and whether it should run).
+- At start the runner applies the rules first, then starts what should run.
+  Every 30 seconds, while the rules are in place, it starts anything that
+  should run and stopped by itself (what `unless-stopped` did before).
+- It checks the rules every 5 minutes (Docker rebuilds its chains on
+  restart) and puts them back when they are gone. Whenever it cannot put them
+  in place, it stops every app, dependency and shared database container,
+  refuses to start or restart any (also through the runtime socket), and says
+  why and what to do in its log and on the health page (problem
+  `egress_rules`). Once the rules are back it starts what should run again.
+
+A host without Docker's `DOCKER-USER` chain (Docker's nftables backend,
+`"iptables": false` in `/etc/docker/daemon.json`, or another firewall
+manager) is not supported yet. The message says so and what to do: check
+with `sudo iptables -S DOCKER-USER`, start Docker with its default firewall
+settings (`sudo systemctl restart docker` after fixing `daemon.json`), then
+`docker compose -p hatchyard restart runner`.
 
 **Per-app allowlists (only these destinations) are not feasible with Docker
 alone**: its filtering is by address, and allowlists are by name. They need
@@ -423,8 +447,8 @@ an egress proxy per app on an internal network. That is the "client network
 only" design the owner asked for next; this layout leaves room for it (an app
 network can be made `internal: true` with a proxy as its only way out).
 
-Docker Desktop runs containers in a VM whose network the rules do not cover
-the same way. Local mode skips the rules and says so (2.2).
+Docker Desktop runs containers in a VM; netguard runs on that VM's network
+and applies the same rules there (2.2).
 
 ### 4.6 Disk
 
