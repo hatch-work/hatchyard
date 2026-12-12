@@ -96,7 +96,13 @@ var (
 	// nameRe is a container name Hatchyard makes.
 	nameRe = regexp.MustCompile(`^hy-[a-z0-9][a-z0-9.-]{0,126}$`)
 	userRe = regexp.MustCompile(`^[0-9]{1,10}:[0-9]{1,10}$`)
+	// NetguardArgRe is every word the netguard container may be given:
+	// its subcommands, flags and ranges.
+	NetguardArgRe = regexp.MustCompile(`^(apply|check|remove|routes|--range|--subnet|[0-9a-f.:]{2,39}/[0-9]{1,3})$`)
 )
+
+// NetguardEntrypoint is the netguard container's only program.
+var NetguardEntrypoint = []string{"hatchyard", "netguard"}
 
 // Pinned reports whether ref names an image by digest. It also refuses
 // path tricks (".." or an empty path part), since the client puts a
@@ -196,6 +202,19 @@ func (c *checker) top(s ContainerSpec) {
 	}
 	if (p.Kind == KindPrepare || p.Kind == KindNetguard) && p.User != "0:0" {
 		c.add("%s runs as 0:0 only", p.Kind)
+	}
+	if p.Kind == KindNetguard {
+		if !slices.Equal(s.Entrypoint, NetguardEntrypoint) {
+			c.add("it runs %q, not hatchyard netguard", s.Entrypoint)
+		}
+		if len(s.Cmd) == 0 {
+			c.add("it gives netguard no subcommand")
+		}
+		for _, a := range s.Cmd {
+			if !NetguardArgRe.MatchString(a) {
+				c.add("it gives netguard %q, which is not one of its subcommands, flags or ranges", a)
+			}
+		}
 	}
 	if len(s.Volumes) > 0 {
 		c.add("it asks for anonymous volumes; every volume is a named one Hatchyard made")

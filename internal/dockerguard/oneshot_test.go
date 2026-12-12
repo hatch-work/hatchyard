@@ -16,6 +16,8 @@ func goodNetguard() ContainerSpec {
 	s.HostConfig.NetworkMode = "host"
 	s.HostConfig.Mounts = nil
 	s.HostConfig.CapAdd = []string{"NET_ADMIN"}
+	s.Entrypoint = []string{"hatchyard", "netguard"}
+	s.Cmd = []string{"apply", "--range", "10.200.0.0/16", "--subnet", "10.200.0.32/27"}
 	return s
 }
 
@@ -69,6 +71,12 @@ func TestNetguardRefusals(t *testing.T) {
 		{"not root", func(_ *ContainerSpec, p *Profile) { p.User = "1000:1000" }, "0:0 only"},
 		{"privileged", func(s *ContainerSpec, _ *Profile) { s.HostConfig.Privileged = true }, "privileged"},
 		{"pid host", func(s *ContainerSpec, _ *Profile) { s.HostConfig.PidMode = "host" }, "share processes"},
+		{"another program", func(s *ContainerSpec, _ *Profile) { s.Entrypoint = []string{"/bin/sh", "-c"} }, "not hatchyard netguard"},
+		{"no entrypoint", func(s *ContainerSpec, _ *Profile) { s.Entrypoint = nil }, "not hatchyard netguard"},
+		{"another subcommand", func(s *ContainerSpec, _ *Profile) { s.Entrypoint = []string{"hatchyard", "volume-prepare"} }, "not hatchyard netguard"},
+		{"shell in args", func(s *ContainerSpec, _ *Profile) { s.Cmd = []string{"apply", "--range", "10.0.0.0/8;sh"} }, "not one of its subcommands"},
+		{"unknown flag", func(s *ContainerSpec, _ *Profile) { s.Cmd = []string{"apply", "--iptables-bin", "/tmp/x"} }, "not one of its subcommands"},
+		{"no subcommand", func(s *ContainerSpec, _ *Profile) { s.Cmd = nil }, "no subcommand"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

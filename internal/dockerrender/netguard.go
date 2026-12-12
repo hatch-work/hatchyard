@@ -2,17 +2,13 @@ package dockerrender
 
 import (
 	"fmt"
-	"regexp"
+	"slices"
 
 	"github.com/hatch-work/hatchyard/internal/dockerguard"
 )
 
 // NetguardName is the one-shot netguard container's name.
 const NetguardName = "hy-netguard"
-
-// netguardArgRe is every word netguard is given: its subcommands, flags and
-// ranges. Nothing else reaches its command line.
-var netguardArgRe = regexp.MustCompile(`^(apply|check|remove|routes|--range|--subnet|[0-9a-f.:]{2,39}/[0-9]{1,3})$`)
 
 // NetguardContainer is the one-shot netguard container (spec section 4.5):
 // Hatchyard's own image running "hatchyard netguard <args>" on the host's
@@ -22,7 +18,7 @@ func NetguardContainer(image string, args []string) (Container, error) {
 		return Container{}, fmt.Errorf("dockerrender: netguard needs a subcommand")
 	}
 	for _, a := range args {
-		if !netguardArgRe.MatchString(a) {
+		if !dockerguard.NetguardArgRe.MatchString(a) {
 			return Container{}, fmt.Errorf("dockerrender: %q is not a netguard argument", a)
 		}
 	}
@@ -30,7 +26,7 @@ func NetguardContainer(image string, args []string) (Container, error) {
 		Name:       NetguardName,
 		User:       "0:0",
 		Image:      image,
-		Entrypoint: []string{"hatchyard", "netguard"},
+		Entrypoint: slices.Clone(dockerguard.NetguardEntrypoint),
 		Cmd:        append([]string(nil), args...),
 		Labels:     labels(dockerguard.AppHatchyard, dockerguard.RoleNetguard, nil),
 	}
