@@ -167,6 +167,16 @@ func (s *Server) installUpgrade(w http.ResponseWriter, r *http.Request, in *Inst
 	s.renderInstallEditNotice(w, r, in, "Upgrade to "+pin+" started. The server restarts Hatchyard to upgrade, which takes a few minutes; its apps and data are kept. If the upgrade fails, the server puts the old version back by itself.")
 }
 
+// savedAddress is ", <address>" for a message about a workspace's saved
+// gateway address, or "" when the address is made from the server's IP:
+// people are never shown a server's IP.
+func savedAddress(address string) string {
+	if address == "" || ipBasedHost(address) {
+		return ""
+	}
+	return ", " + address
+}
+
 // upgradeReachProblem is why the console could not ask in's server to
 // upgrade: a refused key keeps its own words; anything else is said as
 // the saved address not answering.
@@ -174,5 +184,5 @@ func upgradeReachProblem(problem, address string) string {
 	if problem == keyRefused {
 		return problem
 	}
-	return "The console could not reach this workspace's gateway at its saved address, " + address + ". Check that the server is running and try again in a minute."
+	return "The console could not reach this workspace's gateway at its saved address" + savedAddress(address) + ". Check that the server is running and try again in a minute."
 }

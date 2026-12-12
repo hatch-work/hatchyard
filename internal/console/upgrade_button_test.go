@@ -77,8 +77,9 @@ func TestSignInOldAddressNotTooOld(t *testing.T) {
 	t.Cleanup(proxy.Close)
 	row := f.addHandInstall(t, "Moved", proxy.URL, "1")
 	body := f.signInAnswer(t, row)
-	want := "The console cannot reach this workspace's gateway at its saved address, " + proxy.URL + "."
-	if !strings.Contains(body, want) || !strings.Contains(body, `"Moved to a new address"`) || strings.Contains(body, "too old") {
+	// The test server's address is an IP, which is never shown.
+	want := "The console cannot reach this workspace's gateway at its saved address."
+	if !strings.Contains(body, want) || strings.Contains(body, proxy.URL) || !strings.Contains(body, `"Moved to a new address"`) || strings.Contains(body, "too old") {
 		t.Fatalf("answer for a 404-everywhere address:\n%s", body)
 	}
 	if f.e.audited(t, "gateway_signin_failed") != 1 {
@@ -290,5 +291,20 @@ func TestUpgradeButtonNotForOrdered(t *testing.T) {
 	}
 	if q := upgradeRequestsSent(e.gw); len(q) != 0 {
 		t.Fatalf("an ordered server was sent %+v by the button", q)
+	}
+}
+
+// A saved address is named in messages unless it is made from the
+// server's IP.
+func TestSavedAddressHidesIPs(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://yard.example.com":         ", https://yard.example.com",
+		"https://yard.192.0.2.10.sslip.io": "",
+		"https://192.0.2.10":               "",
+		"":                                 "",
+	} {
+		if got := savedAddress(in); got != want {
+			t.Errorf("savedAddress(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

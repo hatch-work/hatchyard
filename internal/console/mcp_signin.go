@@ -226,7 +226,7 @@ func (s *Server) signInGatewayProblem(ctx context.Context, in *Install, err erro
 	case problemKey:
 		return signInKeyRefused
 	case problemUnreachable:
-		return "The console could not reach the gateway at this workspace's saved address, " + in.URL + ". Check that the server is running and try again in a minute. " + movedHint
+		return "The console could not reach the gateway at this workspace's saved address" + savedAddress(in.URL) + ". Check that the server is running and try again in a minute. " + movedHint
 	}
 	msg := "The gateway did not take the change. Try again in a minute."
 	if u := s.serverUpgradeFor(ctx, in); u != nil && u.CanUpgrade {
@@ -262,7 +262,7 @@ func (s *Server) signInNotKnown(ctx context.Context, in *Install) string {
 		if gatewayProblem(err) == problemKey {
 			return signInKeyRefused
 		}
-		return "The console cannot reach this workspace's gateway at its saved address, " + in.URL + ". " + movedHint + " Then turn sign-in on again."
+		return "The console cannot reach this workspace's gateway at its saved address" + savedAddress(in.URL) + ". " + movedHint + " Then turn sign-in on again."
 	}
 	v := info.Version
 	pin := s.upgradePin()
