@@ -335,9 +335,12 @@ func TestFailedFormOrderKeepsItsDataDisk(t *testing.T) {
 
 // The team's next server, for example after it pays again, takes the disk
 // kept from its removed server, by that disk's name, and the problem
-// clears. A retry of that order keeps taking the same disk.
+// clears. A retry of that order keeps taking the same disk. A release
+// before recovery keys takes it whatever its address (recoverykey_test.go
+// has the rule with keys).
 func TestNextServerReusesTheKeptDisk(t *testing.T) {
 	e := newOrderEnv(t)
+	e.srv.provision.Version = "v0.3.20"
 	acct, team := e.paidBuyer("buyer@example.test")
 	first := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_first"))
 	v, ok := e.volumeOf(first.ID)

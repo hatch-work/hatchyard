@@ -327,7 +327,20 @@ func (s *Server) takeKeptVolume(ctx context.Context, o *Order) (string, bool) {
 		s.log.WarnContext(ctx, "order: the team's kept data disk is not free at DigitalOcean, so it gets a new one", "order_id", o.ID, "kept_order", kept.ID)
 		return "", false
 	}
-	if err := s.store.MoveVolume(kept.ID, o.ID, v.ID, kept.VolumeName, kept.VolumeGB); err != nil {
+	// A new server with a recovery key runs hatchyard up's restore path
+	// on a disk that holds a setup record, which refuses a wrong key or
+	// another domain. So such a server takes a kept disk only from an
+	// order of the same address that has a key, and takes that key.
+	carried, why, err := s.carryRecoveryKey(o, &kept)
+	if err != nil {
+		s.log.ErrorContext(ctx, "order: the kept data disk's recovery key could not be read, so it gets a new disk", "order_id", o.ID, "kept_order", kept.ID, "err", err)
+		return "", false
+	}
+	if why != "" {
+		s.log.InfoContext(ctx, "order: the team's kept data disk is not reused, so it gets a new one", "order_id", o.ID, "kept_order", kept.ID, "why", why)
+		return "", false
+	}
+	if err := s.store.MoveVolume(kept.ID, o.ID, v.ID, kept.VolumeName, kept.VolumeGB, carried); err != nil {
 		// Another order took it first.
 		return "", false
 	}

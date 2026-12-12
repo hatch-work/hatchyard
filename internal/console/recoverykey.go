@@ -46,6 +46,43 @@ func (s *Server) keepRecoveryKey(orderID string) error {
 	return s.store.SetOrderRecoveryKey(orderID, sealed)
 }
 
+// carryRecoveryKey decides whether order o, about to take kept's kept data
+// disk, may take it, and with which key. An order without a recovery key
+// (pinned before recoveryKeySince) takes it as before, with nothing
+// carried. One with a key takes it only when kept has a key too and the
+// same workspace address: then carried is kept's key, sealed again for o,
+// to replace o's own. why says, without any key material, why the disk is
+// not taken; it is "" when it may be.
+func (s *Server) carryRecoveryKey(o, kept *Order) (carried []byte, why string, err error) {
+	if _, err := s.store.OrderRecoveryKey(o.ID); errors.Is(err, ErrNotFound) {
+		return nil, "", nil
+	} else if err != nil {
+		return nil, "", err
+	}
+	if kept.Slug == "" || kept.Slug != o.Slug {
+		return nil, "the kept disk belongs to another workspace address", nil
+	}
+	sealed, err := s.store.OrderRecoveryKey(kept.ID)
+	if errors.Is(err, ErrNotFound) {
+		return nil, "the kept disk's order has no recovery key", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	plain, err := s.sealer.Open(recoveryKeyAAD(kept.ID), sealed)
+	if err == nil {
+		_, err = setuprecord.ParseKey(string(plain))
+	}
+	if err != nil {
+		return nil, "", errors.New("the kept order's recovery key could not be opened")
+	}
+	carried, err = s.sealer.Seal(recoveryKeyAAD(o.ID), plain)
+	if err != nil {
+		return nil, "", errors.New("the recovery key could not be sealed for the new order")
+	}
+	return carried, "", nil
+}
+
 // SetOrderRecoveryKey stores order id's sealed recovery key when it has
 // none yet; an order's first key is kept for good.
 func (s *Store) SetOrderRecoveryKey(id string, sealed []byte) error {

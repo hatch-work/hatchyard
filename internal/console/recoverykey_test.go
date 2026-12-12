@@ -1,12 +1,14 @@
 package console
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -351,5 +353,106 @@ func TestUserDataWithRecoveryKeyIsValidShell(t *testing.T) {
 	}
 	if out, err := exec.Command(sh, "-n", "-c", got).CombinedOutput(); err != nil {
 		t.Fatalf("sh -n: %v\n%s", err, out)
+	}
+}
+
+// keptFirstServer places a paid order with slug "acme" at release
+// version, removes its server and keeps its disk. It returns the account,
+// the team, the first order and its disk.
+func (e *orderEnv) keptFirstServer(version string) (int64, int64, Order, Volume) {
+	e.t.Helper()
+	e.srv.provision.Version = version
+	e.srv.slugGen = slugSequence("acme", "bcde2345")
+	acct, team := e.paidBuyer("buyer@example.test")
+	first := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_first"))
+	v, ok := e.volumeOf(first.ID)
+	if !ok {
+		e.t.Fatal("no disk")
+	}
+	if _, err := e.store.db.Exec(`UPDATE orders SET state = 'deleting' WHERE id = ?`, first.ID); err != nil {
+		e.t.Fatal(err)
+	}
+	cur := e.anyOrder(first.ID)
+	if !e.srv.finishDeleting(context.Background(), &cur) {
+		e.t.Fatal("the server was not removed")
+	}
+	e.keptDisk(acct, first.ID)
+	return acct, team, e.anyOrder(first.ID), v
+}
+
+// sameAddress gives the kept order the address the next order gets
+// ("bcde2345"), as when a workspace comes back under its own name.
+func (e *orderEnv) sameAddress(id string) {
+	e.t.Helper()
+	if _, err := e.store.db.Exec(`UPDATE orders SET slug = 'bcde2345' WHERE id = ?`, id); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// A server with a recovery key takes a kept disk of the same address whose
+// order has a key, and takes that key with it: hatchyard up's restore path
+// opens the disk's setup record with it.
+func TestReusedDiskCarriesItsRecoveryKey(t *testing.T) {
+	e := newOrderEnv(t)
+	acct, team, first, v := e.keptFirstServer("v0.3.21")
+	firstKey, ok := e.storedKey(first.ID)
+	if !ok {
+		t.Fatal("the first order has no key")
+	}
+	e.sameAddress(first.ID)
+	second := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_second"))
+	got := e.anyOrder(second.ID)
+	if got.Slug != "bcde2345" || got.VolumeID != v.ID || len(e.do.volumeList()) != 1 {
+		t.Fatalf("the disk was not reused: %+v", got)
+	}
+	if !slices.Equal(e.lastCreated().Volumes, []string{v.ID}) {
+		t.Fatal("the kept disk is not attached")
+	}
+	if key, ok := e.storedKey(second.ID); !ok || key != firstKey {
+		t.Fatal("the new order does not hold the kept disk's key")
+	}
+	// The key is sealed for the new order, and the kept order keeps its own.
+	if again, ok := e.storedKey(first.ID); !ok || again != firstKey {
+		t.Fatal("the kept order lost its key")
+	}
+	e.noKeyLeaks(e.lastCreated().UserData, firstKey)
+	tok := e.do.tokenOf(t, len(e.do.created)-1)
+	rec := e.recoveryKey(tok)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), firstKey) {
+		t.Fatalf("the server is not handed the disk's key: %d", rec.Code)
+	}
+}
+
+// A kept disk whose order has no recovery key, or that belongs to another
+// address, is not taken by a server with a key: it gets a new blank disk.
+func TestKeptDiskNotReusedWithoutMatchingKey(t *testing.T) {
+	for _, c := range []string{"no key", "other address"} {
+		e := newOrderEnv(t)
+		var acct, team int64
+		var first Order
+		var v Volume
+		if c == "no key" {
+			// Made at a release before keys; the next one is pinned after.
+			acct, team, first, v = e.keptFirstServer("v0.3.20")
+			e.srv.provision.Version = "v0.3.21"
+			if _, ok := e.storedKey(first.ID); ok {
+				t.Fatal("an order before keys has one")
+			}
+			e.sameAddress(first.ID)
+		} else {
+			acct, team, first, v = e.keptFirstServer("v0.3.21")
+		}
+		second := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_second"))
+		got := e.anyOrder(second.ID)
+		nv, ok := e.volumeOf(second.ID)
+		if got.VolumeID == v.ID || !ok || got.VolumeID != nv.ID || len(e.do.volumeList()) != 2 {
+			t.Fatalf("%s: the kept disk was reused or no new one made: %+v", c, got)
+		}
+		if old := e.anyOrder(first.ID); old.VolumeState != volumeKept {
+			t.Fatalf("%s: the kept disk is %q", c, old.VolumeState)
+		}
+		if _, ok := e.storedKey(second.ID); !ok {
+			t.Fatalf("%s: the new order has no key", c)
+		}
 	}
 }

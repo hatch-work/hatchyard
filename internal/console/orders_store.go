@@ -416,8 +416,10 @@ func (s *Store) TeamKeptVolume(teamID int64, region, except string) (Order, erro
 }
 
 // MoveVolume gives the kept data disk of order from to order to. ErrNotFound
-// when it is no longer kept (another order took it first).
-func (s *Store) MoveVolume(from, to, volumeID, name string, gb int) error {
+// when it is no longer kept (another order took it first). A non-nil
+// recoveryKey (sealed for order to) replaces to's recovery key in the same
+// step, so the disk and the key that opens its setup record move together.
+func (s *Store) MoveVolume(from, to, volumeID, name string, gb int, recoveryKey []byte) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -430,6 +432,11 @@ func (s *Store) MoveVolume(from, to, volumeID, name string, gb int) error {
 	if err := oneRow(tx.Exec(`UPDATE orders SET volume_id = ?, volume_name = ?, volume_gb = ?, volume_state = ?, volume_detached_at = NULL
 		WHERE id = ?`, volumeID, name, gb, volumeWithServer, to)); err != nil {
 		return err
+	}
+	if recoveryKey != nil {
+		if err := oneRow(tx.Exec(`UPDATE orders SET recovery_key = ? WHERE id = ?`, recoveryKey, to)); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
