@@ -1,0 +1,6 @@
+displayName: Hatchyard door strip
+type: middleware
+import: github.com/hatch-work/doorstrip
+summary: Removes the front door's headers from what visitors send, and its cookies from what reaches a private app.
+testData:
+  cookiePrefix: __Host-hatchyard-door

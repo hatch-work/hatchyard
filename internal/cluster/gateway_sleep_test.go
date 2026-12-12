@@ -48,7 +48,7 @@ func TestGatewaySleepObjectsOrderAndRole(t *testing.T) {
 		if !slices.Equal(r.APIGroups, []string{"networking.k8s.io"}) || !slices.Equal(r.Resources, []string{"ingresses"}) {
 			t.Fatalf("waker role rule %+v", r)
 		}
-		if !slices.Equal(r.Verbs, []string{"create"}) && !slices.Equal(r.ResourceNames, []string{"hatchyard-waker"}) {
+		if !slices.Equal(r.Verbs, []string{"create"}) && !slices.Equal(r.ResourceNames, []string{"hatchyard-waker", "hatchyard-door"}) {
 			t.Fatalf("waker role rule not held to the waker: %+v", r)
 		}
 	}

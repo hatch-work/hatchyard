@@ -52,15 +52,15 @@ func keysOf(m any) []string {
 	return out
 }
 
-// Off: exactly the settings Hatchyard wrote before DNS-01 existed. One
-// resolver, HTTP-01, no environment.
+// Off: exactly the settings Hatchyard wrote before DNS-01 existed, and the
+// door strip (always on). One resolver, HTTP-01, no environment.
 func TestTraefikACMEWithoutDNSIsUnchanged(t *testing.T) {
 	out, err := TraefikACME("a@b.com", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	v := traefikValuesOf(t, out)
-	if got := keysOf(v); !slices.Equal(got, []string{"certificatesResolvers", "metrics", "persistence", "podSecurityContext", "ports", "service"}) {
+	if got := keysOf(v); !slices.Equal(got, []string{"additionalArguments", "certificatesResolvers", "deployment", "metrics", "persistence", "podSecurityContext", "ports", "service", "volumes"}) {
 		t.Fatalf("top-level values = %v", got)
 	}
 	if got := keysOf(v["certificatesResolvers"]); !slices.Equal(got, []string{"letsencrypt"}) {
@@ -254,6 +254,7 @@ func dnsHarness(t *testing.T, objs ...k8sruntime.Object) *harness {
 	h := newHarness(t, append([]k8sruntime.Object{dep}, objs...)...)
 	m := testMapper().(*meta.DefaultRESTMapper)
 	m.Add(schema.GroupVersionKind{Group: "helm.cattle.io", Version: "v1", Kind: "HelmChartConfig"}, meta.RESTScopeNamespace)
+	m.Add(schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "Middleware"}, meta.RESTScopeNamespace)
 	h.kube.mapper = m
 	return h
 }

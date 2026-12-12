@@ -284,6 +284,10 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 				Requests: g.CountingRequests(gateway.TraefikScrape(*traefikMetrics, nil)),
 			})
 		}
+		// The front door of private apps: the gateway routes their sign-in
+		// pages with one Ingress of its own. It does nothing until the
+		// console has given it a door client, and never in IP mode.
+		g.SetDoorCluster(kube.Sleep{E: kx, IngressClass: *ingressClass, Wildcard: *wildcardZone})
 	}
 
 	ln, err := net.Listen("tcp", *listen)
@@ -326,6 +330,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	go obs.KeepRunning(ctx, "the sleeper", g.RunSleeper)
 	go obs.KeepRunning(ctx, "the health check", g.RunHealth)
 	go obs.KeepRunning(ctx, "the template runner", g.RunTemplates)
+	go obs.KeepRunning(ctx, "the door", g.RunDoor)
 	go func() { errc <- srv.Serve(ln) }()
 	if *agentSock != "" {
 		aln, err := listenUnix(*agentSock, 0o660)

@@ -47,7 +47,21 @@ type harness struct {
 	applied []applied
 }
 
+// applies are the apply calls seen, but the door strip's: it goes in
+// before every Traefik settings change (doorstrip.go), and its own tests
+// read it with allApplies.
 func (h *harness) applies() []applied {
+	var out []applied
+	for _, a := range h.allApplies() {
+		if (a.Resource == "configmaps" && a.Name == doorStripConfigMap) || (a.Resource == "middlewares" && a.Name == doorStripName) {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func (h *harness) allApplies() []applied {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]applied(nil), h.applied...)

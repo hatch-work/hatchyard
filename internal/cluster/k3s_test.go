@@ -513,6 +513,7 @@ func traefikHarness(t *testing.T, withKind bool) *harness {
 	m := testMapper().(*meta.DefaultRESTMapper)
 	if withKind {
 		m.Add(schema.GroupVersionKind{Group: "helm.cattle.io", Version: "v1", Kind: "HelmChartConfig"}, meta.RESTScopeNamespace)
+		m.Add(schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "Middleware"}, meta.RESTScopeNamespace)
 	}
 	h.kube.mapper = m
 	return h
@@ -644,6 +645,7 @@ func (m *lateMapper) Reset() {
 	}
 	if m.missesLeft == 0 {
 		m.DefaultRESTMapper.Add(schema.GroupVersionKind{Group: "helm.cattle.io", Version: "v1", Kind: "HelmChartConfig"}, meta.RESTScopeNamespace)
+		m.DefaultRESTMapper.Add(schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "Middleware"}, meta.RESTScopeNamespace)
 	}
 }
 

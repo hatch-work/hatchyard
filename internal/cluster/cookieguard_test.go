@@ -15,6 +15,7 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/hatch-work/hatchyard/internal/cluster/cookieguard"
+	"github.com/hatch-work/hatchyard/internal/cluster/doorstrip"
 )
 
 func TestCookieGuardFor(t *testing.T) {
@@ -50,13 +51,14 @@ func TestTraefikACMEWithCookieGuard(t *testing.T) {
 		v := traefikValuesOf(t, out)
 		vols, _ := v["volumes"].([]any)
 		wantVol := map[string]any{"name": "traefik-cookieguard", "mountPath": "/plugins-local/src/" + cookieguard.ModuleName, "type": "configMap"}
-		if len(vols) != 1 || !reflect.DeepEqual(vols[0], wantVol) {
+		if len(vols) != 2 || !reflect.DeepEqual(vols[1], wantVol) {
 			t.Fatalf("volumes = %v", v["volumes"])
 		}
 		args, _ := v["additionalArguments"].([]any)
 		wantArgs := []any{
+			"--experimental.localPlugins.doorstrip.moduleName=" + doorstrip.ModuleName,
 			"--experimental.localPlugins.cookieguard.moduleName=" + cookieguard.ModuleName,
-			"--entryPoints.websecure.http.middlewares=kube-system-cookieguard@kubernetescrd",
+			"--entryPoints.websecure.http.middlewares=kube-system-doorstrip@kubernetescrd,kube-system-cookieguard@kubernetescrd",
 		}
 		if !reflect.DeepEqual(args, wantArgs) {
 			t.Fatalf("additionalArguments = %v", v["additionalArguments"])
@@ -92,15 +94,27 @@ func TestTraefikSettingsWithoutCookieGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, data := range map[string][]byte{"no zone": acme, "IP mode": ip} {
-		v := traefikValuesOf(t, data)
-		for _, k := range []string{"volumes", "additionalArguments", "deployment"} {
-			if _, ok := v[k]; ok {
-				t.Errorf("%s: values have %s: %v", name, k, v[k])
-			}
-		}
 		if strings.Contains(string(data), "cookieguard") {
 			t.Errorf("%s: settings name the cookie guard:\n%s", name, data)
 		}
+	}
+	// IP mode has no private apps and no plugin at all.
+	v := traefikValuesOf(t, ip)
+	for _, k := range []string{"volumes", "additionalArguments", "deployment"} {
+		if _, ok := v[k]; ok {
+			t.Errorf("IP mode: values have %s: %v", k, v[k])
+		}
+	}
+	// With a domain the door strip is always there, alone on the entry
+	// point.
+	v = traefikValuesOf(t, acme)
+	args, _ := v["additionalArguments"].([]any)
+	want := []any{"--experimental.localPlugins.doorstrip.moduleName=" + doorstrip.ModuleName, "--entryPoints.websecure.http.middlewares=kube-system-doorstrip@kubernetescrd"}
+	if !reflect.DeepEqual(args, want) {
+		t.Errorf("no zone: additionalArguments = %v", args)
+	}
+	if got := dig(t, v, "deployment", "podAnnotations", "hatchyard.dev/doorstrip"); got != doorstrip.Hash() {
+		t.Errorf("no zone: pod annotation = %v", got)
 	}
 }
 
@@ -133,8 +147,10 @@ func TestCookieGuardObjects(t *testing.T) {
 
 func cookieGuardHarness(t *testing.T, withMiddleware bool) *harness {
 	h := traefikHarness(t, true)
-	if withMiddleware {
-		h.kube.mapper.(*meta.DefaultRESTMapper).Add(schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "Middleware"}, meta.RESTScopeNamespace)
+	if !withMiddleware {
+		m := testMapper().(*meta.DefaultRESTMapper)
+		m.Add(schema.GroupVersionKind{Group: "helm.cattle.io", Version: "v1", Kind: "HelmChartConfig"}, meta.RESTScopeNamespace)
+		h.kube.mapper = m
 	}
 	return h
 }

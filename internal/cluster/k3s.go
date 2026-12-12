@@ -497,9 +497,15 @@ func TraefikACME(email string, dns *DNSChallenge, guard *CookieGuard) ([]byte, e
 		values.CertificatesResolvers[ingress.WildcardResolver] = dnsResolver(email, dns.Provider)
 		values.Env = []corev1.EnvVar{env}
 	}
+	// The door strip is always on (doorstrip.go); the cookie guard with a
+	// zone. Both run on the websecure entry point, the strip first.
+	addDoorStrip(&values)
+	entry := []string{doorStripRef}
 	if guard != nil {
 		addCookieGuard(&values)
+		entry = append(entry, cookieGuardRef)
 	}
+	values.AdditionalArguments = append(values.AdditionalArguments, "--entryPoints.websecure.http.middlewares="+strings.Join(entry, ","))
 	return traefikHelmChartConfig(values)
 }
 
@@ -549,6 +555,14 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 	live := k.liveTraefikConfig(ctx, u)
 	if managedByOthers(live) {
 		log(customTraefikNote)
+	}
+	// The door strip's plugin files and entry Middleware first: the
+	// settings name them. Without the Helm kinds this is no k3s, which
+	// the settings' own apply says.
+	if _, err := k.mapper.RESTMapping(schema.GroupKind{Group: "helm.cattle.io", Kind: "HelmChartConfig"}, "v1"); err == nil {
+		if err := k.applyDoorStrip(ctx); err != nil {
+			return err
+		}
 	}
 	if runsCookieGuard(live) {
 		if data, err = TraefikACME(email, dns, &CookieGuard{}); err != nil {

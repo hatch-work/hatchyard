@@ -92,9 +92,9 @@ type traefikDeploymentValues struct {
 }
 
 // addCookieGuard adds the plugin to Traefik's values: the mount, the
-// plugin in the static settings, the middleware on the websecure entry
-// point (never on web, the HTTP-01 challenge's: see the top of this
-// file), and the plugin's hash on the pods.
+// plugin in the static settings and the plugin's hash on the pods.
+// TraefikACME puts the middleware on the websecure entry point (never on
+// web, the HTTP-01 challenge's: see the top of this file).
 func addCookieGuard(v *traefikValues) {
 	v.Volumes = append(v.Volumes, traefikVolume{
 		Name:      cookieGuardConfigMap,
@@ -103,7 +103,6 @@ func addCookieGuard(v *traefikValues) {
 	})
 	v.AdditionalArguments = append(v.AdditionalArguments,
 		"--experimental.localPlugins."+cookieGuardName+".moduleName="+cookieguard.ModuleName,
-		"--entryPoints.websecure.http.middlewares="+cookieGuardRef,
 	)
 	if v.Deployment == nil {
 		v.Deployment = &traefikDeploymentValues{}
@@ -293,6 +292,9 @@ func ApplyCookieGuard(ctx context.Context, k *Kube, email string, dns *DNSChalle
 	u := &unstructured.Unstructured{Object: obj}
 	live := k.liveTraefikConfig(ctx, u)
 	if guard == nil {
+		if err := k.applyDoorStrip(ctx); err != nil {
+			return err
+		}
 		if runsCookieGuard(live) && !sameValues(live, u) {
 			before := k.traefikGeneration(ctx)
 			if err := k.applySystemObject(ctx, u); err != nil {
@@ -304,6 +306,9 @@ func ApplyCookieGuard(ctx context.Context, k *Kube, email string, dns *DNSChalle
 			}
 		}
 		return k.dropCookieGuard(ctx)
+	}
+	if err := k.applyDoorStrip(ctx); err != nil {
+		return err
 	}
 	if err := k.applyCookieGuard(ctx, guard, log); err != nil {
 		return err

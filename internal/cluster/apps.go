@@ -174,9 +174,10 @@ func (k *Kube) IngressHosts(ctx context.Context) ([]IngressHost, error) {
 	}
 	var out []IngressHost
 	for _, ing := range list.Items {
-		if ing.Namespace == gatewayNamespace && ing.Name == gatewayWaker {
-			// The waker routes the hosts of sleeping apps for a while;
-			// each is still in its app's own Ingress, which counts.
+		if ing.Namespace == gatewayNamespace && (ing.Name == gatewayWaker || ing.Name == gatewayDoor) {
+			// The waker routes the hosts of sleeping apps for a while,
+			// and the door the sign-in pages of private apps; each host
+			// is still in its app's own Ingress, which counts.
 			continue
 		}
 		seen := map[string]bool{}
