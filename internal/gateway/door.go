@@ -147,12 +147,11 @@ type doorState struct {
 	members consoleCache[[]DoorMember]
 
 	// Routing (door_routes.go).
-	cluster   atomic.Pointer[doorClusterBox]
-	kick      chan struct{}
-	pushedMu  sync.Mutex
-	pushed    string
-	pushedAt  time.Time
-	routesErr string
+	cluster  atomic.Pointer[doorClusterBox]
+	kick     chan struct{}
+	pushedMu sync.Mutex
+	pushed   string
+	pushedAt time.Time
 }
 
 // resetConsoleCaches forgets what was read from a console.

@@ -40,7 +40,7 @@ Worked out from the template, not taken from the publisher's word.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
 - **Resources**: small: 1 CPU, 2 GB memory; medium: 2 CPU, 4 GB memory; large: 4 CPU, 8 GB memory. Hard limits: it cannot use more than the size you pick.
 - **Data it keeps**: Activepieces: `/usr/src/app/cache`, 5 GB (makes its own encryption key, jwt secret, kept in the secret store).
-- **AI tools**: 9 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+- **AI tools**: 10 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
 
 ## Security
 
@@ -51,13 +51,13 @@ Not verified. It has not been through the verified review yet. Hatchyard's valid
 
 ## Tools your AI gets
 
-9 tools: 3 read, 6 write.
+10 tools: 4 read, 6 write.
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
 ### Apps read (read)
 
-Needs the right `apps:read`. 3 tools.
+Needs the right `apps:read`. 4 tools.
 
 #### `apps.list`
 
@@ -123,6 +123,32 @@ Example call:
         "label": "<label>"
       }],
       "mode": "anyone"
+    }
+  }
+}
+```
+
+#### `apps.access`
+
+Read or set who can open an app: anyone with its address, or only your team's members after they sign in with Hatchyard, either everyone on the team or only the people listed (by email). Team admins can always open it. With only name it reads the setting. members alone changes the people and applies at once; changing access deploys the app again, so a stopped app must be started first. The parts an app must keep open (webhooks, a tracking script, public forms) stay open. Only a team admin's key or token may change it, and every change is kept in the app's history.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+| `access` | one of anyone, members | optional | Leave out to read who can open the app. anyone: anyone with its address. members: only your team's members, after they sign in with Hatchyard. |
+| `members` | array of string | optional | With members: the email addresses of the team members who may open it, replacing the list. An empty list means everyone on the team. Team admins can always open it. |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.access",
+    "arguments": {
+      "name": "<name>",
+      "access": "anyone",
+      "members": ["<members>"]
     }
   }
 }

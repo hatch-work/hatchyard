@@ -50,7 +50,7 @@ Worked out from the template, not taken from the publisher's word.
 - **Internet-facing**: your code: built and deployed only into this workspace's own space, at the address the template names; PostgreSQL: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
 - **Data it keeps**: your code: in its own repository in your Gitea; PostgreSQL: `/var/lib/postgresql/data`, 2 GB on small, 10 GB on medium, 50 GB on large (makes its own password, kept in the secret store).
-- **AI tools**: 64 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+- **AI tools**: 65 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
 
 ## Security
 
@@ -62,7 +62,7 @@ Verified: reviewed by Hatch Work and shipped inside this Hatchyard release. It r
 
 ## Tools your AI gets
 
-64 tools: 28 read, 36 write.
+65 tools: 29 read, 36 write.
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
@@ -1953,7 +1953,7 @@ Example call:
 
 ### Apps read (read)
 
-Needs the right `apps:read`. 3 tools. The template's own key does not hold this right.
+Needs the right `apps:read`. 4 tools. The template's own key does not hold this right.
 
 #### `apps.list`
 
@@ -2019,6 +2019,32 @@ Example call:
         "label": "<label>"
       }],
       "mode": "anyone"
+    }
+  }
+}
+```
+
+#### `apps.access`
+
+Read or set who can open an app: anyone with its address, or only your team's members after they sign in with Hatchyard, either everyone on the team or only the people listed (by email). Team admins can always open it. With only name it reads the setting. members alone changes the people and applies at once; changing access deploys the app again, so a stopped app must be started first. The parts an app must keep open (webhooks, a tracking script, public forms) stay open. Only a team admin's key or token may change it, and every change is kept in the app's history.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+| `access` | one of anyone, members | optional | Leave out to read who can open the app. anyone: anyone with its address. members: only your team's members, after they sign in with Hatchyard. |
+| `members` | array of string | optional | With members: the email addresses of the team members who may open it, replacing the list. An empty list means everyone on the team. Team admins can always open it. |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.access",
+    "arguments": {
+      "name": "<name>",
+      "access": "anyone",
+      "members": ["<members>"]
     }
   }
 }
