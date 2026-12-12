@@ -11,5 +11,7 @@ import (
 )
 
 func main() {
-	os.Exit(hyprobe.Main(os.Args[1:], hyprobe.DefaultEnv(), os.Stdout, os.Stderr))
+	env := hyprobe.DefaultEnv()
+	env.Stdin = os.Stdin
+	os.Exit(hyprobe.Main(os.Args[1:], env, os.Stdout, os.Stderr))
 }

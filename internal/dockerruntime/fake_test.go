@@ -2,6 +2,7 @@ package dockerruntime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -425,6 +426,12 @@ func (f *fakeDocker) ExecAllowed(_ context.Context, container string, argv []str
 	f.execIn = append(f.execIn, in)
 	if strings.Contains(in, "FAIL") {
 		return 3, "ERROR: near " + in, nil
+	}
+	if len(argv) > 1 && argv[1] == "call" {
+		// hy-probe call: the request back as the body, with 201.
+		b, _ := json.Marshal(map[string]any{"status": 201, "body": []byte(in)})
+		_, _ = stdout.Write(b)
+		return 0, "", nil
 	}
 	_, _ = io.WriteString(stdout, "200 OK\nhello")
 	return 0, "", nil

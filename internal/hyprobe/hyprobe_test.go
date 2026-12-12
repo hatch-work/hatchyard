@@ -2,6 +2,8 @@ package hyprobe
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -83,6 +85,41 @@ func TestRequest(t *testing.T) {
 	}
 	if code, out, _ := runProbe(env, "request", base+"/missing"); code != 1 || !strings.HasPrefix(out, "404 ") {
 		t.Errorf("missing: %d %q", code, out)
+	}
+}
+
+// TestCall: the request comes as JSON on stdin with its method, headers
+// and body; any answer, 409 too, comes back as JSON with exit 0.
+func TestCall(t *testing.T) {
+	var got struct{ method, host, ct, body string }
+	env, port := testEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got.method, got.host, got.ct, got.body = r.Method, r.Host, r.Header.Get("Content-Type"), string(b)
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"exists"}`))
+	})
+	base := "http://127.0.0.1:" + strconv.Itoa(port)
+	env.Stdin = strings.NewReader(`{"method":"POST","headers":{"Content-Type":"application/json","Host":"app.example.com"},"body":"eyJ1IjoiYSJ9"}`)
+	code, out, e := runProbe(env, "call", base+"/api/setup")
+	if code != 0 {
+		t.Fatalf("call: %d %q", code, e)
+	}
+	var a Answer
+	if err := json.Unmarshal([]byte(out), &a); err != nil || a.Status != 409 || string(a.Body) != `{"error":"exists"}` {
+		t.Errorf("answer %q %v", out, err)
+	}
+	if got.method != "POST" || got.host != "app.example.com" || got.ct != "application/json" || got.body != `{"u":"a"}` {
+		t.Errorf("request %+v", got)
+	}
+	for _, in := range []string{``, `{"method":"CONNECT"}`, `{"method":"GET","headers":{"X\r\nY":"1"}}`, `{"method":"GET","headers":{"X":"1\r\nY: 2"}}`} {
+		env.Stdin = strings.NewReader(in)
+		if code, _, _ := runProbe(env, "call", base+"/"); code != 1 {
+			t.Errorf("%q was sent", in)
+		}
+	}
+	env.Stdin = nil
+	if code, _, _ := runProbe(env, "call", base+"/"); code != 1 {
+		t.Error("a call with no stdin was sent")
 	}
 }
 

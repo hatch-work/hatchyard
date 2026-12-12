@@ -77,10 +77,10 @@ func execAllowed(labels map[string]string, argv []string) error {
 	role := labels[dockerguard.LabelRole]
 	switch role {
 	case dockerguard.RoleApp, dockerguard.RoleDependency:
-		if len(argv) == 3 && argv[0] == dockerguard.ProbeBinary && argv[1] == "request" && probeURLOK(argv[2]) {
+		if len(argv) == 3 && argv[0] == dockerguard.ProbeBinary && (argv[1] == "request" || argv[1] == "call") && probeURLOK(argv[2]) {
 			return nil
 		}
-		return fmt.Errorf("Hatchyard runs only hy-probe request of the app's own loopback address in an app, not %q", strings.Join(argv, " "))
+		return fmt.Errorf("Hatchyard runs only hy-probe request or call of the app's own loopback address in an app, not %q", strings.Join(argv, " "))
 	case dockerguard.RoleShared:
 		name, ok := strings.CutPrefix(labels[dockerguard.LabelApp], "shared-")
 		in, found := shareddb.ByName(name)

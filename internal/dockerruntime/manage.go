@@ -3,6 +3,7 @@ package dockerruntime
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/dockerapi"
 	"github.com/hatch-work/hatchyard/internal/dockerguard"
 	"github.com/hatch-work/hatchyard/internal/dockerrender"
+	"github.com/hatch-work/hatchyard/internal/hyprobe"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/shareddb"
 )
@@ -256,6 +258,41 @@ func (r *Runtime) AppRequest(ctx context.Context, appID string, port int, path s
 		return strings.TrimSpace(stderr), false, nil
 	}
 	return out.String(), code == 0, nil
+}
+
+// AppCall sends one request of the app's first-run setup to port and
+// path on app appID's own container, made from inside it with hy-probe
+// call: the request on stdin, the answer, whatever its status, as JSON on
+// stdout. The body read back is at most maxBody.
+func (r *Runtime) AppCall(ctx context.Context, appID string, port int, path string, c hyprobe.Call, maxBody int64) (hyprobe.Answer, error) {
+	if err := checkApp(appID); err != nil {
+		return hyprobe.Answer{}, err
+	}
+	u, err := dockerapi.ProbeRequestURL(port, path)
+	if err != nil {
+		return hyprobe.Answer{}, err
+	}
+	in, err := json.Marshal(c)
+	if err != nil {
+		return hyprobe.Answer{}, err
+	}
+	var out bytes.Buffer
+	// Base64 makes the body a third longer; the JSON around it is small.
+	code, stderr, err := r.exec(ctx, appContainer(appID), []string{dockerguard.ProbeBinary, "call", u}, bytes.NewReader(in), &limited{w: &out, n: 2 * MaxAnswer})
+	if err != nil {
+		return hyprobe.Answer{}, err
+	}
+	if code != 0 {
+		return hyprobe.Answer{}, fmt.Errorf("the app could not be reached: %s", strings.TrimSpace(strings.TrimPrefix(stderr, "hy-probe:")))
+	}
+	var a hyprobe.Answer
+	if err := json.Unmarshal(out.Bytes(), &a); err != nil {
+		return hyprobe.Answer{}, fmt.Errorf("hy-probe's answer could not be read: %v", err)
+	}
+	if maxBody > 0 && int64(len(a.Body)) > maxBody {
+		a.Body = a.Body[:maxBody]
+	}
+	return a, nil
 }
 
 type limited struct {

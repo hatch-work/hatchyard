@@ -7,6 +7,7 @@
 //	hy-probe http <port> <path> <host>   health check: GET of the container's own address
 //	hy-probe tcp <port>                  health check: a TCP connect to it
 //	hy-probe request <url>               one GET of url; the answer on stdout
+//	hy-probe call <url>                  one request of a setup step: JSON in on stdin, JSON out
 //
 // Each does one thing with a short timeout and exits 0 (it worked) or 1.
 // It takes nothing else: no flags, no environment, no shell. It is built
@@ -50,6 +51,8 @@ type Env struct {
 	Client *http.Client
 	// Dial opens a TCP connection.
 	Dial func(network, addr string, timeout time.Duration) (net.Conn, error)
+	// Stdin is what call reads its request from.
+	Stdin io.Reader
 }
 
 // DefaultEnv is the real world.
@@ -97,7 +100,7 @@ func ownAddr() (netip.Addr, error) {
 	return netip.AddrFrom4([4]byte{127, 0, 0, 1}), nil
 }
 
-const usage = "usage: hy-probe http <port> <path> <host> | hy-probe tcp <port> | hy-probe request <url>"
+const usage = "usage: hy-probe http <port> <path> <host> | hy-probe tcp <port> | hy-probe request <url> | hy-probe call <url>"
 
 // Main runs hy-probe with args (without the program name) and returns its
 // exit code.
@@ -175,6 +178,11 @@ func run(args []string, env Env, stdout io.Writer) error {
 			return fmt.Errorf("the answer was %d", code)
 		}
 		return nil
+	case "call":
+		if len(args) != 2 {
+			return fmt.Errorf("%s", usage)
+		}
+		return call(env, args[1], env.Stdin, stdout)
 	}
 	return fmt.Errorf("%s", usage)
 }

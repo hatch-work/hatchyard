@@ -11,6 +11,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/dockerapi"
 	"github.com/hatch-work/hatchyard/internal/dockerguard"
 	"github.com/hatch-work/hatchyard/internal/dockerrender"
+	"github.com/hatch-work/hatchyard/internal/hyprobe"
 	"github.com/hatch-work/hatchyard/internal/shareddb"
 )
 
@@ -365,6 +366,28 @@ func TestRemoveKeepsDataThenPurges(t *testing.T) {
 	}
 	if _, err := r.Remove(ctx, "../x", false); err == nil {
 		t.Error("removed a bad id")
+	}
+}
+
+// TestAppCall: a setup step goes through hy-probe call with the request
+// as JSON on stdin, and its answer is read back whatever its status.
+func TestAppCall(t *testing.T) {
+	ctx := context.Background()
+	r, d, _, _ := newRuntime(t)
+	plan, _ := planFor(t, shipped(t), "uptime-kuma", "status", appA, "example.com")
+	if err := r.Deploy(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	a, err := r.AppCall(ctx, appA, 3001, "/api/setup", hyprobe.Call{Method: "POST", Body: []byte(`{"u":"a"}`)}, 1<<20)
+	if err != nil || a.Status != 201 || !strings.Contains(string(a.Body), `"method":"POST"`) {
+		t.Fatalf("%+v %v", a, err)
+	}
+	last := d.execs[len(d.execs)-1]
+	if !slices.Equal(last, []string{"hy-" + appA, dockerguard.ProbeBinary, "call", "http://127.0.0.1:3001/api/setup"}) {
+		t.Errorf("exec %v", last)
+	}
+	if _, err := r.AppCall(ctx, appA, 3001, "/../x", hyprobe.Call{Method: "GET"}, 0); err == nil {
+		t.Error("a path with .. was sent")
 	}
 }
 
