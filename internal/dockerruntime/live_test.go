@@ -49,6 +49,11 @@ const (
 	liveCaddyDir   = "/run/hy-live-caddy"
 	liveCaddyImage = "docker.io/library/caddy:2"
 	liveProbeImage = "docker.io/library/busybox:1.37"
+	// liveDomain is the box's domain. recipes.Resolve refuses a one-label
+	// domain such as localhost (open for local mode, spec section 11), so
+	// the run uses a reserved name; requests reach Caddy on 127.0.0.1 with
+	// the app's Host.
+	liveDomain = "example.test"
 )
 
 func sh(t *testing.T, name string, args ...string) (string, error) {
@@ -86,10 +91,14 @@ func result(t *testing.T, name string, ok bool, detail string) {
 	t.Logf("CHECK %s: %s %s", name, word, detail)
 }
 
-// composeCaddyfile is the Caddyfile inside compose.yaml, as Caddy reads
-// it once compose has turned $$ into $.
-func composeCaddyfile(t *testing.T) string {
+// composeCaddy is the Caddyfile inside compose.yaml, as Caddy reads it
+// once compose has turned $$ into $, and Caddy's environment in local mode
+// (every ${VAR:-default} at its default) as docker run -e arguments.
+func composeCaddy(t *testing.T) (caddyfile string, env []string) {
 	var c struct {
+		Services map[string]struct {
+			Environment map[string]string `yaml:"environment"`
+		} `yaml:"services"`
 		Configs map[string]struct {
 			Content string `yaml:"content"`
 		} `yaml:"configs"`
@@ -97,7 +106,13 @@ func composeCaddyfile(t *testing.T) string {
 	if err := yaml.Unmarshal(docker.Compose, &c); err != nil {
 		t.Fatal(err)
 	}
-	return strings.ReplaceAll(c.Configs["caddyfile"].Content, "$$", "$")
+	for k, v := range c.Services["caddy"].Environment {
+		if i := strings.Index(v, ":-"); strings.HasPrefix(v, "${") && i > 0 {
+			v = strings.TrimSuffix(v[i+2:], "}")
+		}
+		env = append(env, "-e", k+"="+v)
+	}
+	return strings.ReplaceAll(c.Configs["caddyfile"].Content, "$$", "$"), env
 }
 
 // startCaddy starts Caddy as compose.yaml does in local mode: on hy-front,
@@ -111,17 +126,19 @@ func startCaddy(t *testing.T) {
 		t.Fatal(err)
 	}
 	cf := filepath.Join(liveCaddyDir, "Caddyfile")
-	if err := os.WriteFile(cf, []byte(composeCaddyfile(t)), 0o644); err != nil {
+	content, env := composeCaddy(t)
+	if err := os.WriteFile(cf, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_ = os.Remove(filepath.Join(liveCaddyDir, "admin.sock"))
-	out, err := sh(t, "docker", "run", "-d", "--name", DefaultProxyContainer,
+	args := []string{"run", "-d", "--name", DefaultProxyContainer,
 		"--label", "work.hatch.managed=1", "--label", "work.hatch.app=hatchyard", "--label", "work.hatch.role=caddy",
-		"--network", "hy-front", "-p", "127.0.0.1:8080:8080",
-		"-e", "HATCHYARD_EMAIL=", "-e", "HATCHYARD_CONSOLE_ADDRESS=http://console.localhost:8080", "-e", "HATCHYARD_YARD_ADDRESS=http://yard.localhost:8080",
-		"-v", liveCaddyDir+":/run/caddy", "-v", cf+":/etc/caddy/Caddyfile:ro",
+		"--network", "hy-front", "-p", "127.0.0.1:8080:8080"}
+	args = append(args, env...)
+	args = append(args, "-v", liveCaddyDir+":/run/caddy", "-v", cf+":/etc/caddy/Caddyfile:ro",
 		"--cap-drop", "ALL", "--cap-add", "NET_BIND_SERVICE", "--security-opt", "no-new-privileges:true",
 		liveCaddyImage, "caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile")
+	out, err := sh(t, "docker", args...)
 	result(t, "caddy starts with compose.yaml's Caddyfile (local mode)", err == nil, out)
 	if err != nil {
 		t.FailNow()
@@ -250,7 +267,7 @@ func TestLive(t *testing.T) {
 	all := shipped(t)
 	// The shared PostgreSQL.
 	pw := randomID(t)
-	res, err := shareddb.Postgres.Resolve(all["postgres"], shareddb.Admin{Password: pw, Key: randomID(t)[:16]}, "localhost")
+	res, err := shareddb.Postgres.Resolve(all["postgres"], shareddb.Admin{Password: pw, Key: randomID(t)[:16]}, liveDomain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +279,7 @@ func TestLive(t *testing.T) {
 	}
 
 	// App A: Uptime Kuma, a volume and a non-root user (volume-prepare).
-	planA, _ := planFor(t, all, "uptime-kuma", "status", appA, "localhost")
+	planA, _ := planFor(t, all, "uptime-kuma", "status", appA, liveDomain)
 	start = time.Now()
 	err = rt.Deploy(ctx, planA)
 	result(t, "uptime-kuma deploys healthy", err == nil, fmt.Sprintf("%v (%s)", err, time.Since(start).Round(time.Second)))
@@ -271,7 +288,7 @@ func TestLive(t *testing.T) {
 	}
 
 	// App B: Umami on the shared PostgreSQL.
-	planB, plB := planFor(t, all, "umami", "stats", appB, "localhost")
+	planB, plB := planFor(t, all, "umami", "stats", appB, liveDomain)
 	sql, err := shareddb.Postgres.ProvisionSQL(plB.dbs["postgres"])
 	if err != nil {
 		t.Fatal(err)
@@ -296,13 +313,13 @@ func TestLive(t *testing.T) {
 		hosts = append(hosts, r.Host)
 	}
 	slices.Sort(hosts)
-	result(t, "caddy routes", err == nil && slices.Equal(hosts, []string{"stats.localhost", "status.localhost"}), fmt.Sprint(hosts, err))
-	code, _, err := viaCaddy("status.localhost", "/")
+	result(t, "caddy routes", err == nil && slices.Equal(hosts, []string{"stats.example.test", "status.example.test"}), fmt.Sprint(hosts, err))
+	code, _, err := viaCaddy("status.example.test", "/")
 	result(t, "uptime-kuma answers through caddy", err == nil && code >= 200 && code < 400, fmt.Sprint(code, err))
-	code, body, err := viaCaddy("stats.localhost", "/api/heartbeat")
+	code, body, err := viaCaddy("stats.example.test", "/api/heartbeat")
 	result(t, "umami answers through caddy", err == nil && code == 200, fmt.Sprintf("%d %.60q %v", code, body, err))
-	code, _, err = viaCaddy("nothing.localhost", "/")
-	result(t, "an unknown host gets no app", err != nil || code != 200, fmt.Sprint(code))
+	code, body, err = viaCaddy("nothing.example.test", "/")
+	result(t, "an unknown host gets no app", err == nil && code != http.StatusFound && body == "", fmt.Sprint(code, err))
 	ans, ok, err := rt.AppRequest(ctx, appA, 3001, "/")
 	first, _, _ := strings.Cut(ans, "\n")
 	result(t, "hy-probe request inside the app (exec)", err == nil && ok, fmt.Sprint(first, err))
@@ -361,8 +378,8 @@ func TestLive(t *testing.T) {
 	rm, err := rt.Remove(ctx, appA, false)
 	_, netErr := client.InspectNetwork(ctx, netA)
 	result(t, "remove keeps data", err == nil && slices.Equal(rm.Kept, []string{"hy-" + appA + "-v-data"}) && netErr != nil, fmt.Sprint(rm.Kept, err))
-	code, _, _ = viaCaddy("status.localhost", "/")
-	result(t, "a removed app's route is gone", code != 200, fmt.Sprint(code))
+	code, body, _ = viaCaddy("status.example.test", "/")
+	result(t, "a removed app's route is gone", code != http.StatusFound && body == "", fmt.Sprint(code))
 	err = rt.Deploy(ctx, planA)
 	result(t, "install again on the kept data", err == nil, fmt.Sprint(err))
 	_, err = rt.Remove(ctx, appA, true)

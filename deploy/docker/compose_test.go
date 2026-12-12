@@ -24,6 +24,7 @@ type service struct {
 	Privileged  bool              `yaml:"privileged"`
 	PidsLimit   int               `yaml:"pids_limit"`
 	Labels      map[string]string `yaml:"labels"`
+	Environment map[string]string `yaml:"environment"`
 	Logging     struct {
 		Driver  string            `yaml:"driver"`
 		Options map[string]string `yaml:"options"`
@@ -165,6 +166,21 @@ func TestLocalModeIsLoopback(t *testing.T) {
 	for _, p := range ports {
 		if d := defaultOf(p); !strings.HasPrefix(d, "127.0.0.1:") {
 			t.Errorf("caddy publishes %q by default, not on loopback", p)
+		}
+	}
+}
+
+// TestCaddyfileValuesHaveDefaults: every {$VAR} the Caddyfile reads is set
+// in Caddy's environment with a non-empty default. An empty value leaves
+// a directive without its argument and Caddy does not start (found live:
+// "email" with no .env).
+func TestCaddyfileValuesHaveDefaults(t *testing.T) {
+	c := load(t)
+	env := c.Services["caddy"].Environment
+	for _, m := range regexp.MustCompile(`\{\$\$([A-Z_]+)\}`).FindAllStringSubmatch(c.Configs["caddyfile"].Content, -1) {
+		v, ok := env[m[1]]
+		if !ok || defaultOf(v) == "" || defaultOf(v) == v {
+			t.Errorf("the Caddyfile reads %s, which has no non-empty default in Caddy's environment (%q)", m[1], v)
 		}
 	}
 }
