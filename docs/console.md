@@ -974,8 +974,11 @@ keep working with keys.
    `"token_endpoint_auth_method":"none"`: public clients only, no secret.
    Redirect addresses must be `https`, or `http` on `127.0.0.1`, `[::1]` or
    `localhost` (any port matches, RFC 8252); no fragments, at most 8.
-   Registration is limited to 20 an hour per address; a client nobody allowed
-   within a day is removed.
+   Registration is limited to 120 an hour per address (per /64 for IPv6). A
+   client nobody allowed is removed after 30 days, or sooner when 20,000 such
+   clients wait (the oldest go first). A client the console removed must
+   register again: the authorize page tells the person to remove and re-add
+   the connector.
 5. The browser goes to `/oauth/authorize` with `response_type=code`,
    `client_id`, `redirect_uri`, `state`, `code_challenge` (S256),
    `resource=https://yard.example.com/mcp` and an optional `scope`
@@ -996,20 +999,31 @@ the gateway's address, numeric `team_id` and `install_id`, `sub` the member
 and `scope` the grants. It lasts 10 minutes. `grant_type=refresh_token`
 (with `client_id`, `refresh_token`, and optionally `resource` and a narrower
 `scope`) gives a new pair; each refresh token works once. `POST
-/api/oauth/revoke` with `client_id` and `token` ends the grant.
+/api/oauth/revoke` with `client_id` and a refresh token as `token` ends the
+grant.
 
 **Rules.** Grants are the member's role's (see Connect your AI) met with what
 the client asked for. A code works once, for one minute, and only with the
-same client, redirect address, verifier and resource; a second use ends the
-grant. A refresh token presented again after its 30-second grace ends the
-grant. Disconnecting the app, leaving the team or a role change stops the
+same client, redirect address and verifier, and the same resource when the
+token request names one (another is `invalid_target`); a second use ends
+the grant. A refresh token sent twice within 30 seconds (two requests at
+once) gets the same new refresh token both times; sent again later, it ends
+the grant. A grant not used for 30 days ends, and none lasts more than 90.
+While a moved server is being told its new address (up to 10 minutes),
+the token endpoint answers 503 `temporarily_unavailable` and the grant is
+kept. Errors found before the person has acted (an unknown resource, a
+scope the role does not allow) show a page with a link back to the app,
+never an automatic redirect. Disconnecting the app, leaving the team or a role change stops the
 refresh token at once; the last access token ends within 10 minutes. The
 audit log has every registration, consent, code, token and revocation, by id,
 never the token.
 
-**Hatch.** A registered app exchanges a person's token for a gateway token,
-with no browser step. The person's token needs the scope `hatchyard:gateway`
-(ask for it at sign-in):
+**Hatch.** Hatch exchanges a person's token for a gateway token, with no
+browser step. Registered apps sign people in without a consent page, so
+only the apps listed in the code (today `hatch`) may ask for the scope
+`hatchyard:gateway` or make this exchange; any other gets `invalid_scope`
+at sign-in and `unauthorized_client` here. The person's token needs the
+scope `hatchyard:gateway` (ask for it at sign-in):
 
 ```sh
 curl -u hatch:$CLIENT_SECRET https://console.example.com/api/oauth/token \

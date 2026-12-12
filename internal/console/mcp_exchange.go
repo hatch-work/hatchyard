@@ -83,8 +83,18 @@ func (s *Store) gatewaySubjectFor(subjectHash, clientID string, now time.Time) (
 	return gatewaySubject{AccountID: accountID, Member: m, Until: until}, nil
 }
 
+// gatewayExchangeClients are the registered apps that may get gateway
+// tokens: ask for hatchyard:gateway at sign-in and exchange it with
+// resource. Registered apps sign people in with no consent screen, so the
+// list is fixed in code, like needsSources.
+var gatewayExchangeClients = map[string]bool{"hatch": true}
+
 // gatewayExchange is the token exchange with resource.
 func (s *Server) gatewayExchange(w http.ResponseWriter, r *http.Request, client OAuthClient, form url.Values) {
+	if !gatewayExchangeClients[client.ID] {
+		writeOAuthError(w, http.StatusBadRequest, "unauthorized_client")
+		return
+	}
 	subject, ok1 := oneParam(form, "subject_token")
 	subjectType, ok2 := oneParam(form, "subject_token_type")
 	rawScope, ok3 := oneParam(form, "scope")

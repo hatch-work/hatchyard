@@ -7,13 +7,12 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
 // The console as the authorization server MCP clients find through a
@@ -35,11 +34,13 @@ const (
 	// dynPrefix starts every self-registered client's id. oauth_clients
 	// refuses ids that start with it, so the two kinds never meet.
 	dynPrefix = "dyn-"
-	// mcpRegistersPerHour is how many clients one address may register in
-	// an hour; maxUnusedClients how many never-allowed clients may wait at
-	// once (they go a day after registering).
-	mcpRegistersPerHour = 20
-	maxUnusedClients    = 2000
+	// mcpRegistersPerHour is how many clients one address (an IPv6 /64)
+	// may register in an hour. Hosted AI apps register from a few shared
+	// addresses, so it is generous. maxUnusedClients is how many
+	// never-allowed clients are kept: past it, the oldest goes, so junk
+	// registrations can never stop a new one.
+	mcpRegistersPerHour = 120
+	maxUnusedClients    = 20000
 	// maxRedirects, maxRedirectLen and maxRegisterBody bound a
 	// registration.
 	maxRedirects    = 8
@@ -63,7 +64,7 @@ func (s *Server) authServerMetadata(w http.ResponseWriter, r *http.Request) {
 		"token_endpoint_auth_methods_supported":          []string{"client_secret_basic", "none"},
 		"revocation_endpoint_auth_methods_supported":     []string{"client_secret_basic", "none"},
 		"code_challenge_methods_supported":               []string{"S256"},
-		"scopes_supported":                               append([]string{gateway.GatewayScope}, knownScopes...),
+		"scopes_supported":                               knownScopes,
 		"authorization_response_iss_parameter_supported": true,
 	}
 	b, err := json.Marshal(doc)
@@ -111,7 +112,7 @@ func (s *Server) mcpRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now()
-	if !s.mcpRegisters.take(clientIP(r, s.proxyHops), now) {
+	if !s.mcpRegisters.take(registerKey(clientIP(r, s.proxyHops)), now) {
 		w.Header().Set("Retry-After", "3600")
 		registerError(w, http.StatusTooManyRequests, "temporarily_unavailable", "Too many apps were registered from this network. Try again in an hour.")
 		return
@@ -131,21 +132,12 @@ func (s *Server) mcpRegister(w http.ResponseWriter, r *http.Request) {
 		registerError(w, http.StatusBadRequest, code, desc)
 		return
 	}
-	if n, err := s.store.countUnusedMCPClients(); err != nil {
-		s.log.ErrorContext(r.Context(), "the registered MCP clients could not be counted", "err", err)
-		registerError(w, http.StatusInternalServerError, "server_error", "The console could not register the app. Try again in a minute.")
-		return
-	} else if n >= maxUnusedClients {
-		w.Header().Set("Retry-After", "3600")
-		registerError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "The console is not taking new apps right now. Try again later.")
-		return
-	}
 	id, err := newDynClientID()
 	if err != nil {
 		panic(err)
 	}
 	c := mcpClient{ID: id, Name: name, RedirectURIs: reg.RedirectURIs, CreatedAt: now}
-	if err := s.store.addMCPClient(c); err != nil {
+	if err := s.store.addMCPClient(c, maxUnusedClients); err != nil {
 		s.log.ErrorContext(r.Context(), "an MCP client could not be registered", "err", err)
 		registerError(w, http.StatusInternalServerError, "server_error", "The console could not register the app. Try again in a minute.")
 		return
@@ -191,7 +183,7 @@ func checkRegistration(reg *registration) (string, string) {
 		}
 	}
 	name := strings.TrimSpace(reg.ClientName)
-	if !utf8.ValidString(name) || strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) }) >= 0 {
+	if !utf8.ValidString(name) || strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) >= 0 {
 		return "", "client_name must be plain text."
 	}
 	if utf8.RuneCountInString(name) > maxClientName {
@@ -298,4 +290,18 @@ func isDynClientID(id string) bool {
 		}
 	}
 	return true
+}
+
+// registerKey is the rate limit's key for ip: the address, or its /64 for
+// IPv6, where one network holds many addresses.
+func registerKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || !a.Is6() || a.Is4In6() {
+		return ip
+	}
+	p, err := a.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return p.String()
 }

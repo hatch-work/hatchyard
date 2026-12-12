@@ -8,11 +8,12 @@
     <li><span class="facts-k">Workspace</span><span class="facts-v">{{.TeamName}}</span></li>
     <li><span class="facts-k">Server</span><span class="facts-v">{{.ServerName}} <span class="muted mono">{{.ServerHost}}</span></span></li>
     <li><span class="facts-k">May do</span><span class="facts-v">{{range $i, $g := .Grants}}{{if $i}}<br>{{end}}<span class="mono">{{$g.Value}}</span>{{if $g.Label}} <span class="muted">{{$g.Label}}</span>{{end}}{{end}}</span></li>
-    <li><span class="facts-k">For how long</span><span class="facts-v">Until you disconnect it on the workspace's Connect your AI page, and at most 90 days. Each access token it gets lasts 10 minutes.</span></li>
+    <li><span class="facts-k">For how long</span><span class="facts-v">Until you disconnect it on the workspace's Connect your AI page, at most 90 days, and 30 days unused. Each access token it gets lasts 10 minutes.</span></li>
   </ul>
   <form method="post" action="/oauth/consent">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="scope" value="{{.Scope}}">
+    <input type="hidden" name="request" value="{{.Request}}">
     <div class="btn-row">
       <button type="submit" name="decision" value="allow">Allow</button>
       <button type="submit" name="decision" value="deny" class="btn-secondary">Deny</button>

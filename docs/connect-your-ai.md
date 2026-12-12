@@ -88,7 +88,7 @@ What it may use depends on your role in the team:
 | Contributor | only `read`, and `propose` where a building block has it; never `templates:deploy` or `apps:admin` |
 
 The AI gets an access token that lasts 10 minutes, and renews it on its own
-for up to 90 days. The token works on that one server only. To cut it off,
+for up to 90 days, or until it goes 30 days unused. The token works on that one server only. To cut it off,
 open the workspace's **Connect your AI** page and choose **Disconnect**: it
 cannot renew from then on, and its last token stops within 10 minutes.
 Leaving the team, or a change of your role, ends it the same way.

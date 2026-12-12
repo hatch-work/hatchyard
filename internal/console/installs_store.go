@@ -205,6 +205,9 @@ func (s *Store) MoveInstall(accountID, teamID int64, id, gwID, oldURL, newURL, o
 		{`UPDATE stack_apps SET gateway_url = ? WHERE stack_id = ? AND gateway_url = ?`, []any{newURL, gwID, oldURL}},
 		{`UPDATE template_installs SET stack_url = ? WHERE stack_id = ? AND stack_url = ?`, []any{newURL, gwID, oldURL}},
 		{`UPDATE overview_revokes SET url = ? WHERE url = ?`, []any{newURL, oldURL}},
+		// No gateway tokens for the old address: the issuer sweep tells
+		// the server its new one, and tokens start again.
+		{`UPDATE mcp_gateways SET issuer_set_at = NULL WHERE install_row IN (SELECT id FROM installs WHERE install_id = ?)`, []any{gwID}},
 		{`INSERT INTO audit (at, account_id, action, detail) VALUES (?, ?, ?, ?)`, []any{ts(at), accountID, "install_moved", "install " + id + " stack " + gwID + " to " + newDomain}},
 	} {
 		if _, err := tx.Exec(q.sql, q.args...); err != nil {

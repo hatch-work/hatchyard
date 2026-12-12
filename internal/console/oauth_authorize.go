@@ -162,6 +162,11 @@ func checkAuthorize(q url.Values, req *authRequest) string {
 		return "invalid_scope"
 	}
 	req.Scope = scope
+	// Registered apps have no consent screen, so only the apps listed in
+	// gatewayExchangeClients may ask for gateway tokens (mcp_exchange.go).
+	if slices.Contains(strings.Fields(scope), gateway.GatewayScope) && !gatewayExchangeClients[req.ClientID] {
+		return "invalid_scope"
+	}
 	if q.Has("request") {
 		return "request_not_supported"
 	}

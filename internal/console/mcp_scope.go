@@ -119,7 +119,7 @@ func parseGatewayScope(raw string) (gatewayAsk, bool) {
 		switch {
 		case f == gateway.GatewayScope:
 			a.all = true
-		case f == "offline_access":
+		case f == "offline_access", f == "openid", f == "profile", f == "email":
 		default:
 			b, s, ok := strings.Cut(f, ":")
 			if !ok || !keyNamePattern.MatchString(b) || !keyNamePattern.MatchString(s) {

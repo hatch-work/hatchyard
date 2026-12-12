@@ -293,12 +293,12 @@ func (s *Server) RotateSigningKeys(ctx context.Context) error {
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("the sign-in keys could not be rotated: %w", err)
+		err = fmt.Errorf("the sign-in keys could not be rotated: %w", err)
+	} else if perr := s.keys.Prune(ctx); perr != nil {
+		err = fmt.Errorf("old sign-in keys could not be pruned: %w", perr)
 	}
-	if err := s.keys.Prune(ctx); err != nil {
-		return fmt.Errorf("old sign-in keys could not be pruned: %w", err)
-	}
-	return s.rotateGatewayKeys(ctx)
+	// The gateway token keys rotate even when the sign-in keys failed.
+	return errors.Join(err, s.rotateGatewayKeys(ctx))
 }
 
 // SweepSigningKeys is the hourly key sweep as the console's housekeeping

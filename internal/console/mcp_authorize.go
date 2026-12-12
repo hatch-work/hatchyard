@@ -2,6 +2,7 @@ package console
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -40,6 +41,13 @@ func (s *Server) mcpAuthorize(w http.ResponseWriter, r *http.Request, q url.Valu
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		s.log.ErrorContext(r.Context(), "a self-registered client could not be read", "err", err)
 	}
+	if errors.Is(err, ErrNotFound) {
+		// Kept by the app after the console removed it (never allowed in
+		// 30 days, or no grant left): the app must register again.
+		s.render(w, http.StatusBadRequest, "oauth", page{Title: "Connect the app again",
+			Message: "Hatchyard no longer knows this app's connection. In the app, remove the Hatchyard connector and add it again with the same address."})
+		return
+	}
 	if err != nil || !ok || !c.redirectMatches(redirect) {
 		s.render(w, http.StatusBadRequest, "oauth", page{Title: "Sign-in link not right", Message: linkNotRight})
 		return
@@ -49,7 +57,7 @@ func (s *Server) mcpAuthorize(w http.ResponseWriter, r *http.Request, q url.Valu
 	if state, ok := oneParam(q, "state"); ok && visibleASCII(state, 1, maxState) {
 		req.State = state
 	}
-	back := func(code string) { seeOther(w, s.mcpClientURL(req, url.Values{"error": {code}})) }
+	back := func(code string) { s.mcpRefuse(w, req, code) }
 	switch rt, ok := oneParam(q, "response_type"); {
 	case !ok || rt == "":
 		back("invalid_request")
@@ -122,6 +130,31 @@ func (s *Server) mcpAuthorize(w http.ResponseWriter, r *http.Request, q url.Valu
 	seeOther(w, consentPath)
 }
 
+// mcpRefusals are the plain words for an MCP sign-in the console cannot go
+// on with, by OAuth error code.
+var mcpRefusals = map[string]string{
+	"invalid_target":   "This app asked to use a server that is not one of your team's hosted servers, or that does not take sign-in yet.",
+	"invalid_scope":    "This app asked only for things your role in the team does not allow.",
+	"consent_required": "This app asked to connect without showing you this page. Connect it again from the app.",
+}
+
+// mcpRefuse answers an MCP sign-in that cannot go on with a page that
+// says why and links back to the app with the error. It never redirects
+// by itself: anyone can register a client, so an automatic redirect would
+// make the console an open redirect (RFC 9700 §4.11.2).
+func (s *Server) mcpRefuse(w http.ResponseWriter, req mcpRequest, code string) {
+	msg, ok := mcpRefusals[code]
+	if !ok {
+		msg = "The app sent a sign-in request Hatchyard cannot use. Go back to the app and try again."
+	}
+	host := req.RedirectURI
+	if u, err := url.Parse(req.RedirectURI); err == nil {
+		host = u.Host
+	}
+	s.render(w, http.StatusBadRequest, "oauth", page{Title: "This app cannot connect", Message: msg,
+		Back: s.mcpClientURL(req, url.Values{"error": {code}}), Name: host})
+}
+
 // mcpClientURL is the request's checked redirect address with params, the
 // state and iss (RFC 9207) added to its query.
 func (s *Server) mcpClientURL(req mcpRequest, params url.Values) string {
@@ -147,6 +180,10 @@ type consentView struct {
 	// Scope is the grants shown, posted back: a change since (a role
 	// changed, a building block came or went) draws the page again.
 	Scope string
+	// Request names the pending request the page shows (its id hash), so
+	// that Allow cannot apply to another request started in this browser
+	// since.
+	Request string
 }
 
 // pendingMCP is this browser's live pending MCP request and its client,
@@ -214,7 +251,7 @@ func (s *Server) consentFor(w http.ResponseWriter, r *http.Request) (consentStat
 	now := s.now()
 	back := func(code string) {
 		s.dropMCP(w, req)
-		seeOther(w, s.mcpClientURL(req, url.Values{"error": {code}}))
+		s.mcpRefuse(w, req, code)
 	}
 	if st.member == nil || st.member.Expired(now) {
 		s.dropMCP(w, req)
@@ -256,7 +293,7 @@ func (s *Server) consentPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderConsent(w http.ResponseWriter, status int, cs consentState, notice string) {
 	v := &consentView{ClientName: cs.client.Name, TeamName: cs.st.member.TeamName, ServerName: cs.gw.Install.Name,
-		Scope: strings.Join(cs.grants, " ")}
+		Scope: strings.Join(cs.grants, " "), Request: cs.req.IDHash}
 	if u, err := url.Parse(cs.req.RedirectURI); err == nil {
 		v.RedirectHost = u.Host
 	}
@@ -277,6 +314,12 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := cs.req
+	if subtle.ConstantTimeCompare([]byte(r.PostForm.Get("request")), []byte(req.IDHash)) != 1 {
+		// Another sign-in started in this browser after the page was
+		// drawn: show that one instead of acting on it unseen.
+		s.renderConsent(w, http.StatusOK, cs, "Another app asked to connect since this page was drawn. Check this one before you choose.")
+		return
+	}
 	if r.PostForm.Get("decision") != "allow" {
 		s.dropMCP(w, req)
 		s.audit(cs.st.account.ID, "mcp_consent_denied", "client "+cs.client.ID)

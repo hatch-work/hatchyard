@@ -25,7 +25,7 @@ const (
 	// mcpUnusedClientLife is how long a registered client that no member
 	// ever allowed is kept; mcpIdleClientLife how long one with no live
 	// grant is kept after it was last allowed.
-	mcpUnusedClientLife = 24 * time.Hour
+	mcpUnusedClientLife = 30 * 24 * time.Hour
 	mcpIdleClientLife   = grantMax
 )
 
@@ -68,27 +68,42 @@ type grantAnswer struct {
 	Expires time.Time
 	// Token is the access token, signed inside the transaction.
 	Token string
+	// Replay, on a refresh repeated within mcpRefreshRace, is the first
+	// answer's refresh token, sealed for the spent one.
+	Replay []byte
 }
 
 // answerSigner signs the access token of an answer about to be given; its
 // error rolls everything back.
 type answerSigner func(v grantAnswer) (string, error)
 
-func (s *Store) addMCPClient(c mcpClient) error {
+// addMCPClient stores c. When maxUnused clients that no member allowed
+// are kept already, the oldest of them goes first.
+func (s *Store) addMCPClient(c mcpClient, maxUnused int) error {
 	uris, err := json.Marshal(c.RedirectURIs)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO mcp_clients (id, name, redirect_uris, created_at) VALUES (?, ?, ?, ?)`,
-		c.ID, c.Name, string(uris), ts(c.CreatedAt))
-	return err
-}
-
-// countUnusedMCPClients is how many registered clients no member allowed.
-func (s *Store) countUnusedMCPClients() (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var n int
-	err := s.db.QueryRow(`SELECT count(*) FROM mcp_clients WHERE last_used_at IS NULL`).Scan(&n)
-	return n, err
+	if err := tx.QueryRow(`SELECT count(*) FROM mcp_clients WHERE last_used_at IS NULL`).Scan(&n); err != nil {
+		return err
+	}
+	if n >= maxUnused {
+		if _, err := tx.Exec(`DELETE FROM mcp_clients WHERE id IN (SELECT id FROM mcp_clients WHERE last_used_at IS NULL
+			ORDER BY created_at, id LIMIT ?)`, n-maxUnused+1); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO mcp_clients (id, name, redirect_uris, created_at) VALUES (?, ?, ?, ?)`,
+		c.ID, c.Name, string(uris), ts(c.CreatedAt)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func scanMCPClient(row rowScanner) (mcpClient, error) {
@@ -240,6 +255,10 @@ func revokeAllMCPGrants(tx *sql.Tx, at time.Time) error {
 	return err
 }
 
+// errGatewayNotReady is a grant whose gateway is not yet told to trust
+// this console (it moved): refused for now, kept.
+var errGatewayNotReady = errors.New("the server is not ready for sign-in tokens yet")
+
 // mcpLive checks, inside tx, that g may still be used at now: its account
 // is on and still a member of g's team with g's role, the grant is not
 // past grantIdle or grantMax, and its gateway still belongs to the team
@@ -267,6 +286,11 @@ func mcpLive(tx *sql.Tx, g mcpGrant, now time.Time, v *grantAnswer) error {
 	}
 	if err != nil {
 		return err
+	}
+	if gw.SetAt.IsZero() {
+		// The server moved and is being told its new address: for a
+		// few minutes, no tokens, but the grant stays.
+		return errGatewayNotReady
 	}
 	v.Grant, v.Member, v.Gateway = g, m, gw
 	v.Scope = stillAllowed(m.Role, g.Scope)
@@ -369,7 +393,10 @@ func (s *Store) exchangeMCPCode(codeHash, clientID, redirectURI, audience string
 		return grantAnswer{}, err
 	}
 	if audience != "" && audience != v.Gateway.Audience {
-		return deny("resource")
+		if _, err := deny("resource"); err != nil && !errors.As(err, new(grantDenied)) {
+			return grantAnswer{}, err
+		}
+		return grantAnswer{}, errWrongTarget
 	}
 	if _, err := tx.Exec(`INSERT INTO mcp_refresh_tokens (token_hash, grant_id, created_at) VALUES (?, ?, ?)`, refreshHash, g.ID, ts(now)); err != nil {
 		return grantAnswer{}, err
@@ -391,23 +418,27 @@ func (s *Store) exchangeMCPCode(codeHash, clientID, redirectURI, audience string
 //
 //   - unknown or revoked: "unknown" or "revoked", nothing changes.
 //   - another client's: "client", and the grant is revoked.
-//   - already used: within mcpRefreshRace of its use, "raced" (refused,
-//     the grant kept: a client that sent the same refresh twice); later,
+//   - already used: within mcpRefreshRace of its use (a client that sent
+//     the same refresh twice), the first answer's refresh token, sealed,
+//     as Replay, and a new access token, nothing else changed; later,
 //     "reuse", and the grant is revoked.
 //   - a grant mcpLive refuses (idle, too old, account off, no longer a
 //     member, another team or role, gateway gone): revoked.
 //
 // asked, when not nil, narrows the new token's scope; a grant it does not
 // hold is errScopeNotGranted, and nothing changes.
-func (s *Store) refreshMCP(refreshHash, clientID string, asked *gatewayAsk, newHash string, sign answerSigner, now time.Time) (grantAnswer, error) {
+//
+// sealed is newHash's token sealed for refreshHash, kept for the replay.
+func (s *Store) refreshMCP(refreshHash, clientID string, asked *gatewayAsk, newHash string, sealed []byte, sign answerSigner, now time.Time) (grantAnswer, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return grantAnswer{}, err
 	}
 	defer tx.Rollback()
 	var used sql.NullString
-	g, revoked, err := scanMCPGrant(tx.QueryRow(`SELECT `+mcpGrantColumns+`, r.used_at
-		FROM mcp_refresh_tokens r JOIN mcp_grants g ON g.id = r.grant_id WHERE r.token_hash = ?`, refreshHash), &used)
+	var grace []byte
+	g, revoked, err := scanMCPGrant(tx.QueryRow(`SELECT `+mcpGrantColumns+`, r.used_at, r.grace_sealed
+		FROM mcp_refresh_tokens r JOIN mcp_grants g ON g.id = r.grant_id WHERE r.token_hash = ?`, refreshHash), &used, &grace)
 	if errors.Is(err, sql.ErrNoRows) {
 		return grantAnswer{}, grantDenied{"unknown"}
 	}
@@ -432,11 +463,12 @@ func (s *Store) refreshMCP(refreshHash, clientID string, asked *gatewayAsk, newH
 	if g.ClientID != clientID {
 		return deny("client")
 	}
+	replay := false
 	if used.Valid {
-		if now.Sub(parseTS(used.String)) < mcpRefreshRace {
-			return grantAnswer{}, grantDenied{"raced"}
+		if now.Sub(parseTS(used.String)) >= mcpRefreshRace || len(grace) == 0 {
+			return deny("reuse")
 		}
-		return deny("reuse")
+		replay = true
 	}
 	var v grantAnswer
 	var d grantDenied
@@ -453,7 +485,17 @@ func (s *Store) refreshMCP(refreshHash, clientID string, asked *gatewayAsk, newH
 		}
 		v.Scope = asked.give(v.Scope)
 	}
-	res, err := tx.Exec(`UPDATE mcp_refresh_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL`, ts(now), refreshHash)
+	if replay {
+		if v.Token, err = sign(v); err != nil {
+			return grantAnswer{}, err
+		}
+		v.Replay = grace
+		if err := auditTo(tx, g.AccountID, "mcp_token_issued", "client "+g.ClientID+" grant "+g.ID+" gateway "+fmt.Sprint(g.GatewayID)+" by refresh (repeat)", now); err != nil {
+			return grantAnswer{}, err
+		}
+		return v, tx.Commit()
+	}
+	res, err := tx.Exec(`UPDATE mcp_refresh_tokens SET used_at = ?, grace_sealed = ? WHERE token_hash = ? AND used_at IS NULL`, ts(now), sealed, refreshHash)
 	if err != nil {
 		return grantAnswer{}, err
 	}

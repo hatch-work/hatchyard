@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -208,7 +210,7 @@ func (f *mcpFix) consent(t *testing.T, b *browser, resource string, mod func(url
 	}
 	scope := hiddenField(t, body, "scope")
 	csrf := csrfField.FindStringSubmatch(body)[1]
-	ans := b.do("POST", consentPath, url.Values{"csrf": {csrf}, "scope": {scope}, "decision": {"allow"}})
+	ans := b.do("POST", consentPath, url.Values{"csrf": {csrf}, "scope": {scope}, "request": {hiddenField(t, body, "request")}, "decision": {"allow"}})
 	return clientRedirect(t, ans, f.redirect), scope
 }
 
@@ -220,6 +222,31 @@ func hiddenField(t *testing.T, body, name string) string {
 	}
 	rest := body[i+len(`name="`+name+`" value="`):]
 	return rest[:strings.Index(rest, `"`)]
+}
+
+var backHref = regexp.MustCompile(`<a class="btn" href="([^"]+)">Back to ([^<]+)</a>`)
+
+// refusedBack checks rec is a refusal page (never a redirect: anyone can
+// register a client) whose Back link goes to redirect, and returns the
+// query that link carries.
+func refusedBack(t *testing.T, rec *httptest.ResponseRecorder, redirect string) url.Values {
+	t.Helper()
+	if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" {
+		t.Fatalf("not a refusal page: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	m := backHref.FindStringSubmatch(rec.Body.String())
+	if m == nil {
+		t.Fatalf("no link back to the app:\n%s", rec.Body.String())
+	}
+	u, err := url.Parse(html.UnescapeString(m[1]))
+	if err != nil || u.Scheme+"://"+u.Host+u.Path != redirect {
+		t.Fatalf("back link %q", m[1])
+	}
+	q := u.Query()
+	if q.Get("iss") != testPublicURL || q.Get("state") != mcpState {
+		t.Fatalf("answer %v", q)
+	}
+	return q
 }
 
 // clientRedirect checks rec sends the browser to redirect and returns the
@@ -406,7 +433,7 @@ func TestMCPContributorScopes(t *testing.T) {
 	if rec.Header().Get("Location") != consentPath {
 		t.Fatalf("authorize: %d", rec.Code)
 	}
-	if q := clientRedirect(t, f.con.do("GET", consentPath, nil), f.redirect); q.Get("error") != "invalid_scope" {
+	if q := refusedBack(t, f.con.do("GET", consentPath, nil), f.redirect); q.Get("error") != "invalid_scope" {
 		t.Fatalf("answer %v", q)
 	}
 	// A developer gets everything but admin scopes.
@@ -427,11 +454,11 @@ func TestMCPRefusals(t *testing.T) {
 	if rec.Header().Get("Location") != consentPath {
 		t.Fatalf("authorize: %d %q", rec.Code, rec.Header().Get("Location"))
 	}
-	if q := clientRedirect(t, f.admin.do("GET", consentPath, nil), f.redirect); q.Get("error") != "invalid_target" {
+	if q := refusedBack(t, f.admin.do("GET", consentPath, nil), f.redirect); q.Get("error") != "invalid_target" {
 		t.Fatalf("wrong resource: %v", q)
 	}
 	// Not a URL at all: refused at once.
-	if q := clientRedirect(t, f.admin.do("GET", f.authorizeURL("", func(q url.Values) { q.Set("resource", "not a url") }), nil), f.redirect); q.Get("error") != "invalid_target" {
+	if q := refusedBack(t, f.admin.do("GET", f.authorizeURL("", func(q url.Values) { q.Set("resource", "not a url") }), nil), f.redirect); q.Get("error") != "invalid_target" {
 		t.Fatalf("bad resource: %v", q)
 	}
 
@@ -464,7 +491,8 @@ func TestMCPRefusals(t *testing.T) {
 
 	// A code for A presented for B: refused, and its grant ends.
 	ans, _ = f.consent(t, f.admin, f.a.srv.URL, nil)
-	wantOAuthError(t, "code for A at B", e.postToken(f.codeForm(ans.Get("code"), f.b.srv.URL), "", ""), http.StatusBadRequest, "invalid_grant")
+	wantOAuthError(t, "code for A at B", e.postToken(f.codeForm(ans.Get("code"), f.b.srv.URL), "", ""), http.StatusBadRequest, "invalid_target")
+	wantOAuthError(t, "code for A, again at A", e.postToken(f.codeForm(ans.Get("code"), f.a.srv.URL), "", ""), http.StatusBadRequest, "invalid_grant")
 
 	// Code reuse: the second use is refused and ends the first one's grant.
 	ans, _ = f.consent(t, f.admin, f.a.srv.URL, nil)
@@ -486,7 +514,8 @@ func TestMCPRefusals(t *testing.T) {
 	// Denied on the consent page: access_denied.
 	rec = f.admin.do("GET", f.authorizeURL(f.a.srv.URL, nil), nil)
 	page := f.admin.do("GET", consentPath, nil).Body.String()
-	q := clientRedirect(t, f.admin.do("POST", consentPath, url.Values{"csrf": {csrfField.FindStringSubmatch(page)[1]}, "decision": {"deny"}}), f.redirect)
+	q := clientRedirect(t, f.admin.do("POST", consentPath, url.Values{"csrf": {csrfField.FindStringSubmatch(page)[1]},
+		"request": {hiddenField(t, page, "request")}, "decision": {"deny"}}), f.redirect)
 	if q.Get("error") != "access_denied" || rec.Code != http.StatusSeeOther {
 		t.Fatalf("deny: %v", q)
 	}

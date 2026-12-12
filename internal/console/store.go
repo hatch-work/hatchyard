@@ -991,12 +991,15 @@ CREATE TABLE mcp_codes (
   code_challenge TEXT NOT NULL,
   expires_at     TEXT NOT NULL,
   used_at        TEXT);
--- Refresh tokens, by hash; each is used once and replaced.
+-- Refresh tokens, by hash; each is used once and replaced. A spent one
+-- keeps its replacement sealed for the race window, so a client that sent
+-- the same refresh twice gets the same refresh token back.
 CREATE TABLE mcp_refresh_tokens (
-  token_hash TEXT PRIMARY KEY,
-  grant_id   TEXT NOT NULL REFERENCES mcp_grants(id) ON DELETE CASCADE,
-  created_at TEXT NOT NULL,
-  used_at    TEXT);
+  token_hash   TEXT PRIMARY KEY,
+  grant_id     TEXT NOT NULL REFERENCES mcp_grants(id) ON DELETE CASCADE,
+  created_at   TEXT NOT NULL,
+  used_at      TEXT,
+  grace_sealed BLOB);
 CREATE INDEX mcp_refresh_grant ON mcp_refresh_tokens(grant_id);
 `,
 }

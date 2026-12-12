@@ -50,7 +50,8 @@ type gatewayClaims struct {
 
 // signGatewayToken signs an access token for accountID as a member of m at
 // clientID, for gateway gw, with grants, issued now and ending at exp.
-// The caller holds keyOps shared.
+// The code and refresh grants call it holding keyOps shared, inside their
+// transaction; the token exchange calls it after its transaction, without.
 func (s *Server) signGatewayToken(accountID int64, m Membership, clientID string, gw mcpGateway, grants []string, now, exp time.Time) (string, error) {
 	jti := make([]byte, 16)
 	if _, err := rand.Read(jti); err != nil {
@@ -100,7 +101,8 @@ func (s *Server) publicClient(w http.ResponseWriter, r *http.Request) (mcpClient
 	id, _ := oneParam(r.PostForm, "client_id")
 	var c mcpClient
 	err := ErrNotFound
-	if isDynClientID(id) && !r.PostForm.Has("client_secret") {
+	// A public client has no secret; some send an empty one.
+	if isDynClientID(id) && r.PostForm.Get("client_secret") == "" {
 		c, err = s.store.mcpClient(id)
 	}
 	if err != nil {
@@ -130,8 +132,10 @@ func (s *Server) mcpTokenEndpoint(w http.ResponseWriter, r *http.Request) {
 		s.mcpCodeGrant(w, r, c, form)
 	case gt == "refresh_token":
 		s.mcpRefreshGrant(w, r, c, form)
-	default:
+	case gt == grantTokenExchange:
 		writeOAuthError(w, http.StatusBadRequest, "unauthorized_client")
+	default:
+		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type")
 	}
 }
 
@@ -164,11 +168,18 @@ func (s *Server) mcpCodeGrant(w http.ResponseWriter, r *http.Request, c mcpClien
 			hashToken(refresh), s.mcpSign(c.ID, now), now)
 	})
 	var denied grantDenied
-	if errors.As(err, &denied) {
+	switch {
+	case errors.As(err, &denied):
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant")
 		return
-	}
-	if err != nil {
+	case errors.Is(err, errWrongTarget):
+		writeOAuthError(w, http.StatusBadRequest, "invalid_target")
+		return
+	case errors.Is(err, errGatewayNotReady):
+		w.Header().Set("Retry-After", "60")
+		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+		return
+	case err != nil:
 		s.tokenFailed(w, r, "a code could not be exchanged", err)
 		return
 	}
@@ -196,13 +207,19 @@ func (s *Server) mcpRefreshGrant(w http.ResponseWriter, r *http.Request, c mcpCl
 		return
 	}
 	refresh := newToken(refreshPrefix)
+	oldHash := hashToken(presented)
+	sealed, err := s.sealer.raw().Seal([]byte(refresh), graceAAD(oldHash))
+	if err != nil {
+		s.tokenFailed(w, r, "a refresh could not be answered", err)
+		return
+	}
 	now := s.now()
 	wantAud := ""
 	if res, _ := oneParam(form, "resource"); res != "" {
 		wantAud = resourceAudience(res)
 	}
 	v, err := withKeyOps(s, func() (grantAnswer, error) {
-		return s.store.refreshMCP(hashToken(presented), c.ID, asked, hashToken(refresh), func(v grantAnswer) (string, error) {
+		return s.store.refreshMCP(oldHash, c.ID, asked, hashToken(refresh), sealed, func(v grantAnswer) (string, error) {
 			if wantAud != "" && wantAud != v.Gateway.Audience {
 				return "", errWrongTarget
 			}
@@ -217,8 +234,20 @@ func (s *Server) mcpRefreshGrant(w http.ResponseWriter, r *http.Request, c mcpCl
 		writeOAuthError(w, http.StatusBadRequest, "invalid_scope")
 	case errors.Is(err, errWrongTarget):
 		writeOAuthError(w, http.StatusBadRequest, "invalid_target")
+	case errors.Is(err, errGatewayNotReady):
+		w.Header().Set("Retry-After", "60")
+		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 	case err != nil:
 		s.tokenFailed(w, r, "a refresh token could not be used", err)
+	case v.Replay != nil:
+		// A repeat within the race window: the first answer's refresh
+		// token, with a new access token.
+		first, err := s.sealer.raw().Open(v.Replay, graceAAD(oldHash))
+		if err != nil {
+			s.tokenFailed(w, r, "a refresh's first answer could not be opened", ErrUnseal)
+			return
+		}
+		writeMCPTokens(w, v, string(first), now)
 	default:
 		writeMCPTokens(w, v, refresh, now)
 	}

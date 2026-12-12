@@ -145,16 +145,18 @@ func (s *Store) teamGatewayFor(teamID int64, audience string) (mcpGateway, error
 // policy is in place, else ErrNotFound.
 func gatewayByID(q queryRower, teamID, id int64) (mcpGateway, error) {
 	var g mcpGateway
-	var set string
+	var set sql.NullString
 	err := q.QueryRow(`SELECT g.id, g.audience, g.issuer_set_at, i.id, i.name FROM mcp_gateways g JOIN installs i ON i.id = g.install_row
-		WHERE g.id = ? AND i.team_id = ? AND g.issuer_set_at IS NOT NULL`, id, teamID).Scan(&g.ID, &g.Audience, &set, &g.Install.ID, &g.Install.Name)
+		WHERE g.id = ? AND i.team_id = ?`, id, teamID).Scan(&g.ID, &g.Audience, &set, &g.Install.ID, &g.Install.Name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return mcpGateway{}, ErrNotFound
 	}
 	if err != nil {
 		return mcpGateway{}, err
 	}
-	g.SetAt = parseTS(set)
+	if set.Valid {
+		g.SetAt = parseTS(set.String)
+	}
 	g.Install.TeamID = teamID
 	return g, nil
 }
@@ -224,6 +226,11 @@ func (s *Server) pushIssuerAfterRegister(ctx context.Context, in Install) {
 // SweepIssuers is one issuer sweep: every hosted server's policy is
 // checked and set where it differs, then old MCP sign-in rows are removed.
 func (s *Server) SweepIssuers(ctx context.Context) {
+	defer func() {
+		if err := s.store.PruneMCP(s.now()); err != nil {
+			s.log.ErrorContext(ctx, "old MCP sign-in records could not be removed", "err", err)
+		}
+	}()
 	ins, err := s.store.hostedInstalls()
 	if err != nil {
 		s.log.ErrorContext(ctx, "the issuer sweep could not list the servers", "err", err)
@@ -236,9 +243,6 @@ func (s *Server) SweepIssuers(ctx context.Context) {
 		if _, err := s.pushIssuer(ctx, in); err != nil {
 			s.log.WarnContext(ctx, "a server could not be told to accept sign-in tokens; it is tried again in 10 minutes", "install", in.ID, "err", err)
 		}
-	}
-	if err := s.store.PruneMCP(s.now()); err != nil {
-		s.log.ErrorContext(ctx, "old MCP sign-in records could not be removed", "err", err)
 	}
 }
 
