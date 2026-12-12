@@ -76,6 +76,28 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+// In the Docker edition's local mode apps are named under localhost; a
+// domain of the app's own must still be a public one.
+func TestResolveLocalhost(t *testing.T) {
+	in := chatInputs()
+	in.Domain = "localhost"
+	res, err := recipes.Resolve(chatUI(t), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hosts) == 0 || !strings.HasSuffix(res.Hosts[0].Host, ".localhost") {
+		t.Errorf("hosts %+v", res.Hosts)
+	}
+	in.ExtraHosts = []string{"chat.localhost"}
+	if _, err := recipes.Resolve(chatUI(t), in); err == nil {
+		t.Error("localhost was taken as a domain of the app's own")
+	}
+	in.ExtraHosts, in.Domain = nil, "local"
+	if _, err := recipes.Resolve(chatUI(t), in); err == nil {
+		t.Error("a one-part domain other than localhost was taken")
+	}
+}
+
 func TestResolveRefuses(t *testing.T) {
 	r := chatUI(t)
 	cases := map[string]func(*recipes.Inputs){

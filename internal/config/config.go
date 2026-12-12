@@ -633,6 +633,22 @@ func ValidateListen(s string) error {
 // IsIP reports whether s is a bare IP address, which up takes as IP mode.
 func IsIP(s string) bool { return net.ParseIP(s) != nil }
 
+// LocalDomain is the stack domain of the Docker edition's local mode: apps
+// answer at <name>.localhost on this computer only, which browsers send to
+// 127.0.0.1 by themselves (RFC 6761).
+const LocalDomain = "localhost"
+
+// ValidateStackDomain accepts the domain apps are named under: a domain
+// ValidateDomain accepts, or LocalDomain. It is for app hosts only; every
+// place that asks for a public name (certificates, custom domains, up
+// --domain) keeps ValidateDomain.
+func ValidateStackDomain(s string) error {
+	if s == LocalDomain {
+		return nil
+	}
+	return ValidateDomain(s)
+}
+
 // ValidateDomain accepts a lower-case RFC 1123 hostname with at least two
 // labels. A bare IP address is not a domain: up runs in IP mode for it.
 func ValidateDomain(s string) error {

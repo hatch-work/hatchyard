@@ -159,7 +159,7 @@ func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
 	if in.Namespace == "hatchyard" || in.Namespace == "default" || strings.HasPrefix(in.Namespace, "kube-") {
 		return nil, fmt.Errorf("%s is a namespace Hatchyard or Kubernetes uses for itself", in.Namespace)
 	}
-	if err := config.ValidateDomain(in.Domain); err != nil {
+	if err := config.ValidateStackDomain(in.Domain); err != nil {
 		return nil, err
 	}
 	size, ok := r.Sizes[in.Size]

@@ -140,6 +140,24 @@ func TestValidateDomain(t *testing.T) {
 	}
 }
 
+// The stack domain may also be localhost (the Docker edition's local mode);
+// no other one-part name is, and a public name still is not localhost.
+func TestValidateStackDomain(t *testing.T) {
+	for _, s := range []string{"localhost", "yard.example.com"} {
+		if err := ValidateStackDomain(s); err != nil {
+			t.Errorf("%q: %v", s, err)
+		}
+	}
+	for _, s := range []string{"", "local", "Localhost", "localhost.", "x.localhost\n"} {
+		if err := ValidateStackDomain(s); err == nil {
+			t.Errorf("%q was taken", s)
+		}
+	}
+	if ValidateDomain(LocalDomain) == nil {
+		t.Error("localhost is not a public domain")
+	}
+}
+
 // Host names are case-blind, but the Ingress rules and certificates are not:
 // the domain must be written in lower case.
 func TestValidateDomainLowerCase(t *testing.T) {
