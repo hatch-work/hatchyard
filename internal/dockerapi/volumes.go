@@ -72,8 +72,12 @@ func (c *Client) InspectVolume(ctx context.Context, name string) (Volume, error)
 // RemoveVolume removes a volume Hatchyard made, and its data with it. Only
 // an explicit purge calls this: kept data is never deleted on its own.
 func (c *Client) RemoveVolume(ctx context.Context, name string) error {
-	if _, err := c.InspectVolume(ctx, name); err != nil {
+	v, err := c.InspectVolume(ctx, name)
+	if err != nil {
 		return err
+	}
+	if own(v.Labels) {
+		return fmt.Errorf("volume %s is Hatchyard's own: %w", name, ErrNotManaged)
 	}
 	return c.call(ctx, "remove volume "+name, http.MethodDelete, "/volumes/"+name, url.Values{"force": {"false"}}, nil, nil)
 }

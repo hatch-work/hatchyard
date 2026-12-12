@@ -6,5 +6,6 @@ What is here:
 - `install_test.go`: tests for `install.sh`. They run on Linux only and need `curl` and `sha256sum`.
 - `release/checksums.sh`: writes the `SHA256SUMS` file for a release.
 - `gateway/`: the gateway image.
+- `docker/compose.yaml`: the Docker edition (docs/specs/2026-12-12-docker-edition.md): standalone, the runner and Caddy on one machine. Not wired to code yet; `go test ./deploy/docker` checks its shape (only the runner holds the Docker socket and it has no network, only Caddy publishes, local mode is loopback only, images pinned by digest).
 
 The release workflow is `.github/workflows/release.yml`.

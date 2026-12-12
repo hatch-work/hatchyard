@@ -290,8 +290,9 @@ func TestUnmanagedContainersAreNotTouched(t *testing.T) {
 	f, c := newFake(t)
 	f.addContainer("someone-elses", map[string]string{"com.example": "x"}, "running")
 	f.addContainer("hy-caddy", managed("hatchyard", dockerguard.LabelRole, dockerguard.RoleCaddy), "running")
+	f.addContainer("hatchyard-runner-1", managed("hatchyard", dockerguard.LabelRole, "runner"), "running")
 	ctx := context.Background()
-	for _, id := range []string{"someone-elses", "hy-caddy"} {
+	for _, id := range []string{"someone-elses", "hy-caddy", "hatchyard-runner-1"} {
 		for name, op := range map[string]func() error{
 			"start":   func() error { return c.StartContainer(ctx, id) },
 			"stop":    func() error { return c.StopContainer(ctx, id, time.Second) },
@@ -478,6 +479,10 @@ func TestNetworks(t *testing.T) {
 	if err := c.RemoveNetwork(ctx, "bridge"); !errors.Is(err, ErrNotManaged) {
 		t.Errorf("remove bridge: %v", err)
 	}
+	f.addNetwork("hy-front", managed(dockerguard.AppHatchyard))
+	if err := c.RemoveNetwork(ctx, "hy-front"); !errors.Is(err, ErrNotManaged) {
+		t.Errorf("remove hy-front: %v", err)
+	}
 	got, err := c.ListNetworks(ctx, map[string]string{dockerguard.LabelApp: app})
 	if err != nil || len(got) != 1 || got[0].Name != appNet {
 		t.Fatalf("list %+v %v", got, err)
@@ -509,6 +514,9 @@ func TestVolumes(t *testing.T) {
 	}
 	if err := c.RemoveVolume(ctx, "hy-taken"); !errors.Is(err, ErrNotManaged) {
 		t.Errorf("remove a volume not ours: %v", err)
+	}
+	if err := c.RemoveVolume(ctx, dockerguard.ProbeVolume); !errors.Is(err, ErrNotManaged) {
+		t.Errorf("remove the probe volume: %v", err)
 	}
 	if f.called("DELETE /volumes/hy-taken") != 0 {
 		t.Error("deleted a volume that is not ours")

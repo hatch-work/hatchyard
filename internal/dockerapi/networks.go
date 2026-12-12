@@ -141,10 +141,14 @@ func (c *Client) DisconnectNetwork(ctx context.Context, network, container strin
 	return c.call(ctx, "disconnect "+container+" from "+network, http.MethodPost, "/networks/"+network+"/disconnect", nil, body, nil)
 }
 
-// RemoveNetwork removes a network Hatchyard made.
+// RemoveNetwork removes a network Hatchyard made for an app.
 func (c *Client) RemoveNetwork(ctx context.Context, id string) error {
-	if _, err := c.InspectNetwork(ctx, id); err != nil {
+	n, err := c.InspectNetwork(ctx, id)
+	if err != nil {
 		return err
+	}
+	if own(n.Labels) {
+		return fmt.Errorf("network %s is Hatchyard's own: %w", id, ErrNotManaged)
 	}
 	return c.call(ctx, "remove network "+id, http.MethodDelete, "/networks/"+id, nil, nil, nil)
 }

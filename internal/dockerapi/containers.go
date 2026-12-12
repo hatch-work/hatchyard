@@ -129,17 +129,23 @@ func (c *Client) InspectContainer(ctx context.Context, id string) (Container, er
 	return ct, nil
 }
 
-// changeable reads a container and refuses one Hatchyard did not make, and
-// the proxy, which compose owns.
+// changeable reads a container and refuses one Hatchyard did not make,
+// and Hatchyard's own (standalone, the runner, the proxy), which docker
+// compose looks after.
 func (c *Client) changeable(ctx context.Context, id string) (Container, error) {
 	ct, err := c.InspectContainer(ctx, id)
 	if err != nil {
 		return ct, err
 	}
-	if ct.Config.Labels[dockerguard.LabelRole] == dockerguard.RoleCaddy {
-		return ct, fmt.Errorf("container %s is the proxy, which docker compose looks after: %w", id, ErrNotManaged)
+	if own(ct.Config.Labels) {
+		return ct, fmt.Errorf("container %s is Hatchyard's own, which docker compose looks after: %w", id, ErrNotManaged)
 	}
 	return ct, nil
+}
+
+// own reports whether labels mark one of Hatchyard's own objects.
+func own(labels map[string]string) bool {
+	return labels[dockerguard.LabelApp] == dockerguard.AppHatchyard || labels[dockerguard.LabelRole] == dockerguard.RoleCaddy
 }
 
 // StartContainer starts a container Hatchyard made. Starting a running one

@@ -21,8 +21,14 @@ const (
 	LabelManaged = "work.hatch.managed"
 	ManagedValue = "1"
 	// LabelApp is the app id the object belongs to (the gateway's 32 hex
-	// digits), or "shared-<instance>" for a shared database instance.
+	// digits), "shared-<instance>" for a shared database instance, or
+	// AppHatchyard for Hatchyard's own objects.
 	LabelApp = "work.hatch.app"
+	// AppHatchyard is LabelApp of Hatchyard's own objects: what docker
+	// compose makes (standalone, the runner, Caddy, hy-front and their
+	// volumes) and the probe volume. The client never changes or removes
+	// one; it only joins Caddy to app networks.
+	AppHatchyard = "hatchyard"
 	// LabelNode is the resolved app name inside the app: the app itself,
 	// or <app>-d-<alias> for a dependency.
 	LabelNode = "work.hatch.node"

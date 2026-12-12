@@ -723,3 +723,76 @@ apps; rootless Docker and Podman.
   domain (owner: no IPs). Call for now: no; domain or local mode only.
 - **Open:** the name users read. Call: "Hatchyard" on the box, "Docker
   edition" only where both editions are compared.
+
+## 11. Implementation notes (Phase 1 groundwork, 2026-12-12)
+
+Built first, without touching the engine, gateway, console or CLI:
+`internal/dockerguard` (the guard and the create-body types),
+`internal/dockerapi` (the Engine API client), `internal/dockerrender` (the
+renderer) and `deploy/docker/compose.yaml`. What changed against the text
+above, and what is still open:
+
+- **Package names.** The guard and the client are two packages
+  (`internal/dockerguard`, `internal/dockerapi`) rather than one
+  `internal/dockerrt`; the renderer is `internal/dockerrender`, not under
+  `internal/engine` (that tree is being changed by other work). The Caddy
+  admin client, netguard and `hy-probe` are still to come; they can go in
+  `internal/dockerrt` or beside these.
+- **The guard is structural too.** The create body is a struct in
+  `dockerguard` holding only the fields Hatchyard knows (`MaskedPaths`,
+  `ReadonlyPaths` and the rest simply do not exist), and a test fails when
+  `HostConfig` gains a field without a rule. Profiles today: app (also used
+  for dependencies and shared instances), volume-prepare and Caddy. The
+  netguard and backup-helper profiles come with those containers.
+- **Labels** use the spec's prefix: `work.hatch.managed=1`,
+  `work.hatch.app` (app id, `shared-<instance>`, or `hatchyard` for what
+  compose makes), `work.hatch.node`, `work.hatch.role`, `work.hatch.recipe`,
+  `work.hatch.volume`. The client never changes or removes an object of app
+  `hatchyard` (standalone, the runner, Caddy, `hy-front`, their volumes,
+  the probe volume).
+- **Kept volumes cannot be labelled later.** Docker volume labels are fixed
+  at create, so `work.hatch.kept=<time>` (3.6) cannot be added on remove.
+  Kept data has to be recorded on Hatchyard's side (the gateway's app
+  record already knows it), and the runner lists volumes by app id.
+- **Names.** Volumes are `hy-<app id>-v-<volume>` for the app and
+  `hy-<app id>-d-<alias>-v-<volume>` for a dependency (the `-v-` keeps them
+  apart, as in the Kubernetes generator); containers `hy-<app id>` and
+  `hy-<app id>-d-<alias>`; a shared instance `hy-shared-<instance>` with
+  `hy-shared-<instance>-data`.
+- **Addresses.** Recipes export `${app.name}.${app.namespace}.svc`. The
+  renderer gives each container the network aliases `<app>` and
+  `<app>.<namespace>.svc`, and a shared instance joins each consumer's
+  network as `<instance>.hatchyard-data.svc`, so no recipe changes. Live
+  test 1 should confirm Docker's DNS answers these dotted aliases.
+- **A shared instance needs a home network** (`hy-shared-<instance>`):
+  Docker cannot join a container made with network `none` to other
+  networks later.
+- **Credential files** (`needs[].files`) are refused by the renderer for
+  now; no shipped recipe uses them. Later: a small per-app volume filled by
+  volume-prepare, mounted read-only.
+- **Volumes from an image's own `VOLUME` lines** that no recipe volume
+  covers become anonymous, unlabelled volumes Docker makes by itself; the
+  guard cannot see them. The runtime should read the image's
+  `Config.Volumes` after the pull and refuse (or cover with a tmpfs) any
+  path the recipe does not mount. Container removal never removes volumes
+  (`v=false`).
+- **Scratch folders** are tmpfs capped at the size's scratch disk, as each
+  emptyDir is on Kubernetes. tmpfs pages count against the container's
+  memory, so a full scratch folder can run an app out of memory where it
+  would have used disk on Kubernetes.
+- **Health checks** are `hy-probe http <port> <path> <host>` and
+  `hy-probe tcp <port>`, run from the read-only probe volume; Docker's start
+  period plays the startup probe's part.
+- **Capabilities in compose.** Standalone's and the runner's entrypoints
+  start as root and drop to their user, which needs `SETUID`/`SETGID`
+  (standalone also `CHOWN`); "every capability dropped" in 4.1 is therefore
+  "all but those two or three". `no-new-privileges` stays on.
+- **One file.** Caddy's starting Caddyfile lives inside `compose.yaml` as a
+  `configs:` entry (compose 2.23 or newer), so the package stays one file.
+  Its admin socket is `unix//run/caddy/admin.sock|0660` (Caddy 2.8 or
+  newer) on a volume only Caddy and the runner mount, shared through group
+  10001. Compose cannot drop a port line by setting, so local mode also
+  publishes an unused `127.0.0.1:8443`.
+- **The catalog has 19 recipes**, each with a golden file
+  (`internal/dockerrender/testdata`), plus one per shared instance. All
+  render and pass the guard; none needed a recipe change.
