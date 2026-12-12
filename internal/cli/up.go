@@ -284,6 +284,12 @@ func runUp(args []string, io IO) int {
 		cfgDir = abs
 	}
 
+	// This server never accepts SSH passwords, on every run of up, a
+	// rerun on a server installed before included (ssh_nopassword.go).
+	if note := noSSHPasswordsNote(ensureNoSSHPasswords()); note != "" {
+		fmt.Fprintln(io.Stderr, sentenceEnd(note))
+	}
+
 	// 2. Already installed?
 	in, err := config.LoadInstall(cfgDir)
 	if err == nil {

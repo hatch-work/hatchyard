@@ -3,14 +3,20 @@ package console
 import (
 	"bytes"
 	"flag"
+	"io"
 	"log/slog"
+	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/hatch-work/hatchyard/deploy"
 )
@@ -133,7 +139,14 @@ func TestUserDataRefusesUnsafeValues(t *testing.T) {
 
 // The script parses as a POSIX shell script, where a shell is at hand.
 func TestUserDataIsValidShell(t *testing.T) {
-	got, err := renderUserData(goldenInput)
+	all, err := renderUserData(goldenInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) > 60<<10 {
+		t.Fatalf("the user data is %d bytes; DigitalOcean takes at most 64 KiB", len(all))
+	}
+	got, err := renderFirstBootScript(goldenInput)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,5 +284,115 @@ func TestOrderSentryDSNIsTheCustomersOnly(t *testing.T) {
 	}
 	if strings.Contains(dbSnapshot(t, e.store.db), "abc123") {
 		t.Fatal("the DSN is stored in the database")
+	}
+}
+
+// The user data is a MIME multipart in the shape cloud-init reads: first a
+// cloud-config that turns SSH passwords off and locks root's password,
+// then the first-boot script, byte for byte.
+func TestUserDataTurnsSSHPasswordsOff(t *testing.T) {
+	all, err := renderUserData(goldenInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := renderFirstBootScript(goldenInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := mail.ReadMessage(strings.NewReader(all))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mt, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+	if err != nil || mt != "multipart/mixed" {
+		t.Fatalf("content type %q: %v", mt, err)
+	}
+	r := multipart.NewReader(msg.Body, params["boundary"])
+	var types, bodies []string
+	for {
+		p, err := r.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Header.Get("Content-Transfer-Encoding") != "7bit" {
+			t.Fatal("a part is not 7-bit text")
+		}
+		pt, _, _ := mime.ParseMediaType(p.Header.Get("Content-Type"))
+		types = append(types, pt)
+		bodies = append(bodies, string(b))
+	}
+	if strings.Join(types, ",") != "text/cloud-config,text/x-shellscript" {
+		t.Fatalf("parts %v", types)
+	}
+	if bodies[1] != script {
+		t.Fatal("the shell script part is not the first-boot script byte for byte")
+	}
+	if !strings.HasPrefix(bodies[0], "#cloud-config\n") {
+		t.Fatal("the cloud-config part does not start with #cloud-config")
+	}
+	var cfg struct {
+		SSHPwauth   *bool `yaml:"ssh_pwauth"`
+		DisableRoot *bool `yaml:"disable_root"`
+		Chpasswd    struct {
+			Expire *bool `yaml:"expire"`
+		} `yaml:"chpasswd"`
+		WriteFiles []struct {
+			Path, Owner, Permissions, Content string
+		} `yaml:"write_files"`
+		Runcmd [][]string `yaml:"runcmd"`
+	}
+	if err := yaml.Unmarshal([]byte(bodies[0]), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SSHPwauth == nil || *cfg.SSHPwauth || cfg.DisableRoot == nil || *cfg.DisableRoot ||
+		cfg.Chpasswd.Expire == nil || *cfg.Chpasswd.Expire {
+		t.Fatalf("cloud-config settings: %s", bodies[0])
+	}
+	if len(cfg.WriteFiles) != 1 || cfg.WriteFiles[0].Path != deploy.SSHNoPasswordsPath || cfg.WriteFiles[0].Content != deploy.SSHNoPasswords ||
+		cfg.WriteFiles[0].Owner != "root:root" || cfg.WriteFiles[0].Permissions != "0644" {
+		t.Fatalf("write_files: %+v", cfg.WriteFiles)
+	}
+	if len(cfg.Runcmd) != 1 || strings.Join(cfg.Runcmd[0], " ") != "passwd -l root" {
+		t.Fatalf("runcmd: %v", cfg.Runcmd)
+	}
+	// The script writes the same drop-in at its top, before anything else
+	// runs, locks root's password and reloads sshd.
+	head, _, ok := strings.Cut(script, "LOG=/var/log/hatchyard-order.log")
+	if !ok {
+		t.Fatal("the script lost its log")
+	}
+	for _, want := range []string{
+		"cat >" + deploy.SSHNoPasswordsPath + " <<'" + sshConfEnd + "'\n" + deploy.SSHNoPasswords + sshConfEnd + "\n",
+		"passwd -l root", `chage --lastday "$(date -u +%Y-%m-%d)" --maxdays -1 root`, "sshd -t", "systemctl reload ssh.service", "systemctl restart ssh.socket",
+	} {
+		if !strings.Contains(head, want) {
+			t.Errorf("the script's top lacks %q", want)
+		}
+	}
+	for _, want := range []string{"PasswordAuthentication no\n", "KbdInteractiveAuthentication no\n", "PermitRootLogin prohibit-password\n"} {
+		if !strings.Contains(deploy.SSHNoPasswords, want) {
+			t.Errorf("the drop-in lacks %q", want)
+		}
+	}
+}
+
+// A script holding the boundary, or a byte that is not plain ASCII, is
+// refused rather than sent in a user data cloud-init would split wrongly.
+func TestWrapUserDataRefuses(t *testing.T) {
+	for _, s := range []string{"#!/bin/sh\necho --" + userDataBoundary + "\n", "#!/bin/sh\necho caf\xc3\xa9\n", "#!/bin/sh\r\n"} {
+		if _, err := wrapUserData(s); err == nil {
+			t.Errorf("accepted %q", s)
+		}
+	}
+	got, err := wrapUserData("#!/bin/sh\necho hi")
+	if err != nil || !strings.Contains(got, "\n\n#!/bin/sh\necho hi\n\n--"+userDataBoundary+"--\n") {
+		t.Fatalf("a script without a last line break: %v\n%s", err, got)
 	}
 }

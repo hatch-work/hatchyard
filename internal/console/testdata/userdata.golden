@@ -1,3 +1,38 @@
+Content-Type: multipart/mixed; boundary="HATCHYARD-USER-DATA-7c1e5a90"
+MIME-Version: 1.0
+
+--HATCHYARD-USER-DATA-7c1e5a90
+Content-Type: text/cloud-config; charset="us-ascii"
+MIME-Version: 1.0
+Content-Transfer-Encoding: 7bit
+Content-Disposition: attachment; filename="hatchyard-ssh.cfg"
+
+#cloud-config
+# Hatchyard: this server never accepts SSH passwords.
+ssh_pwauth: false
+disable_root: false
+chpasswd:
+  expire: false
+write_files:
+  - path: /etc/ssh/sshd_config.d/00-hatchyard.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      # Written by Hatchyard: this server never accepts SSH passwords. Sign in
+      # with a key, or with Hatchyard support's short-lived certificates. Do not
+      # edit; it is rewritten.
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin prohibit-password
+runcmd:
+  - [passwd, -l, root]
+
+--HATCHYARD-USER-DATA-7c1e5a90
+Content-Type: text/x-shellscript; charset="us-ascii"
+MIME-Version: 1.0
+Content-Transfer-Encoding: 7bit
+Content-Disposition: attachment; filename="hatchyard-order.sh"
+
 #!/bin/sh
 # Hatchyard server for console order 0123456789abcdef0123456789abcdef.
 # Made by the Hatchyard console; cloud-init runs it once, as root, at first
@@ -5,6 +40,37 @@
 # only by root, because hatchyard up prints the operator key. Only the log is
 # made private; the install itself runs with the usual umask.
 set -u
+
+# This server never accepts SSH passwords: root signs in with a key or with
+# Hatchyard support's short-lived certificates. The cloud-config part of the
+# user data wrote the same file before sshd first started; this makes sure
+# of it, locks root's password, and has sshd read its settings again.
+mkdir -p /etc/ssh/sshd_config.d
+cat >/etc/ssh/sshd_config.d/00-hatchyard.conf <<'HATCHYARD_SSHD_END'
+# Written by Hatchyard: this server never accepts SSH passwords. Sign in
+# with a key, or with Hatchyard support's short-lived certificates. Do not
+# edit; it is rewritten.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+HATCHYARD_SSHD_END
+chmod 644 /etc/ssh/sshd_config.d/00-hatchyard.conf
+passwd -l root >/dev/null 2>&1 || usermod -L root >/dev/null 2>&1 || :
+# DigitalOcean's password is set to expire, and an expired password has PAM
+# refuse root's key and certificate sign-ins until it is changed: mark it
+# changed today, and never to expire.
+chage --lastday "$(date -u +%Y-%m-%d)" --maxdays -1 root >/dev/null 2>&1 || :
+mkdir -p /run/sshd
+if sshd -t >/dev/null 2>&1; then
+  if systemctl is-active --quiet ssh.service; then
+    systemctl reload ssh.service || :
+  elif systemctl is-active --quiet sshd.service; then
+    systemctl reload sshd.service || :
+  elif systemctl is-active --quiet ssh.socket; then
+    systemctl restart ssh.socket || :
+  fi
+fi
+
 LOG=/var/log/hatchyard-order.log
 (umask 077 && : >>"$LOG") && chmod 600 "$LOG" || exit 1
 umask 022
@@ -93,3 +159,5 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
   sleep 30
 done
 fail
+
+--HATCHYARD-USER-DATA-7c1e5a90--

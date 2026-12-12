@@ -54,10 +54,16 @@ var sshDeps = struct {
 	// arguments, and active says whether a unit is active. None of them
 	// takes anything a request sent.
 	sshdCheck func() error
-	systemctl func(args ...string) error
-	active    func(unit string) bool
+	// sshdSettings runs sshd -T: the settings sshd would use.
+	sshdSettings func() (string, error)
+	systemctl    func(args ...string) error
+	active       func(unit string) bool
 }{
 	sshdCheck: func() error { return runQuiet("sshd", "-t") },
+	sshdSettings: func() (string, error) {
+		out, err := exec.Command("sshd", "-T").Output()
+		return string(out), err
+	},
 	systemctl: func(args ...string) error { return runQuiet("systemctl", args...) },
 	active: func(unit string) bool {
 		return exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil

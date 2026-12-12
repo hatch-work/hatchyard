@@ -169,6 +169,7 @@ func runAgent(args []string, io IO) int {
 	if a == nil { // stopped while starting
 		return 0
 	}
+	a.ensureNoSSHPasswords(ctx)
 	a.loop(ctx)
 	a.afterLoop(ctx)
 	if a.restartInto != "" && ctx.Err() == nil {

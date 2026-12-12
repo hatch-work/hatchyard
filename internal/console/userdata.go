@@ -47,6 +47,9 @@ func stepLabel(name string) (string, bool) {
 	return "", false
 }
 
+// sshConfEnd is the heredoc delimiter the sshd drop-in sits between.
+const sshConfEnd = "HATCHYARD_SSHD_END"
+
 // installScriptEnd is the heredoc delimiter the embedded install.sh sits
 // between. The script must never contain it on a line of its own.
 const installScriptEnd = "HATCHYARD_INSTALL_SH_END"
@@ -114,6 +117,31 @@ var userDataTmpl = template.Must(template.New("userdata").Parse(`#!/bin/sh
 # only by root, because hatchyard up prints the operator key. Only the log is
 # made private; the install itself runs with the usual umask.
 set -u
+
+# This server never accepts SSH passwords: root signs in with a key or with
+# Hatchyard support's short-lived certificates. The cloud-config part of the
+# user data wrote the same file before sshd first started; this makes sure
+# of it, locks root's password, and has sshd read its settings again.
+mkdir -p /etc/ssh/sshd_config.d
+cat >{{.SSHPath}} <<'` + sshConfEnd + `'
+{{.SSHConf}}` + sshConfEnd + `
+chmod 644 {{.SSHPath}}
+passwd -l root >/dev/null 2>&1 || usermod -L root >/dev/null 2>&1 || :
+# DigitalOcean's password is set to expire, and an expired password has PAM
+# refuse root's key and certificate sign-ins until it is changed: mark it
+# changed today, and never to expire.
+chage --lastday "$(date -u +%Y-%m-%d)" --maxdays -1 root >/dev/null 2>&1 || :
+mkdir -p /run/sshd
+if sshd -t >/dev/null 2>&1; then
+  if systemctl is-active --quiet ssh.service; then
+    systemctl reload ssh.service || :
+  elif systemctl is-active --quiet sshd.service; then
+    systemctl reload sshd.service || :
+  elif systemctl is-active --quiet ssh.socket; then
+    systemctl restart ssh.socket || :
+  fi
+fi
+
 LOG=/var/log/hatchyard-order.log
 (umask 077 && : >>"$LOG") && chmod 600 "$LOG" || exit 1
 umask 022
@@ -245,8 +273,8 @@ done
 fail
 `))
 
-// renderUserData makes the first-boot script for one order.
-func renderUserData(in userDataInput) (string, error) {
+// renderFirstBootScript makes the first-boot shell script for one order.
+func renderFirstBootScript(in userDataInput) (string, error) {
 	switch {
 	case !isInstallID(in.OrderID):
 		return "", errors.New("the order id is not 32 hex characters")
@@ -304,11 +332,110 @@ func renderUserData(in userDataInput) (string, error) {
 	err := userDataTmpl.Execute(&b, struct {
 		userDataInput
 		Script          string
+		SSHPath         string
+		SSHConf         string
 		RetainFlag      bool
 		VisibleFlag     bool
 		MaxSizeFlag     bool
 		DataDiskFlag    bool
 		RecoveryKeyFlag bool
-	}{in, script, retainFlag, visibleFlag, maxSizeFlag, dataDiskFlag, recoveryKeyFlag})
+	}{in, script, deploy.SSHNoPasswordsPath, deploy.SSHNoPasswords, retainFlag, visibleFlag, maxSizeFlag, dataDiskFlag, recoveryKeyFlag})
 	return b.String(), err
+}
+
+// userDataBoundary separates the parts of the user data. Neither part may
+// hold it.
+const userDataBoundary = "HATCHYARD-USER-DATA-7c1e5a90"
+
+// cloudConfigNoPasswords is the user data's cloud-config part. cloud-init
+// reads it before the shell script runs, and user data wins over the
+// cloud's vendor data, so a DigitalOcean server created without SSH keys,
+// which would get a root password and SSH password login, gets neither:
+//
+//   - ssh_pwauth: false has cloud-init write PasswordAuthentication no in
+//     sshd_config.d/50-cloud-init.conf, where the vendor data would have
+//     it write yes;
+//   - write_files puts the drop-in that turns passwords off in place at
+//     cloud-init's first stage, before sshd first starts;
+//   - chpasswd expire: false asks cloud-init not to expire a password it
+//     sets, and runcmd locks root's password once cloud-init's password
+//     module has run. On DigitalOcean's Ubuntu 24.04 the vendor's password
+//     still comes expired, which would have PAM refuse even root's key
+//     sign-in, so the shell script locks it again and turns its aging off;
+//   - disable_root: false keeps root's key sign-in, which support's
+//     certificates use.
+//
+// Seen on a live DigitalOcean server: write_files wrote the drop-in at
+// cloud-init's first stage, five seconds before ssh.socket started, and
+// 50-cloud-init.conf said PasswordAuthentication no although the vendor
+// data says ssh_pwauth: true.
+//
+// The drop-in's lines go in at {{SSHCONF}}, indented.
+const cloudConfigNoPasswords = `#cloud-config
+# Hatchyard: this server never accepts SSH passwords.
+ssh_pwauth: false
+disable_root: false
+chpasswd:
+  expire: false
+write_files:
+  - path: {{SSHPATH}}
+    owner: root:root
+    permissions: '0644'
+    content: |
+{{SSHCONF}}runcmd:
+  - [passwd, -l, root]
+`
+
+// renderUserData makes the user data for one order: a MIME multipart that
+// cloud-init reads, with the cloud-config that keeps SSH passwords off
+// first and the first-boot shell script, byte for byte, second.
+func renderUserData(in userDataInput) (string, error) {
+	script, err := renderFirstBootScript(in)
+	if err != nil {
+		return "", err
+	}
+	return wrapUserData(script)
+}
+
+// wrapUserData puts the cloud-config and a first-boot shell script in one
+// MIME multipart. Both parts must be 7-bit text, which every cloud-init
+// release reads the same way.
+func wrapUserData(script string) (string, error) {
+	var conf strings.Builder
+	for _, line := range strings.SplitAfter(deploy.SSHNoPasswords, "\n") {
+		if line != "" {
+			conf.WriteString("      " + line)
+		}
+	}
+	cfg := strings.NewReplacer("{{SSHPATH}}", deploy.SSHNoPasswordsPath, "{{SSHCONF}}", conf.String()).Replace(cloudConfigNoPasswords)
+	if !strings.HasSuffix(script, "\n") {
+		script += "\n"
+	}
+	for _, part := range []string{cfg, script} {
+		if strings.Contains(part, userDataBoundary) {
+			return "", errors.New("the server setup contains the line that separates its parts")
+		}
+		for i := 0; i < len(part); i++ {
+			if c := part[i]; c > 0x7e || c < 0x20 && c != '\n' && c != '\t' {
+				return "", errors.New("the server setup has a character that is not plain ASCII text")
+			}
+		}
+	}
+	var b strings.Builder
+	b.WriteString("Content-Type: multipart/mixed; boundary=\"" + userDataBoundary + "\"\n" +
+		"MIME-Version: 1.0\n\n")
+	part := func(typ, name, body string) {
+		// The line break before a boundary belongs to the boundary, so
+		// each part gets one more to keep its own last one.
+		b.WriteString("--" + userDataBoundary + "\n" +
+			"Content-Type: " + typ + "; charset=\"us-ascii\"\n" +
+			"MIME-Version: 1.0\n" +
+			"Content-Transfer-Encoding: 7bit\n" +
+			"Content-Disposition: attachment; filename=\"" + name + "\"\n\n" +
+			body + "\n")
+	}
+	part("text/cloud-config", "hatchyard-ssh.cfg", cfg)
+	part("text/x-shellscript", "hatchyard-order.sh", script)
+	b.WriteString("--" + userDataBoundary + "--\n")
+	return b.String(), nil
 }

@@ -1887,6 +1887,12 @@ uses. Keep that access to yourself.
 A building block's setup job and the Secret that carries its output are deleted once
 setup is done, so they do not stay in the cluster.
 
+Servers never accept SSH passwords. `hatchyard up` and the agent, each time
+they start, write `/etc/ssh/sshd_config.d/00-hatchyard.conf`, which turns
+password and keyboard-interactive sign-in off; sign in with an SSH key. A
+server the console orders has it from its first boot, and its root password
+is locked. Hatchyard support signs in only with short-lived certificates.
+
 ## Next
 
 Give your AI a key: [Connect your AI](connect-your-ai.md). To see the whole
