@@ -34,6 +34,8 @@ var ssoRoutes = map[string]bool{
 	"/billing":         true,
 	"/domains":         true,
 	"/domains/return":  true,
+	// A private app's "Request access" link (access_requests.go).
+	accessRequestPath: true,
 }
 
 // ssoAllowed reports whether r may be matched to a session by the sign-in

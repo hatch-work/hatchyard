@@ -1,0 +1,45 @@
+{{/* Request access to a private app, and a team admin's decision
+(/access/request and /access/requests/{id}, access_requests.go). Every
+reason and note is the person's own text: html/template escapes it. */}}
+{{define "content"}}{{with .Access}}<section class="card card-narrow">
+{{range .Lines}}<p>{{.}}</p>
+{{end}}{{with .Req}}<dl class="ab access-req">
+  {{if .Who}}<dt>Who</dt><dd>{{.Who}}</dd>
+  <dt>Asked</dt><dd>{{.Asked}}</dd>
+  <dt>Why</dt><dd class="pre">{{if .Reason}}{{.Reason}}{{else}}No reason given.{{end}}</dd>
+  <dt>Decision</dt><dd>{{.Outcome}}</dd>{{end}}
+  {{if .Note}}<dt>Note</dt><dd class="pre">{{.Note}}</dd>{{end}}
+</dl>{{end}}
+{{if .OpenURL}}<div class="btn-row"><a class="btn btn-arrow" href="{{.OpenURL}}" rel="noreferrer">Open {{.AppName}}</a></div>{{end}}
+{{with .Ask}}<form method="post" action="/access/request" class="form">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="install" value="{{.Install}}">
+  <input type="hidden" name="app" value="{{.App}}">
+  <div class="field">
+    <label for="access-reason">Why do you need it? (optional)</label>
+    <textarea id="access-reason" name="reason" rows="4" maxlength="{{.ReasonMax}}">{{.Reason}}</textarea>
+    <p class="help">At most 500 characters. The team's admins see it.</p>
+  </div>
+  <div class="btn-row"><button type="submit">Request access</button></div>
+</form>{{end}}
+{{with .Decide}}<form method="post" action="{{.Action}}" class="form">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="decision" value="approve">
+  <fieldset class="field">
+    <legend>Approve</legend>
+    <label class="check"><input type="radio" name="for" value="good" checked> For good</label>
+    <label class="check"><input type="radio" name="for" value="7"> For 7 days</label>
+    <label class="check"><input type="radio" name="for" value="30"> For 30 days</label>
+  </fieldset>
+  <div class="btn-row"><button type="submit">Approve</button></div>
+</form>
+<form method="post" action="{{.Action}}" class="form">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="decision" value="deny">
+  <div class="field">
+    <label for="access-note">Note to them (optional)</label>
+    <textarea id="access-note" name="note" rows="3" maxlength="{{.NoteMax}}"></textarea>
+  </div>
+  <div class="btn-row"><button type="submit" class="btn btn-secondary">Deny</button></div>
+</form>{{end}}
+</section>{{end}}{{end}}

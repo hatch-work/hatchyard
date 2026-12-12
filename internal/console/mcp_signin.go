@@ -147,6 +147,11 @@ func (s *Server) signInOff(w http.ResponseWriter, r *http.Request, in *Install, 
 	if err != nil {
 		panic(err)
 	}
+	// The front door's client ends with it: nobody signs in to the
+	// server's private apps until sign-in is on again (door_client.go).
+	if err := s.endDoor(r.Context(), in); err != nil {
+		s.log.WarnContext(r.Context(), "the front door of a workspace whose sign-in was turned off could not be cleared on its gateway", "install_id", in.ID, "err", err)
+	}
 	// Only a policy this console set for this workspace is cleared: one
 	// for another issuer is not the console's to remove.
 	gwErr := s.clearOwnIssuer(r.Context(), in)

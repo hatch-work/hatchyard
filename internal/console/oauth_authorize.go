@@ -49,6 +49,7 @@ const (
 	linkNotRight    = "This sign-in link is not right. Go back to the app and try again."
 	signInSpent     = "This sign-in has expired or was already used. Go back to the app and try again."
 	teamAccessEnded = "Your access to this team has ended. Ask a team admin to invite you again."
+	doorOtherTeam   = "This app belongs to another team, so you can't open it. Ask a team admin of that team to invite you."
 )
 
 // knownScopes are the scopes the provider grants, in the order a granted
@@ -165,6 +166,10 @@ func checkAuthorize(q url.Values, req *authRequest) string {
 	// Registered apps have no consent screen, so only the apps listed in
 	// gatewayExchangeClients may ask for gateway tokens (mcp_exchange.go).
 	if slices.Contains(strings.Fields(scope), gateway.GatewayScope) && !gatewayExchangeClients[req.ClientID] {
+		return "invalid_scope"
+	}
+	// A server's front door asks only who the person is (door_client.go).
+	if isDoorClientID(req.ClientID) && !doorScopeOK(scope) {
 		return "invalid_scope"
 	}
 	if q.Has("request") {
@@ -333,7 +338,20 @@ func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request, st *reqSta
 			Back: s.clientURL(req, url.Values{"error": {"access_denied"}}), Name: client.Name})
 		return
 	}
-	if to := s.planGate(r, st, client.ID); to != "" {
+	if isDoorClientID(client.ID) && !s.doorTeamAllowed(r.Context(), client.ID, st.member.TeamID) {
+		// A server's front door signs in its own team only: no other
+		// team's server learns who the person is.
+		s.dropRequest(w, req.IDHash, interactive)
+		if !interactive {
+			s.authorizeError(w, r, req, "access_denied")
+			return
+		}
+		s.render(w, http.StatusForbidden, "oauth", page{Title: "Not your team's app", Message: doorOtherTeam,
+			Back: s.clientURL(req, url.Values{"error": {"access_denied"}}), Name: client.Name})
+		return
+	}
+	// Choose a plan is never in the way of opening a team's own app.
+	if to := s.doorlessPlanGate(r, st, client.ID); to != "" {
 		if !interactive {
 			s.dropRequest(w, req.IDHash, false)
 			s.authorizeError(w, r, req, "interaction_required")
@@ -396,6 +414,15 @@ func (s *Server) planGate(r *http.Request, st *reqState, clientID string) string
 		}
 	}
 	return "/billing/plans"
+}
+
+// doorlessPlanGate is planGate for every client but a server's front door,
+// which goes on.
+func (s *Server) doorlessPlanGate(r *http.Request, st *reqState, clientID string) string {
+	if isDoorClientID(clientID) {
+		return ""
+	}
+	return s.planGate(r, st, clientID)
 }
 
 // sendBackToClient sends a browser back to the client its session

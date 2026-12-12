@@ -595,6 +595,10 @@ their owner (chmod 600); a variable below overrides its default file.
 	// opened on every server, every 2 minutes, and keeps a review item in
 	// the team's Needs you queue until each is merged or closed.
 	go srv.RunProposalSweep(ctx)
+	// The access sweep emails team admins the requests to open private
+	// apps (one email per five minutes of them), and takes people off an
+	// app when access given for a time ends, every minute.
+	go srv.RunAccessSweep(ctx)
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
 	select {

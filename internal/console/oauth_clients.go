@@ -140,6 +140,9 @@ func CheckClient(c NewClient) error {
 	if strings.HasPrefix(c.ID, dynPrefix) {
 		return errors.New("Client ids starting dyn- are kept for apps that register themselves. Choose another")
 	}
+	if strings.HasPrefix(c.ID, doorClientPrefix) {
+		return errors.New("Client ids starting gw- are kept for the front doors of servers, which the console makes itself. Choose another")
+	}
 	if len(c.Name) > maxClientName || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 {
 		return fmt.Errorf("The client name must be plain text of at most %d characters", maxClientName)
 	}
@@ -210,6 +213,9 @@ func nonNil(s []string) []string {
 // secret keeps working until now+24h, so the client can be redeployed with
 // the new one without a gap. ErrNotFound for an unknown id.
 func NewClientSecret(st *Store, id string, now time.Time) (string, error) {
+	if isDoorClientID(id) {
+		return "", errors.New("A server's front door gets a new secret by itself, with its operator key. Nothing was changed")
+	}
 	secret, err := randomToken()
 	if err != nil {
 		return "", err

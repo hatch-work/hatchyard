@@ -412,6 +412,11 @@ type Server struct {
 	// may be exchanged for (oauth_exchange.go).
 	needsCalls *rateLimit
 	exchanges  *rateLimit
+	// doorCalls caps the front door calls of one door client
+	// (door_api.go); accessAsks the access requests of one account
+	// (access_requests.go).
+	doorCalls  *rateLimit
+	accessAsks *rateLimit
 	// Sign-in for MCP clients (mcp_*.go): mcpRegisters caps client
 	// registrations per address; mcpBundles keeps each gateway's building
 	// blocks a minute.
@@ -554,6 +559,8 @@ func New(cfg Config) (*Server, error) {
 		workspaceCalls:   newRateLimit(workspaceCallsPerMinute, time.Minute),
 		needsCalls:       newRateLimit(needsCallsPerMinute, time.Minute),
 		exchanges:        newRateLimit(exchangesPerMinute, time.Minute),
+		doorCalls:        newRateLimit(doorCallsPerMinute, time.Minute),
+		accessAsks:       newRateLimit(accessAsksPerHour, time.Hour),
 		mcpRegisters:     newRateLimit(mcpRegistersPerHour, time.Hour),
 		mail:             cfg.Mail,
 		resets:           newPasswordResets(),
@@ -680,7 +687,7 @@ func New(cfg Config) (*Server, error) {
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
 		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing",
-		"domains", "domains_buy", "domain", "suggest", "admin_testruns", "admin_testrun"} {
+		"domains", "domains_buy", "domain", "suggest", "admin_testruns", "admin_testrun", "access"} {
 		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -913,6 +920,15 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /api/needs/{id}/reopen", s.needsReopenAPI)
 	handle("POST /api/needs/{id}/assign", s.needsAssignAPI)
 	handle("POST /api/needs/{id}/decide", s.needsDecideAPI)
+	// The front door of private apps (door_api.go): a server's door
+	// client, with HTTP Basic, reads its team and registers its hosts.
+	handle("GET /api/door/members", s.doorMembersAPI)
+	handle("PUT /api/door/hosts", s.doorHostsAPI)
+	// Asking to open a private app, and deciding (access_requests.go).
+	handle("GET "+accessRequestPath, s.withBrowserSession(s.requireSignedIn(s.accessRequestPage)))
+	handle("POST "+accessRequestPath, s.requireSignedIn(s.accessRequestSubmit))
+	handle("GET /access/requests/{id}", s.requireSession(s.accessDecidePage))
+	handle("POST /access/requests/{id}", s.requireSession(s.accessDecideSubmit))
 	// The one-line installer the docs give: curl -fsSL https://<console>/install.sh | sh.
 	// It is the same reviewed copy ordered servers get, built into the binary.
 	handle("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
@@ -1449,6 +1465,8 @@ type page struct {
 	ContactEmail string
 	// Suggest is the feature suggestion form (suggest.go).
 	Suggest *suggestForm
+	// Access is the request access and decide pages (access_requests.go).
+	Access *accessPage
 	// Invite sign-up. The form posts back to the page's own address, so the
 	// invite token is never written into the page.
 	EmailLocked bool

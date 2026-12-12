@@ -169,6 +169,9 @@ func (s *Server) decideBind(r *http.Request, c needsCaller, it needItem, state s
 	if strings.HasPrefix(it.SourceRef, prNeedPrefix) {
 		return refuse(http.StatusConflict, "cannot_decide", "Review this pull request in Gitea, then merge or close it there. This item closes on its own when you do.")
 	}
+	if strings.HasPrefix(it.SourceRef, accessNeedPrefix) {
+		return refuse(http.StatusConflict, "cannot_decide", "Open this request's link to approve it for good, for 7 days or for 30 days, or to deny it.")
+	}
 	credID, appRef, ok := parseBindNeedRef(it.SourceRef)
 	if !ok {
 		return refuse(http.StatusConflict, "cannot_decide", "This approval cannot be decided here. Open its link to decide it.")

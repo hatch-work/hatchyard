@@ -70,6 +70,10 @@ func (s *Server) tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 	switch gt, ok := oneParam(form, "grant_type"); {
 	case !ok || gt == "":
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request")
+	case isDoorClientID(client.ID) && gt != "authorization_code" && gt != "refresh_token":
+		// A server's front door signs people in and keeps them signed in;
+		// nothing else (door_client.go).
+		writeOAuthError(w, http.StatusBadRequest, "unauthorized_client")
 	case gt == "authorization_code":
 		s.codeGrant(w, r, client, form)
 	case gt == "refresh_token":

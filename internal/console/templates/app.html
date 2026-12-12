@@ -1,5 +1,5 @@
 {{/* The app page (v4, apppage.go): two columns from 1200px. Main: the head, Works with, Logs, Requests
-(appmonitor.go), MCP tools, Credentials, Remove. Rail: Address, Who can reach it (appreach.go), State, Size (Enterprise teams only; site admins also see its Technical details), Backups, Facts, Changes. Sections are separated by rules
+(appmonitor.go), MCP tools, Credentials, Remove. Rail: Address, Who can reach it (appreach.go, appdoor.go), State, Size (Enterprise teams only; site admins also see its Technical details), Backups, Facts, Changes. Sections are separated by rules
 and whitespace, not cards. The parts that change carry data-live regions the freshness poll swaps; forms
 a member types into are outside them. */}}
 {{define "content"}}{{$v := .AppV}}{{with .App}}<div class="ap">
@@ -186,12 +186,28 @@ a member types into are outside them. */}}
   </section>
   {{with $v.Reach}}<section aria-labelledby="h-reach">
     <div class="rh"><h2 id="h-reach">Who can reach it</h2></div>
+    {{if .Door}}{{$href := .DoorHref}}{{if .CanEdit}}<form method="post" action="{{.Action}}" class="field">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <label class="check"><input type="radio" name="access" value="anyone"{{if not .Members}} checked{{end}}> Anyone</label>
+      <label class="check"><input type="radio" name="access" value="members"{{if .Members}} checked{{end}}{{if and .DoorOff (not .Members)}} disabled{{end}}> Team members only</label>
+      {{with .DoorOff}}<p class="l">{{.}}{{with $href}} <a href="{{.}}">Sign-in settings</a>{{end}}</p>{{end}}
+      <label class="check"><input type="checkbox" name="networks" value="on"{{if .Restricted}} checked{{end}}> Only these networks</label>
+      <button type="submit" name="action" value="who" class="btn btn-secondary btn-sm">Save</button>
+    </form>{{else}}<p class="l">{{if .Members}}Team members only.{{else}}Anyone.{{end}}{{if .Restricted}} Only these networks.{{end}}</p>{{end}}
+    {{if .Members}}<h3>Which team members</h3>
     {{if .CanEdit}}<form method="post" action="{{.Action}}" class="field">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <label class="check"><input type="radio" name="people" value="everyone"{{if not .People}} checked{{end}}> Everyone on the team</label>
+      <label class="check"><input type="radio" name="people" value="some"{{if .People}} checked{{end}}> Only these people</label>
+      <ul class="reach-people">{{range .PeopleRows}}<li><label class="check"><input type="checkbox" name="member" value="{{.ID}}"{{if .Ticked}} checked{{end}}{{if .Admin}} disabled{{end}}> <span>{{.Name}}<br><span class="em">{{.Email}}{{if .Admin}} · admin, always included{{end}}</span></span></label></li>{{end}}</ul>
+      <button type="submit" name="action" value="people" class="btn btn-secondary btn-sm">Save people</button>
+    </form>{{else if .People}}<ul class="reach-people">{{range .PeopleRows}}{{if .Ticked}}<li>{{.Name}} <span class="em">{{.Email}}{{if .Admin}} · admin{{end}}</span></li>{{end}}{{end}}</ul>{{else}}<p class="l">Everyone on the team.</p>{{end}}{{end}}
+    {{else}}{{if .CanEdit}}<form method="post" action="{{.Action}}" class="field">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <label class="check"><input type="radio" name="mode" value="anyone"{{if not .Restricted}} checked{{end}}> Anyone</label>
       <label class="check"><input type="radio" name="mode" value="networks"{{if .Restricted}} checked{{end}}> Only these networks</label>
       <button type="submit" name="action" value="mode" class="btn btn-secondary btn-sm">Save</button>
-    </form>{{else}}<p class="l">{{if .Restricted}}Only these networks.{{else}}Anyone.{{end}}</p>{{end}}
+    </form>{{else}}<p class="l">{{if .Restricted}}Only these networks.{{else}}Anyone.{{end}}</p>{{end}}{{end}}
     {{if .Restricted}}{{$act := .Action}}{{$edit := .CanEdit}}{{range .Rows}}<div class="raddr"><span class="mono">{{.CIDR}}</span>{{with .Label}}<span>{{.}}</span>{{end}}{{if $edit}}<form method="post" action="{{$act}}">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="cidr" value="{{.CIDR}}">
@@ -206,7 +222,9 @@ a member types into are outside them. */}}
       <input id="reach-label" name="label" type="text" maxlength="60">
       <button type="submit" name="action" value="add" class="btn btn-secondary btn-sm">Add network</button>
     </form>
-    {{if not .Restricted}}<p class="l">Adding a network limits {{$.App.Name}} to the networks listed.</p>{{else}}<p class="l">Choosing Anyone clears the list.</p>{{end}}{{else}}<p class="l">Only team admins can change who can reach it.</p>{{end}}
+    {{if not .Restricted}}<p class="l">Adding a network limits {{$.App.Name}} to the networks listed.</p>{{else if not .Door}}<p class="l">Choosing Anyone clears the list.</p>{{end}}{{else}}<p class="l">Only team admins can change who can reach it.</p>{{end}}
+    {{if .History}}<h3>Access history</h3>
+    <ul class="reach-hist">{{range .History}}<li><p>{{.Who}} asked · {{.Asked}}</p>{{if .Reason}}<p class="l pre">{{.Reason}}</p>{{end}}<p class="l">{{.Outcome}}</p>{{if .Note}}<p class="l pre">Note: {{.Note}}</p>{{end}}</li>{{end}}</ul>{{end}}
   </section>{{end}}
   <section aria-labelledby="h-state">
     <div class="rh"><h2 id="h-state">State</h2></div>

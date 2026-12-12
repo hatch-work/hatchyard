@@ -35,6 +35,18 @@ type reachBox struct {
 	CanEdit bool
 	// Action is where the card's forms post.
 	Action string
+	// Door: the workspace knows who may open the app (the front door,
+	// appdoor.go); Members: Team members only is chosen.
+	Door, Members bool
+	// DoorOff, when set, says why Team members only cannot be chosen now,
+	// and DoorHref is the setting that turns it on ("" for none).
+	DoorOff, DoorHref string
+	// People: only the people ticked, and the team's admins, may open it.
+	People     bool
+	PeopleRows []reachPerson
+	// History is the app's requests to open it of the last 90 days, for
+	// team admins.
+	History []accessLine
 }
 
 // reachRow is one network: its address or range and its name.
@@ -51,6 +63,7 @@ func (s *Server) reachBoxOf(r *http.Request, in *Install, a gateway.App, ours bo
 	for _, e := range a.AllowFrom {
 		b.Rows = append(b.Rows, reachRow{CIDR: e.CIDR, Label: e.Label})
 	}
+	s.doorBoxOf(r, in, a, b)
 	return b
 }
 
@@ -76,6 +89,12 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 	}
 	mode, list := a.AllowMode, slices.Clone(a.AllowFrom)
 	switch r.PostForm.Get("action") {
+	case "who":
+		s.reachWho(w, r, in, c, a)
+		return
+	case "people":
+		s.reachPeople(w, r, in, c, a)
+		return
 	case "mode":
 		switch r.PostForm.Get("mode") {
 		case gateway.AllowAnyone:
@@ -163,6 +182,8 @@ func reachNotice(done, name string) string {
 		return "Nothing changed."
 	case "reach-install":
 		return "Saved. It applies when " + name + " is installed."
+	case "people-saved":
+		return "Saved. It applies to " + name + " at once."
 	}
 	return ""
 }

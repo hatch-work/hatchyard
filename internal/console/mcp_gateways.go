@@ -252,6 +252,7 @@ func (s *Server) pushIssuer(ctx context.Context, in Install, takeOver bool) (mcp
 	if !ok {
 		return g, errKeyUnopened
 	}
+	outer := ctx
 	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	defer cancel()
 	want := s.issuerPolicy(g)
@@ -279,6 +280,8 @@ func (s *Server) pushIssuer(ctx context.Context, in Install, takeOver bool) (mcp
 		return g, err
 	}
 	g.SetAt = now
+	// The front door's client goes with the policy (door_client.go).
+	s.pushDoorAfterIssuer(outer, in, g)
 	return g, nil
 }
 
