@@ -453,3 +453,292 @@ func TestParkNoReportSweep(t *testing.T) {
 		t.Fatalf("a late report: %d, problem still open", rec.Code)
 	}
 }
+
+// stoppedServer is stoppingServer, then the park's report that it is
+// parked, so the order is stopped with its disk kept.
+func (e *orderEnv) stoppedServer() (*browser, int64, Order) {
+	t := e.t
+	t.Helper()
+	b, acct, o := e.stoppingServer()
+	if rec := e.sendParkReport(parkedReport(o), gwKeyA); rec.Code != http.StatusNoContent {
+		t.Fatalf("report: %d %s", rec.Code, rec.Body.String())
+	}
+	o = e.order(acct, o.ID)
+	if o.State != orderStopped {
+		t.Fatalf("not stopped: %+v", o)
+	}
+	return b, acct, o
+}
+
+// startServer posts the start confirm form as b and returns the answer.
+func startServer(t *testing.T, b *browser, row string) *httptest.ResponseRecorder {
+	t.Helper()
+	return b.do("POST", "/installs/"+row+"/start", url.Values{"csrf": {b.csrf("/installs/" + row + "/edit")}})
+}
+
+func (e *orderEnv) teamInstalls(team int64) int {
+	e.t.Helper()
+	var n int
+	if err := e.store.db.QueryRow(`SELECT count(*) FROM installs WHERE team_id = ?`, team).Scan(&n); err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+// Start makes a new droplet in the same region with the kept disk, whose
+// first-boot script fetches this order's recovery key and runs hatchyard
+// up with the same domain. The naming step makes the records again, and
+// the registration brings the kept install row up to date: no second
+// install.
+func TestStartBringsServerBack(t *testing.T) {
+	e := newOrderEnv(t)
+	b, acct, o := e.stoppedServer()
+	row := o.InstallRow
+	installs := e.teamInstalls(o.TeamID)
+	// The old server's address, as the install row still holds it.
+	if _, err := e.store.db.Exec(`UPDATE installs SET pin_ip = '203.0.113.99' WHERE id = ?`, row); err != nil {
+		t.Fatal(err)
+	}
+	rec := b.do("GET", "/installs/"+row+"/start", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "few minutes") || !strings.Contains(rec.Body.String(), "same address") {
+		t.Fatalf("start confirm: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := startServer(t, b, row); rec.Code != http.StatusSeeOther {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body.String())
+	}
+	if e.do.createdCount() != 2 {
+		t.Fatalf("%d droplets created", e.do.createdCount())
+	}
+	req := e.lastCreated()
+	if req.Region != o.Region || len(req.Volumes) != 1 || req.Volumes[0] != o.VolumeID || len(req.Tags) != 1 || req.Tags[0] != orderTag(o.ID) {
+		t.Fatalf("droplet request: %+v", req)
+	}
+	for _, want := range []string{"--recovery-key-file -", "--data-disk auto", `DOMAIN="` + o.Slug + `.example.com"`, "HATCHYARD_VERSION='" + keyedVersion + "'"} {
+		if !strings.Contains(req.UserData, want) {
+			t.Errorf("user data lacks %s", want)
+		}
+	}
+	got := e.order(acct, o.ID)
+	if got.State != orderBooting || !got.Restarting || got.DropletID == 0 || got.VolumeState != volumeWithServer || got.Slug != o.Slug {
+		t.Fatalf("order after start: %+v", got)
+	}
+	if page := settingsOf(t, b, row); !strings.Contains(page, "Setting up") || strings.Contains(page, "/start\"") {
+		t.Fatal("the customer does not read Setting up while it starts")
+	}
+
+	tok := e.do.tokenOf(t, 1)
+	key, _ := e.storedKey(o.ID)
+	krec := e.recoveryKey(tok)
+	if krec.Code != http.StatusOK || !strings.Contains(krec.Body.String(), key) {
+		t.Fatalf("recovery key: %d", krec.Code)
+	}
+	if rec := e.recoveryKey(e.do.tokenOf(t, 0)); rec.Code == http.StatusOK {
+		t.Fatal("the old server's token still fetches the key")
+	}
+	if rec := e.progress(tok, "naming", false); rec.Code != http.StatusOK || len(e.storedRecords(o.ID)) != 2 {
+		t.Fatalf("naming: %d, %d records", rec.Code, len(e.storedRecords(o.ID)))
+	}
+	if rec := e.register(tok, e.gw.URL(), gwKeyA); rec.Code != http.StatusOK {
+		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
+	}
+	got = e.order(acct, o.ID)
+	if got.State != orderReady || got.Restarting || got.InstallRow != row || got.TokenHash != "" {
+		t.Fatalf("order after restore: %+v", got)
+	}
+	if n := e.teamInstalls(o.TeamID); n != installs {
+		t.Fatalf("%d installs, want %d", n, installs)
+	}
+	in, err := e.store.Install(o.TeamID, row)
+	if err != nil || in.PinIP != "127.0.0.1" {
+		t.Fatalf("install after restore: %+v %v", in, err)
+	}
+	if page := settingsOf(t, b, row); !strings.Contains(page, "Running") || !strings.Contains(page, "/stop\"") {
+		t.Fatal("the restored server is not Running with its Stop button")
+	}
+	if e.auditCount("order_restarted", "order "+o.ID+" install "+row) != 1 {
+		t.Error("the restore was not audited")
+	}
+	// The token is burned: registering again is refused.
+	if rec := e.register(tok, e.gw.URL(), gwKeyA); rec.Code == http.StatusOK {
+		t.Fatal("a second registration went through")
+	}
+}
+
+// A restored server that answers as another workspace is not connected.
+func TestStartRestoreOtherWorkspaceRefused(t *testing.T) {
+	e := newOrderEnv(t)
+	b, acct, o := e.stoppedServer()
+	if rec := startServer(t, b, o.InstallRow); rec.Code != http.StatusSeeOther {
+		t.Fatalf("start: %d", rec.Code)
+	}
+	tok := e.do.tokenOf(t, 1)
+	e.gw.mu.Lock()
+	e.gw.installID = strings.Repeat("e", 32)
+	e.gw.mu.Unlock()
+	if rec := e.register(tok, e.gw.URL(), gwKeyA); rec.Code != http.StatusConflict {
+		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := e.order(acct, o.ID); got.State != orderBooting || !got.Restarting {
+		t.Fatalf("order: %+v", got)
+	}
+	if !e.problemOpen(startFailedKey(o.ID)) {
+		t.Fatal("no problem for the operators")
+	}
+	if n := e.teamInstalls(o.TeamID); n != 1 {
+		t.Fatalf("%d installs", n)
+	}
+}
+
+// A console pinned below v0.3.22, or below the release the server ran
+// when it stopped, refuses the start with a plain line and a problem, and
+// makes nothing.
+func TestStartRefusedBelowRelease(t *testing.T) {
+	for name, set := range map[string]func(e *orderEnv, o Order){
+		"below v0.3.22": func(e *orderEnv, _ Order) { e.srv.provision.Version = "v0.3.21" },
+		"below the server's release": func(e *orderEnv, o Order) {
+			e.store.db.Exec(`UPDATE orders SET stopped_version = 'v0.3.30' WHERE id = ?`, o.ID)
+		},
+		"a local build": func(e *orderEnv, _ Order) { e.srv.provision.Version = "v0.3.22-dirty" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newOrderEnv(t)
+			b, acct, o := e.stoppedServer()
+			set(e, o)
+			if page := settingsOf(t, b, o.InstallRow); strings.Contains(page, "/start\"") || !strings.Contains(page, htmlText(lineStartRefused)) {
+				t.Error("the Start button is shown, or no line says why")
+			}
+			rec := startServer(t, b, o.InstallRow)
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), htmlText(lineStartRefused)) {
+				t.Fatalf("start: %d", rec.Code)
+			}
+			if e.do.createdCount() != 1 || e.order(acct, o.ID).State != orderStopped || !e.problemOpen(startFailedKey(o.ID)) {
+				t.Fatal("a refused start made something, moved the order or told nobody")
+			}
+		})
+	}
+}
+
+// DigitalOcean refusing the droplet leaves the server stopped with its disk
+// kept; the team can try again, and the second try starts it.
+func TestStartCreateFailsStaysStopped(t *testing.T) {
+	e := newOrderEnv(t)
+	b, acct, o := e.stoppedServer()
+	e.do.mu.Lock()
+	e.do.createErr = &doError{op: "create droplet", status: 422, msg: "region unavailable"}
+	e.do.mu.Unlock()
+	rec := startServer(t, b, o.InstallRow)
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), htmlText(lineStartLater)) || strings.Contains(rec.Body.String(), "region") {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body.String())
+	}
+	got := e.order(acct, o.ID)
+	if got.State != orderStopped || got.Restarting || got.VolumeState != volumeKept || got.TokenHash != "" || !e.problemOpen(startFailedKey(o.ID)) {
+		t.Fatalf("after a refused create: %+v", got)
+	}
+	e.do.mu.Lock()
+	e.do.createErr = nil
+	e.do.mu.Unlock()
+	if rec := startServer(t, b, o.InstallRow); rec.Code != http.StatusSeeOther || e.order(acct, o.ID).State != orderBooting || e.problemOpen(startFailedKey(o.ID)) {
+		t.Fatalf("second try: %d", rec.Code)
+	}
+}
+
+// A start whose server stopped setting up is never deleted as an order:
+// the operators are told at once, and after the retention time the sweep
+// removes its server and the order is stopped again, with its disk, its
+// address and its workspace kept.
+func TestStartFailedIsUndoneBySweep(t *testing.T) {
+	e := newOrderEnv(t)
+	b, acct, o := e.stoppedServer()
+	if rec := startServer(t, b, o.InstallRow); rec.Code != http.StatusSeeOther {
+		t.Fatalf("start: %d", rec.Code)
+	}
+	tok := e.do.tokenOf(t, 1)
+	if rec := e.progress(tok, "installing_hatchyard", true); rec.Code != http.StatusNoContent {
+		t.Fatalf("progress: %d", rec.Code)
+	}
+	e.srv.SweepOrders(context.Background())
+	if got := e.order(acct, o.ID); got.State != orderFailed || !e.problemOpen(startFailedKey(o.ID)) || e.do.dropletCount() != 1 {
+		t.Fatalf("after the failure: %s", got.State)
+	}
+	if page := settingsOf(t, b, o.InstallRow); !strings.Contains(page, "Setting up") || strings.Contains(strings.ToLower(page), "failed") {
+		t.Error("the customer reads the failure")
+	}
+	e.clock.Advance(defaultFailedRetention + time.Minute)
+	e.srv.SweepOrders(context.Background())
+	got := e.order(acct, o.ID)
+	if got.State != orderStopped || got.Restarting || got.VolumeState != volumeKept || got.Slug != o.Slug || got.InstallRow != o.InstallRow {
+		t.Fatalf("after the sweep: %+v", got)
+	}
+	if e.do.dropletCount() != 0 {
+		t.Fatal("the failed server was not removed")
+	}
+	if _, ok := e.volumeOf(o.ID); !ok || e.slugReleased(o.Slug) {
+		t.Fatal("the disk or the address is gone")
+	}
+	if _, err := e.store.Install(o.TeamID, o.InstallRow); err != nil {
+		t.Fatal("the workspace is gone")
+	}
+}
+
+// A stopped server stays on its plan: billing does not take it for a team
+// with no server, and a payment places no new order.
+func TestStoppedServerNeedsNoNewServer(t *testing.T) {
+	e := newOrderEnv(t)
+	_, acct, o := e.stoppedServer()
+	for _, state := range []string{orderStopping, orderStopped} {
+		e.store.db.Exec(`UPDATE orders SET state = ? WHERE id = ?`, state, o.ID)
+		if needs, err := e.srv.teamNeedsServer(o.TeamID); err != nil || needs {
+			t.Fatalf("%s: needs a server %v %v", state, needs, err)
+		}
+	}
+	e.store.db.Exec(`UPDATE orders SET state = ?, restarting = 1 WHERE id = ?`, orderFailed, o.ID)
+	if needs, _ := e.srv.teamNeedsServer(o.TeamID); needs {
+		t.Fatal("a failed start counts as no server")
+	}
+	e.store.db.Exec(`UPDATE orders SET state = ?, restarting = 0 WHERE id = ?`, orderStopped, o.ID)
+	e.paidCheckout(acct, o.TeamID, "chk_stopped", "cs_test_stopped")
+	e.srv.SweepBilling(context.Background())
+	e.clock.Advance(time.Hour)
+	e.srv.SweepBilling(context.Background())
+	if e.storedOrders() != 1 || e.do.createdCount() != 1 {
+		t.Fatalf("a payment ordered a new server: %d orders, %d droplets", e.storedOrders(), e.do.createdCount())
+	}
+	if got := e.order(acct, o.ID); got.State != orderStopped {
+		t.Fatalf("order: %s", got.State)
+	}
+}
+
+// What customers read on every page of a stopped server never names how:
+// no droplet, park, volume or recovery key.
+func TestStopStartCustomerWords(t *testing.T) {
+	e := newOrderEnv(t)
+	b, _, o := e.readyKeyedServer()
+	row := o.InstallRow
+	var pages []string
+	grab := func(path string) {
+		rec := b.do("GET", path, nil)
+		pages = append(pages, path+"\n"+rec.Body.String())
+	}
+	grab("/installs/" + row + "/edit")
+	grab("/installs/" + row + "/stop")
+	stopServer(t, b, row)
+	grab("/installs/" + row + "/edit")
+	grab("/installs/" + row)
+	o = e.order(o.AccountID, o.ID)
+	e.sendParkReport(parkedReport(o), gwKeyA)
+	grab("/installs/" + row + "/edit")
+	grab("/installs/" + row + "/start")
+	grab("/installs/" + row)
+	grab("/workspaces")
+	startServer(t, b, row)
+	grab("/installs/" + row + "/edit")
+	for _, p := range pages {
+		text := strings.ToLower(visibleText(p))
+		for _, word := range []string{"droplet", "park", "volume", "recovery", "bundle", "failed"} {
+			if strings.Contains(text, word) {
+				i := strings.Index(text, word)
+				t.Errorf("%s says %q: …%s…", strings.SplitN(p, "\n", 2)[0], word, text[max(0, i-60):min(len(text), i+60)])
+			}
+		}
+	}
+}

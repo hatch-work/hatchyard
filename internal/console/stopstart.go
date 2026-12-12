@@ -539,3 +539,191 @@ func (s *Server) parkedLine(ctx context.Context, in *Install) string {
 	}
 	return ""
 }
+
+// --- start ---
+
+func (s *Server) serverStartPage(w http.ResponseWriter, r *http.Request, in *Install) {
+	s.powerPage(w, r, in, "start")
+}
+
+// serverStart brings a stopped hosted workspace's server back on the same
+// order: a new droplet with the kept disk, at the same address. A start
+// that can't be made leaves the server stopped, with a plain line for the
+// customer and a problem for the operators.
+func (s *Server) serverStart(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canAdmin(r) {
+		s.teamAdminRefused(w)
+		return
+	}
+	o, ok := s.orderOfInstall(r.Context(), in)
+	if !ok {
+		s.installNotFound(w)
+		return
+	}
+	st := stateOf(r)
+	s.powerMu.Lock()
+	defer s.powerMu.Unlock()
+	if cur, err := s.store.AnyOrder(o.ID); err == nil {
+		o = cur
+	}
+	if o.State != orderStopped {
+		// Started already, or not stopped at all: the settings say how it
+		// stands.
+		http.Redirect(w, r, "/installs/"+in.ID+"/edit", http.StatusSeeOther)
+		return
+	}
+	again := func(status int, msg string) {
+		s.renderPower(w, r, status, in, &serverPower{Word: "Stopped", Confirm: "start"}, msg)
+	}
+	ctx := context.WithoutCancel(r.Context())
+	if why := s.startRefusal(&o); why != "" {
+		s.log.ErrorContext(ctx, "start: the stopped server can't be started", "order_id", o.ID, "why", why)
+		s.raiseProblem(ctx, startFailedKey(o.ID), problemStartFailed, o.TeamID,
+			fmt.Sprintf("A team admin asked to start the stopped server of order %s, but it can't be started: %s. Nothing was changed.", o.ID, why))
+		again(http.StatusConflict, lineStartRefused)
+		return
+	}
+	if err := s.restartServer(ctx, &o, st.account.Email); err != nil {
+		again(http.StatusBadGateway, lineStartLater)
+		return
+	}
+	s.audit(st.account.ID, "order_start_requested", "order "+o.ID)
+	http.Redirect(w, r, "/installs/"+in.ID+"/edit", http.StatusSeeOther)
+}
+
+// restartServer makes the new droplet of the stopped order o: same region,
+// size and image, its kept data disk attached, and the first-boot script
+// of a server with a data disk on the pinned release, which fetches the
+// order's recovery key and brings the server back from the disk. The
+// Let's Encrypt email is the order's account's, or fallback when it can't
+// be read. On any error the order is stopped again, the operators have a
+// problem, and the error says only that the start did not go through.
+func (s *Server) restartServer(ctx context.Context, o *Order, fallback string) error {
+	fail := func(why string, err error) error {
+		s.log.ErrorContext(ctx, "start: the stopped server was not started: "+why, "order_id", o.ID, "err", err)
+		s.raiseProblem(ctx, startFailedKey(o.ID), problemStartFailed, o.TeamID,
+			fmt.Sprintf("A start of the stopped server of order %s did not go through: %s. It stays stopped; the team can try again.", o.ID, why))
+		return fmt.Errorf("start of order %s: %s", o.ID, why)
+	}
+	domain := s.workspaceDomain()
+	version := s.upgradePin()
+	plan, err := s.store.TeamPlan(o.TeamID)
+	if err != nil {
+		return fail("the team's plan could not be read", err)
+	}
+	email := fallback
+	if acct, err := s.store.AccountByID(o.AccountID); err == nil {
+		email = acct.Email
+	}
+	// The kept disk must still be there, the same one, and free.
+	v, ok, err := s.volumeByName(ctx, o.VolumeName, o.Region)
+	switch {
+	case err != nil:
+		return fail("DigitalOcean did not say whether the kept data disk is there", err)
+	case !ok || v.ID != o.VolumeID:
+		return fail(fmt.Sprintf("the kept data disk %s is not at DigitalOcean in %s", o.VolumeName, o.Region), nil)
+	case len(v.DropletIDs) > 0:
+		return fail(fmt.Sprintf("the kept data disk %s is attached to another server", o.VolumeName), nil)
+	}
+	tok, err := randomToken()
+	if err != nil {
+		return fail("no registration token could be made", err)
+	}
+	retain, visible := callDaysFor(plan, version)
+	userData, err := renderUserData(userDataInput{OrderID: o.ID, ConsoleURL: s.publicURL, Token: tok, Email: email, Version: version,
+		Domain: o.Slug + "." + domain, RetainDays: retain, VisibleDays: visible, MaxSize: maxSizeFor(plan), DataDisk: true})
+	if err != nil {
+		return fail("the server's setup could not be written", err)
+	}
+	now := s.now()
+	if err := s.store.StartRestart(o.ID, hashToken(tok), now.Add(orderTokenTTL), now); err != nil {
+		return fail("the order could not be moved on", err)
+	}
+	doCtx, cancel := context.WithTimeout(ctx, doTimeout)
+	dropletID, err := s.provision.DO.CreateDroplet(doCtx, DropletRequest{
+		Name: "hatchyard-" + o.ID[:12], Region: o.Region, Size: o.Size, Image: o.Image, UserData: userData, Tags: []string{orderTag(o.ID)},
+		Volumes: []string{v.ID},
+	})
+	cancel()
+	if err != nil {
+		s.noteCreateDiskErr(ctx, err, []string{v.ID})
+		if rerr := s.store.ReturnToStopped(o.ID, s.now()); rerr != nil {
+			s.log.ErrorContext(ctx, "start: the order could not be put back to stopped", "order_id", o.ID, "err", rerr)
+		}
+		why := "DigitalOcean refused to create the server"
+		if !createRefused(err) {
+			why = "DigitalOcean did not answer whether it created the server; the sweep reports one if it was made"
+		}
+		return fail(why, err)
+	}
+	if err := s.store.RecordDroplet(o.AccountID, o.ID, dropletID, s.now()); err != nil {
+		s.log.ErrorContext(ctx, "start: the new server could not be recorded; the sweep finds it by its tag", "order_id", o.ID, "droplet", dropletID, "err", err)
+	}
+	if err := s.store.StartBooting(o.AccountID, o.ID, s.now()); err != nil {
+		s.log.ErrorContext(ctx, "start: the order could not move on to booting", "order_id", o.ID, "err", err)
+	}
+	s.clearProblem(ctx, startFailedKey(o.ID))
+	s.log.InfoContext(ctx, "start: the stopped server is being made again from its kept disk", "order_id", o.ID, "droplet", dropletID)
+	return nil
+}
+
+// restoreRegister is apiRegister for a restarting order, once every check
+// of a new server's registration has passed: the install row the order
+// kept gets the new server's address and key, and the order is ready. A
+// gateway that is not that workspace (another install id or address) is
+// refused and the operators told.
+func (s *Server) restoreRegister(w http.ResponseWriter, r *http.Request, o *Order, gwURL, gwID string, ip netip.Addr, key string) {
+	sealed, err := s.sealer.Seal(o.InstallRow, []byte(key))
+	if err != nil {
+		panic(err)
+	}
+	err = s.store.RestartedOrder(o.AccountID, o.ID, o.TokenHash, restoredServer{GatewayID: gwID, URL: gwURL, PinIP: ip.String(), SealedKey: sealed}, s.now())
+	switch {
+	case errors.Is(err, ErrOrderNotWaiting):
+		apiError(w, http.StatusConflict, "that order is not waiting for a server")
+		return
+	case errors.Is(err, errRestoreMismatch):
+		s.log.ErrorContext(r.Context(), "start: the restored server's gateway is not the workspace the order stopped", "order_id", o.ID)
+		s.raiseProblem(r.Context(), startFailedKey(o.ID), problemStartFailed, o.TeamID,
+			fmt.Sprintf("The started server of order %s answers as another workspace than the one that stopped, so it was not connected. Check it.", o.ID))
+		apiError(w, http.StatusConflict, "this gateway is not the workspace this order stopped")
+		return
+	case err != nil:
+		panic(err)
+	}
+	s.clearProblem(r.Context(), startFailedKey(o.ID))
+	s.audit(o.AccountID, "order_restarted", "order "+o.ID+" install "+o.InstallRow)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"status": "registered"})
+}
+
+// sweepRestart runs from SweepOrders for a restarting order whose start
+// failed (its server stopped setting up, or did not finish in 2 hours):
+// the operators have a problem, and once the failed server has been kept
+// for reading its log as long as any failed server, it is removed (its DNS
+// records, then the droplet by tag) and the order is stopped again, with
+// its data disk and address kept. Nothing else is deleted.
+func (s *Server) sweepRestart(ctx context.Context, o *Order, retention time.Duration) {
+	s.raiseProblem(ctx, startFailedKey(o.ID), problemStartFailed, o.TeamID,
+		fmt.Sprintf("A start of the stopped server of order %s did not finish: %s The new server is kept for reading its log; %d hours after it failed it is removed, its data disk kept, and the order is stopped again.",
+			o.ID, o.Reason, int(retention.Hours())))
+	if o.FailedAt.IsZero() || s.now().Sub(o.FailedAt) < retention {
+		return
+	}
+	dctx, cancel := context.WithTimeout(ctx, doTimeout)
+	defer cancel()
+	if err := s.dropRecords(dctx, o.ID); err != nil {
+		s.logRecordsKept(ctx, o.ID, err)
+		return
+	}
+	if err := s.provision.DO.DeleteDropletsByTag(dctx, orderTag(o.ID)); err != nil {
+		s.log.ErrorContext(ctx, "sweep: order: DigitalOcean did not delete the server of a start that failed", "order_id", o.ID, "err", err)
+		return
+	}
+	if err := s.store.ReturnToStopped(o.ID, s.now()); err != nil && !errors.Is(err, ErrNotFound) {
+		s.log.ErrorContext(ctx, "sweep: a start that failed could not be put back to stopped", "order_id", o.ID, "err", err)
+		return
+	}
+	s.audit(o.AccountID, "order_start_undone", "order "+o.ID)
+	s.log.InfoContext(ctx, "sweep: removed the server of a start that failed; the order is stopped again with its data disk kept", "order_id", o.ID)
+}

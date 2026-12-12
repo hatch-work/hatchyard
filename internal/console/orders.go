@@ -178,6 +178,9 @@ func orderRowOf(o Order) orderRow {
 	default:
 		r.Status = o.State
 	}
+	if o.Restarting {
+		r.Status = "Starting again from its kept data disk: " + r.Status
+	}
 	return r
 }
 
@@ -578,10 +581,14 @@ func (s *Server) orderNow(o Order) Order {
 // It logs an Error only when it is the one that fails the order.
 // A paid order never expires: SweepBilling reports a slow one instead.
 func (s *Server) expireOrder(ctx context.Context, o *Order) {
-	if o.PaidRef != "" || !o.waiting() || !s.now().After(o.TokenExpiresAt) {
+	// A start of a stopped server expires like a form order, paid or not.
+	if (o.PaidRef != "" && !o.Restarting) || !o.waiting() || !s.now().After(o.TokenExpiresAt) {
 		return
 	}
 	reason := "The server did not finish setting up within 2 hours. It is still running: delete it below, then order a new one."
+	if o.Restarting {
+		reason = "The started server did not finish setting up within 2 hours."
+	}
 	switch err := s.store.FailOrder(o.AccountID, o.ID, reason, s.now()); {
 	case err == nil:
 		s.log.ErrorContext(ctx, "order: the server did not finish setting up within 2 hours", "order_id", o.ID)
@@ -876,6 +883,12 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 	gwID, problem := s.checkOrderGateway(ctx, gwURL, key, ip)
 	if problem != nil {
 		apiError(w, http.StatusBadGateway, problem.msg)
+		return
+	}
+	// A stopped server started again on the same order brings the
+	// workspace it kept up to date instead of adding one (stopstart.go).
+	if o.Restarting {
+		s.restoreRegister(w, r, &o, gwURL, gwID, ip, key)
 		return
 	}
 	rowID, err := newRowID()

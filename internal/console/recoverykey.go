@@ -145,7 +145,9 @@ func (s *Server) apiRecoveryKey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if o.InstallRow != "" {
+	// A stopped server started again keeps its workspace (its install
+	// row) and fetches the same key while it waits to register again.
+	if o.InstallRow != "" && !o.Restarting {
 		apiError(w, http.StatusConflict, "that server has already registered")
 		return
 	}

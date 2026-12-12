@@ -53,6 +53,10 @@ func (s *Server) SweepOrders(ctx context.Context) {
 		switch {
 		case o.waiting() && now.After(o.TokenExpiresAt):
 			s.expireOrder(ctx, &o) // logs the failure itself
+		case o.State == orderFailed && o.Restarting:
+			// A start of a stopped server that failed is never deleted:
+			// its server goes, and the order is stopped again.
+			s.sweepRestart(ctx, &o, retention)
 		case o.State == orderFailed && !o.FailedAt.IsZero() && now.Sub(o.FailedAt) >= retention:
 			dctx, cancel := context.WithTimeout(ctx, doTimeout)
 			err := s.dropRecords(dctx, o.ID)
@@ -126,7 +130,9 @@ func (s *Server) SweepOrders(ctx context.Context) {
 			// A live order's droplet. A second one with the same tag (a
 			// create whose answer was lost, then a retry) is reported,
 			// never deleted: a delete by tag would take the real one too.
-			if o.DropletID != 0 && d.ID != o.DropletID {
+			// A stopped order has no server: one with its tag is a start
+			// whose answer was lost, reported the same way.
+			if (o.DropletID != 0 && d.ID != o.DropletID) || o.State == orderStopped {
 				key := extraServerKey(o.ID)
 				extra[key] = true
 				failed(fmt.Sprintf("droplet %d carries the tag of an order whose server is droplet %d", d.ID, o.DropletID), "order_id", o.ID)
