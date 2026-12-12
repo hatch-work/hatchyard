@@ -16,3 +16,4 @@ right and the spec shows what was planned at the time. The guides in
 | [2026-12-04-hatchyard-templates.md](2026-12-04-hatchyard-templates.md) | Stack templates and the docker-compose importer |
 | [2026-12-05-hatchyard-backups.md](2026-12-05-hatchyard-backups.md) | Backups, restore and moving a stack |
 | [2026-12-08-hatchyard-catalog.md](2026-12-08-hatchyard-catalog.md) | The catalog: listing fields, the signed Community index, import from GitHub, updates |
+| [2026-12-11-hatchyard-keep-disk.md](2026-12-11-hatchyard-keep-disk.md) | Keep the data disk while the server goes away: the setup record, park and restore |
