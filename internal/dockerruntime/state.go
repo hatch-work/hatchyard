@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/hatch-work/hatchyard/internal/dockerrender"
 	"github.com/hatch-work/hatchyard/internal/shareddb"
 	"github.com/hatch-work/hatchyard/internal/subnets"
 )
@@ -139,6 +140,12 @@ const appsFile = "apps.json"
 type AppRecord struct {
 	Hosts   []string `json:"hosts,omitempty"`
 	Running bool     `json:"running"`
+	// Network and Routes are the app's network and its routes in Caddy as
+	// last put. Caddy keeps no routes across a restart (its config is the
+	// Caddyfile), and a new Caddy container is on no app network, so
+	// Resume puts them back.
+	Network string               `json:"network,omitempty"`
+	Routes  []dockerrender.Route `json:"routes,omitempty"`
 }
 
 // Desired keeps the AppRecords, by owner (an app id, or shared-<name>).

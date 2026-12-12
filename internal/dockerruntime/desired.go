@@ -9,6 +9,7 @@ package dockerruntime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -96,6 +97,8 @@ func (r *Runtime) Resume(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	owners := make([]string, 0, len(m))
+	// Caddy keeps no routes across a restart: put back those of apps that
+	// should run, once they do.
 	for o, rec := range m {
 		if rec.Running {
 			owners = append(owners, o)
@@ -115,7 +118,7 @@ func (r *Runtime) Resume(ctx context.Context) (int, error) {
 	started := 0
 	var errs []error
 	for _, o := range owners {
-		n, err := r.resumeOwner(ctx, o)
+		n, err := r.resumeOwner(ctx, o, m[o])
 		started += n
 		if err != nil {
 			errs = append(errs, err)
@@ -124,9 +127,20 @@ func (r *Runtime) Resume(ctx context.Context) (int, error) {
 	return started, errors.Join(errs...)
 }
 
-func (r *Runtime) resumeOwner(ctx context.Context, owner string) (int, error) {
+func (r *Runtime) resumeOwner(ctx context.Context, owner string, rec AppRecord) (int, error) {
 	unlock := r.lock(owner)
 	defer unlock()
+	n, err := r.startOwner(ctx, owner)
+	if err != nil {
+		return n, err
+	}
+	if err := r.restoreRoutes(ctx, owner, rec); err != nil {
+		return n, fmt.Errorf("could not put back the routes of %s: %w", owner, err)
+	}
+	return n, nil
+}
+
+func (r *Runtime) startOwner(ctx context.Context, owner string) (int, error) {
 	cs, err := r.Docker.ListContainers(ctx, map[string]string{dockerguard.LabelApp: owner})
 	if err != nil {
 		return 0, err

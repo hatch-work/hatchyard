@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/hatch-work/hatchyard/internal/dockerguard"
@@ -14,7 +15,7 @@ import (
 // policy no, and the runner starts what should run, after a Halt too.
 func TestHaltAndResume(t *testing.T) {
 	ctx := context.Background()
-	r, d, _, _ := newRuntime(t)
+	r, d, p, _ := newRuntime(t)
 	des := &MemoryDesired{}
 	r.Desired = des
 	plan, _ := planFor(t, shipped(t), "uptime-kuma", "status", appA, "example.com")
@@ -53,6 +54,32 @@ func TestHaltAndResume(t *testing.T) {
 	}
 	if n, _ := r.Resume(ctx); n != 0 {
 		t.Errorf("resume started %d running containers again", n)
+	}
+	// Caddy restarted (no routes) as a new container (on no app network):
+	// Resume puts both back.
+	routes := slices.Clone(p.routes)
+	if len(routes) == 0 {
+		t.Fatal("the plan has no route to lose")
+	}
+	p.mu.Lock()
+	p.routes = nil
+	p.mu.Unlock()
+	d.mu.Lock()
+	for name := range d.containers[DefaultProxyContainer].networks {
+		if name != "hy-front" {
+			delete(d.containers[DefaultProxyContainer].networks, name)
+			delete(d.networks[name].Containers, d.containers[DefaultProxyContainer].id)
+		}
+	}
+	d.mu.Unlock()
+	if _, err := r.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.Routes(ctx); len(got) != len(routes) || got[0].Host != routes[0].Host || got[0].Upstream != routes[0].Upstream {
+		t.Errorf("routes after resume %+v, want %+v", got, routes)
+	}
+	if len(d.containers[DefaultProxyContainer].networks) < 1 {
+		t.Error("Caddy did not join the app's network again")
 	}
 
 	// An app stopped on purpose stays stopped.

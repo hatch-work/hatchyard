@@ -780,17 +780,35 @@ func (r *Runtime) serverSources(ctx context.Context) ([]string, error) {
 }
 
 func (r *Runtime) putRoutes(ctx context.Context, app string, set *dockerrender.Set) error {
+	if err := r.putRoutesOn(ctx, app, set.Network.Name, set.Routes, true); err != nil {
+		return err
+	}
+	return r.record(ctx, app, func(a *AppRecord) { a.Network, a.Routes = set.Network.Name, set.Routes })
+}
+
+// restoreRoutes puts back the routes rec says app has, when Caddy lost
+// them: it restarted, or its container was made again.
+func (r *Runtime) restoreRoutes(ctx context.Context, app string, rec AppRecord) error {
+	if len(rec.Routes) == 0 || rec.Network == "" {
+		return nil
+	}
+	return r.putRoutesOn(ctx, app, rec.Network, rec.Routes, false)
+}
+
+// putRoutesOn makes Caddy's routes of app match routes on network; with
+// prune, routes of hosts the app no longer has go.
+func (r *Runtime) putRoutesOn(ctx context.Context, app, network string, routes []dockerrender.Route, prune bool) error {
 	if r.Proxy == nil {
 		return nil
 	}
-	if len(set.Routes) > 0 {
-		if err := r.join(ctx, set.Network.Name, r.proxyContainer(), r.ProxyAliases); err != nil {
+	if len(routes) > 0 {
+		if err := r.join(ctx, network, r.proxyContainer(), r.ProxyAliases); err != nil {
 			return fmt.Errorf("Caddy could not join the app's network: %w", err)
 		}
 	}
 	want := map[string]bool{}
 	var refuse []string
-	for _, rt := range set.Routes {
+	for _, rt := range routes {
 		want[rt.Host] = true
 		if rt.Restricted && refuse == nil {
 			var err error
@@ -806,6 +824,9 @@ func (r *Runtime) putRoutes(ctx context.Context, app string, set *dockerrender.S
 		if err := r.Proxy.PutRoute(ctx, route); err != nil {
 			return err
 		}
+	}
+	if !prune {
+		return nil
 	}
 	have, err := r.Proxy.Routes(ctx)
 	if err != nil {
