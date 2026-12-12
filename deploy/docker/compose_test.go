@@ -139,6 +139,22 @@ func TestRunnerAloneHoldsTheSocket(t *testing.T) {
 	}
 }
 
+// TestProbeVolume: the runner alone fills the probe volume, and it carries
+// the labels the client checks before an app mounts it.
+func TestProbeVolume(t *testing.T) {
+	c := load(t)
+	v, ok := c.Volumes[dockerguard.ProbeVolume]
+	if !ok || v.Labels[dockerguard.LabelRole] != dockerguard.RoleProbe || v.Labels[dockerguard.LabelManaged] != dockerguard.ManagedValue {
+		t.Fatalf("probe volume %+v", v)
+	}
+	for name, s := range c.Services {
+		has := slices.ContainsFunc(s.Volumes, func(m string) bool { return strings.HasPrefix(m, dockerguard.ProbeVolume+":") })
+		if has != (name == "runner") {
+			t.Errorf("%s mounts the probe volume: %v", name, has)
+		}
+	}
+}
+
 // TestLocalModeIsLoopback: with no .env, Caddy publishes on 127.0.0.1 only.
 func TestLocalModeIsLoopback(t *testing.T) {
 	c := load(t)

@@ -84,6 +84,9 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - hatchyard-run:/run/hatchyard
       - caddy-admin:/run/caddy
+      # The runner copies hy-probe from its image into this volume at
+      # start; every app container mounts it read-only (section 3.8).
+      - hatchyard-probe:/run/hatchyard-probe
     # The entrypoint starts as root only to read the socket's group id,
     # then drops to the runner user with that group (and the admin socket's
     # group, 10001).
@@ -167,6 +170,13 @@ volumes:
     labels:
       <<: *labels
       work.hatch.role: data
+  # hy-probe, for app health checks and bootstrap requests. Written only
+  # by the runner; apps mount it read-only.
+  hatchyard-probe:
+    name: hatchyard-probe
+    labels:
+      <<: *labels
+      work.hatch.role: probe
   caddy-admin:
     name: caddy-admin
     driver: local
