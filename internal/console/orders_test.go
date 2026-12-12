@@ -41,13 +41,13 @@ type fakeDO struct {
 	// it creates anything, like a slow DigitalOcean.
 	started chan struct{}
 	release chan struct{}
-	// volumes are the block storage volumes by id; createdVolumes every
-	// CreateVolume request and deletedVolumes every deleted id.
+	// volumes are the block storage volumes by id, and createdVolumes every
+	// CreateVolume request. The fake has no way to delete a volume, as the
+	// console never asks for one.
 	// createVolumeErr fails CreateVolume; lostVolumeAnswer makes it create
 	// the volume, then return this error.
 	volumes          map[string]*Volume
 	createdVolumes   []VolumeRequest
-	deletedVolumes   []string
 	createVolumeErr  error
 	lostVolumeAnswer error
 	nextVolume       int
@@ -156,33 +156,6 @@ func (f *fakeDO) CreateVolume(_ context.Context, r VolumeRequest) (Volume, error
 		return Volume{}, f.lostVolumeAnswer
 	}
 	return *v, nil
-}
-
-func (f *fakeDO) DetachVolume(_ context.Context, v Volume, dropletID int64) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if vol, ok := f.volumes[v.ID]; ok {
-		vol.DropletIDs = slices.DeleteFunc(vol.DropletIDs, func(x int64) bool { return x == dropletID })
-	}
-	return nil
-}
-
-func (f *fakeDO) DeleteVolume(_ context.Context, v Volume) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.deleteErr != nil {
-		return f.deleteErr
-	}
-	vol, ok := f.volumes[v.ID]
-	if !ok {
-		return nil
-	}
-	if len(vol.DropletIDs) > 0 {
-		return &doError{op: "delete volume", status: 409, msg: "the volume is attached"}
-	}
-	delete(f.volumes, v.ID)
-	f.deletedVolumes = append(f.deletedVolumes, v.ID)
-	return nil
 }
 
 // volumeList is every volume the fake holds.

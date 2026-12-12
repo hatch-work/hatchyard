@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -87,12 +86,9 @@ type DOClient interface {
 	VolumesByName(ctx context.Context, name, region string) ([]Volume, error)
 	// CreateVolume creates one blank block storage volume.
 	CreateVolume(ctx context.Context, req VolumeRequest) (Volume, error)
-	// DetachVolume detaches the volume v from the droplet dropletID. One
-	// already detached, or gone, is no error.
-	DetachVolume(ctx context.Context, v Volume, dropletID int64) error
-	// DeleteVolume deletes the volume v, which must be detached. One
-	// already gone is no error.
-	DeleteVolume(ctx context.Context, v Volume) error
+	// There is no call to detach or delete a volume: the console never
+	// deletes a data disk, and DigitalOcean detaches a volume when it
+	// destroys its droplet.
 }
 
 // orderTag returns the droplet's order tag, if it has one.
@@ -390,13 +386,8 @@ func (c *doAPI) DeleteDropletsByTag(ctx context.Context, tag string) error {
 }
 
 // volumeNamePrefix starts every data disk's name (datadisk.go). The client
-// only looks up, creates, detaches and deletes volumes whose name starts
-// with it.
+// only looks up and creates volumes whose name starts with it.
 const volumeNamePrefix = "hatchyard-data-"
-
-// safeVolumeID is a DigitalOcean volume id (a UUID), the only kind the
-// console puts in a request path.
-var safeVolumeID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type doVolume struct {
 	ID         string  `json:"id"`
@@ -410,18 +401,6 @@ type doVolume struct {
 
 func toVolume(v doVolume) Volume {
 	return Volume{ID: v.ID, Name: v.Name, Region: v.Region.Slug, SizeGB: v.SizeGB, DropletIDs: v.DropletIDs}
-}
-
-// ownVolume says why the console will not touch the volume v: it is not one
-// of its data disks, or its id cannot go in a path. "" means it may.
-func ownVolume(v Volume) string {
-	if !strings.HasPrefix(v.Name, volumeNamePrefix) {
-		return "the console only changes its own data disks"
-	}
-	if !safeVolumeID.MatchString(v.ID) {
-		return "the volume id is not one DigitalOcean gives"
-	}
-	return ""
 }
 
 func (c *doAPI) VolumesByName(ctx context.Context, name, region string) ([]Volume, error) {
@@ -470,27 +449,4 @@ func (c *doAPI) CreateVolume(ctx context.Context, r VolumeRequest) (Volume, erro
 		return Volume{}, errors.New("DigitalOcean create volume: the answer had no volume id")
 	}
 	return toVolume(out.Volume), nil
-}
-
-func (c *doAPI) DetachVolume(ctx context.Context, v Volume, dropletID int64) error {
-	if why := ownVolume(v); why != "" {
-		return errors.New(why)
-	}
-	body := map[string]any{"type": "detach", "droplet_id": dropletID, "region": v.Region}
-	err := c.do(ctx, "detach volume", http.MethodPost, "/v2/volumes/"+v.ID+"/actions", body, nil, http.StatusAccepted, http.StatusOK, http.StatusCreated)
-	if errors.Is(err, errDropletGone) {
-		return nil // the volume or the droplet is gone: nothing is attached
-	}
-	return err
-}
-
-func (c *doAPI) DeleteVolume(ctx context.Context, v Volume) error {
-	if why := ownVolume(v); why != "" {
-		return errors.New(why)
-	}
-	err := c.do(ctx, "delete volume", http.MethodDelete, "/v2/volumes/"+v.ID, nil, nil, http.StatusNoContent, http.StatusAccepted)
-	if errors.Is(err, errDropletGone) {
-		return nil // already gone
-	}
-	return err
 }

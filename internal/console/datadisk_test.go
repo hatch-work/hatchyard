@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -85,7 +86,7 @@ func TestPaidOrderCreatesAndAttachesItsDataDisk(t *testing.T) {
 		if !strings.Contains(created.UserData, "--data-disk auto ") {
 			t.Errorf("%s: the install does not take the data disk", c.email)
 		}
-		if got := e.anyOrder(o.ID); got.VolumeID != v.ID || got.VolumeState != volumeKept {
+		if got := e.anyOrder(o.ID); got.VolumeID != v.ID || got.VolumeState != volumeWithServer || got.VolumeGB != c.gb || got.VolumeName != volumeName(o.ID) {
 			t.Errorf("%s: order volume %q %q", c.email, got.VolumeID, got.VolumeState)
 		}
 	}
@@ -172,14 +173,55 @@ func TestPaidOrderDataDiskErrorRetries(t *testing.T) {
 	}
 }
 
-// A server deleted on purpose takes its data disk with it.
-func TestOrderDeleteRemovesItsDataDisk(t *testing.T) {
+// keptDisk checks that order id's disk is still at DigitalOcean, recorded
+// kept on the order with when, and that the operators' problem names the
+// order, team, size and region and tells nobody to delete it.
+func (e *orderEnv) keptDisk(acct int64, id string) {
+	e.t.Helper()
+	v, ok := e.volumeOf(id)
+	if !ok {
+		e.t.Fatal("the data disk was deleted")
+	}
+	if len(v.DropletIDs) != 0 {
+		e.t.Fatalf("the kept disk is still attached to %v", v.DropletIDs)
+	}
+	o := e.order(acct, id)
+	if o.VolumeState != volumeKept || o.VolumeDetachedAt == nil || o.VolumeID != v.ID {
+		e.t.Fatalf("order disk %q %q detached %v", o.VolumeID, o.VolumeState, o.VolumeDetachedAt)
+	}
+	var kind, detail string
+	var team int64
+	if err := e.store.db.QueryRow(`SELECT kind, team_id, detail FROM console_problems WHERE key = ? AND cleared_at IS NULL`, diskKeptKey(id)).Scan(&kind, &team, &detail); err != nil {
+		e.t.Fatalf("no open problem for the kept disk: %v", err)
+	}
+	if kind != problemDiskKept || team != o.TeamID || problemLabels[kind] != "Data disk kept without a server" {
+		e.t.Fatalf("problem %q team %d", kind, team)
+	}
+	for _, want := range []string{id, strconv.FormatInt(o.TeamID, 10), strconv.Itoa(v.SizeGB) + " GB", "nyc3"} {
+		if !strings.Contains(detail, want) {
+			e.t.Errorf("the problem lacks %q: %s", want, detail)
+		}
+	}
+	if strings.Contains(strings.ToLower(detail), "delete") {
+		e.t.Errorf("the problem tells someone to delete the disk: %s", detail)
+	}
+}
+
+// deleteServer deletes order id through its page, as its owner.
+func deleteServer(t *testing.T, b *browser, id, name string) {
+	t.Helper()
+	csrf := b.csrf("/servers/" + id + "/delete")
+	if rec := b.do("POST", "/servers/"+id+"/delete", url.Values{"csrf": {csrf}, "confirm": {name}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("delete: %d", rec.Code)
+	}
+}
+
+// A server deleted on purpose keeps its data disk, detached, and the
+// operators see it. Sweeps never delete it.
+func TestOrderDeleteKeepsItsDataDisk(t *testing.T) {
 	e := newOrderEnv(t)
 	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.78")
 	id := b.mustOrder("Team server")
-	if _, ok := e.volumeOf(id); !ok {
-		t.Fatal("the form order has no data disk")
-	}
 	e.do.mu.Lock()
 	ud := e.do.created[0].UserData
 	e.do.mu.Unlock()
@@ -189,59 +231,21 @@ func TestOrderDeleteRemovesItsDataDisk(t *testing.T) {
 	if rec := e.register(e.do.tokenOf(t, 0), e.gw.URL(), gwKeyA); rec.Code != http.StatusOK {
 		t.Fatalf("register: %d", rec.Code)
 	}
-	csrf := b.csrf("/servers/" + id + "/delete")
-	if rec := b.do("POST", "/servers/"+id+"/delete", url.Values{"csrf": {csrf}, "confirm": {"Team server"}}); rec.Code != http.StatusSeeOther {
-		t.Fatalf("delete: %d", rec.Code)
+	deleteServer(t, b, id, "Team server")
+	if o := e.order(acct, id); o.State != orderDeleted || e.do.dropletCount() != 0 {
+		t.Fatalf("order %s, %d droplets", o.State, e.do.dropletCount())
 	}
-	if _, ok := e.volumeOf(id); ok || len(e.do.deletedVolumes) != 1 {
-		t.Fatalf("the data disk is still there; deleted %v", e.do.deletedVolumes)
+	e.keptDisk(acct, id)
+	for range 3 {
+		e.clock.Advance(defaultFailedRetention + time.Hour)
+		e.srv.SweepOrders(context.Background())
 	}
-	if o := e.order(acct, id); o.State != orderDeleted || o.VolumeState != volumeDeleted {
-		t.Fatalf("order %s, disk %q", o.State, o.VolumeState)
-	}
+	e.keptDisk(acct, id)
 }
 
-// A disk still attached right after the delete (DigitalOcean is still
-// removing the droplet) is deleted by the sweep.
-func TestOrderDeleteLeavesAnAttachedDiskToTheSweep(t *testing.T) {
-	e := newOrderEnv(t)
-	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.79")
-	id := b.mustOrder("Team server")
-	if rec := e.register(e.do.tokenOf(t, 0), e.gw.URL(), gwKeyA); rec.Code != http.StatusOK {
-		t.Fatalf("register: %d", rec.Code)
-	}
-	e.srv.provision.DO = &slowDetachDO{fakeDO: e.do}
-	csrf := b.csrf("/servers/" + id + "/delete")
-	if rec := b.do("POST", "/servers/"+id+"/delete", url.Values{"csrf": {csrf}, "confirm": {"Team server"}}); rec.Code != http.StatusSeeOther {
-		t.Fatalf("delete: %d", rec.Code)
-	}
-	if _, ok := e.volumeOf(id); !ok {
-		t.Fatal("the disk went though it was still attached")
-	}
-	if o := e.order(acct, id); o.State != orderDeleted || o.VolumeState != volumeDelete {
-		t.Fatalf("order %s, disk %q", o.State, o.VolumeState)
-	}
-	e.srv.provision.DO = e.do
-	e.srv.SweepOrders(context.Background())
-	if _, ok := e.volumeOf(id); ok {
-		t.Fatal("the sweep did not delete the disk")
-	}
-	if o := e.order(acct, id); o.VolumeState != volumeDeleted {
-		t.Fatalf("disk %q", o.VolumeState)
-	}
-}
-
-// slowDetachDO is a DigitalOcean whose deleted droplets keep their volumes
-// attached for a while, so a volume delete right after is refused.
-type slowDetachDO struct{ *fakeDO }
-
-func (s *slowDetachDO) DeleteVolume(context.Context, Volume) error {
-	return &doError{op: "delete volume", status: http.StatusConflict, msg: "the volume is attached"}
-}
-
-// A delete asked for while the droplet was being made (deleting) takes the
+// A delete asked for while the droplet was being made (deleting) keeps the
 // disk too.
-func TestDeletingOrderRemovesItsDataDisk(t *testing.T) {
+func TestDeletingOrderKeepsItsDataDisk(t *testing.T) {
 	e := newOrderEnv(t)
 	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.80")
 	id := b.mustOrder("Team server")
@@ -249,53 +253,40 @@ func TestDeletingOrderRemovesItsDataDisk(t *testing.T) {
 	if _, err := e.store.db.Exec(`UPDATE orders SET state = 'creating' WHERE id = ?`, id); err != nil {
 		t.Fatal(err)
 	}
-	csrf := b.csrf("/servers/" + id + "/delete")
-	if rec := b.do("POST", "/servers/"+id+"/delete", url.Values{"csrf": {csrf}, "confirm": {"Team server"}}); rec.Code != http.StatusSeeOther {
-		t.Fatalf("delete: %d", rec.Code)
-	}
-	if o := e.order(acct, id); o.State != orderDeleting || o.VolumeState != volumeDelete {
+	deleteServer(t, b, id, "Team server")
+	if o := e.order(acct, id); o.State != orderDeleting || o.VolumeState != volumeWithServer {
 		t.Fatalf("order %s, disk %q", o.State, o.VolumeState)
 	}
 	e.clock.Advance(3 * doTimeout)
 	e.srv.SweepOrders(context.Background())
-	if o := e.order(acct, id); o.State != orderDeleted || o.VolumeState != volumeDeleted {
-		t.Fatalf("after the sweep: order %s, disk %q", o.State, o.VolumeState)
+	if o := e.order(acct, id); o.State != orderDeleted || e.do.dropletCount() != 0 {
+		t.Fatalf("after the sweep: order %s, %d droplets", o.State, e.do.dropletCount())
 	}
-	if _, ok := e.volumeOf(id); ok || e.do.dropletCount() != 0 {
-		t.Fatal("the disk or the server is still there")
-	}
+	e.keptDisk(acct, id)
 }
 
-// A failed server keeps its disk while the server exists. Once the sweep
-// removes the server after the retention time, the order is given up for
-// good and the disk goes too. The orphan sweep never deletes a disk.
-func TestFailedServerKeepsItsDiskUntilGivenUp(t *testing.T) {
+// A failed server keeps its disk attached while it exists, and once the
+// sweep removes the server the disk is kept on its own. The orphan sweep
+// never touches a disk.
+func TestFailedServerCleanupKeepsItsDataDisk(t *testing.T) {
 	e := newOrderEnv(t)
 	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.81")
 	id := b.mustOrder("Team server")
 	if rec := e.progress(e.do.tokenOf(t, 0), "installing_hatchyard", true); rec.Code != http.StatusNoContent {
 		t.Fatalf("progress: %d", rec.Code)
 	}
-	if o := e.order(acct, id); o.State != orderFailed {
-		t.Fatalf("order %s", o.State)
-	}
-	// Before the retention time, the server and its disk stay.
 	e.clock.Advance(time.Hour)
 	e.srv.SweepOrders(context.Background())
-	if _, ok := e.volumeOf(id); !ok || e.do.dropletCount() != 1 {
-		t.Fatal("the failed server or its disk went before the retention time")
+	if o := e.order(acct, id); o.State != orderFailed || o.VolumeState != volumeWithServer || e.problemOpen(diskKeptKey(id)) {
+		t.Fatalf("before the retention time: %s, disk %q", o.State, o.VolumeState)
 	}
 	e.clock.Advance(defaultFailedRetention)
 	e.srv.SweepOrders(context.Background())
-	o := e.order(acct, id)
-	if o.State != orderDeleted || e.do.dropletCount() != 0 {
+	if o := e.order(acct, id); o.State != orderDeleted || e.do.dropletCount() != 0 {
 		t.Fatalf("the failed server was not cleaned up: %s, %d droplets", o.State, e.do.dropletCount())
 	}
-	if _, ok := e.volumeOf(id); ok || o.VolumeState != volumeDeleted {
-		t.Fatalf("the given-up order kept its disk: %q", o.VolumeState)
-	}
+	e.keptDisk(acct, id)
 
-	// An orphan droplet's sweep keeps the disk named for its order.
 	orphanID := strings.Repeat("ab", 16)
 	e.do.mu.Lock()
 	e.do.volumes["6e1b2c3d-0000-4000-8000-0000000000aa"] = &Volume{ID: "6e1b2c3d-0000-4000-8000-0000000000aa", Name: volumeName(orphanID), Region: "nyc3", SizeGB: 20}
@@ -309,68 +300,94 @@ func TestFailedServerKeepsItsDiskUntilGivenUp(t *testing.T) {
 	}
 }
 
-// A form order whose create failed is given up at once (it is never tried
-// again): with no server for it, its disk is deleted.
-func TestGivenUpOrderWithNoServerDeletesItsDisk(t *testing.T) {
+// A form order whose create failed, with no server for it, keeps its disk
+// on its own at once. One whose server exists (a lost answer) keeps it with
+// that server, and raises nothing yet.
+func TestFailedFormOrderKeepsItsDataDisk(t *testing.T) {
 	e := newOrderEnv(t)
 	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.83")
 	e.do.createErr = errors.New("region unavailable")
 	id := b.mustOrder("Team server")
-	o := e.order(acct, id)
-	if o.State != orderFailed || e.do.dropletCount() != 0 {
+	if o := e.order(acct, id); o.State != orderFailed || e.do.dropletCount() != 0 {
 		t.Fatalf("order %s, %d droplets", o.State, e.do.dropletCount())
 	}
-	e.do.mu.Lock()
-	made, deleted := len(e.do.createdVolumes), len(e.do.deletedVolumes)
-	e.do.mu.Unlock()
-	if _, ok := e.volumeOf(id); ok || made != 1 || deleted != 1 || o.VolumeState != volumeDeleted {
-		t.Fatalf("disk made %d, deleted %d, state %q", made, deleted, o.VolumeState)
-	}
-	// The order's page still shows it failed; nothing else changed.
-	if e.srv.SweepOrders(context.Background()); e.order(acct, id).State != orderFailed {
-		t.Fatal("the sweep changed the failed order")
-	}
-}
+	e.keptDisk(acct, id)
 
-// A given-up order whose server still exists (a create whose answer was
-// lost) keeps its disk, and the sweep keeps it while that server is there.
-func TestGivenUpOrderWithAServerKeepsItsDisk(t *testing.T) {
-	e := newOrderEnv(t)
-	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.84")
+	e.do.mu.Lock()
+	e.do.createErr = nil
 	e.do.lostAnswer = errors.New("DigitalOcean create droplet: connection reset")
-	id := b.mustOrder("Team server")
-	if o := e.order(acct, id); o.State != orderFailed || e.do.dropletCount() != 1 {
-		t.Fatalf("order %s, %d droplets", o.State, e.do.dropletCount())
+	e.do.mu.Unlock()
+	acct2 := e.addAccount("second@example.test", "a long test password", false)
+	team2 := teamOf(t, e.testEnv, acct2)
+	o2, err := e.srv.placeOrder(context.Background(), orderRequest{TeamID: team2, AccountID: acct2, Email: "second@example.test", Name: "Lost"})
+	if err != nil {
+		t.Fatal(err)
 	}
 	e.srv.SweepOrders(context.Background())
-	if _, ok := e.volumeOf(id); !ok || len(e.do.deletedVolumes) != 0 {
-		t.Fatal("the disk of an order whose server exists was deleted")
+	if got := e.anyOrder(o2.ID); got.State != orderFailed || got.VolumeState != volumeWithServer || e.problemOpen(diskKeptKey(o2.ID)) {
+		t.Fatalf("lost answer: %s, disk %q", got.State, got.VolumeState)
 	}
-	if e.problemOpen(diskLeftKey(id)) {
-		t.Fatal("a disk kept for its server raised a problem")
+	if _, ok := e.volumeOf(o2.ID); !ok {
+		t.Fatal("the disk of an order whose server exists is gone")
 	}
 }
 
-// A given-up order's disk that DigitalOcean will not delete opens a console
-// problem; the order sweep tries again and clears it.
-func TestGivenUpDiskDeleteErrorIsRetried(t *testing.T) {
+// The team's next server, for example after it pays again, takes the disk
+// kept from its removed server, by that disk's name, and the problem
+// clears. A retry of that order keeps taking the same disk.
+func TestNextServerReusesTheKeptDisk(t *testing.T) {
 	e := newOrderEnv(t)
-	b, acct := e.signedInSiteAdmin("buyer@example.test", "192.0.2.85")
-	e.do.createErr = errors.New("region unavailable")
-	e.do.deleteErr = errors.New("DigitalOcean delete volume: status 500")
-	id := b.mustOrder("Team server")
-	if o := e.order(acct, id); o.State != orderFailed || o.VolumeState != volumeDelete {
-		t.Fatalf("order %s, disk %q", o.State, o.VolumeState)
+	acct, team := e.paidBuyer("buyer@example.test")
+	first := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_first"))
+	v, ok := e.volumeOf(first.ID)
+	if !ok {
+		t.Fatal("no disk")
 	}
-	if _, ok := e.volumeOf(id); !ok || !e.problemOpen(diskLeftKey(id)) {
-		t.Fatal("a failed disk delete opened no problem")
+	// The server is removed (deleted on purpose).
+	if _, err := e.store.db.Exec(`UPDATE orders SET state = 'deleting' WHERE id = ?`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	cur := e.anyOrder(first.ID)
+	if !e.srv.finishDeleting(context.Background(), &cur) {
+		t.Fatal("the server was not removed")
+	}
+	e.keptDisk(acct, first.ID)
+
+	// The team pays again; the first try of the new order is refused after
+	// it took the disk, and the retry takes the same one.
+	e.do.mu.Lock()
+	e.do.createErr = refusedByDO()
+	e.do.mu.Unlock()
+	second := e.mustPlacePaid(paidReq(acct, team, "buyer@example.test", "cs_test_second"))
+	e.do.mu.Lock()
+	e.do.createErr = nil
+	e.do.mu.Unlock()
+	e.clock.Advance(paidRetryAfter(1))
+	e.srv.SweepBilling(context.Background())
+	got := e.anyOrder(second.ID)
+	if got.State != orderBooting || got.VolumeID != v.ID || got.VolumeName != volumeName(first.ID) {
+		t.Fatalf("the next server: %+v", got)
 	}
 	e.do.mu.Lock()
-	e.do.deleteErr = nil
+	made := len(e.do.createdVolumes)
+	attached := e.do.created[len(e.do.created)-1].Volumes
 	e.do.mu.Unlock()
+	if made != 1 || !slices.Equal(attached, []string{v.ID}) || len(e.do.volumeList()) != 1 {
+		t.Fatalf("disks made %d, attached %v", made, attached)
+	}
+	if old := e.anyOrder(first.ID); old.VolumeState != volumeMoved {
+		t.Fatalf("the first order's disk is %q", old.VolumeState)
+	}
 	e.srv.SweepOrders(context.Background())
-	if _, ok := e.volumeOf(id); ok || e.problemOpen(diskLeftKey(id)) || e.order(acct, id).VolumeState != volumeDeleted {
-		t.Fatal("the sweep did not delete the disk and clear the problem")
+	if e.problemOpen(diskKeptKey(first.ID)) {
+		t.Fatal("the problem stayed open after the disk was taken again")
+	}
+
+	// Another team never takes a team's disk.
+	acct3, team3 := e.paidBuyer("other@example.test")
+	third := e.mustPlacePaid(paidReq(acct3, team3, "other@example.test", "cs_test_other"))
+	if e.anyOrder(third.ID).VolumeID == v.ID {
+		t.Fatal("another team took the disk")
 	}
 }
 

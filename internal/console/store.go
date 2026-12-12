@@ -859,13 +859,18 @@ CREATE INDEX feature_suggestions_account ON feature_suggestions(account_id, crea
 ALTER TABLE template_installs ADD COLUMN made_by TEXT NOT NULL DEFAULT '';
 `,
 	`
--- The data disk of an ordered server (datadisk.go): volume_id is its block
--- storage volume at DigitalOcean, '' when none was recorded. volume_state is
--- '' while the disk is kept, 'delete' once the server was deleted on
--- purpose (the disk is deleted with it, or by the sweep) and 'deleted' once
--- it is gone.
+-- The data disk of an ordered server (datadisk.go): volume_id, volume_name
+-- and volume_gb are its block storage volume at DigitalOcean, '' and 0 when
+-- none was recorded. volume_state is '' while it is with the order's server,
+-- 'kept' once that server is gone (volume_detached_at says since when; the
+-- console never deletes a disk), and 'moved' once a later order of the team
+-- took it.
 ALTER TABLE orders ADD COLUMN volume_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN volume_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN volume_gb INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE orders ADD COLUMN volume_state TEXT NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN volume_detached_at TEXT;
+CREATE INDEX orders_kept_volumes ON orders(team_id, volume_state);
 `,
 }
 

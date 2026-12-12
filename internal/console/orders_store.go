@@ -88,11 +88,15 @@ type Order struct {
 	// TagAbsentChecks counts the sweeps since the last try that found no
 	// droplet with the order's tag.
 	TagAbsentChecks int
-	// VolumeID is the server's data disk at DigitalOcean (datadisk.go), ""
-	// when none was recorded. VolumeState is volumeKept, volumeDelete or
-	// volumeDeleted.
-	VolumeID    string
-	VolumeState string
+	// VolumeID, VolumeName and VolumeGB are the server's data disk at
+	// DigitalOcean (datadisk.go), "" and 0 when none was recorded.
+	// VolumeState is volumeWithServer, volumeKept or volumeMoved, and
+	// VolumeDetachedAt when it was kept, nil before.
+	VolumeID         string
+	VolumeName       string
+	VolumeGB         int
+	VolumeState      string
+	VolumeDetachedAt *time.Time
 }
 
 // How a paid order's last try at creating its droplet ended.
@@ -112,15 +116,17 @@ func (o Order) waiting() bool {
 
 const orderColumns = `id, COALESCE(team_id, 0), account_id, name, state, step, reason, COALESCE(token_hash, ''), token_expires_at, droplet_id,
 	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(failed_at, ''), COALESCE(deleted_at, ''), slug, suspended_at, suspend_reason,
-	COALESCE(paid_ref, ''), create_attempts, last_create_outcome, tag_absent_checks, volume_id, volume_state`
+	COALESCE(paid_ref, ''), create_attempts, last_create_outcome, tag_absent_checks, volume_id, volume_name, volume_gb, volume_state,
+	COALESCE(volume_detached_at, '')`
 
 func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	var o Order
-	var expires, created, updated, failed, deleted string
+	var expires, created, updated, failed, deleted, detached string
 	var suspended sql.NullInt64
 	dest := []any{&o.ID, &o.TeamID, &o.AccountID, &o.Name, &o.State, &o.Step, &o.Reason, &o.TokenHash, &expires, &o.DropletID,
 		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &failed, &deleted, &o.Slug, &suspended, &o.SuspendReason,
-		&o.PaidRef, &o.CreateAttempts, &o.LastCreateOutcome, &o.TagAbsentChecks, &o.VolumeID, &o.VolumeState}
+		&o.PaidRef, &o.CreateAttempts, &o.LastCreateOutcome, &o.TagAbsentChecks, &o.VolumeID, &o.VolumeName, &o.VolumeGB, &o.VolumeState,
+		&detached}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Order{}, ErrNotFound
@@ -133,6 +139,10 @@ func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	}
 	if deleted != "" {
 		o.DeletedAt = parseTS(deleted)
+	}
+	if detached != "" {
+		at := parseTS(detached)
+		o.VolumeDetachedAt = &at
 	}
 	if suspended.Valid {
 		at := time.Unix(suspended.Int64, 0).UTC()
@@ -372,21 +382,43 @@ func (s *Store) RecordDroplet(accountID int64, id string, dropletID int64, at ti
 		dropletID, ts(at), id, accountID))
 }
 
-// RecordVolume records the id of the order's data disk.
-func (s *Store) RecordVolume(id, volumeID string) error {
-	return oneRow(s.db.Exec(`UPDATE orders SET volume_id = ? WHERE id = ?`, volumeID, id))
+// RecordVolume records the order's data disk, with its server.
+func (s *Store) RecordVolume(id, volumeID, name string, gb int) error {
+	return oneRow(s.db.Exec(`UPDATE orders SET volume_id = ?, volume_name = ?, volume_gb = ?, volume_state = ?, volume_detached_at = NULL
+		WHERE id = ?`, volumeID, name, gb, volumeWithServer, id))
 }
 
-// MarkVolumeForDelete records that the order's server is deleted on
-// purpose, so its data disk is deleted too. A disk already deleted stays so.
-func (s *Store) MarkVolumeForDelete(id string) error {
-	_, err := s.db.Exec(`UPDATE orders SET volume_state = ? WHERE id = ? AND volume_state = ?`, volumeDelete, id, volumeKept)
-	return err
+// KeepVolume records that the order's server is gone and its data disk is
+// kept, detached since at. ErrNotFound when it has no disk with a server.
+func (s *Store) KeepVolume(id string, at time.Time) error {
+	return oneRow(s.db.Exec(`UPDATE orders SET volume_state = ?, volume_detached_at = ? WHERE id = ? AND volume_id != '' AND volume_state = ?`,
+		volumeKept, ts(at), id, volumeWithServer))
 }
 
-// NoteVolumeDeleted records that the order's data disk is gone.
-func (s *Store) NoteVolumeDeleted(id string) error {
-	return oneRow(s.db.Exec(`UPDATE orders SET volume_state = ? WHERE id = ?`, volumeDeleted, id))
+// TeamKeptVolume is the order whose data disk the team's newest kept one in
+// region is, other than order except. ErrNotFound when there is none.
+func (s *Store) TeamKeptVolume(teamID int64, region, except string) (Order, error) {
+	return scanOrder(s.db.QueryRow(`SELECT `+orderColumns+` FROM orders WHERE team_id = ? AND region = ? AND volume_state = ? AND id != ?
+		ORDER BY volume_detached_at DESC, id LIMIT 1`, teamID, region, volumeKept, except))
+}
+
+// MoveVolume gives the kept data disk of order from to order to. ErrNotFound
+// when it is no longer kept (another order took it first).
+func (s *Store) MoveVolume(from, to, volumeID, name string, gb int) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := oneRow(tx.Exec(`UPDATE orders SET volume_state = ? WHERE id = ? AND volume_state = ? AND volume_id = ?`,
+		volumeMoved, from, volumeKept, volumeID)); err != nil {
+		return err
+	}
+	if err := oneRow(tx.Exec(`UPDATE orders SET volume_id = ?, volume_name = ?, volume_gb = ?, volume_state = ?, volume_detached_at = NULL
+		WHERE id = ?`, volumeID, name, gb, volumeWithServer, to)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // StartBooting moves an order that DigitalOcean created from creating to

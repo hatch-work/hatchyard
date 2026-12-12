@@ -8,29 +8,35 @@ import (
 )
 
 // The data disk of an ordered server. Before the console creates a droplet,
-// it makes one blank block storage volume in the same region and attaches it
-// at create; the first-boot script runs hatchyard up --data-disk auto, which
-// keeps every app's data on it. The volume is named after the order, so a
-// retry finds the one an earlier try made and never makes a second.
+// it finds or makes one blank block storage volume in the same region and
+// attaches it at create; the first-boot script runs hatchyard up
+// --data-disk auto, which keeps every app's data on it. A new disk is named
+// after the order, so a retry finds the one an earlier try made and never
+// makes a second.
 //
-// The volume is deleted when the server is deleted on purpose (a delete
-// from the server's page or All servers), and when the order is given up
-// for good with no server left: a form order whose create failed, or a
-// failed server the sweep removed after its retention time. The order's
-// volume_state becomes volumeDelete, and the delete, or else the sweep,
-// removes it. A paid order's failed try keeps it (the retry reuses it), and
-// so does a failed server until the sweep removes that server.
-// Servers made before data disks keep running as they are.
+// The console never deletes a data disk: it holds the customer's data. When
+// the server is removed (a delete on purpose, a failed server the sweep
+// removes, a form order whose create failed), DigitalOcean detaches the
+// disk as it destroys the droplet, and the console records it kept, with
+// when, and raises problemDiskKept for the operators. The team's next
+// server in the same region takes that disk again, by its name, instead of
+// a new one. Servers made before data disks keep running as they are.
 
-// volumeName is the name of the order's data disk.
+// volumeName is the name of a new data disk for the order.
 func volumeName(orderID string) string { return volumeNamePrefix + strings.ToLower(orderID) }
 
 // The order's volume_state.
 const (
-	volumeKept    = ""        // kept with the server, or there is none
-	volumeDelete  = "delete"  // the server was deleted on purpose: delete the disk
-	volumeDeleted = "deleted" // the disk is gone
+	volumeWithServer = ""      // with the order's server, or there is none
+	volumeKept       = "kept"  // the server is gone; the disk is kept, detached
+	volumeMoved      = "moved" // a later order of the team took the disk
 )
+
+// problemDiskKept is a data disk kept with no server. It is for the
+// operators only, and only says where the disk is: nothing deletes it.
+const problemDiskKept = "data_disk_kept"
+
+func diskKeptKey(orderID string) string { return "data-disk-kept:" + orderID }
 
 // dataDiskGB is the size in GB of a new server's data disk, by plan: the
 // $19 billing plan (standard), the $49 one (plus) and Enterprise.
@@ -69,162 +75,170 @@ func (s *Server) dataDiskSize(teamID int64, tier string) (int, error) {
 }
 
 // orderVolumes is what the droplet of order o attaches at create: its data
-// disk, found by name or made now, or nothing when the release it installs
-// does not take --data-disk. tier is the team's plan. Any error means no
-// droplet may be created on this try.
+// disk, or nothing when the release it installs does not take --data-disk.
+// The disk is, in order: the one already recorded on o (an earlier try
+// found or made it), a disk kept from an earlier server of the team in the
+// same region, a disk carrying o's own name (an earlier try made it but
+// could not record it), or a new blank one of the plan's size. tier is the
+// team's plan. Any error means no droplet may be created on this try.
 func (s *Server) orderVolumes(ctx context.Context, o *Order, tier, version string) ([]string, error) {
 	if !dataDiskOn(version) {
 		return nil, nil
+	}
+	if o.VolumeName != "" {
+		if v, ok, err := s.volumeByName(ctx, o.VolumeName, o.Region); err != nil {
+			return nil, err
+		} else if ok {
+			return []string{v.ID}, nil
+		}
+	}
+	if id, ok := s.takeKeptVolume(ctx, o); ok {
+		return []string{id}, nil
 	}
 	gb, err := s.dataDiskSize(o.TeamID, tier)
 	if err != nil {
 		return nil, err
 	}
-	id, err := s.ensureVolume(ctx, o, gb)
+	name := volumeName(o.ID)
+	v, ok, err := s.volumeByName(ctx, name, o.Region)
 	if err != nil {
 		return nil, err
 	}
-	return []string{id}, nil
-}
-
-// ensureVolume is the id of order o's data disk. One that already carries
-// its name (an earlier try made it) is reused, whatever its size; otherwise
-// a blank one of sizeGB is made. The id is recorded on the order; when that
-// fails, the name still finds it.
-func (s *Server) ensureVolume(ctx context.Context, o *Order, sizeGB int) (string, error) {
-	name := volumeName(o.ID)
-	lctx, cancel := context.WithTimeout(ctx, doTimeout)
-	vs, err := s.provision.DO.VolumesByName(lctx, name, o.Region)
-	cancel()
-	if err != nil {
-		return "", err
-	}
-	var id string
-	if len(vs) > 0 {
-		id = vs[0].ID
-	} else {
+	if !ok {
 		cctx, cancel := context.WithTimeout(ctx, doTimeout)
-		v, err := s.provision.DO.CreateVolume(cctx, VolumeRequest{Name: name, Region: o.Region, SizeGB: sizeGB, Tags: []string{orderTag(o.ID)}})
+		v, err = s.provision.DO.CreateVolume(cctx, VolumeRequest{Name: name, Region: o.Region, SizeGB: gb, Tags: []string{orderTag(o.ID)}})
 		cancel()
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		id = v.ID
-	}
-	if o.VolumeID != id {
-		if err := s.store.RecordVolume(o.ID, id); err != nil {
-			s.log.ErrorContext(ctx, "order: its data disk could not be recorded; its name still finds it", "order_id", o.ID, "volume", id, "err", err)
-		} else {
-			o.VolumeID = id
+		if v.Name == "" {
+			v.Name = name
+		}
+		if v.SizeGB == 0 {
+			v.SizeGB = gb
 		}
 	}
-	return id, nil
+	if err := s.store.RecordVolume(o.ID, v.ID, v.Name, v.SizeGB); err != nil {
+		s.log.ErrorContext(ctx, "order: its data disk could not be recorded; its name still finds it", "order_id", o.ID, "volume", v.ID, "err", err)
+	} else {
+		o.VolumeID, o.VolumeName, o.VolumeGB = v.ID, v.Name, v.SizeGB
+	}
+	return []string{v.ID}, nil
 }
 
-// markVolumeForDelete records that order o's server is being deleted on
-// purpose, so its data disk goes with it.
-func (s *Server) markVolumeForDelete(o *Order) error {
-	if err := s.store.MarkVolumeForDelete(o.ID); err != nil {
-		return err
+// volumeByName is the data disk named name in region, if there is one.
+func (s *Server) volumeByName(ctx context.Context, name, region string) (Volume, bool, error) {
+	lctx, cancel := context.WithTimeout(ctx, doTimeout)
+	defer cancel()
+	vs, err := s.provision.DO.VolumesByName(lctx, name, region)
+	if err != nil || len(vs) == 0 {
+		return Volume{}, false, err
 	}
-	if o.VolumeState == volumeKept {
-		o.VolumeState = volumeDelete
-	}
-	return nil
+	return vs[0], true, nil
 }
 
-// errServerExists is a disk kept because a droplet still carries its
-// order's tag.
-var errServerExists = errors.New("a server for the order still exists, so its data disk is kept")
+// takeKeptVolume gives order o the newest disk kept from an earlier server
+// of its team in its region, when DigitalOcean still has it and no droplet
+// holds it. It returns the disk's id, or false when there is none to take;
+// then o gets a disk of its own.
+func (s *Server) takeKeptVolume(ctx context.Context, o *Order) (string, bool) {
+	kept, err := s.store.TeamKeptVolume(o.TeamID, o.Region, o.ID)
+	if errors.Is(err, ErrNotFound) {
+		return "", false
+	}
+	if err != nil {
+		s.log.ErrorContext(ctx, "order: the team's kept data disks could not be read, so it gets a new one", "order_id", o.ID, "err", err)
+		return "", false
+	}
+	v, ok, err := s.volumeByName(ctx, kept.VolumeName, kept.Region)
+	if err != nil {
+		s.log.ErrorContext(ctx, "order: the team's kept data disk could not be looked up, so it gets a new one", "order_id", o.ID, "kept_order", kept.ID, "err", err)
+		return "", false
+	}
+	if !ok || v.ID != kept.VolumeID || len(v.DropletIDs) > 0 {
+		s.log.WarnContext(ctx, "order: the team's kept data disk is not free at DigitalOcean, so it gets a new one", "order_id", o.ID, "kept_order", kept.ID)
+		return "", false
+	}
+	if err := s.store.MoveVolume(kept.ID, o.ID, v.ID, kept.VolumeName, kept.VolumeGB); err != nil {
+		// Another order took it first.
+		return "", false
+	}
+	o.VolumeID, o.VolumeName, o.VolumeGB, o.VolumeState = v.ID, kept.VolumeName, kept.VolumeGB, volumeWithServer
+	s.clearProblem(ctx, diskKeptKey(kept.ID))
+	s.audit(o.AccountID, "order_disk_reused", "order "+o.ID+" takes the data disk of order "+kept.ID)
+	return v.ID, true
+}
 
-// problemDiskLeft is a data disk of a given-up order that could not be
-// deleted yet; the order sweep tries again.
-const problemDiskLeft = "data_disk_left"
-
-func diskLeftKey(orderID string) string { return "data-disk:" + orderID }
-
-// giveUpVolume deletes the data disk of order o, which is given up for good
-// (a form order whose create failed, or a failed server the sweep removed),
-// unless a server for it still exists. A disk that is already gone is
-// fine. A delete error opens problemDiskLeft and the order sweep tries
-// again; it never stops the caller.
-func (s *Server) giveUpVolume(ctx context.Context, o *Order) {
-	if err := s.markVolumeForDelete(o); err != nil {
-		s.log.ErrorContext(ctx, "order: its data disk could not be marked for deleting", "order_id", o.ID, "err", err)
-		s.raiseProblem(ctx, diskLeftKey(o.ID), problemDiskLeft, o.TeamID,
-			fmt.Sprintf("The data disk of a given-up server could not be marked for deleting (order %s). Delete volume %s at DigitalOcean if no server uses it.", o.ID, volumeName(o.ID)))
+// keepVolume records that order o's server is gone and its data disk is
+// kept, detached, and raises problemDiskKept. DigitalOcean detaches a
+// volume when it destroys the droplet, so nothing else is needed. An order
+// with no disk recorded is left as it is.
+func (s *Server) keepVolume(ctx context.Context, o *Order) {
+	if o.VolumeID == "" || o.VolumeState != volumeWithServer {
 		return
 	}
-	s.retryVolume(ctx, o)
+	now := s.now()
+	if err := s.store.KeepVolume(o.ID, now); err != nil {
+		if !errors.Is(err, ErrNotFound) {
+			s.log.ErrorContext(ctx, "order: its kept data disk could not be recorded; the sweep tries again", "order_id", o.ID, "err", err)
+		}
+		return
+	}
+	o.VolumeState, o.VolumeDetachedAt = volumeKept, &now
+	s.audit(o.AccountID, "order_disk_kept", "order "+o.ID+" volume "+o.VolumeID)
+	s.raiseDiskKept(ctx, o)
 }
 
-// retryVolume runs dropVolume for o, whose disk is to be deleted, and keeps
-// problemDiskLeft in step: open while a delete fails, cleared once the disk
-// is gone. A disk kept because its server still exists is no problem.
-func (s *Server) retryVolume(ctx context.Context, o *Order) bool {
-	err := s.dropVolume(ctx, o)
-	switch {
-	case err == nil:
-		s.clearProblem(ctx, diskLeftKey(o.ID))
-		return true
-	case errors.Is(err, errServerExists):
-		return false
+// raiseDiskKept opens problemDiskKept for o, whose disk is kept with no
+// server: the order, the team, the size and the region. It tells nobody to
+// delete it.
+func (s *Server) raiseDiskKept(ctx context.Context, o *Order) {
+	team := fmt.Sprintf("team %d", o.TeamID)
+	if t, err := s.store.Team(o.TeamID); err == nil {
+		team = fmt.Sprintf("team %s (%d)", t.Name, o.TeamID)
 	}
-	s.log.ErrorContext(ctx, "order: DigitalOcean did not delete the server's data disk; the sweep tries again", "order_id", o.ID, "err", err)
-	s.raiseProblem(ctx, diskLeftKey(o.ID), problemDiskLeft, o.TeamID,
-		fmt.Sprintf("The data disk of a removed server could not be deleted yet (order %s, volume %s): %v. The console tries again every 5 minutes.", o.ID, volumeName(o.ID), err))
-	return false
+	since := ""
+	if o.VolumeDetachedAt != nil {
+		since = " since " + day(*o.VolumeDetachedAt)
+	}
+	s.raiseProblem(ctx, diskKeptKey(o.ID), problemDiskKept, o.TeamID,
+		fmt.Sprintf("A data disk is kept with no server%s: order %s, %s, %d GB in %s (volume %s). It holds the team's data; the team's next server in that region uses it again.",
+			since, o.ID, team, o.VolumeGB, o.Region, o.VolumeName))
 }
 
-// dropVolume deletes the data disk of order o, whose server was deleted on
-// purpose or given up: it detaches it from any droplet still holding it, deletes it and
-// marks it deleted. It returns an error when the disk is still there; the
-// sweep tries again. Only ever call it for an order whose volume_state is
-// volumeDelete.
-func (s *Server) dropVolume(ctx context.Context, o *Order) error {
-	if o.VolumeState != volumeDelete {
-		return errors.New("the server was not deleted on purpose, so its data disk is kept")
-	}
-	ctx, cancel := context.WithTimeout(ctx, doTimeout)
-	defer cancel()
-	// An order given up while it is not deleted (a failed form order) keeps
-	// its disk while any droplet carries its tag: that server may hold it.
-	if o.State != orderDeleted {
-		ds, err := s.provision.DO.DropletsByTag(ctx, orderTag(o.ID))
-		if err != nil {
-			return err
+// sweepKeptVolumes runs from SweepOrders. A deleted order whose disk is
+// still recorded as with its server is marked kept, and every kept disk has
+// its problem open; a disk taken again has its problem cleared.
+func (s *Server) sweepKeptVolumes(ctx context.Context, all []adminOrder) {
+	open := map[string]bool{}
+	for _, ao := range all {
+		o := ao.Order
+		if o.State == orderDeleted && o.VolumeID != "" && o.VolumeState == volumeWithServer {
+			s.keepVolume(ctx, &o)
 		}
-		if len(ds) > 0 {
-			return errServerExists
+		if o.VolumeState == volumeKept {
+			open[diskKeptKey(o.ID)] = true
+			s.raiseDiskKept(ctx, &o)
 		}
 	}
-	vs, err := s.provision.DO.VolumesByName(ctx, volumeName(o.ID), o.Region)
+	s.clearProblemsExcept(ctx, problemDiskKept, open)
+}
+
+// keepVolumeIfNoServer is keepVolume for a failed order whose server may
+// never have been made: only when no droplet carries its tag. Otherwise the
+// sweep keeps the disk once it removes that server.
+func (s *Server) keepVolumeIfNoServer(ctx context.Context, o *Order) {
+	if o.VolumeID == "" {
+		return
+	}
+	lctx, cancel := context.WithTimeout(ctx, doTimeout)
+	ds, err := s.provision.DO.DropletsByTag(lctx, orderTag(o.ID))
+	cancel()
 	if err != nil {
-		return err
+		s.log.WarnContext(ctx, "order: its servers could not be looked up, so its data disk stays recorded with it", "order_id", o.ID, "err", err)
+		return
 	}
-	for _, v := range vs {
-		for _, d := range v.DropletIDs {
-			if err := s.provision.DO.DetachVolume(ctx, v, d); err != nil {
-				return err
-			}
-		}
-		if err := s.provision.DO.DeleteVolume(ctx, v); err != nil {
-			return err
-		}
-		s.audit(o.AccountID, "order_disk_deleted", "order "+o.ID+" volume "+v.ID)
-	}
-	if err := s.store.NoteVolumeDeleted(o.ID); err != nil {
-		return err
-	}
-	o.VolumeState = volumeDeleted
-	return nil
-}
-
-// dropVolumeNow tries dropVolume right after a deliberate delete. The
-// droplet may still be going away, so a disk still attached is left for the
-// sweep.
-func (s *Server) dropVolumeNow(ctx context.Context, o *Order) {
-	if err := s.dropVolume(ctx, o); err != nil {
-		s.log.WarnContext(ctx, "order: the server's data disk is left for the sweep to delete", "order_id", o.ID, "err", err)
+	if len(ds) == 0 {
+		s.keepVolume(ctx, o)
 	}
 }

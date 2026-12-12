@@ -257,10 +257,6 @@ func TestDOClientCreatesABlankVolume(t *testing.T) {
 		case r.Method == "POST" && r.URL.Path == "/v2/volumes":
 			w.WriteHeader(http.StatusCreated)
 			w.Write([]byte(`{"volume":{"id":"6e1b2c3d-0000-4000-8000-000000000003","name":"hatchyard-data-ab","size_gigabytes":50,"region":{"slug":"nyc3"}}}`))
-		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/actions"):
-			w.WriteHeader(http.StatusAccepted)
-		case r.Method == "DELETE":
-			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -284,21 +280,8 @@ func TestDOClientCreatesABlankVolume(t *testing.T) {
 	if b["name"] != "hatchyard-data-ab" || b["region"] != "nyc3" || b["size_gigabytes"] != float64(50) {
 		t.Fatalf("create body: %v", b)
 	}
-	if err := c.DetachVolume(ctx, vs[0], 42); err != nil {
-		t.Fatal(err)
-	}
-	if b := d.body[2]; b["type"] != "detach" || b["droplet_id"] != float64(42) || b["region"] != "nyc3" {
-		t.Fatalf("detach body: %v", b)
-	}
-	if err := c.DeleteVolume(ctx, vs[0]); err != nil || d.reqs[3].URL.Path != "/v2/volumes/6e1b2c3d-0000-4000-8000-000000000001" {
-		t.Fatalf("delete: %v", err)
-	}
 	// Nothing reaches DigitalOcean for a volume that is not a data disk.
 	n := len(d.reqs)
-	other := Volume{ID: "6e1b2c3d-0000-4000-8000-000000000009", Name: "production-db"}
-	if c.DeleteVolume(ctx, other) == nil || c.DetachVolume(ctx, other, 1) == nil {
-		t.Error("the client changed a volume that is not a data disk")
-	}
 	if _, err := c.VolumesByName(ctx, "production-db", ""); err == nil {
 		t.Error("the client looked up a volume that is not a data disk")
 	}

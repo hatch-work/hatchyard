@@ -516,11 +516,11 @@ func (s *Server) placeOrder(ctx context.Context, req orderRequest) (Order, error
 			return Order{}, err
 		}
 		s.audit(req.AccountID, "order_create_failed", "order "+id)
-		// A form order is never tried again: its data disk goes, unless a
-		// lost answer left a server for it.
-		failedOrder := s.orderNow(o)
-		if failedOrder.State == orderFailed {
-			s.giveUpVolume(context.WithoutCancel(ctx), &failedOrder)
+		// A form order is never tried again: with no server for it, its
+		// data disk is kept on its own. A lost answer's server keeps it
+		// until the sweep removes that server.
+		if failedOrder := s.orderNow(o); failedOrder.State == orderFailed {
+			s.keepVolumeIfNoServer(context.WithoutCancel(ctx), &failedOrder)
 		}
 		return s.orderNow(o), nil
 	}
@@ -626,10 +626,6 @@ func (s *Server) deleteOrderForm(w http.ResponseWriter, r *http.Request, o *Orde
 		s.renderOrderDelete(w, r, http.StatusServiceUnavailable, o, "Servers cannot be deleted from this console right now, because ordering is not set up. Nothing was deleted; tell the console's admin.", base, done)
 		return
 	}
-	// The server is deleted on purpose, so its data disk goes with it.
-	if err := s.markVolumeForDelete(o); err != nil {
-		panic(err)
-	}
 	if o.State == orderCreating {
 		// DigitalOcean may still be making the droplet, so a delete by tag now
 		// could find nothing. Mark it; the order's own request or the sweeper
@@ -679,7 +675,7 @@ func (s *Server) deleteOrderForm(w http.ResponseWriter, r *http.Request, o *Orde
 	}
 	s.releaseSlug(r.Context(), o.ID)
 	s.audit(st.account.ID, "order_deleted", "order "+o.ID)
-	s.dropVolumeNow(ctx, o)
+	s.keepVolume(ctx, o)
 	http.Redirect(w, r, done, http.StatusSeeOther)
 }
 
@@ -689,11 +685,6 @@ func (s *Server) deleteOrderForm(w http.ResponseWriter, r *http.Request, o *Orde
 func (s *Server) finishDeleting(ctx context.Context, o *Order) bool {
 	ctx, cancel := context.WithTimeout(ctx, doTimeout)
 	defer cancel()
-	// A deleting order was deleted on purpose: its data disk goes too.
-	if err := s.markVolumeForDelete(o); err != nil {
-		s.log.ErrorContext(ctx, "order: its data disk could not be marked for deleting", "order_id", o.ID, "err", err)
-		return false
-	}
 	if err := s.dropRecords(ctx, o.ID); err != nil {
 		s.logRecordsKept(ctx, o.ID, err)
 		return false
@@ -708,7 +699,7 @@ func (s *Server) finishDeleting(ctx context.Context, o *Order) bool {
 	}
 	s.releaseSlug(ctx, o.ID)
 	s.audit(o.AccountID, "order_deleted", "order "+o.ID)
-	s.dropVolumeNow(ctx, o)
+	s.keepVolume(ctx, o)
 	return true
 }
 
