@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
@@ -232,18 +233,32 @@ func TestServeClampsVisibleDaysFromTheFile(t *testing.T) {
 		done <- runServeContext(ctx, []string{"--master-key-file", keyFile, "--db", filepath.Join(dir, "g.db"), "--policy", policy, "--retain-days", "7", "--listen", addr}, IO{Stdout: &stdout, Stderr: &stderr})
 	}()
 	waitForHealth(t, "http://"+addr)
-	req, _ := http.NewRequest("GET", "http://"+addr+"/api/install", nil)
-	req.Header.Set("Authorization", "Bearer hy_x")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// /healthz can answer before the bootstrap key is in place on a busy
+	// machine, so ask for the install until it answers 200.
 	var info gateway.InstallInfo
-	json.NewDecoder(resp.Body).Decode(&info)
-	resp.Body.Close()
+	status := 0
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		req, _ := http.NewRequest("GET", "http://"+addr+"/api/install", nil)
+		req.Header.Set("Authorization", "Bearer hy_x")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			continue
+		}
+		status = resp.StatusCode
+		if status == http.StatusOK {
+			json.NewDecoder(resp.Body).Decode(&info)
+		}
+		resp.Body.Close()
+		if status == http.StatusOK {
+			break
+		}
+	}
 	cancel()
 	if code := <-done; code != 0 {
 		t.Fatalf("exit=%d stderr=%q", code, stderr.String())
+	}
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/install answered %d", status)
 	}
 	if info.RetainDays != 7 || info.VisibleDays != 7 {
 		t.Fatalf("%+v", info)
