@@ -5,7 +5,9 @@ package console
 // office, for example). Everyone else sees it read-only. The workspace
 // does the work (PATCH /api/apps/{id}, client.SetAppAllow): it checks the
 // list, saves it, and deploys the app again so it applies. A workspace too
-// old to know the choice answers without it, and the card is hidden.
+// old to know the choice answers without it, and one that cannot apply it
+// (a server without a domain) says so with allow_fixed: either hides the
+// card.
 //
 // Each button posts one change, worked out here from the list the
 // workspace has now: Save (the choice), Add (one network) or Remove (one
@@ -41,7 +43,7 @@ type reachRow struct{ CIDR, Label string }
 // reachBoxOf draws the card for app a, or nil when it is hidden: the app
 // is removed, or the workspace is too old to answer the choice.
 func (s *Server) reachBoxOf(r *http.Request, in *Install, a gateway.App, ours bool) *reachBox {
-	if a.AllowMode == "" || appGone(a.State) || !isInstallID(a.ID) {
+	if a.AllowMode == "" || a.AllowFixed || appGone(a.State) || !isInstallID(a.ID) {
 		return nil
 	}
 	b := &reachBox{Restricted: a.AllowMode == gateway.AllowNetworks, CanEdit: ours && s.canAdmin(r),
@@ -68,7 +70,7 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 		s.appNotFound(w)
 		return
 	}
-	if a.AllowMode == "" {
+	if a.AllowMode == "" || a.AllowFixed {
 		s.renderApp(w, r, in, c, a, http.StatusConflict, oldGatewayText, "")
 		return
 	}
@@ -101,7 +103,7 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
-	_, note, err := c.SetAppAllow(ctx, a.ID, mode, list)
+	res, err := c.SetAppAllow(ctx, a.ID, mode, list)
 	if err != nil {
 		status, msg := s.reachProblem(r, in, a, err)
 		s.renderApp(w, r, in, c, a, status, msg, "")
@@ -110,13 +112,17 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 	s.audit(stateOf(r).account.ID, "app_reach", "stack "+in.InstallID+" app "+a.ID+" "+mode+" "+reachCount(len(list)))
 	s.freshDrop(in.ID)
 	s.readsDrop(in.ID)
-	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"?done="+reachDone(note), http.StatusSeeOther)
+	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"?done="+reachDone(res.Applies), http.StatusSeeOther)
 }
 
 // reachProblem is the status and sentence for a change the workspace
 // refused: its own words for a list it would not take (they name only the
-// address the member typed), else the page's usual sentences.
+// address the member typed) and for a stopped app, else the page's usual
+// sentences.
 func (s *Server) reachProblem(r *http.Request, in *Install, a gateway.App, err error) (int, string) {
+	if client.Reason(err) == gateway.ReasonAppStopped {
+		return http.StatusConflict, sentence(client.RefusalText(err)) + " Nothing was changed."
+	}
 	if client.StatusCode(err) == http.StatusBadRequest {
 		if t := client.RefusalText(err); t != "" {
 			return http.StatusBadRequest, sentence(t) + " Nothing was changed."
@@ -136,18 +142,14 @@ func reachCount(n int) string {
 	return strconv.Itoa(n) + " networks"
 }
 
-// reachDone is the notice key for the workspace's note on when a change
-// applies.
-func reachDone(note string) string {
-	switch {
-	case note == "Nothing changed.":
+// reachDone is the notice key for when the workspace says a change
+// applies (gateway.AllowApplies*).
+func reachDone(applies string) string {
+	switch applies {
+	case gateway.AllowUnchanged:
 		return "reach-same"
-	case strings.Contains(note, "is stopped"):
-		return "reach-stopped"
-	case strings.Contains(note, "when the app is installed"):
+	case gateway.AllowAppliesOnInstall:
 		return "reach-install"
-	case strings.Contains(note, "next time"):
-		return "reach-later"
 	}
 	return "reach-saved"
 }
@@ -159,12 +161,8 @@ func reachNotice(done, name string) string {
 		return "Saved. It applies to " + name + " in about a minute."
 	case "reach-same":
 		return "Nothing changed."
-	case "reach-stopped":
-		return appStoppedSavedText(name)
 	case "reach-install":
 		return "Saved. It applies when " + name + " is installed."
-	case "reach-later":
-		return "Saved. It applies the next time " + name + " is set up again."
 	}
 	return ""
 }

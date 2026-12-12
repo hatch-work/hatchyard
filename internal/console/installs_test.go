@@ -111,6 +111,8 @@ type fakeGateway struct {
 	// with 400 and this sentence.
 	allowSets   []string
 	allowRefuse string
+	// allowStopped, when set, refuses them as a stopped app's.
+	allowStopped bool
 	// reveals counts admin logins given out.
 	reveals int
 	// setupBy lists who setup sessions were made for; setupURL, when set,
@@ -770,11 +772,16 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			writeJSON(w, map[string]string{"error": g.allowRefuse})
 			return
 		}
+		if g.allowStopped {
+			w.WriteHeader(http.StatusConflict)
+			writeJSON(w, map[string]string{"error": "Start the app first, then change who can reach it.", "reason": gateway.ReasonAppStopped})
+			return
+		}
 		for i := range g.apps {
 			if g.apps[i].ID != r.PathValue("id") {
 				continue
 			}
-			note := ""
+			note, applies := "", ""
 			if in.AllowMode != nil {
 				var cidrs []string
 				from := []gateway.AllowEntry{}
@@ -786,9 +793,9 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 				}
 				g.allowSets = append(g.allowSets, *in.AllowMode+" "+strings.Join(cidrs, ","))
 				g.apps[i].AllowMode, g.apps[i].AllowFrom = *in.AllowMode, from
-				note = "Saved. It applies in about a minute, once the app is deployed again."
+				note, applies = "Saved. It applies in about a minute, once the app is deployed again.", gateway.AllowAppliesNow
 			}
-			writeJSON(w, gateway.AppPatched{App: g.apps[i], Note: note})
+			writeJSON(w, gateway.AppPatched{App: g.apps[i], Applies: applies, Note: note})
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)

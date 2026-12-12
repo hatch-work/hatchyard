@@ -115,7 +115,7 @@ func TestReachCardRefusalNamesOnlyWhatWasTyped(t *testing.T) {
 // Everyone but a team admin sees the card read-only, and cannot post.
 func TestReachCardReadOnlyForDevelopers(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := controlApp(t, f, "uptime-kuma", "crm", "running")
+	appID, _ := controlApp(t, f, "uptime-kuma", "crm", "running")
 	f.g.changeApp(appID, func(a *gateway.App) {
 		a.AllowMode, a.AllowFrom = gateway.AllowNetworks, []gateway.AllowEntry{{CIDR: "203.0.113.0/24", Label: "Head office"}}
 	})
@@ -132,5 +132,37 @@ func TestReachCardReadOnlyForDevelopers(t *testing.T) {
 	if got := f.g.allowChanges(); len(got) != 0 {
 		t.Fatalf("a developer changed it: %v", got)
 	}
-	_ = path
+}
+
+// A workspace that cannot apply the choice (no domain) says so, and the
+// card is hidden.
+func TestReachCardHiddenWhenTheWorkspaceCannotApplyIt(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := controlApp(t, f, "uptime-kuma", "crm", "running")
+	f.g.changeApp(appID, func(a *gateway.App) {
+		a.AllowMode, a.AllowFrom, a.AllowFixed = gateway.AllowAnyone, []gateway.AllowEntry{}, true
+	})
+	if page := f.admin.do("GET", path, nil).Body.String(); strings.Contains(page, "Who can reach it") {
+		t.Fatal("the card shows where it cannot apply")
+	}
+	if res := reachPost(f.admin, path, url.Values{"action": {"mode"}, "mode": {"networks"}}); res.code != http.StatusConflict {
+		t.Fatalf("post: %d %s", res.code, res.body)
+	}
+	if got := f.g.allowChanges(); len(got) != 0 {
+		t.Fatalf("changed: %v", got)
+	}
+}
+
+// A stopped app: the workspace's own sentence, nothing changed.
+func TestReachCardStoppedApp(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := controlApp(t, f, "uptime-kuma", "crm", "running")
+	f.g.changeApp(appID, func(a *gateway.App) { a.AllowMode, a.AllowFrom = gateway.AllowAnyone, []gateway.AllowEntry{} })
+	f.g.mu.Lock()
+	f.g.allowStopped = true
+	f.g.mu.Unlock()
+	res := reachPost(f.admin, path, url.Values{"action": {"mode"}, "mode": {"networks"}})
+	if res.code != http.StatusConflict || !strings.Contains(res.body, "Start the app first, then change who can reach it.") {
+		t.Fatalf("stopped: %d %s", res.code, res.body)
+	}
 }
