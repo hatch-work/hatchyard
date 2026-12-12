@@ -409,6 +409,10 @@ type Server struct {
 	// blocks a minute.
 	mcpRegisters *rateLimit
 	mcpBundles   bundlesCache
+	// issuerMu runs one change of a gateway's trusted issuer at a time:
+	// the sweep's pushes and a team admin turning sign-in on or off
+	// (mcp_signin.go), so a sweep cannot put back a policy just cleared.
+	issuerMu sync.Mutex
 	// mail is Config.Mail (nil: no email); resets holds the forgotten-
 	// password limits and background sends (reset.go).
 	mail   mail.Sender
@@ -1498,6 +1502,8 @@ type page struct {
 	TmplRows []templateRow
 	// Domains is an app's domains page, or the stack's base domain.
 	Domains *domainsInfo
+	// SignInSetting is the settings page's sign-in part (mcp_signin.go).
+	SignInSetting *signInSetting
 	// Login is an app's admin login, on the one page that shows it.
 	Login *shownLogin
 	// SetupNotice says which app's private setup page is open on the

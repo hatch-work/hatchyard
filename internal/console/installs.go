@@ -159,6 +159,7 @@ func installRoutes(s *Server) []installRoute {
 		{"POST /installs/{id}/apps/{app}/domains", s.appDomains},
 		{"POST /installs/{id}/domain", s.installBaseDomain},
 		{"POST /installs/{id}/address", s.installMove},
+		{"POST /installs/{id}/signin", s.installSignIn},
 		{"GET /installs/{id}/backups", s.backupsPage},
 		{"POST /installs/{id}/backups/restore", s.backupRestore},
 		{"POST /installs/{id}/backups/now", s.backupNow},
@@ -556,6 +557,7 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 			p.NoRemove = removeRefusal(&o)
 		}
 	}
+	p.SignInSetting = s.signInSettingFor(r.Context(), in, p.Hosted)
 	if !p.Hosted || (st.account != nil && st.account.Admin) {
 		p.LastContact = s.agentLastContact(r.Context(), in)
 		p.RequestsRead = p.LastContact != ""

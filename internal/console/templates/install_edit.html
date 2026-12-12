@@ -75,7 +75,26 @@
     </form>
   </details>{{end}}
 </section>
-{{if .TeamAdmin}}<details class="advanced">
+{{with .SignInSetting}}<section class="card card-narrow">
+  <h2>Sign-in for AI apps</h2>
+  <p>With sign-in on, Claude and other AI apps connect to this workspace with its MCP URL alone. Each person signs in with their Hatchyard account and chooses, on a Hatchyard page, what the app may do. No API key is copied anywhere.</p>
+  {{if .Hosted}}<p class="callout callout-ok">On. Hatchyard runs this server, so sign-in is always on.</p>
+  {{else if .On}}{{if .Ready}}<p class="callout callout-ok">On. AI apps can sign in to this workspace.</p>{{else}}<p class="callout callout-warn">On, but the gateway has not taken the setting yet. The console tries again every 10 minutes; until then AI apps cannot sign in.</p>{{end}}
+  {{if $.TeamAdmin}}<p>Turning it off disconnects every app signed in this way. API keys keep working.</p>
+  <form method="post" action="/installs/{{$.Install.ID}}/signin" class="form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit" name="action" value="off" class="btn-danger-ghost">Turn off</button>
+  </form>{{end}}
+  {{else if .Blocked}}<p class="callout callout-warn">Off. {{.Blocked}}</p>
+  {{else}}<p class="callout">Off. AI apps connect with API keys only.</p>
+  {{if $.TeamAdmin}}<p>Turning it on tells this workspace's gateway, with the operator key the console keeps, to accept sign-in tokens from this console for this workspace only.</p>
+  <form method="post" action="/installs/{{$.Install.ID}}/signin" class="form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit" name="action" value="on">Turn on</button>
+  </form>{{end}}{{end}}
+  {{if and (not .Hosted) (not $.TeamAdmin)}}<p class="hint">Only a team admin can turn sign-in on or off. Ask one of them.</p>{{end}}
+</section>
+{{end}}{{if .TeamAdmin}}<details class="advanced">
   <summary>Advanced</summary>
   <h2>Connect another workspace</h2>
   <p>Connect a workspace your team already runs elsewhere. You need its gateway address and its operator key.</p>

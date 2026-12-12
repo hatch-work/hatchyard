@@ -57,9 +57,24 @@ bearer token in the `Authorization` header.
 
 ## Connect with sign-in
 
-If the console runs your server (you ordered it there), your AI can sign in
-with your Hatchyard account instead of holding a key. Give it the address
-alone, with no header:
+Your AI can sign in with your Hatchyard account instead of holding a key.
+This is always on for a server the console runs (one you ordered there). For
+a server your team added to the console by hand, with its gateway address and
+operator key, a team admin turns it on first:
+
+1. Open the workspace in the console, then **Workspace settings**.
+2. Under **Sign-in for AI apps**, choose **Turn on**. The console tells the
+   gateway at once, with the operator key it keeps, to accept sign-in tokens
+   from this console for this workspace only, and says whether it worked.
+
+The gateway address must start with `https://`: a token names the one server
+it is for, and it must travel encrypted. A server reached only by its IP
+address over http cannot have sign-in; give it a domain with
+`sudo hatchyard move --domain` first. A gateway too old for sign-in says so; upgrade it with
+`sudo hatchyard upgrade`. **Turn off** clears the setting on the gateway and
+disconnects every app signed in this way; API keys keep working.
+
+Then give your AI the address alone, with no header:
 
 **Claude (claude.ai, Desktop, Mobile)**: Settings, Connectors, Add custom
 connector. Name it Hatchyard and paste `https://yard.example.com/mcp`. Leave
@@ -93,8 +108,8 @@ open the workspace's **Connect your AI** page and choose **Disconnect**: it
 cannot renew from then on, and its last token stops within 10 minutes.
 Leaving the team, or a change of your role, ends it the same way.
 
-A gateway you run yourself, without the console, has no sign-in: use a key
-as in steps 1 and 2.
+A gateway you run yourself and never added to the console has no sign-in:
+use a key as in steps 1 and 2.
 
 ## 3. Try it
 

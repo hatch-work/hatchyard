@@ -1026,6 +1026,13 @@ ALTER TABLE orders ADD COLUMN park_delete_pending INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE orders ADD COLUMN restart_started_at TEXT;
 CREATE INDEX orders_park_request ON orders(park_request_id) WHERE park_request_id != '';
 `,
+	`
+-- Sign-in for AI apps on a workspace the team added by hand
+-- (mcp_signin.go): 1 once a team admin turned it on, so the issuer sweep
+-- keeps its gateway trusting this console. A server the console ordered
+-- has sign-in whatever this says.
+ALTER TABLE installs ADD COLUMN mcp_signin INTEGER NOT NULL DEFAULT 0;
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

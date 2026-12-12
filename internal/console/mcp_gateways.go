@@ -22,7 +22,8 @@ import (
 // again every issuerSweepEvery: PUT /api/admin/trusted-issuer with the
 // operator key the console holds, only when the policy the gateway reports
 // differs, so the sweep is idempotent. A gateway someone added by hand
-// (self-hosted) is never changed: it keeps working with pasted keys only.
+// (self-hosted) is changed only once a team admin turned sign-in on for it
+// (mcp_signin.go); until then it works with pasted keys only.
 //
 // mcp_gateways gives each gateway a number, the install_id in its tokens.
 // Only a gateway whose policy is in place (issuer_set_at) is a resource a
@@ -38,6 +39,9 @@ const (
 	// deciding grants.
 	bundlesCacheFor = time.Minute
 )
+
+// errKeyUnopened is the install's stored operator key not opening.
+var errKeyUnopened = errors.New("the stored operator key could not be opened")
 
 // mcpGateway is one row of mcp_gateways, with its install.
 type mcpGateway struct {
@@ -102,10 +106,12 @@ func (s *Store) markIssuerSet(id int64, audience string, at time.Time) error {
 	return err
 }
 
-// hostedInstalls is every install a live order registered.
-func (s *Store) hostedInstalls() ([]Install, error) {
+// signInInstalls is every install whose gateway should trust this
+// console: those a live order registered, and those a team admin turned
+// sign-in on for.
+func (s *Store) signInInstalls() ([]Install, error) {
 	rows, err := s.db.Query(`SELECT `+installColumnsOf("i")+` FROM installs i
-		WHERE EXISTS (SELECT 1 FROM orders o WHERE o.install_row = i.id AND o.state != ?) ORDER BY i.id`, orderDeleted)
+		WHERE i.mcp_signin = 1 OR EXISTS (SELECT 1 FROM orders o WHERE o.install_row = i.id AND o.state != ?) ORDER BY i.id`, orderDeleted)
 	if err != nil {
 		return nil, err
 	}
@@ -173,13 +179,15 @@ func resourceAudience(resource string) string {
 	return gatewayAudience(r)
 }
 
-// pushIssuer makes in's gateway trust this console, when in is hosted and
-// has an https address and this console has one too. It reports the
+// pushIssuer makes in's gateway trust this console, when in has an https
+// address and this console has one too. The caller holds issuerMu and has
+// checked that in should have sign-in (signInWanted). It reports the
 // gateway row (SetAt zero when the policy is not in place).
 func (s *Server) pushIssuer(ctx context.Context, in Install) (mcpGateway, error) {
 	audience := gatewayAudience(in.URL)
 	if audience == "" || !strings.HasPrefix(s.publicURL, "https://") {
-		return mcpGateway{}, nil
+		// No address a token can name: no token is made for it.
+		return mcpGateway{}, s.store.clearIssuerSet(in.ID)
 	}
 	g, err := s.store.ensureGateway(in, audience)
 	if err != nil {
@@ -187,7 +195,7 @@ func (s *Server) pushIssuer(ctx context.Context, in Install) (mcpGateway, error)
 	}
 	c, ok := s.installClient(&in)
 	if !ok {
-		return g, errors.New("the stored operator key could not be opened")
+		return g, errKeyUnopened
 	}
 	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	defer cancel()
@@ -218,20 +226,23 @@ func (s *Server) pushIssuer(ctx context.Context, in Install) (mcpGateway, error)
 // pushIssuerAfterRegister is pushIssuer right after an ordered server
 // registered. A failure is only logged: the sweep tries again.
 func (s *Server) pushIssuerAfterRegister(ctx context.Context, in Install) {
+	s.issuerMu.Lock()
+	defer s.issuerMu.Unlock()
 	if _, err := s.pushIssuer(ctx, in); err != nil {
 		s.log.WarnContext(ctx, "a new server could not be told to accept sign-in tokens yet; the issuer sweep tries again", "install", in.ID, "err", err)
 	}
 }
 
-// SweepIssuers is one issuer sweep: every hosted server's policy is
-// checked and set where it differs, then old MCP sign-in rows are removed.
+// SweepIssuers is one issuer sweep: the policy of every server that
+// should have sign-in (signInInstalls) is checked and set where it
+// differs, then old MCP sign-in rows are removed.
 func (s *Server) SweepIssuers(ctx context.Context) {
 	defer func() {
 		if err := s.store.PruneMCP(s.now()); err != nil {
 			s.log.ErrorContext(ctx, "old MCP sign-in records could not be removed", "err", err)
 		}
 	}()
-	ins, err := s.store.hostedInstalls()
+	ins, err := s.store.signInInstalls()
 	if err != nil {
 		s.log.ErrorContext(ctx, "the issuer sweep could not list the servers", "err", err)
 		return
@@ -240,10 +251,23 @@ func (s *Server) SweepIssuers(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if _, err := s.pushIssuer(ctx, in); err != nil {
+		if err := s.sweepOne(ctx, in); err != nil {
 			s.log.WarnContext(ctx, "a server could not be told to accept sign-in tokens; it is tried again in 10 minutes", "install", in.ID, "err", err)
 		}
 	}
+}
+
+// sweepOne pushes in's policy under issuerMu, when in still should have
+// sign-in: a team admin may have turned it off since the list was read.
+func (s *Server) sweepOne(ctx context.Context, in Install) error {
+	s.issuerMu.Lock()
+	defer s.issuerMu.Unlock()
+	want, err := s.store.signInWanted(in.ID)
+	if err != nil || !want {
+		return err
+	}
+	_, err = s.pushIssuer(ctx, in)
+	return err
 }
 
 // RunIssuerSweep runs SweepIssuers at start and every issuerSweepEvery
@@ -284,7 +308,7 @@ func (s *Server) gatewayBundles(ctx context.Context, in Install) ([]gateway.Bund
 	}
 	c, ok := s.installClient(&in)
 	if !ok {
-		return nil, errors.New("the stored operator key could not be opened")
+		return nil, errKeyUnopened
 	}
 	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	defer cancel()
