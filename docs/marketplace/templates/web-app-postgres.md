@@ -50,7 +50,7 @@ Worked out from the template, not taken from the publisher's word.
 - **Internet-facing**: your code: built and deployed only into this workspace's own space, at the address the template names; PostgreSQL: no, only reachable inside the workspace.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
 - **Data it keeps**: your code: in its own repository in your Gitea; PostgreSQL: `/var/lib/postgresql/data`, 2 GB on small, 10 GB on medium, 50 GB on large (makes its own password, kept in the secret store).
-- **AI tools**: 63 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+- **AI tools**: 64 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
 
 ## Security
 
@@ -62,7 +62,7 @@ Verified: reviewed by Hatch Work and shipped inside this Hatchyard release. It r
 
 ## Tools your AI gets
 
-63 tools: 27 read, 36 write.
+64 tools: 28 read, 36 write.
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
@@ -1953,7 +1953,7 @@ Example call:
 
 ### Apps read (read)
 
-Needs the right `apps:read`. 2 tools. The template's own key does not hold this right.
+Needs the right `apps:read`. 3 tools. The template's own key does not hold this right.
 
 #### `apps.list`
 
@@ -1990,6 +1990,35 @@ Example call:
     "name": "apps.get",
     "arguments": {
       "name": "<name>"
+    }
+  }
+}
+```
+
+#### `apps.allow_from`
+
+Read or set who can reach an app's addresses: anyone, or only the networks listed (a client's office, for example). With only name it reads the setting. With mode it replaces it, and the app is deployed again to apply it; only a team admin's key or token may change it. Anyone else gets a plain 403 page, and a sleeping app is not woken for them. Every change is kept in the app's history.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+| `allow_from` | array of object | optional | With mode networks: the networks that may reach the app, replacing the list. A network is an address (203.0.113.10) or a range (203.0.113.0/24, 2001:db8::/48), with a label such as Head office. |
+| `mode` | one of anyone, networks | optional | Leave out to read who can reach the app. anyone: every network. networks: only the networks in allow\_from; with none listed, nobody can reach it. |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.allow_from",
+    "arguments": {
+      "name": "<name>",
+      "allow_from": [{
+        "cidr": "<cidr>",
+        "label": "<label>"
+      }],
+      "mode": "anyone"
     }
   }
 }

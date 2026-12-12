@@ -46,7 +46,7 @@ Worked out from the template, not taken from the publisher's word.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
 - **Resources**: small: 0.25 CPU, 256 MB memory, 2 GB disk; medium: 0.5 CPU, 512 MB memory, 10 GB disk; large: 1 CPU, 1 GB memory, 30 GB disk. Hard limits: it cannot use more than the size you pick.
 - **Data it keeps**: listmonk: `/listmonk/uploads`, 2 GB on small, 10 GB on medium, 30 GB on large; Umami: nothing between restarts (makes its own app secret, kept in the secret store); Ghost: `/var/lib/ghost/content`, 2 GB on small, 10 GB on medium, 30 GB on large.
-- **AI tools**: 8 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+- **AI tools**: 9 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
 
 ## Security
 
@@ -59,13 +59,13 @@ Not verified. It has not been through the verified review yet. Hatchyard's valid
 
 ## Tools your AI gets
 
-8 tools: 2 read, 6 write.
+9 tools: 3 read, 6 write.
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
 ### Apps read (read)
 
-Needs the right `apps:read`. 2 tools.
+Needs the right `apps:read`. 3 tools.
 
 #### `apps.list`
 
@@ -102,6 +102,35 @@ Example call:
     "name": "apps.get",
     "arguments": {
       "name": "<name>"
+    }
+  }
+}
+```
+
+#### `apps.allow_from`
+
+Read or set who can reach an app's addresses: anyone, or only the networks listed (a client's office, for example). With only name it reads the setting. With mode it replaces it, and the app is deployed again to apply it; only a team admin's key or token may change it. Anyone else gets a plain 403 page, and a sleeping app is not woken for them. Every change is kept in the app's history.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | The app's name |
+| `allow_from` | array of object | optional | With mode networks: the networks that may reach the app, replacing the list. A network is an address (203.0.113.10) or a range (203.0.113.0/24, 2001:db8::/48), with a label such as Head office. |
+| `mode` | one of anyone, networks | optional | Leave out to read who can reach the app. anyone: every network. networks: only the networks in allow\_from; with none listed, nobody can reach it. |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.allow_from",
+    "arguments": {
+      "name": "<name>",
+      "allow_from": [{
+        "cidr": "<cidr>",
+        "label": "<label>"
+      }],
+      "mode": "anyone"
     }
   }
 }
