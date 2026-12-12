@@ -174,7 +174,9 @@ func (g *Gateway) planAccess(ctx context.Context, keyName, id string, ch AccessC
 	switch {
 	case cur.State == "removing":
 		return accessPlan{}, refuse(http.StatusConflict, "app %s is being removed", cur.Name)
-	case !p.deploy && slices.Equal(cur.Members, list) && scope == curScope(cur):
+	case !p.deploy && add == nil && drop == nil && slices.Equal(cur.Members, list) && scope == curScope(cur):
+		// Never for an edit: it is made against the list as saved then,
+		// which may differ from the one read here.
 		p.unchanged, p.applies = true, AllowUnchanged
 		return p, nil
 	case !p.deploy:

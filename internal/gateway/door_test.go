@@ -1146,3 +1146,63 @@ func TestDoorMembersAddRemoveAreAtomic(t *testing.T) {
 		t.Fatalf("added: %d", resp.StatusCode)
 	}
 }
+
+// Pending sign-ins from one IPv6 /64 count as one address.
+func TestDoorPendingPerAddressIPv6By64(t *testing.T) {
+	h := newDoorHarness(t)
+	start := func(addr string) int {
+		resp, _ := h.get(t, "GET", "chat.example.com", "/.hatchyard/door/start?to=%2F", map[string]string{"Accept": "text/html", "X-Forwarded-For": addr})
+		return resp.StatusCode
+	}
+	for i := 0; i < doorMaxPendingPerAddr; i++ {
+		if code := start(fmt.Sprintf("2001:db8:1:2::%x", i+1)); code != http.StatusFound {
+			t.Fatalf("start %d: %d", i, code)
+		}
+	}
+	if code := start("2001:db8:1:2:ffff::1"); code != http.StatusServiceUnavailable {
+		t.Fatalf("the same /64 past its share: %d", code)
+	}
+	if code := start("2001:db8:1:3::1"); code != http.StatusFound {
+		t.Fatalf("another /64: %d", code)
+	}
+	for in, want := range map[string]string{
+		"203.0.113.9":          "203.0.113.9",
+		"::ffff:203.0.113.9":   "203.0.113.9",
+		"2001:db8:1:2:a:b:c:d": "2001:db8:1:2::/64",
+		"fe80::1%eth0":         "fe80::/64",
+		"not an address":       "not an address",
+	} {
+		if got := doorAddrKey(in); got != want {
+			t.Errorf("doorAddrKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// An edit to the list is never "nothing changed", even when it changes
+// nothing as read: it is made against the list as saved then.
+func TestDoorMembersEditIsNeverUnchanged(t *testing.T) {
+	h := newDoorHarness(t)
+	if code, _, raw := h.do(t, h.operator, "PATCH", "/api/apps/"+h.id, map[string]any{"member_scope": "listed", "members": []int64{1, 2}}); code != http.StatusOK {
+		t.Fatalf("list: %d %s", code, raw)
+	}
+	ctx := context.Background()
+	add := []int64{1}
+	p, err := h.g.planAccess(ctx, "ops", h.id, AccessChange{MembersAdd: &add})
+	if err != nil || p.unchanged {
+		t.Fatalf("adding a listed member planned as unchanged: %v", err)
+	}
+	// Someone takes 1 off between the plan and the save.
+	if _, err := h.g.store.UpdateApp(h.id, func(a *App) error { a.Members = []int64{2}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.applyAccess(ctx, p, true); err != nil {
+		t.Fatal(err)
+	}
+	if a := h.app(t); !slices.Equal(a.Members, []int64{1, 2}) {
+		t.Fatalf("the add was lost: %v", a.Members)
+	}
+	same := []int64{1, 2}
+	if p, err = h.g.planAccess(ctx, "ops", h.id, AccessChange{Members: &same}); err != nil || !p.unchanged {
+		t.Fatalf("the same whole list is unchanged: %v %v", p.unchanged, err)
+	}
+}

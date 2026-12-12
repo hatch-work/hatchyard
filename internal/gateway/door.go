@@ -47,6 +47,7 @@ import (
 	"html"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strings"
@@ -653,7 +654,7 @@ func (g *Gateway) serveDoorStart(w http.ResponseWriter, r *http.Request, q doorR
 		g.writeDoorVerdict(w, q, doorVerdict{kind: doorNotSetUp})
 		return
 	}
-	p := &doorPending{appID: e.App.ID, host: q.host, to: model.SafeReturnPath(r.URL.Query().Get("to")), addr: clientAddr(r),
+	p := &doorPending{appID: e.App.ID, host: q.host, to: model.SafeReturnPath(r.URL.Query().Get("to")), addr: doorAddrKey(clientAddr(r)),
 		verifier: doorRandom(48), nonce: doorRandom(24), cookie: doorRandom(32), at: g.now()}
 	state := doorRandom(24)
 	g.door.mu.Lock()
@@ -685,6 +686,20 @@ func (g *Gateway) serveDoorStart(w http.ResponseWriter, r *http.Request, q doorR
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	w.Header().Set("Location", c.authorizeURL()+"?"+v.Encode())
 	w.WriteHeader(http.StatusFound)
+}
+
+// doorAddrKey is the address a sign-in counts against: an IPv6 address
+// by its /64, since one client is commonly handed a whole /64.
+func doorAddrKey(addr string) string {
+	ip, err := netip.ParseAddr(addr)
+	if err != nil {
+		return addr
+	}
+	ip = ip.Unmap()
+	if ip.Is4() {
+		return ip.String()
+	}
+	return netip.PrefixFrom(ip.WithZone(""), 64).Masked().String()
 }
 
 // doorRedirectURI is the callback address of a host, as registered with

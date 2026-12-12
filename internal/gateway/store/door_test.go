@@ -44,6 +44,32 @@ func TestAppAccessRoundTrip(t *testing.T) {
 	if got, _, _ = s.GetApp(a.ID); got.MemberScope != model.MemberScopeListed || len(got.Members) != 0 || got.Members == nil {
 		t.Fatalf("listed, nobody: %q %v", got.MemberScope, got.Members)
 	}
+	// A record with people listed and no scope reads as only them; with
+	// nobody listed, as the team.
+	for raw, want := range map[string]string{
+		`{"access":"members","members":[3]}`:                         model.MemberScopeListed,
+		`{"access":"members","members":[]}`:                          model.MemberScopeTeam,
+		`{"access":"members","member_scope":"team","members":[3]}`:   model.MemberScopeTeam,
+		`{"access":"members","member_scope":"listed","members":[]}`:  model.MemberScopeListed,
+		`{"access":"members","member_scope":"someone","members":[]}`: model.MemberScopeListed,
+	} {
+		if _, err := s.db.Exec(`UPDATE apps SET access_json = ? WHERE id = ?`, raw, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ = s.GetApp(a.ID); got.MemberScope != want {
+			t.Errorf("%s read as %q, want %q", raw, got.MemberScope, want)
+		}
+	}
+	// The team's scope is written out, so it never reads as listed.
+	if _, err = s.UpdateApp(a.ID, func(x *model.App) error {
+		x.Access, x.MemberScope, x.Members = model.AccessMembers, model.MemberScopeTeam, []int64{3}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ = s.GetApp(a.ID); got.MemberScope != model.MemberScopeTeam {
+		t.Fatalf("team with people listed read back as %q", got.MemberScope)
+	}
 	// A record from before the door reads as anyone.
 	b := model.App{ID: "fedcba9876543210fedcba9876543210", Name: "old", Recipe: "r", Namespace: "app-old", State: "running"}
 	if err := s.InsertApp(b, "k"); err != nil {

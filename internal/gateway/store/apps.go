@@ -274,13 +274,13 @@ type accessStored struct {
 
 // accessJSON is who may open the app as stored: an empty string for
 // anyone with no people listed and the team's scope, so a record from
-// before the door reads the same.
+// before the door reads the same. The scope is always written out.
 func accessJSON(a model.App) string {
 	listed := a.MemberScope == model.MemberScopeListed
 	if a.Access != model.AccessMembers && len(a.Members) == 0 && !listed {
 		return ""
 	}
-	v := accessStored{Access: model.AccessAnyone, Members: a.Members}
+	v := accessStored{Access: model.AccessAnyone, MemberScope: model.MemberScopeTeam, Members: a.Members}
 	if listed {
 		v.MemberScope = model.MemberScopeListed
 	}
@@ -308,8 +308,16 @@ func readAccess(a *model.App, s string) error {
 	if v.Access == model.AccessMembers {
 		a.Access = model.AccessMembers
 	}
-	if v.MemberScope == model.MemberScopeListed {
+	switch v.MemberScope {
+	case model.MemberScopeTeam:
+	case model.MemberScopeListed:
 		a.MemberScope = model.MemberScopeListed
+	default:
+		// No scope or one not known: people are listed, so only they may
+		// open it, never the whole team.
+		if v.Access == model.AccessMembers && len(v.Members) > 0 || v.MemberScope != "" {
+			a.MemberScope = model.MemberScopeListed
+		}
 	}
 	if v.Members != nil {
 		a.Members = v.Members
