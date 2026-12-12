@@ -442,7 +442,10 @@ type Server struct {
 	netTimeout time.Duration
 	netDial    func(ctx context.Context, network, addr string) (net.Conn, error)
 	netHealth  func(ctx context.Context, in *Install) error
-	netTLS     func(ctx context.Context, ip, host string) (*x509.Certificate, error)
+	// stuckWait replaces the pause between Finish the stop's checks; nil
+	// means the real wait. Only tests set it.
+	stuckWait func()
+	netTLS    func(ctx context.Context, ip, host string) (*x509.Certificate, error)
 	// afterHealthReport, when set (tests only), runs in sweepHealthOnce
 	// between reading the report and acting on it.
 	afterHealthReport func()

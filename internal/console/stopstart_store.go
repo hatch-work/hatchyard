@@ -106,6 +106,13 @@ func (s *Store) stopOrder(id string, at time.Time, where string, args ...any) er
 	return tx.Commit()
 }
 
+// ClearParkPending stops the sweep's tries to remove the server of the
+// stopping order id: its park report no longer holds, or the tries ran
+// out. The order stays stopping, with its report kept.
+func (s *Store) ClearParkPending(id string) error {
+	return oneRow(s.db.Exec(`UPDATE orders SET park_delete_pending = 0 WHERE id = ? AND state = ? AND park_delete_pending = 1`, id, orderStopping))
+}
+
 // MarkRunningAgain puts the stopping order id back to ready, for a server
 // a site admin found running again ("Mark as running"): the park's
 // fields are cleared, so a late report of it finds nothing.

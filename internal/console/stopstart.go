@@ -70,6 +70,15 @@ const (
 	// order's tag is still taken for the one just deleted, not a second
 	// server: DigitalOcean deletes in the background.
 	stoppedListGrace = 15 * time.Minute
+	// parkedRetryFor is how long after a safe park report the sweep keeps
+	// trying to remove the server; parkedCheckTimeout bounds each check
+	// that it is still down.
+	parkedRetryFor     = 2 * time.Hour
+	parkedCheckTimeout = 5 * time.Second
+	// finishStopTries checks, stuckCheckGap apart, must all find the
+	// gateway silent before Finish the stop deletes the server.
+	finishStopTries = 3
+	stuckCheckGap   = 2 * time.Second
 )
 
 // Console problem kinds of stopping and starting a server. Each has a
@@ -257,23 +266,75 @@ const (
 	lineStuckRemoveLater = "DigitalOcean did not remove the server just now, so the stop is not finished. Try again in a moment."
 )
 
-// stuckGateway reads the install of the stopping order o and checks its
-// gateway's /healthz at the pinned address. ok is false when the order has
-// no install or no pinned address, so nothing can be checked.
-func (s *Server) stuckGateway(ctx context.Context, o *Order) (answers, ok bool) {
+// pinnedInstall is the install of order o when it has a pinned address
+// to check the server at; ok is false otherwise.
+func (s *Server) pinnedInstall(o *Order) (Install, netip.Addr, bool) {
 	if o.InstallRow == "" {
-		return false, false
+		return Install{}, netip.Addr{}, false
 	}
 	in, err := s.store.Install(o.TeamID, o.InstallRow)
 	if err != nil {
+		return Install{}, netip.Addr{}, false
+	}
+	ip, pinned := netPinIP(&in)
+	return in, ip, pinned
+}
+
+// stuckGateway checks the stopping order o's gateway's /healthz at the
+// pinned address up to tries times, stuckCheckGap apart: answers is true
+// when any try answered. ok is false when the order has no install or no
+// pinned address, so nothing can be checked.
+func (s *Server) stuckGateway(ctx context.Context, o *Order, tries int) (answers, ok bool) {
+	in, _, ok := s.pinnedInstall(o)
+	if !ok {
 		return false, false
 	}
-	if _, pinned := netPinIP(&in); !pinned {
+	for i := 0; i < tries; i++ {
+		if i > 0 {
+			s.stuckPause(ctx)
+		}
+		hctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+		err := s.netHealthz(hctx, &in)
+		cancel()
+		if err == nil {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// stuckPause waits stuckCheckGap between two checks of a stuck server, or
+// less when ctx ends; the test seam stuckWait replaces it.
+func (s *Server) stuckPause(ctx context.Context) {
+	if s.stuckWait != nil {
+		s.stuckWait()
+		return
+	}
+	t := time.NewTimer(stuckCheckGap)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
+// parkedServerDown reports whether the server of order o, whose park was
+// reported safe, is still down right now: its gateway's /healthz does not
+// answer at the pinned address, and a TCP connection to that address's
+// gateway port fails. ok is false when there is no pinned address to
+// check, so it can't be known.
+func (s *Server) parkedServerDown(ctx context.Context, o *Order) (down, ok bool) {
+	in, ip, ok := s.pinnedInstall(o)
+	if !ok {
 		return false, false
 	}
-	hctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
-	defer cancel()
-	return s.netHealthz(hctx, &in) == nil, true
+	hctx, cancel := context.WithTimeout(ctx, parkedCheckTimeout)
+	err := s.netHealthz(hctx, &in)
+	cancel()
+	if err == nil {
+		return false, true
+	}
+	return !s.netPortOpen(ctx, ip, netPort(&in), parkedCheckTimeout), true
 }
 
 // adminMarkRunning puts a stopping order back to ready, for a server an
@@ -290,7 +351,7 @@ func (s *Server) adminMarkRunning(w http.ResponseWriter, r *http.Request, o *Ord
 		s.renderAdminServers(w, r, http.StatusConflict, lineStuckNotStopping)
 		return
 	}
-	answers, ok := s.stuckGateway(r.Context(), o)
+	answers, ok := s.stuckGateway(r.Context(), o, 1)
 	switch {
 	case !ok:
 		s.renderAdminServers(w, r, http.StatusConflict, lineStuckNoAddress)
@@ -334,7 +395,9 @@ func (s *Server) adminFinishStop(w http.ResponseWriter, r *http.Request, o *Orde
 		s.renderAdminServers(w, r, http.StatusServiceUnavailable, orderingOff)
 		return
 	}
-	answers, ok := s.stuckGateway(r.Context(), o)
+	// Three tries a little apart, so one lost answer does not delete a
+	// server that runs.
+	answers, ok := s.stuckGateway(r.Context(), o, finishStopTries)
 	switch {
 	case !ok:
 		s.renderAdminServers(w, r, http.StatusConflict, lineStuckNoAddress)
@@ -646,9 +709,7 @@ func (s *Server) sweepStops(ctx context.Context, all []adminOrder) {
 		if o.State == orderStopping && o.ParkDeletePending {
 			s.powerMu.Lock()
 			if cur, err := s.store.AnyOrder(o.ID); err == nil && cur.State == orderStopping && cur.ParkDeletePending {
-				if s.finishStop(ctx, &cur) == nil {
-					s.log.InfoContext(ctx, "sweep: removed the server of a park reported safe earlier", "order_id", o.ID)
-				}
+				s.retryParkedDelete(ctx, &cur)
 			}
 			s.powerMu.Unlock()
 			continue
@@ -663,6 +724,45 @@ func (s *Server) sweepStops(ctx context.Context, all []adminOrder) {
 				o.ID, agoText(now, *o.ParkRequestedAt), o.ParkRequestID))
 	}
 	s.clearProblemsExcept(ctx, problemStopUnconfirmed, open)
+}
+
+// retryParkedDelete tries again to remove the server of the stopping
+// order o, whose park was reported safe but whose removal failed. The
+// report holds only while the server stays parked, so the removal is
+// tried only within parkedRetryFor of the report and only while the
+// server is down right now. A server that answers again (it rebooted and
+// mounted the disk) or a removal that never went through is left to a
+// person, with the pending removal cleared.
+func (s *Server) retryParkedDelete(ctx context.Context, o *Order) {
+	giveUp := func(detail string) {
+		if err := s.store.ClearParkPending(o.ID); err != nil && !errors.Is(err, ErrNotFound) {
+			s.log.ErrorContext(ctx, "sweep: the pending removal of a parked server could not be cleared", "order_id", o.ID, "err", err)
+			return
+		}
+		s.raiseProblem(ctx, stopFailedKey(o.ID), problemStopFailed, o.TeamID, detail)
+		s.audit(o.AccountID, "order_park_delete_dropped", "order "+o.ID)
+	}
+	if o.ParkReportedAt == nil || s.now().Sub(*o.ParkReportedAt) > parkedRetryFor {
+		s.log.ErrorContext(ctx, "sweep: a parked server could not be removed in time; a person must finish the stop", "order_id", o.ID)
+		giveUp(fmt.Sprintf("Order %s parked safely, but the console could not delete its server within %d hours, so it stopped trying. "+
+			"A person must check the server and finish it with Finish the stop on its server page.", o.ID, int(parkedRetryFor.Hours())))
+		return
+	}
+	down, ok := s.parkedServerDown(ctx, o)
+	switch {
+	case !ok:
+		// Nothing to check it at: no removal now; the time limit hands it
+		// to a person.
+		s.log.WarnContext(ctx, "sweep: a parked server has no address to check, so its removal waits", "order_id", o.ID)
+		return
+	case !down:
+		s.log.ErrorContext(ctx, "sweep: a parked server answers again, so it is not deleted", "order_id", o.ID)
+		giveUp(fmt.Sprintf("The server of order %s came back after it was parked; it was not deleted. Check it, then use Mark as running or park it again.", o.ID))
+		return
+	}
+	if s.finishStop(ctx, o) == nil {
+		s.log.InfoContext(ctx, "sweep: removed the server of a park reported safe earlier", "order_id", o.ID)
+	}
 }
 
 // withoutParked leaves out of installs every one whose ordered server is

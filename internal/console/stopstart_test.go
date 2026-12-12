@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -343,6 +344,7 @@ func TestParkReportParkedStopsServer(t *testing.T) {
 func TestParkReportDeleteFailsIsRetried(t *testing.T) {
 	e := newOrderEnv(t)
 	_, acct, o := e.stoppingServer()
+	e.parkedServerAnswers(false, false)
 	e.do.mu.Lock()
 	e.do.deleteErr = &doError{op: "delete droplets", status: 500}
 	e.do.mu.Unlock()
@@ -802,6 +804,99 @@ func TestRemoveRefusedWhileStoppedOrChanging(t *testing.T) {
 	}
 }
 
+// parkedServerAnswers makes the server's checks answer: /healthz at
+// the pinned address when health, a TCP connection when port.
+func (e *orderEnv) parkedServerAnswers(health, port bool) {
+	e.srv.netHealth = func(context.Context, *Install) error {
+		if health {
+			return nil
+		}
+		return errors.New("no answer")
+	}
+	e.srv.netDial = func(context.Context, string, string) (net.Conn, error) {
+		if port {
+			c, other := net.Pipe()
+			other.Close()
+			return c, nil
+		}
+		return nil, errors.New("connection refused")
+	}
+}
+
+// pendingDelete is stoppingServer, then a safe park report whose removal
+// fails, so the removal is pending; DigitalOcean then answers again.
+func (e *orderEnv) pendingDelete() (int64, Order) {
+	t := e.t
+	t.Helper()
+	_, acct, o := e.stoppingServer()
+	e.do.mu.Lock()
+	e.do.deleteErr = &doError{op: "delete droplets", status: 500}
+	e.do.mu.Unlock()
+	if rec := e.sendParkReport(parkedReport(o), gwKeyA); rec.Code != http.StatusNoContent || !e.order(acct, o.ID).ParkDeletePending {
+		t.Fatalf("report: %d", rec.Code)
+	}
+	e.do.mu.Lock()
+	e.do.deleteErr = nil
+	e.do.mu.Unlock()
+	return acct, o
+}
+
+// The sweep deletes a pending parked server only while it is still down:
+// neither /healthz nor a TCP connection answers at its pinned address.
+func TestParkedDeleteRetriedOnlyWhileDown(t *testing.T) {
+	t.Run("down", func(t *testing.T) {
+		e := newOrderEnv(t)
+		acct, o := e.pendingDelete()
+		e.parkedServerAnswers(false, false)
+		e.srv.SweepOrders(context.Background())
+		if got := e.order(acct, o.ID); got.State != orderStopped || e.do.dropletCount() != 0 || e.problemOpen(stopFailedKey(o.ID)) {
+			t.Fatalf("not removed: %+v", got)
+		}
+	})
+	for _, c := range []struct {
+		name         string
+		health, port bool
+	}{{"healthz answers", true, false}, {"port answers", false, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newOrderEnv(t)
+			acct, o := e.pendingDelete()
+			e.parkedServerAnswers(c.health, c.port)
+			e.srv.SweepOrders(context.Background())
+			got := e.order(acct, o.ID)
+			if got.State != orderStopping || got.ParkDeletePending || e.do.dropletCount() != 1 {
+				t.Fatalf("a server that answers was deleted, or still pending: %+v", got)
+			}
+			var detail string
+			if err := e.store.db.QueryRow(`SELECT detail FROM console_problems WHERE key = ? AND cleared_at IS NULL`, stopFailedKey(o.ID)).Scan(&detail); err != nil ||
+				!strings.Contains(detail, "came back after it was parked") || !strings.Contains(detail, "Mark as running") {
+				t.Fatalf("problem: %q %v", detail, err)
+			}
+			// Later sweeps leave it to a person, even once it is down.
+			e.parkedServerAnswers(false, false)
+			e.srv.SweepOrders(context.Background())
+			if e.do.dropletCount() != 1 {
+				t.Fatal("deleted on a later sweep")
+			}
+		})
+	}
+	t.Run("past 2 hours", func(t *testing.T) {
+		e := newOrderEnv(t)
+		acct, o := e.pendingDelete()
+		e.parkedServerAnswers(false, false)
+		e.clock.Advance(parkedRetryFor + time.Minute)
+		e.srv.SweepOrders(context.Background())
+		got := e.order(acct, o.ID)
+		if got.State != orderStopping || got.ParkDeletePending || e.do.dropletCount() != 1 {
+			t.Fatalf("deleted, or still pending, after the limit: %+v", got)
+		}
+		var detail string
+		if err := e.store.db.QueryRow(`SELECT detail FROM console_problems WHERE key = ? AND cleared_at IS NULL`, stopFailedKey(o.ID)).Scan(&detail); err != nil ||
+			!strings.Contains(detail, "Finish the stop") {
+			t.Fatalf("problem: %q %v", detail, err)
+		}
+	})
+}
+
 // postStuck posts a site admin's way out of a stuck stop for order o.
 func postStuck(b *browser, o Order, action string, form url.Values) *httptest.ResponseRecorder {
 	form.Set("csrf", b.csrf("/admin/servers"))
@@ -869,8 +964,12 @@ func TestAdminFinishStop(t *testing.T) {
 	e := newOrderEnv(t)
 	b, acct, o := e.stoppingServer()
 	answers := true
+	calls, waits := 0, 0
+	e.srv.stuckWait = func() { waits++ }
 	e.srv.netHealth = func(context.Context, *Install) error {
-		if answers {
+		calls++
+		// Only the last of three tries answering is enough to refuse.
+		if answers && calls%3 == 0 {
 			return nil
 		}
 		return errors.New("no answer")
@@ -884,6 +983,9 @@ func TestAdminFinishStop(t *testing.T) {
 	}
 	if e.order(acct, o.ID).State != orderStopping || e.do.dropletCount() != 1 || len(e.storedRecords(o.ID)) != 2 {
 		t.Fatal("a refused finish changed something")
+	}
+	if calls != 3 || waits != 2 {
+		t.Fatalf("%d checks, %d waits; want 3 and 2", calls, waits)
 	}
 	answers = false
 	e.do.mu.Lock()
