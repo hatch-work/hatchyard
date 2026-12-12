@@ -524,17 +524,42 @@ them again every minute, so they come back if something clears the firewall.
 Both files and both units are rewritten by `hatchyard up` and
 `hatchyard upgrade`: change `hatchyard.yaml`, not them.
 
+### The cloud metadata service
+
+A cloud server reads its own settings from the cloud's metadata service at
+`169.254.169.254`, among them the script it ran at first boot (for a server
+ordered from the console, that script holds a registration token). The server
+reaches that address through its network, and so would every app. The same
+rules files keep the apps away from it: a second chain, `HATCHYARD-METADATA`,
+drops traffic from the pod network and the service network to
+`169.254.169.254` (and, on a cluster with IPv6 pod addresses, from their IPv6
+ranges to `fd00:ec2::254`, the IPv6 address some clouds use).
+
+The server itself still reaches the service: the `hatchyard` programs, the
+installer agent and cloud-init make their own traffic, which this chain never
+sees. Apps are not allowed on the host network, so they cannot take that way.
+
+The chain is in the `mangle` table, and `PREROUTING` jumps to it first. A
+pod's packet to the metadata address comes in from the pod network and is
+sent on out of the server; the `mangle` table looks at it as it comes in,
+with the pod's own address still on it, before anything else decides where
+it goes. Hatchyard does not use the `filter` table's `FORWARD` chain for this:
+the network policy rules k3s keeps at its top accept traffic a
+`NetworkPolicy` allows, and a drop placed after them would be skipped.
+
 To look at the rules:
 
 ```sh
 sudo iptables -L HATCHYARD-INPUT -n -v
+sudo iptables -t mangle -L HATCHYARD-METADATA -n -v
 ```
 
 When an upgrade is run by the installer agent (an upgrade from the console),
-the agent may not write `/etc/systemd`: it closes the ports at once, and, on a
-server that does not have the service yet, says to run `sudo hatchyard
-upgrade` once on the server so they stay closed after a restart.
-`hatchyard status` says so too.
+the agent may not write `/etc/systemd`: it loads both chains at once, and, on a
+server that does not have the service yet (or has one from a release before
+the metadata chain), says to run `sudo hatchyard upgrade` once on the server
+so they stay in place after a restart. `hatchyard status` says so too, and
+says when either chain is missing.
 
 ### Let a machine in
 

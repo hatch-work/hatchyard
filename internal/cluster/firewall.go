@@ -49,6 +49,47 @@ package cluster
 // nft variant on 24.04), which is the one k3s uses too, or k3s's bundled one
 // when the server has none. Either way the kernel runs every table's INPUT,
 // so a DROP here holds even when another variant accepts the packet.
+//
+// The cloud metadata service. A cloud server reads its first-boot settings
+// (user data, which for a server ordered from the console holds a
+// registration token) from 169.254.169.254, and so could every pod: the
+// address is reached through the server's uplink. A second chain,
+// HATCHYARD-METADATA, drops packets from the pod and service ranges to that
+// address (and, on a dual-stack cluster, from their IPv6 ranges to
+// fd00:ec2::254, the IPv6 one some clouds use).
+//
+// The path a pod's packet takes, on a k3s server with flannel: it leaves the
+// pod's veth, comes in on the cni0 bridge (flannel.1 from a pod on another
+// machine) and runs PREROUTING (raw, mangle, then nat, where kube-proxy's
+// KUBE-SERVICES DNATs Service addresses only; 169.254.169.254 is not one).
+// The address is not one of the server's own, so it is routed out: FORWARD,
+// then POSTROUTING, where flannel's FLANNEL-POSTRTG masquerades the pod's
+// source to the server's address. INPUT is not on this path; OUTPUT is
+// only for packets the server itself makes (the node, cloud-init, the
+// agent, and hostNetwork pods, which Hatchyard's pod security refuses to
+// apps), and those must keep reaching the service.
+//
+// The chain is in the mangle table, jumped to first from mangle PREROUTING,
+// and not in filter FORWARD:
+//   - filter FORWARD is kube-router's: it keeps its KUBE-ROUTER-FORWARD jump
+//     at position 1 (it moves it back there when it is not), and that chain
+//     ACCEPTs the traffic a NetworkPolicy allows, an egress policy to
+//     0.0.0.0/0 included. flannel's FLANNEL-FWD further down ACCEPTs
+//     everything from the pod range. A DROP after either is skipped. No
+//     k3s component writes to mangle PREROUTING, and an ACCEPT in filter
+//     does not stop the mangle table's chains: the kernel runs each table.
+//   - PREROUTING comes before nat's DNAT and before the routing decision,
+//     so the drop holds whatever the packet's way on: forwarded out (the
+//     usual case), or delivered to the server itself, if a metadata proxy
+//     on the server ever answers that address.
+//   - The source is still the pod's: flannel's masquerade happens later,
+//     in POSTROUTING.
+//   - The server's own packets never pass PREROUTING on their way out, so
+//     the node, cloud-init and the agent still reach the service.
+//
+// Like HATCHYARD-INPUT, the chain is in the same rules file, replaced as a
+// whole by iptables-restore --noflush, and its jump is added only when it
+// is missing.
 
 import (
 	"context"
@@ -70,6 +111,30 @@ import (
 
 // FirewallChain is Hatchyard's chain in the filter table.
 const FirewallChain = "HATCHYARD-INPUT"
+
+// MetadataChain is Hatchyard's chain in the mangle table: it keeps the
+// apps from the cloud metadata service.
+const MetadataChain = "HATCHYARD-METADATA"
+
+// The cloud metadata service's addresses: the IPv4 one every large cloud
+// uses, and the IPv6 one some offer.
+var (
+	MetadataV4 = netip.MustParsePrefix("169.254.169.254/32")
+	MetadataV6 = netip.MustParsePrefix("fd00:ec2::254/128")
+)
+
+// ErrMetadataOpen starts every reason Check gives when the metadata chain
+// is not in place.
+var ErrMetadataOpen = errors.New("the rule that keeps apps from reaching the cloud metadata service (169.254.169.254), which holds the server's first-boot settings, is not in place")
+
+// firewallJump is a jump from a built-in chain to one of Hatchyard's.
+type firewallJump struct{ table, from, chain string }
+
+// firewallJumps are both chains' jumps, each added first in its chain.
+var firewallJumps = []firewallJump{
+	{"filter", "INPUT", FirewallChain},
+	{"mangle", "PREROUTING", MetadataChain},
+}
 
 // FirewallUnit and FirewallTimer are the systemd units that keep the chain
 // in place.
@@ -112,6 +177,9 @@ var (
 // k3sAuxDir is where k3s keeps its own iptables, used when the server has
 // none. "current" follows k3s upgrades.
 const k3sAuxDir = "/var/lib/rancher/k3s/data/current/bin/aux"
+
+// firewallDoneLine is what Ensure and ApplyNow say once the rules hold.
+const firewallDoneLine = "Closed the Kubernetes ports (6443, 10250 and the others) to other machines, and the cloud metadata service to the apps; ports 80 and 443 stay open."
 
 // firewallApplyWait bounds one load of the rules.
 const firewallApplyWait = time.Minute
@@ -177,6 +245,9 @@ const firewallAllowLabel = "firewallAllow"
 // firewallPlan is what the rules are made from.
 type firewallPlan struct {
 	allowV4, allowV6 []netip.Prefix
+	// ownV4 and ownV6 are the cluster's own ranges (pods and services):
+	// the sources kept from the cloud metadata service.
+	ownV4, ownV6 []netip.Prefix
 	// labels name each allowed range in the rules' comments.
 	labels   map[netip.Prefix]string
 	tcp, udp []int
@@ -197,10 +268,17 @@ func (f *HostFirewall) plan() (*firewallPlan, error) {
 			return
 		}
 		p.labels[pr] = label
+		own := label != firewallAllowLabel
 		if pr.Addr().Is4() {
 			p.allowV4 = append(p.allowV4, pr)
+			if own {
+				p.ownV4 = append(p.ownV4, pr)
+			}
 		} else {
 			p.allowV6 = append(p.allowV6, pr)
+			if own {
+				p.ownV6 = append(p.ownV6, pr)
+			}
 		}
 	}
 	for _, pr := range net.pods {
@@ -461,15 +539,16 @@ func ParseFirewallAllow(s string) (netip.Prefix, error) {
 // rules is the iptables-restore input for one family: the whole chain,
 // replaced in one step.
 func (p *firewallPlan) rules(v6 bool) string {
-	allow := p.allowV4
+	allow, own, md := p.allowV4, p.ownV4, MetadataV4
 	if v6 {
-		allow = p.allowV6
+		allow, own, md = p.allowV6, p.ownV6, MetadataV6
 	}
 	var b strings.Builder
 	b.WriteString("# Written by hatchyard up and hatchyard upgrade, which rewrite it.\n")
 	b.WriteString("# Loaded by " + FirewallUnit + " with iptables-restore --noflush: it replaces\n")
-	b.WriteString("# the " + FirewallChain + " chain and touches no other. To let a machine in,\n")
-	b.WriteString("# add it to firewallAllow in hatchyard.yaml and run: sudo hatchyard upgrade\n")
+	b.WriteString("# the " + FirewallChain + " and " + MetadataChain + " chains and touches no\n")
+	b.WriteString("# other. To let a machine in, add it to firewallAllow in hatchyard.yaml\n")
+	b.WriteString("# and run: sudo hatchyard upgrade\n")
 	b.WriteString("*filter\n")
 	b.WriteString(":" + FirewallChain + " - [0:0]\n")
 	b.WriteString("-A " + FirewallChain + ` -i lo -m comment --comment "hatchyard: this server itself" -j RETURN` + "\n")
@@ -485,6 +564,14 @@ func (p *firewallPlan) rules(v6 bool) string {
 	fmt.Fprintf(&b, "-A %s -p tcp -m multiport --dports %s -m comment --comment \"hatchyard: Kubernetes control ports\" -j DROP\n", FirewallChain, joinPorts(p.tcp))
 	fmt.Fprintf(&b, "-A %s -p udp -m multiport --dports %s -m comment --comment \"hatchyard: Kubernetes overlay ports\" -j DROP\n", FirewallChain, joinPorts(p.udp))
 	b.WriteString("COMMIT\n")
+	// The apps never reach the cloud metadata service (see the top of
+	// this file for why mangle PREROUTING).
+	b.WriteString("*mangle\n")
+	b.WriteString(":" + MetadataChain + " - [0:0]\n")
+	for _, pr := range own {
+		fmt.Fprintf(&b, "-A %s -s %s -d %s -m comment --comment \"hatchyard: %s to the cloud metadata service\" -j DROP\n", MetadataChain, pr, md, p.labels[pr])
+	}
+	b.WriteString("COMMIT\n")
 	return b.String()
 }
 
@@ -496,22 +583,32 @@ func joinPorts(ports []int) string {
 	return strings.Join(s, ",")
 }
 
-// jumpArgs are the arguments, after the program, that check for the jump
-// from INPUT and that add it at the top.
-func jumpArgs() (check, insert []string) {
-	return []string{"-w", "-C", "INPUT", "-j", FirewallChain}, []string{"-w", "-I", "INPUT", "1", "-j", FirewallChain}
+// args are the arguments, after the program, that check for the jump and
+// that add it at the top of its chain.
+func (j firewallJump) args() (check, insert []string) {
+	pre := []string{"-w"}
+	if j.table != "filter" {
+		pre = append(pre, "-t", j.table)
+	}
+	check = append(append([]string(nil), pre...), "-C", j.from, "-j", j.chain)
+	insert = append(append([]string(nil), pre...), "-I", j.from, "1", "-j", j.chain)
+	return check, insert
 }
 
 // unit is hatchyard-firewall.service.
 func (f *HostFirewall) unit(p *firewallPlan) string {
-	check, insert := jumpArgs()
 	lines := func(t iptables, rules string, optional bool) string {
 		dash := ""
 		if optional {
 			dash = "-"
 		}
-		return fmt.Sprintf("ExecStart=%s%s -w --noflush %s\nExecStart=%s/bin/sh -c '%s %s 2>/dev/null || %s %s'\n",
-			dash, t.restore, systemdWord(rules), dash, t.cmd, strings.Join(check, " "), t.cmd, strings.Join(insert, " "))
+		s := fmt.Sprintf("ExecStart=%s%s -w --noflush %s\n", dash, t.restore, systemdWord(rules))
+		for _, j := range firewallJumps {
+			check, insert := j.args()
+			s += fmt.Sprintf("ExecStart=%s/bin/sh -c '%s %s 2>/dev/null || %s %s'\n",
+				dash, t.cmd, strings.Join(check, " "), t.cmd, strings.Join(insert, " "))
+		}
+		return s
 	}
 	execs := lines(p.v4, f.rulesPath(false), false)
 	if p.v6 != nil {
@@ -614,7 +711,7 @@ func (f *HostFirewall) Ensure(ctx context.Context, log func(string)) error {
 	if err := f.checkLive(ctx, p); err != nil {
 		return err
 	}
-	log("Closed the Kubernetes ports (6443, 10250 and the others) to other machines; ports 80 and 443 stay open.")
+	log(firewallDoneLine)
 	return nil
 }
 
@@ -637,17 +734,19 @@ func (f *HostFirewall) ApplyNow(ctx context.Context, log func(string)) error {
 	if p.v6 != nil {
 		fams, paths = append(fams, *p.v6), append(paths, f.rulesPath(true))
 	}
-	check, insert := jumpArgs()
 	for i, t := range fams {
 		c, cancel := context.WithTimeout(ctx, firewallApplyWait)
 		if _, err := f.run(c, t.restore, "-w", "--noflush", paths[i]); err != nil {
 			cancel()
 			return fmt.Errorf("could not load the firewall rules in %s: %v", paths[i], err)
 		}
-		if _, err := f.run(c, t.cmd, check...); err != nil {
-			if _, err := f.run(c, t.cmd, insert...); err != nil {
-				cancel()
-				return fmt.Errorf("could not add the jump to %s in INPUT: %v", FirewallChain, err)
+		for _, j := range firewallJumps {
+			check, insert := j.args()
+			if _, err := f.run(c, t.cmd, check...); err != nil {
+				if _, err := f.run(c, t.cmd, insert...); err != nil {
+					cancel()
+					return fmt.Errorf("could not add the jump to %s in %s: %v", j.chain, j.from, err)
+				}
 			}
 		}
 		cancel()
@@ -655,14 +754,16 @@ func (f *HostFirewall) ApplyNow(ctx context.Context, log func(string)) error {
 	if err := f.checkLive(ctx, p); err != nil {
 		return err
 	}
-	log("Closed the Kubernetes ports (6443, 10250 and the others) to other machines; ports 80 and 443 stay open.")
+	log(firewallDoneLine)
 	return nil
 }
 
 // Persistent reports whether the units that keep the rules after a restart
-// are written and turned on.
+// are written and turned on. A unit written before the metadata chain
+// loads it but adds no jump to it, so it does not count.
 func (f *HostFirewall) Persistent() bool {
-	return f.exists(f.unitPath(FirewallUnit)) && f.exists(f.unitPath(FirewallTimer)) &&
+	unit, err := f.readFile(f.unitPath(FirewallUnit))
+	return err == nil && strings.Contains(string(unit), "-j "+MetadataChain) && f.exists(f.unitPath(FirewallTimer)) &&
 		f.exists(f.unitPath("multi-user.target.wants/"+FirewallUnit)) &&
 		f.exists(f.unitPath("timers.target.wants/"+FirewallTimer))
 }
@@ -690,7 +791,7 @@ func (f *HostFirewall) Check(ctx context.Context) error {
 		return err
 	}
 	if !f.Persistent() {
-		return fmt.Errorf("%w after a restart: %s or %s is missing or not turned on", ErrFirewallMissing, FirewallUnit, FirewallTimer)
+		return fmt.Errorf("%w after a restart: %s or %s is missing, not turned on, or from an older Hatchyard", ErrFirewallMissing, FirewallUnit, FirewallTimer)
 	}
 	return nil
 }
@@ -698,26 +799,115 @@ func (f *HostFirewall) Check(ctx context.Context) error {
 // checkLive reads each family's filter table and checks the chain.
 func (f *HostFirewall) checkLive(ctx context.Context, p *firewallPlan) error {
 	type fam struct {
-		t     iptables
-		allow []netip.Prefix
-		name  string
+		t          iptables
+		allow, own []netip.Prefix
+		md         netip.Prefix
+		name       string
 	}
-	fams := []fam{{p.v4, p.allowV4, "IPv4"}}
+	fams := []fam{{p.v4, p.allowV4, p.ownV4, MetadataV4, "IPv4"}}
 	if p.v6 != nil {
-		fams = append(fams, fam{*p.v6, p.allowV6, "IPv6"})
+		fams = append(fams, fam{*p.v6, p.allowV6, p.ownV6, MetadataV6, "IPv6"})
+	}
+	save := func(fm fam, table string) (string, error) {
+		c, cancel := context.WithTimeout(ctx, firewallApplyWait)
+		defer cancel()
+		out, err := f.run(c, fm.t.save, "-t", table)
+		if err != nil {
+			return "", fmt.Errorf("could not read the firewall rules with %s (run hatchyard as root): %v", fm.t.save, err)
+		}
+		return string(out), nil
 	}
 	for _, fm := range fams {
-		c, cancel := context.WithTimeout(ctx, firewallApplyWait)
-		out, err := f.run(c, fm.t.save, "-t", "filter")
-		cancel()
+		out, err := save(fm, "filter")
 		if err != nil {
-			return fmt.Errorf("could not read the firewall rules with %s (run hatchyard as root): %v", fm.t.save, err)
+			return err
 		}
-		if why := firewallGap(string(out), fm.allow, p.tcp, p.udp); why != "" {
+		if why := firewallGap(out, fm.allow, p.tcp, p.udp); why != "" {
 			return fmt.Errorf("%w (%s: %s)", ErrFirewallMissing, fm.name, why)
+		}
+		if out, err = save(fm, "mangle"); err != nil {
+			return err
+		}
+		if why := metadataGap(out, fm.own, fm.md); why != "" {
+			return fmt.Errorf("%w (%s: %s)", ErrMetadataOpen, fm.name, why)
 		}
 	}
 	return nil
+}
+
+// metadataGap reads one family's mangle table, as iptables-save writes it,
+// and says what is wrong with the metadata chain, or "" when it holds:
+//   - PREROUTING jumps to the chain with no condition, and no rule before
+//     the jump accepts anything (an ACCEPT there would skip the chain);
+//   - the chain holds only DROP rules, and every one of own is dropped on
+//     its way to md by a rule with no other condition.
+func metadataGap(save string, own []netip.Prefix, md netip.Prefix) string {
+	chains := map[string][][]string{}
+	declared := false
+	for _, line := range strings.Split(save, "\n") {
+		f := ruleWords(line)
+		if len(f) >= 1 && f[0] == ":"+MetadataChain {
+			declared = true
+		}
+		if len(f) < 2 || f[0] != "-A" {
+			continue
+		}
+		chains[f[1]] = append(chains[f[1]], f[2:])
+	}
+	if !declared {
+		return "there is no " + MetadataChain + " chain"
+	}
+	jumped := false
+	for _, r := range chains["PREROUTING"] {
+		target, cond := after(r, "-j"), conditions(r)
+		if target == MetadataChain && len(cond) == 0 {
+			jumped = true
+			break
+		}
+		if target == "ACCEPT" {
+			return "a rule in PREROUTING accepts traffic before the jump to " + MetadataChain
+		}
+	}
+	if !jumped {
+		return "PREROUTING does not jump to " + MetadataChain
+	}
+	dropped := map[netip.Prefix]bool{}
+	for _, r := range chains[MetadataChain] {
+		target, cond := after(r, "-j"), conditions(r)
+		if target != "DROP" {
+			return "a rule in " + MetadataChain + " does something Hatchyard did not put there (-j " + target + ")"
+		}
+		var src, dst string
+		ok := len(cond) == 4
+		for i := 0; ok && i+1 < len(cond); i += 2 {
+			switch cond[i] {
+			case "-s", "--source":
+				src = cond[i+1]
+			case "-d", "--destination":
+				dst = cond[i+1]
+			default:
+				ok = false
+			}
+		}
+		if !ok {
+			continue
+		}
+		s, serr := parseSaveSource(src)
+		d, derr := parseSaveSource(dst)
+		if serr == nil && derr == nil && d == md {
+			dropped[s] = true
+		}
+	}
+	var open []string
+	for _, pr := range own {
+		if !dropped[pr] {
+			open = append(open, pr.String())
+		}
+	}
+	if len(open) > 0 {
+		return "these ranges still reach the cloud metadata service: " + strings.Join(open, ", ")
+	}
+	return ""
 }
 
 // firewallGap reads one family's filter table, as iptables-save writes it,

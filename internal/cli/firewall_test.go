@@ -133,6 +133,12 @@ func TestFirewallStatusLine(t *testing.T) {
 	if ok || line != want {
 		t.Fatalf("missing:\n%q\nwant\n%q", line, want)
 	}
+	fw.checkErr = fmt.Errorf("%w (IPv4: PREROUTING does not jump to HATCHYARD-METADATA)", cluster.ErrMetadataOpen)
+	line, ok = firewallLine(context.Background(), "/etc/hatchyard", k3s)
+	want = "Firewall: The rule that keeps apps from reaching the cloud metadata service (169.254.169.254), which holds the server's first-boot settings, is not in place (IPv4: PREROUTING does not jump to HATCHYARD-METADATA). Put it back with: sudo hatchyard upgrade"
+	if ok || line != want {
+		t.Fatalf("metadata open:\n%q\nwant\n%q", line, want)
+	}
 	fw.checkErr = errors.New("could not read the firewall rules with /usr/sbin/iptables-save: exit status 4")
 	if line, ok := firewallLine(context.Background(), "/etc/hatchyard", k3s); ok || !strings.HasPrefix(line, "Firewall: could not check it (could not read") {
 		t.Fatalf("unreadable: %q", line)

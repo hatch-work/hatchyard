@@ -7,6 +7,10 @@
 // on the server, joined to it by a veth pair with addresses of its own
 // (198.51.100.0/30), that connects to the server's main address: to the
 // firewall it is traffic from outside, on an interface that is not lo.
+// It also checks that a pod cannot reach the cloud metadata service
+// (169.254.169.254), even with a NetworkPolicy that allows all its
+// outgoing traffic, while the server itself still can when the cloud has
+// one.
 // It needs root, Linux, iproute2, bash, and the server's k3s; it pulls
 // curlimages/curl. Run it by hand on a throwaway server:
 //
@@ -16,6 +20,7 @@ package livetest
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"runtime"
@@ -151,5 +156,49 @@ func TestLiveFirewall(t *testing.T) {
 		if code != "200" && code != "401" && code != "403" {
 			t.Errorf("a %s pod could not reach the API at %s: %q", c.name, svc, code)
 		}
+	}
+
+	// 5. The cloud metadata service: the server reaches it, when the cloud
+	// has one; a pod never does, not even one whose NetworkPolicy allows
+	// all its outgoing traffic (kube-router then ACCEPTs it in FORWARD,
+	// which the mangle table's drop does not depend on).
+	const metadata = "http://169.254.169.254/"
+	hc := &http.Client{Timeout: 5 * time.Second}
+	// cloud-init names the cloud it found; one that is not a local or
+	// container source has a metadata service.
+	cloudID := ""
+	if b, err := os.ReadFile("/run/cloud-init/cloud-id"); err == nil {
+		cloudID = strings.TrimSpace(string(b))
+	}
+	hasMetadata := cloudID != "" && cloudID != "none" && cloudID != "lxd" && !strings.HasPrefix(cloudID, "nocloud")
+	if resp, err := hc.Get(metadata); err == nil {
+		resp.Body.Close()
+		t.Logf("the server reaches the metadata service (HTTP %d)", resp.StatusCode)
+	} else if hasMetadata {
+		t.Errorf("the server (cloud %q) cannot reach its metadata service: %v", cloudID, err)
+	} else {
+		t.Logf("this server has no metadata service it can reach (%v); a pod's refusal below proves less", err)
+	}
+	policy := exec.CommandContext(ctx, "k3s", "kubectl", "--kubeconfig", cluster.K3sKubeconfig, "apply", "-n", fwPodNS, "-f", "-")
+	policy.Stdin = strings.NewReader(`apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: all-egress
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+`)
+	if out, err := policy.CombinedOutput(); err != nil {
+		t.Fatalf("kubectl apply the NetworkPolicy: %v\n%s", err, out)
+	}
+	got := kubectl("run", "fw-metadata", "-n", fwPodNS, "--image=curlimages/curl:8.11.1", "--restart=Never", "--rm", "-i", "--quiet",
+		`--overrides={"spec":{"automountServiceAccountToken":false}}`, "--command", "--",
+		"sh", "-c", "curl -s --max-time 5 -o /dev/null -w '%{http_code}' "+metadata+" || echo ' unreachable'")
+	if !strings.Contains(got, "unreachable") {
+		t.Errorf("a pod reached the cloud metadata service: %q", got)
 	}
 }

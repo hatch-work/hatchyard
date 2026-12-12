@@ -2,7 +2,8 @@ package cli
 
 // The host firewall (cluster/firewall.go, docs/install.md "Firewall"): up
 // and upgrade close k3s's ports (6443, 10250 and the others) to other
-// machines, and status says when that is no longer so.
+// machines and the cloud metadata service to the apps, and status says
+// when either is no longer so.
 
 import (
 	"context"
@@ -82,7 +83,7 @@ func firewallLine(ctx context.Context, dir string, cfg *config.Install) (string,
 	switch {
 	case err == nil:
 		return "", true
-	case errors.Is(err, cluster.ErrFirewallMissing):
+	case errors.Is(err, cluster.ErrFirewallMissing), errors.Is(err, cluster.ErrMetadataOpen):
 		return "Firewall: " + upperFirst(sentence(err)) + " Put it back with: sudo hatchyard upgrade", false
 	}
 	return "Firewall: could not check it (" + strings.TrimSuffix(sentence(err), ".") + ").", false
