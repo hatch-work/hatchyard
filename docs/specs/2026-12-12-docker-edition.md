@@ -1,0 +1,725 @@
+# Hatchyard on Docker: the self-host edition
+
+**Status:** design, 2026-12-12. No code yet. Choices are marked as rulings
+(D1, D2, ...) with what they cost if wrong.
+
+## 0. Why, and the short version
+
+The owner, 2026-12-12: people who self-host want something that works out of
+the box, on one machine. Docker solves that. No hand-added servers, no
+blue/green, no multi-node.
+
+Today self-hosting means `hatchyard up`: k3s, Traefik, a gateway pod, an
+installer agent under systemd, a firewall, building blocks on demand, data
+disks, park and restore. That is the right machinery for the hosted fleet we
+run. It is too much for one person with one box.
+
+So there are two editions from now on:
+
+| | Hosted (hatchyard.dev) | Docker edition (self-host) |
+|---|---|---|
+| Who runs it | us | the user, on one machine |
+| Runs apps on | a fleet of k3s servers Hatchyard creates and manages ([fleet placement](2026-12-12-fleet-placement.md)) | the local Docker daemon |
+| Console, gateway, MCP | console on hatchyard.dev, a gateway per server | one container, one process |
+| Installs | `docker compose up -d` with one file (or the install script, which does that) | |
+| Catalog | the same `recipes/<app>/recipe.yaml`, rendered to Kubernetes | the same recipes, rendered to containers, volumes and networks |
+| Deploys | as today | replace the container, health check, keep the old one until the new one is healthy |
+| "Add your own server" | removed from the product (section 7) | not a thing: the box is the server |
+
+The decisions, in one place:
+
+- **D1.** One image, one compose file, four fixed containers: `hatchyard` (console + gateway + MCP), `runner` (the only holder of the Docker socket, no network), `caddy` (TLS and routing) and, made on demand by the runner, the shared databases. Section 3.
+- **D2.** Caddy, not Traefik, for TLS: on-demand certificates gated by an "ask" URL, and an admin API on a unix socket, so the proxy needs no Docker socket. Section 2.3.
+- **D3.** Recipes stay one source. A second renderer (`internal/engine/dockerrender`) turns a resolved recipe into containers; the engine core is shared behind a `Runtime` interface. Section 6.
+- **D4.** Every container spec is built from a zero value and checked by an allowlist guard just before it is created. Recipes can never ask for privileged, host network, host mounts, devices or added capabilities. Section 4.
+- **D5.** Each app gets its own network. Only Caddy and the shared database instances join app networks; apps never share one. Section 4.4.
+- **D6.** No builds in the Docker edition in Phase 1 or 2. Catalog apps first, like the hosted plan's early customers. A sketch for later is in section 5.4.
+- **D7.** Backups are "back up this box": Hatchyard's data volume, every app volume and the database dumps, into one restic repository. Phase 2.
+- **D8.** `hatchyard up` (k3s) stays, because the hosted fleet runs it. For self-hosters it is called the "server edition" and no longer recommended.
+
+## 1. Words
+
+| Word | Meaning |
+|---|---|
+| **Box** | The one machine with Docker where the Docker edition runs. |
+| **Runner** | The `runner` container: the engine with the Docker renderer. It alone talks to the Docker daemon. |
+| **Standalone** | The `hatchyard` container: console, gateway and MCP in one process (`hatchyard standalone`). |
+| **Domain mode** | The box has a domain; Caddy gets certificates. |
+| **Local mode** | No domain: everything answers on `http://*.localhost:8080`, on this computer only. For trying it on a laptop. |
+
+## 2. The first five minutes
+
+### 2.1 On a Linux server (domain mode)
+
+Needs: Ubuntu 22.04 or 24.04 (any Linux with Docker Engine 25 or newer and
+the compose plugin works; those two are tested), 2 CPUs, 4 GB memory, 20 GB
+free disk, ports 80 and 443 open, and two DNS records pointing at the box:
+`yard.example.com` and `*.example.com` (or one record per app; the console
+says which name to add when an app's address does not answer yet).
+
+```sh
+curl -fsSL https://github.com/hatch-work/hatchyard/releases/latest/download/install.sh \
+  | sh -s -- --docker --domain example.com --email you@example.com
+```
+
+What the script does, and prints as it goes:
+
+1. Checks Docker is there and new enough, the compose plugin is there, ports
+   80 and 443 are free, and the names resolve to this box. Each failure says
+   what is wrong and what to run. It never installs Docker itself; it prints
+   the one command from Docker's documentation instead.
+2. Downloads the release's `compose.yaml` (images pinned by digest) and
+   checks its signature, the same way release files are checked today.
+3. Writes `/opt/hatchyard/compose.yaml` and `/opt/hatchyard/.env` (domain,
+   email, mode). Nothing else on the host.
+4. `docker compose -p hatchyard up -d`, waits for `/healthz`.
+5. Prints:
+
+```
+Hatchyard is running.
+  Console:  https://console.example.com
+  MCP:      https://yard.example.com/mcp
+Make the first admin (this link works once, for 24 hours):
+  https://console.example.com/setup?token=...
+A new link at any time: docker compose -p hatchyard exec hatchyard hatchyard setup-link
+```
+
+People with the binary get the same with `hatchyard up --docker --domain
+example.com --email you@example.com`. Someone who prefers to do it by hand
+downloads `compose.yaml`, writes the two lines of `.env` and runs
+`docker compose up -d`; the setup link is in `docker compose logs hatchyard`.
+
+The first admin opens the link, sets a password, and lands on an empty
+workspace with the catalog. Installing Uptime Kuma from the console takes
+under two minutes on a fresh box (image pull included). **Connect your AI**
+shows the MCP address, a **Make a key** button and the sign-in option.
+
+### 2.2 On a laptop with Docker Desktop (local mode)
+
+macOS and Windows (WSL 2 backend), Docker Desktop 4.30 or newer:
+
+```sh
+curl -fsSL https://github.com/hatch-work/hatchyard/releases/latest/download/compose.yaml -o compose.yaml
+docker compose -p hatchyard up -d
+docker compose -p hatchyard logs hatchyard | grep setup
+```
+
+On Windows the same works in PowerShell with `curl.exe`; the guide gives both.
+No `.env` means local mode:
+
+- Console at `http://console.localhost:8080`, MCP at
+  `http://yard.localhost:8080/mcp`, apps at `http://<prefix>.localhost:8080`.
+  `http://localhost:8080` redirects to the console.
+- Caddy publishes `127.0.0.1:8080` only. Nothing is reachable from the
+  network.
+- Chrome, Edge and Firefox resolve `*.localhost` to this computer by
+  themselves. Safari and some tools do not; the guide says to add the names
+  to the hosts file, and the console's app page shows the exact line.
+- Claude Code and other local MCP clients connect with a key, or with sign-in
+  (http on localhost is allowed for both the resource and the redirect).
+  Clients that run in the cloud cannot reach a laptop; the page says so
+  instead of offering them.
+- The health page carries one line: "Local mode: for trying Hatchyard on this
+  computer. Apps can reach your local network." (section 4.5 says why).
+
+### 2.3 TLS: Caddy (Ruling D2)
+
+Caddy terminates TLS for the console, the gateway and every app.
+
+- **Why Caddy.** On-demand TLS: a certificate is fetched the first time a
+  name is visited, and only if Hatchyard's ask URL says yes. That covers app
+  hosts and an app's own custom domains without a DNS provider API and
+  without Hatchyard handling certificates. Its admin API listens on a unix
+  socket, so Hatchyard changes routes without a network port and without
+  Caddy ever seeing the Docker socket. HTTP to HTTPS redirects, renewals and
+  OCSP stapling are its defaults.
+- **Why not Traefik.** Its Docker provider needs the Docker socket (a second
+  root-equivalent holder, which section 4 refuses). Without it, its file or
+  HTTP providers work, but it has no on-demand certificates, so every new app
+  host waits for a config reload and a certificate run up front, and custom
+  domains need more code on our side.
+- **Cost if wrong:** routing code is written against Caddy's JSON config.
+  It is one file in `internal/dockerrt/caddy.go`; replacing the proxy means
+  replacing that file and the compose service.
+
+The ask URL is `http://hatchyard:8081/internal/tls-ask?domain=<name>` on the
+front network (section 3.2). It answers 200 only for `console.<domain>`,
+`yard.<domain>`, the hosts of installed apps that are published, and custom
+domains whose check passed; 404 for anything else. Let's Encrypt's rate
+limits are therefore spent only on names we serve.
+
+Local mode has no TLS: Caddy serves plain HTTP on 8080, cookies are not
+marked Secure in that mode only, and the console refuses to start in local
+mode on anything but a loopback-published port (the runner checks Caddy's
+published address at start).
+
+## 3. Architecture
+
+### 3.1 Containers
+
+```
+                internet / browser / AI client
+                          |
+                     :443 / :80          (local mode: 127.0.0.1:8080)
+                   +-------------+
+                   |    caddy    |---------- joins every app network
+                   +-------------+
+                     | front net
+                   +-------------+         +-----------+
+                   |  hatchyard  |         |  runner   |  network: none
+                   | console +   |         |  engine + |----- /var/run/docker.sock
+                   | gateway+MCP |         |  docker   |
+                   +-------------+         +-----------+
+                         \  unix sockets in the run volume  /
+                          \_______________________________/
+                                         |
+          app networks:  [hy-a-<app1>: app1 (+ its dedicated deps), caddy, shared pg]
+                         [hy-a-<app2>: app2, caddy]  ...
+```
+
+| Container | Image | Mounts | Networks | Published |
+|---|---|---|---|---|
+| `hatchyard` | `ghcr.io/hatch-work/hatchyard-docker@sha256:...` | `hatchyard-data:/data`, `hatchyard-run:/run/hatchyard` | `hy-front` | nothing |
+| `runner` | same image | `/var/run/docker.sock`, `hatchyard-run:/run/hatchyard`, `caddy-admin:/run/caddy` | none | nothing |
+| `caddy` | `caddy` by digest | `caddy-data:/data`, `caddy-admin:/run/caddy` | `hy-front`, and every app network | 80, 443 (local: 127.0.0.1:8080) |
+| shared databases | the `postgres` / `mysql` recipe images | their own volume | every consumer's app network | nothing |
+| apps | the recipe's image | their own named volumes, the probe volume (read-only) | their own app network | nothing |
+
+Compose owns the first three. The runner owns everything else and touches
+only objects that carry its label `work.hatch.managed=1`. Other containers on
+the box are never listed, changed or removed.
+
+### 3.2 Why two Hatchyard containers (Ruling D1)
+
+The owner asked for console and gateway in one container talking to Docker
+directly. Console, gateway and MCP are one process (3.4). The Docker part is
+split off into the runner, from the same image and the same compose file,
+for one reason: **the Docker socket is root on the host, and the standalone
+process faces the internet.** A bug in any page or tool handler must not be a
+root shell. The runner has no network interface at all (`network_mode:
+none`), listens on nothing but a unix socket, and accepts only typed requests
+(section 6.3). It is today's agent: the gateway queues work, the agent runs
+it. Here it runs the Docker renderer instead of k3s.
+
+It is still one package and one command for the user. Cost if wrong: one more
+line in `docker compose ps`. If the owner wants a single container anyway,
+the fallback is the same split inside one container by user id (standalone as
+one uid without the socket's group, runner as another with it); weaker,
+because they share a filesystem.
+
+### 3.3 Networks
+
+- `hy-front`: Caddy and standalone. Not internal, so standalone can send mail
+  and fetch the signed catalog index.
+- `hy-a-<app id>`: one per installed app, made by the runner. Its subnet is a
+  /27 the runner picks from one private /16 chosen at first start that
+  overlaps no host route and no existing Docker network (kept in the runner's
+  state on `/data`, see 3.5). That gives room for 2048 apps and avoids
+  Docker's default pool, which runs out at about 30 networks. IPv6 off.
+- The runner: no network. Standalone and runner talk over two unix sockets in
+  the `hatchyard-run` volume (a tmpfs volume that only they mount):
+  - `agent.sock`, served by standalone: the install queue, reports and the
+    box report (today's agent routes, over a unix socket instead of https).
+  - `runtime.sock`, served by the runner: the reads and controls the gateway
+    needs (section 6.3).
+- The agent key is made by standalone at each start and passed in the run
+  volume, readable only by the runner's user. The runtime socket accepts only
+  standalone's user (`SO_PEERCRED` check), the agent socket only the runner's.
+
+### 3.4 One process: console, gateway and MCP
+
+`hatchyard standalone` runs today's gateway (`serve`) and console
+(`console`) in one process:
+
+- **Two names, one listener.** Requests are routed by Host: `yard.<domain>`
+  to the gateway handler (MCP at `/mcp`, its `/api/*`, the protected resource
+  metadata), `console.<domain>` to the console. Two names keep the two
+  cookie jars and route tables apart exactly as on the hosted service, so no
+  path can collide and the gateway never sees a console cookie. `console`
+  and `yard` are already reserved host labels.
+- **The console reaches the gateway in memory.** The gateway client gets an
+  in-process transport that calls the gateway's handler directly. All of the
+  console's gateway code (`internal/gateway/client`) runs unchanged; nothing
+  crosses a network.
+- **One workspace, made at first start.** Standalone makes the operator key,
+  stores it sealed in the console database, and creates the one install row
+  and one team (one team per account holds anyway). There is no "Add an
+  install" form.
+- **Sign-in for MCP clients works the same.** The console is the
+  authorization server, the gateway trusts it. Standalone sets the trusted
+  issuer in-process at start (issuer `https://console.<domain>`, audience
+  `https://yard.<domain>`); there is no sweep.
+- **Sign in with Hatchyard for apps** (the console's OIDC) works unchanged.
+  Apps call the token endpoint by its public name. In domain mode that leaves
+  through the box's address and comes back through Caddy, which section 4.5
+  allows (ports 80/443 of the host only). In local mode `console.localhost`
+  would resolve to the app itself, so the runner gives Caddy the network
+  aliases `console.localhost` and `yard.localhost` on every app network, and
+  Caddy listens on 8080 inside too, so the same URL works from a browser and
+  from an app.
+- **People.** Accounts by invite, the first admin from the setup link,
+  Admin/Developer/Contributor roles, the credential vault: as today. Mail is
+  optional: with SMTP set (the same secrets files on `/data/secrets`), invites
+  and Needs-you are mailed; without it the console shows the invite link to
+  copy.
+- **Edition, not flags.** The console gets `Edition: docker` from the
+  standalone command. It decides what the navigation shows (section 5); it is
+  not an on/off switch for fixes. Billing, domain buying and ordering stay
+  off simply because their files are absent, as today.
+
+### 3.5 Where state lives
+
+| What | Where |
+|---|---|
+| Gateway database, console database, both master keys, policy, call archive, the runner's state (network range, previous container ids) | volume `hatchyard-data`, mounted at `/data` in standalone. The runner keeps its small state through standalone (agent API), so it needs no data mount. |
+| App data | one named volume per recipe volume: `hy-<app id>-<volume>`, labelled with the app id and volume name |
+| Shared databases | `hy-shared-<instance>-data` |
+| Certificates | `caddy-data` |
+| Sockets, agent key | `hatchyard-run` (tmpfs, gone at reboot, made again at start) |
+
+Two SQLite files stay two files: their schemas and migrations stay as they
+are. "Back up this box" (section 5) covers every volume above but the run
+volume.
+
+### 3.6 Deploy, upgrade, remove
+
+- **Install.** Pull the image by digest; make the network and volumes;
+  prepare the volumes (3.7); start dependencies first, each waited for
+  healthy; start the app; run its bootstrap; then add its routes to Caddy. An
+  app that waits for manual setup gets no route until it is published, as
+  today.
+- **Change or upgrade** (a new image digest, env, size or secret): pull first;
+  back up first when the recipe says `upgrade.backup`; stop the old container
+  and rename it `<name>-prev`; start the new one on the same volumes; wait for
+  healthy within the recipe's `health.start` plus the pull grace. Healthy:
+  remove `-prev`. Not healthy: remove the new one, start `-prev` again, report
+  the failure with its last 50 log lines (scrubbed). Downtime is the app's
+  start time. `strategy: bluegreen` recipes are deployed this way on Docker;
+  the hosted edition is unchanged.
+- **Restart / stop / start.** Container restart, stop (state `stopped`, the
+  route answers the existing "stopped" page, served by standalone through
+  Caddy), start.
+- **Remove.** Containers and network go; volumes are kept and labelled
+  `work.hatch.kept=<time>` unless purged. Kept data is never deleted on its
+  own (owner, 2026-12-11). `app install --use-kept-data` works as today.
+
+### 3.7 Volume ownership
+
+Kubernetes makes a volume owned by the app's user through `fsGroup`. Docker
+does not. Before an app with `run.user` first uses a volume, the runner runs a
+one-shot Hatchyard container (`hatchyard volume-prepare`, network none, only
+`CAP_CHOWN` and `CAP_FOWNER`, the volume mounted) that sets the owner when the
+top folder's owner differs, like `FSGroupChangeOnRootMismatch`. It is
+Hatchyard's own fixed container under its own guard profile (4.2), never
+built from a recipe.
+
+### 3.8 Health checks and bootstrap requests without network legs
+
+The runner has no network, and must not share one with apps. So:
+
+- The runner fills a read-only volume `hatchyard-probe` with `hy-probe`, a
+  small static binary from the same image, and every app mounts it at
+  `/.hatchyard/probe` read-only.
+- A recipe's `health.http` / `health.tcp` becomes a Docker `HEALTHCHECK`
+  running `hy-probe` against the container's own address (not 127.0.0.1, so
+  an app that listens only on its interface address still passes).
+  `health.exec` runs the recipe's command directly. The runner reads the
+  state from Docker.
+- Bootstrap steps and setup checks (including the socket.io check) run as an
+  exec of `hy-probe request` in the app container, with the request as JSON
+  on stdin and the answer on stdout, capped at the engine's `maxBody`. Nothing
+  a person types ever reaches an argument list.
+- Shared database SQL runs as today: the fixed commands from
+  `internal/shareddb`, by exec in the instance container, input on stdin.
+
+None of this is a general exec. No MCP tool, API or page can run a command in
+a container.
+
+## 4. Docker daemon security
+
+### 4.1 Who holds the socket
+
+Only the runner. It is never mounted into standalone, Caddy, a shared
+database or an app; the guard (4.2) refuses any mount whose source is a
+socket or any path at all. The runner runs as a non-root user with the
+socket's group: its entrypoint starts as root only to read the socket's group
+id, then drops to that user (the console image already starts this way for
+its volume). Read-only root filesystem, every capability dropped, no network.
+
+### 4.2 The guard (Ruling D4)
+
+`internal/dockerrt.CheckSpec(spec, profile)` runs immediately before every
+container create, after the renderer. It is an allowlist: the renderer starts
+from a zero `HostConfig`, and a test fails if the renderer sets any field the
+guard does not know. For the `app` profile it refuses:
+
+- `Privileged`, any `CapAdd` except `NET_BIND_SERVICE` for a root program on
+  a port below 1024 (the Kubernetes rule), `Devices`, `DeviceRequests`;
+- network modes `host`, `container:*`, or any network not the app's own;
+- `PidMode`, `IpcMode`, `UTSMode`, `UsernsMode`, `CgroupnsMode` set to host;
+  `CgroupParent`, `Runtime`, `Sysctls`, `OomKillDisable`;
+- mounts of type `bind` (any host path), volume drivers other than `local`,
+  volumes not labelled for this app (except the probe volume, read-only);
+- published ports (only Caddy publishes);
+- `SecurityOpt` other than `no-new-privileges:true` (so no seccomp or AppArmor
+  unconfined);
+- an image not pinned by digest, or a digest not in the verified recipe;
+- a missing memory limit, or a user other than the recipe's `run.user`.
+
+The `volume-prepare`, `netguard` (4.5) and backup helper containers have their
+own narrow profiles, each with a test. Recipes still pass today's checks
+(only recipes built into the binary, bytes matching the recorded digest).
+
+### 4.3 What every app container gets
+
+| Recipe | Container |
+|---|---|
+| `run.user: N` | `User: N:N`; uid 0 is shown as "runs as root" as today |
+| `readOnlyRoot: true` | `ReadonlyRootfs`, plus a tmpfs (size-capped) for each `run.tmp` path |
+| always | `CapDrop: ALL`, `no-new-privileges`, Docker's default seccomp and AppArmor profiles, `PidsLimit: 1024`, `RestartPolicy: unless-stopped`, json-file logs capped at 3 x 10 MB |
+| `sizes.<size>.cpu` | `NanoCpus` |
+| `sizes.<size>.memory` | `Memory`, and `MemorySwap` equal to it (no swap) |
+| `sizes.<size>.reserve` | `MemoryReservation` |
+| `sizes.<size>.storage` | not enforced (see 4.6) |
+
+### 4.4 Networks between apps (Ruling D5)
+
+- An app and the dependencies installed for it alone (`dedicated`, or a
+  non-shared requirement) share the app's network, as they share a namespace
+  today.
+- A shared database instance joins each consumer's network. Consumers never
+  share a network with each other, so app A cannot reach app B through the
+  database's network. Each consumer has its own database and login, as today.
+- Caddy joins every app network to reach public ports.
+- A wire of an app stack (one app reaches another) connects the reaching app
+  to the other's network. Unlike the Kubernetes NetworkPolicy this opens every
+  port of the other app, not one. Written down as a known difference; stacks
+  are not in Phase 1 anyway.
+- Standalone and the runner are on no app network.
+
+### 4.5 Egress
+
+On Linux, the runner keeps rules in Docker's `DOCKER-USER` chain, applied by a
+one-shot `hatchyard netguard` container (host network, `NET_ADMIN` only,
+Hatchyard's own image and profile). For traffic from the Hatchyard /16:
+
+- allow replies, and traffic that stays on the same app network;
+- allow the host's own addresses on TCP 80 and 443 only (Caddy, for an app
+  that calls another app or the console by its public name);
+- drop the rest of the host's addresses, link-local (the cloud metadata
+  address), RFC 1918, CGNAT and IPv6 unique-local ranges: the same blocked
+  ranges as `generate.BlockedV4/BlockedV6`;
+- allow the internet.
+
+The runner applies them at start and checks them every 5 minutes (Docker
+rebuilds its chains on restart). If it cannot (an unknown firewall backend),
+it refuses to start apps and the health page says why and what to do.
+
+**Per-app allowlists (only these destinations) are not feasible with Docker
+alone**: its filtering is by address, and allowlists are by name. They need
+an egress proxy per app on an internal network. That is the "client network
+only" design the owner asked for next; this layout leaves room for it (an app
+network can be made `internal: true` with a proxy as its only way out).
+
+Docker Desktop runs containers in a VM whose network the rules do not cover
+the same way. Local mode skips the rules and says so (2.2).
+
+### 4.6 Disk
+
+Docker's local volumes have no size limit on ordinary filesystems. The
+runner measures each volume (`/system/df`) every 10 minutes; the console
+shows use against the size, an app at 90% of its size gets a Needs-you item,
+and installs are refused when the box has less free disk than the sum of the
+new app's sizes plus 2 GB. Container logs are capped (4.3), and unused images
+are pruned after an upgrade.
+
+## 5. Features: kept, changed, dropped
+
+### 5.1 Kept as they are
+
+Catalog (embedded recipes, the signed Community index), the `apps.*` MCP
+tools, keys and grants, the policy file's app settings, call history (all 90
+kept days shown: the box is the owner's), the call archive, Needs-you, sign-in
+for MCP clients, Sign in with Hatchyard for apps, the credential vault, shared
+databases per box with dedicated opt-in, app stop/start/restart, custom
+domains for an app (Caddy on demand, ask-gated), the audit log, the first-run
+setup of apps, kept data on remove.
+
+Sizes are shown and chosen in the Docker edition: the owner of the box is the
+one paying for it (the hosted rule "sizes only on Enterprise" does not apply).
+
+### 5.2 Changed
+
+| Area | Hosted | Docker edition |
+|---|---|---|
+| Deploy | Kubernetes objects; blue/green for recipes that ask | replace with health check, `-prev` kept until healthy (3.6) |
+| Health page | nodes, pods, Traefik | the box: disk, memory, Docker version, egress rules, each app's container state |
+| Room (fits / does not fit) | node allocatable | box memory and disk, minus what installed apps reserve |
+| Logs | pod logs | container logs, through the runner |
+| Hatchyard upgrade | agent upgrade, signed release | pull the new images and recreate (5.3) |
+| Backups | per item, restic, from pods | per item, restic, from containers and volumes (Phase 2) |
+| Words | "pods" in a few tool descriptions | neutral words in both: "its containers are replaced" |
+
+### 5.3 Upgrades
+
+- **An app**: the catalog carries a newer revision; `app upgrade` or the
+  console's button pulls the new digest and deploys as in 3.6. Its volumes
+  stay. Automatic patch upgrades follow `upgrade.auto` as today.
+- **Hatchyard itself**: `docker compose pull && docker compose up -d` in
+  `/opt/hatchyard`, or the console's **Update Hatchyard** button (Phase 2).
+  The button makes the runner start a one-shot updater container that checks
+  the release's signature, copies the two SQLite files and keys aside, pulls
+  the pinned images, and recreates standalone, Caddy and finally the runner.
+  If standalone is not healthy within 2 minutes it puts the previous images
+  and the copied files back. Database migrations only append, as today.
+
+### 5.4 Dropped
+
+k3s; building blocks (Gitea, Jenkins, Argo CD, Rollouts, the registry) and
+their MCP tools; `kube.*` tools; stack templates and `templates.*` tools
+(they need the building blocks); firewall management; data disks,
+`move-data`, park, restore of a parked server, the setup record and recovery
+key; IP mode (owner: no IPs; local mode covers trying it); sleeping apps; the
+console link, check-ins and the upgrade sweep; ordering, billing, domain
+buying, netwatch, abuse handling; multi-node; the public marketplace front
+page and landing page (signed out, `/` is the sign-in page; the catalog is
+browsed signed in).
+
+**Builds (Ruling D6): not in Phase 1 or 2.** Early users install catalog
+apps; builds are the largest piece (Gitea, a builder, scans, a registry) and
+the owner said build/deploy on Docker can come later. When a user asks, the
+shape is: Gitea as a catalog recipe; each build a one-shot container running
+BuildKit rootless (no Docker socket) that pushes to a registry recipe on the
+box; gitleaks, semgrep and Trivy as one-shot containers under the same policy
+file; deploy as 3.6. Cost if wrong: a self-hoster who wants Hatch-style
+build-and-deploy waits for that phase or uses the hosted service.
+
+## 6. The engine: one core, two runtimes
+
+### 6.1 Today
+
+`internal/engine` (deploy.go) does the runtime-neutral work: verify the recipe
+against its recorded digest, check inputs, resolve requirements (shared or
+not, `shared.go`), check host conflicts, scrub values from logs, bootstrap,
+setup checks, snapshots before a change, reporting. It calls
+`generate.Generate` for Kubernetes objects and a k8s-shaped `Cluster`
+interface (`Apply`, `EnsureAppNamespace`, `IngressHosts`, ...).
+
+### 6.2 The split
+
+```go
+// Runtime is where apps run: Kubernetes (internal/engine/kuberuntime) or
+// Docker (internal/engine/dockerruntime). The engine core calls only this.
+type Runtime interface {
+    // Apply makes the plan's apps match: dependencies first, then the app.
+    Apply(ctx context.Context, p Plan) error
+    Ready(ctx context.Context, app AppRef, node string) (ready bool, why string, err error)
+    LogTail(ctx context.Context, app AppRef, lines int) string
+    Hosts(ctx context.Context) ([]HostClaim, error)
+    AppRequest(ctx context.Context, app AppRef, port int, call HTTPCall, maxBody int64) (Answer, error)
+    Remove(ctx context.Context, app AppRef, purge bool) (kept bool, err error)
+    KeepData(ctx context.Context, app AppRef) error
+    Prune(ctx context.Context, app AppRef, keep map[string]bool) ([]string, error)
+    Control(ctx context.Context, app AppRef, op ControlOp) error // restart, stop, start
+
+    EnsureShared(ctx context.Context, in shareddb.Instance, r *recipes.Resolved) error
+    SharedAdmin(ctx context.Context, instance string) (shareddb.Admin, error)
+    SharedSQL(ctx context.Context, instance string, cmd shareddb.Command, stdin io.Reader) error
+    RemoveSharedAccess(ctx context.Context, appID string) error
+}
+```
+
+`Plan` is runtime-neutral: the resolved nodes (`recipes.Resolved` for the app
+and each dependency) and the placement facts `generate.App` has today
+(domain, wildcard, setup port, reach, reached-by, shared uses, publish).
+There is deliberately no generic exec.
+
+- `kuberuntime` is today's code moved: `generate.Generate` + `cluster.Kube`.
+  Behaviour does not change; the existing engine and generate tests keep
+  passing as they are. This move is the first commit, on its own.
+- `dockerruntime` = `dockerrender.Render(Plan)` (pure: plan in, a
+  `DockerSet` of networks, volumes, containers and Caddy routes out) +
+  `internal/dockerrt` (a small Docker Engine API client over the unix socket,
+  API version 1.44 and up, only the ~25 calls used, each behind the guard).
+  We write the client rather than import the Docker SDK: fewer dependencies
+  for govulncheck, and no call exists in the code that we did not mean to
+  allow.
+
+### 6.3 Where the gateway switches
+
+The gateway already reads the runtime through small interfaces that
+`tools/kube` implements: `AppLogSource` (applogs.go), `HealthCluster`
+(health.go), `AppUsage` (resources.go), `RoomCluster` (room.go),
+`SleepCluster` (sleep.go) and the restart/stop/start calls in appctl.go. In
+the Docker edition each gets a `runnerclient` implementation that calls the
+runner's `runtime.sock`: `GET /logs/{app}?lines=`, `GET /box`, `GET
+/usage/{app}`, `POST /control/{app}/{op}`. `SleepCluster` is nil: apps never
+sleep. The kube tools, building blocks, templates and Traefik metrics are not
+registered. Each of these places must handle "not here" with a plain answer
+(a test per tool group).
+
+`GET /api/install` gains `runtime: kubernetes | docker`, so the console and
+tool descriptions pick their words, and the console hides what the runtime
+lacks.
+
+### 6.4 Tests
+
+- **Golden files per recipe.** `internal/engine/dockerrender/testdata/<recipe>.json`
+  for every recipe in `recipes/`, from a fixed plan (domain example.com, fixed
+  ids). `go test ./internal/engine/dockerrender -update` rewrites them; a
+  recipe change shows up as a reviewable diff, as Kubernetes snapshots do.
+- **Parity.** For every recipe, render the same plan with both renderers and
+  reduce each to the same neutral facts: image digest, user, env names and
+  non-secret values, ports and which are public, volumes and their paths,
+  CPU and memory limits, read-only root and tmp paths, health kind, port and
+  path, hosts. They must be equal. A new recipe field that only one renderer
+  reads fails this test.
+- **Guard.** Every rendered container passes `CheckSpec`; a reflection test
+  fails when the renderer sets a `HostConfig` field the guard does not know;
+  a fuzz test feeds random specs to `CheckSpec` and checks every refused field
+  is refused.
+- **Engine core** against a fake `Runtime` (today's fake cluster, adapted).
+- **Live, behind a build tag** (`dockerlive`, like `dockerdb` in shareddb):
+  against a real daemon, install every catalog recipe, wait healthy, run its
+  bootstrap, then check isolation from a container on app A's network: app B
+  does not answer, the metadata address and the host's SSH port do not
+  answer, the internet does. Remove with kept data, install again with it,
+  purge. Tests listen on 127.0.0.1 only; nothing is published.
+
+## 7. The hosted console: hand-added servers go
+
+The hosted console stops offering "add your own server". Removed from the
+product UI:
+
+- **Add an install** (paste a gateway address and operator key) and its "start
+  the agent" steps;
+- the **Upgrade server** button (it exists only for hand-added workspaces);
+- turning on MCP sign-in for a self-hosted workspace;
+- `HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS`;
+- the docs for all of these in console.md (moved to the server-edition part of
+  install.md while they still exist).
+
+Kept, because ordered servers use them: check-ins and the link sweep,
+trusted-issuer sweep, upgrade sweep, the address change through a check-in,
+the site admins' **This workspace moved** form (as the fallback it already
+is), the health pages.
+
+Order of work:
+
+1. Hide **Add an install** for everyone at once, so no new hand-added
+   workspace is made.
+2. A line on `/admin/health`: "Workspaces added by hand: N", with their names.
+3. The owner's own server stays hosted-managed: a site-admin action **Manage
+   this server** turns a hand-added workspace into a managed one (it gets the
+   console link, the upgrade sweep and sign-in like an ordered server). The
+   owner's server is moved this way.
+4. When N is 0, delete the code paths only hand-added workspaces use (the
+   button, the form, the self-hosted sign-in toggle) and their tests.
+   Database columns stay; migrations only append.
+
+## 8. Migration
+
+- **`hatchyard up` keeps working**, unchanged: the hosted fleet runs it. In
+  README and install.md it becomes "Server edition (k3s)": for running many
+  apps across our fleet, and for the few who already use it. New self-hosters
+  are pointed to the Docker edition.
+- **Moving a server-edition install to Docker** uses backups (Phase 2): a
+  backup made on k3s holds each app as an item (volume files or a database
+  dump) and the gateway item (database and master key). Restoring those items
+  onto a Docker edition box brings the apps, keys and call history across, as
+  the backups spec planned ("a restore onto a different stack is a
+  migration"). Until then, the few installs (mostly ours) are moved by hand
+  or stay.
+- **Hosted customers** are not affected.
+
+## 9. Phases
+
+Sizes are for subagent-driven work with the usual review, in working days.
+
+### Phase 1: the box works (about 12 days)
+
+The all-in-one image, the Docker renderer, catalog apps, MCP, sign-in. No
+builds, no backups.
+
+| Package | Work |
+|---|---|
+| `internal/engine` | split into core + `Runtime`; `kuberuntime` (move only, first commit) |
+| `internal/engine/dockerrender` (new) | plan to `DockerSet`; golden and parity tests |
+| `internal/dockerrt` (new) | Docker API client, guard, Caddy admin client, netguard rules, `hy-probe` |
+| `internal/engine/dockerruntime` (new) | `Runtime` on Docker: deploy with `-prev`, volume prepare, health, shared DBs |
+| `internal/cli` | `standalone`, `runner`, `volume-prepare`, `netguard`, `setup-link`, `up --docker` |
+| `internal/gateway` | `runnerclient` for the runtime reads and controls; `runtime` in `/api/install`; neutral tool words; nil-safe kube/sleep/templates |
+| `internal/console` | `Edition: docker`: in-process gateway, one workspace at start, navigation, signed-out `/` |
+| `deploy/docker` (new) | Dockerfile (multi-arch), `compose.yaml`, entrypoint; release signs `compose.yaml` |
+| `deploy/install.sh` | `--docker` |
+| docs | new `docs/docker.md`; README leads with the Docker edition |
+
+Tests: section 6.4, plus `gofmt`, `go vet`, staticcheck, `go test ./...` and
+race as in CI.
+
+Live test 1, a fresh Ubuntu 24.04 VM with Docker Engine from Docker's own
+packages and a test domain: the install script; the setup link; the first
+admin; install Uptime Kuma (manual setup, then publish), Ghost (shared MySQL,
+automatic owner) and Open WebUI; certificates issued for each host; connect
+Claude Code with a key and with sign-in, `apps.install` over MCP; the
+isolation checks of 6.4 by hand; reboot the VM: everything comes back and the
+egress rules are back within 5 minutes; `docker compose down && up -d` keeps
+all data.
+
+Live test 2, Docker Desktop on macOS and on Windows: local mode, install Uptime
+Kuma, open `http://status.localhost:8080`, connect Claude Code to
+`http://yard.localhost:8080/mcp` with a key.
+
+### Phase 2: look after the box (about 7 days)
+
+Backups of the box (restic to S3-compatible storage or a local folder; the
+backup plan's items with a Docker implementation of its helper; console page
+and `hatchyard backup` through `docker compose exec`), restore onto a fresh
+box, the **Update Hatchyard** button with rollback, app upgrades with a backup
+first, changing the box's domain (`hatchyard set-domain`), restore of a
+server-edition backup onto Docker.
+
+Packages: `internal/backup` (a Docker runner beside the pod runner),
+`internal/engine/dockerruntime`, `internal/cli`, `internal/console` (backup
+and update pages), docs.
+
+Live test: back up a box with three apps; destroy the VM; new VM, install,
+restore: apps, keys and call history are back and AI clients work with their
+old keys. Upgrade from the previous release with the button; then make the
+new image fail its health check on purpose and see the rollback.
+
+### Phase 3: hosted console cleanup (about 3 days)
+
+Section 7, steps 1 to 4. Packages: `internal/console` (installs, upgrade
+button, sign-in settings, health), docs. Tests: the removed pages answer
+"Page not found"; ordered-server check-ins, sweeps and moves unchanged
+(their tests stay green). Live test: on staging, order a server, see it check
+in and upgrade; the owner's server after **Manage this server** gets the
+sweep.
+
+### Later, not scheduled
+
+Builds (5.4); per-app egress allowlists through a proxy (4.5); the
+docker-compose importer from the templates spec as a way to bring one's own
+apps; rootless Docker and Podman.
+
+## 10. Risks and open questions
+
+- **Runner compromise is root.** Accepted: it has no network, a small typed
+  API, and only standalone's user can call it. The guard is the second line.
+- **Firewall backends.** `DOCKER-USER` with iptables-nft is tested; Docker's
+  newer nftables mode needs its own rules. Call: support both in netguard,
+  refuse to start apps on anything else, with a plain message.
+- **Arm machines.** Apple Silicon and Arm servers need multi-arch images. Call:
+  the catalog check verifies each recipe's digest is a multi-arch index with
+  arm64; a recipe without it is hidden on Arm boxes with "Not available for
+  this machine's processor."
+- **Storage sizes are advice, not limits** on Docker (4.6). Accepted for one
+  owner on one box.
+- **Hairpin traffic** (an app calling the box's own public name) depends on
+  the network in front of the box. Most clouds allow it; if not, the runner
+  adds Caddy aliases for the console and gateway names, as in local mode.
+- **Open:** whether the Docker edition should take a LAN address without a
+  domain (owner: no IPs). Call for now: no; domain or local mode only.
+- **Open:** the name users read. Call: "Hatchyard" on the box, "Docker
+  edition" only where both editions are compared.
