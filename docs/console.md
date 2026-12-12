@@ -601,7 +601,8 @@ billing page.
 
 Members who are not admins see the same status on their workspace, with a
 line that asks a team admin to act in Billing. Apps such as Hatch read the same status from
-`/api/workspace`.
+`/api/workspace`, with the workspace's gateway and MCP addresses (see
+[Sign-in for MCP clients](#sign-in-for-mcp-clients)).
 
 **Change plan** charges straight away for the rest of the current period,
 and the new plan starts once that payment goes through. While a payment has
@@ -1188,6 +1189,22 @@ allows on that server. There is no refresh token: exchange again. The token
 never outlives the person's token, membership or sign-in. A resource that is
 not a hosted gateway of the person's team is `invalid_target`; a person's
 token without `hatchyard:gateway` is `invalid_scope`.
+
+Hatch finds the address to send as `resource` in `GET /api/workspace` (a
+token with `hatchyard:team`), under `workspace`:
+
+```json
+{"workspace":{"status":"Running","line":"Your workspace is running.",
+ "gateway_url":"https://yard.example.com","mcp_url":"https://yard.example.com/mcp"}}
+```
+
+`gateway_url` is exactly the value the exchange takes as `resource`: pass
+it unchanged. `mcp_url` is that gateway's MCP endpoint, the address the
+console's Connect your AI page shows. Every member sees both. Both are left
+out while the team has no server, and while its server's gateway does not
+take sign-in tokens yet (just ordered, or a hand-added server whose team
+admin has not turned sign-in on). An address made from a server's IP is
+never given: the fields are left out instead.
 
 ## Limits
 

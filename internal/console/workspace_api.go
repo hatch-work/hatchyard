@@ -290,6 +290,13 @@ type workspaceAnswer struct {
 	Workspace struct {
 		Status string `json:"status"`
 		Line   string `json:"line"`
+		// GatewayURL is the address Hatch passes, unchanged, as resource
+		// in the token exchange for a gateway token (mcp_exchange.go);
+		// MCPURL is that gateway's MCP endpoint, as "Connect your AI"
+		// shows it. Both are left out while the team has no gateway that
+		// takes sign-in tokens, and never name an IP-based address.
+		GatewayURL string `json:"gateway_url,omitempty"`
+		MCPURL     string `json:"mcp_url,omitempty"`
 	} `json:"workspace"`
 	Plan   *workspacePlan `json:"plan"`
 	Server struct {
@@ -334,6 +341,16 @@ func (s *Server) workspaceAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	a.Role = string(m.Role)
 	a.Workspace.Status, a.Workspace.Line = st.Status, st.Line
+	if st.ServerExists {
+		gw, err := s.store.teamExchangeGateway(m.TeamID)
+		if err != nil {
+			s.workspaceFailed(w, r, err)
+			return
+		}
+		if gw != "" {
+			a.Workspace.GatewayURL, a.Workspace.MCPURL = gw, mcpURL(gw)
+		}
+	}
 	a.Plan = p
 	a.Server.Exists = st.ServerExists
 	a.Links = s.adminLinks(m)

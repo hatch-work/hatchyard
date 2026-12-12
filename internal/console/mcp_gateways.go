@@ -167,6 +167,29 @@ func (s *Store) teamGatewayFor(teamID int64, audience string) (mcpGateway, error
 	return g, nil
 }
 
+// teamExchangeGateway is the address of teamID's first gateway (the
+// oldest row) that teamGatewayFor would take as a token exchange's
+// resource: its policy in place and sign-in live. An address made from a
+// server's IP is skipped: it is never shown. "" when there is none.
+func (s *Store) teamExchangeGateway(teamID int64) (string, error) {
+	rows, err := s.db.Query(`SELECT g.audience FROM mcp_gateways g JOIN installs i ON i.id = g.install_row
+		WHERE i.team_id = ? AND g.issuer_set_at IS NOT NULL AND `+signInLive+` ORDER BY g.id`, teamID, orderDeleted)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var aud string
+		if err := rows.Scan(&aud); err != nil {
+			return "", err
+		}
+		if aud != "" && resourceAudience(aud) == aud && !ipBasedHost(aud) {
+			return aud, nil
+		}
+	}
+	return "", rows.Err()
+}
+
 // gatewayByID is gateway id when it belongs to an install of teamID and its
 // policy is in place, else ErrNotFound.
 func gatewayByID(q queryRower, teamID, id int64) (mcpGateway, error) {
