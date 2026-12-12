@@ -252,7 +252,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		g.mu.Lock()
 		info := g.info
 		g.mu.Unlock()
-		if info.VisibleDays == 0 && info.RetainDays == 0 && info.MaxSize == "" {
+		if info.VisibleDays == 0 && info.RetainDays == 0 && info.MaxSize == "" && info.Version == "" {
 			writeJSON(w, map[string]string{"id": g.installID})
 			return
 		}

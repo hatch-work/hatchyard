@@ -17,6 +17,12 @@ const (
 	// creating the droplet; the droplet is deleted by tag once it appears.
 	orderDeleting = "deleting"
 	orderDeleted  = "deleted"
+	// orderStopping is a server asked to stop (stopstart.go): the console
+	// queued a park and waits for its signed report. orderStopped is a
+	// server removed with its data disk and setup kept, and its address
+	// held, so it can be started again on the same order.
+	orderStopping = "stopping"
+	orderStopped  = "stopped"
 )
 
 // ErrOrderNotWaiting is a registration or progress report for an order that
@@ -97,6 +103,19 @@ type Order struct {
 	VolumeGB         int
 	VolumeState      string
 	VolumeDetachedAt *time.Time
+	// ParkRequestID is the gateway's id of the park request that stops the
+	// server (stopstart.go), "" when none is open; ParkRequestedAt is when
+	// it was queued and ParkReportedAt when its signed report came in.
+	ParkRequestID   string
+	ParkRequestedAt *time.Time
+	ParkReportedAt  *time.Time
+	// StoppedAt is when the server was removed with its data disk kept,
+	// and StoppedVersion the release it ran then.
+	StoppedAt      *time.Time
+	StoppedVersion string
+	// Restarting is true while the order brings its stopped server back,
+	// on this same row, from the kept disk.
+	Restarting bool
 }
 
 // How a paid order's last try at creating its droplet ended.
@@ -117,16 +136,26 @@ func (o Order) waiting() bool {
 const orderColumns = `id, COALESCE(team_id, 0), account_id, name, state, step, reason, COALESCE(token_hash, ''), token_expires_at, droplet_id,
 	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(failed_at, ''), COALESCE(deleted_at, ''), slug, suspended_at, suspend_reason,
 	COALESCE(paid_ref, ''), create_attempts, last_create_outcome, tag_absent_checks, volume_id, volume_name, volume_gb, volume_state,
-	COALESCE(volume_detached_at, '')`
+	COALESCE(volume_detached_at, ''), park_request_id, COALESCE(park_requested_at, ''), COALESCE(park_reported_at, ''), COALESCE(stopped_at, ''),
+	stopped_version, restarting`
+
+// optTS is a stored time that may be empty: nil when it is.
+func optTS(s string) *time.Time {
+	if s == "" {
+		return nil
+	}
+	t := parseTS(s)
+	return &t
+}
 
 func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	var o Order
-	var expires, created, updated, failed, deleted, detached string
+	var expires, created, updated, failed, deleted, detached, parkRequested, parkReported, stopped string
 	var suspended sql.NullInt64
 	dest := []any{&o.ID, &o.TeamID, &o.AccountID, &o.Name, &o.State, &o.Step, &o.Reason, &o.TokenHash, &expires, &o.DropletID,
 		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &failed, &deleted, &o.Slug, &suspended, &o.SuspendReason,
 		&o.PaidRef, &o.CreateAttempts, &o.LastCreateOutcome, &o.TagAbsentChecks, &o.VolumeID, &o.VolumeName, &o.VolumeGB, &o.VolumeState,
-		&detached}
+		&detached, &o.ParkRequestID, &parkRequested, &parkReported, &stopped, &o.StoppedVersion, &o.Restarting}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Order{}, ErrNotFound
@@ -140,10 +169,8 @@ func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	if deleted != "" {
 		o.DeletedAt = parseTS(deleted)
 	}
-	if detached != "" {
-		at := parseTS(detached)
-		o.VolumeDetachedAt = &at
-	}
+	o.VolumeDetachedAt = optTS(detached)
+	o.ParkRequestedAt, o.ParkReportedAt, o.StoppedAt = optTS(parkRequested), optTS(parkReported), optTS(stopped)
 	if suspended.Valid {
 		at := time.Unix(suspended.Int64, 0).UTC()
 		o.SuspendedAt = &at
@@ -412,9 +439,11 @@ func (s *Store) KeepVolume(id string, at time.Time) error {
 // region is, other than order except, and of workspace address slug unless
 // slug is "". ErrNotFound when there is none.
 func (s *Store) TeamKeptVolume(teamID int64, region, slug, except string) (Order, error) {
+	// A stopped server's disk is kept for that server to start again on:
+	// no other order takes it.
 	return scanOrder(s.db.QueryRow(`SELECT `+orderColumns+` FROM orders WHERE team_id = ? AND region = ? AND volume_state = ? AND id != ?
-		AND (? = '' OR slug = ?)
-		ORDER BY volume_detached_at DESC, id LIMIT 1`, teamID, region, volumeKept, except, slug, slug))
+		AND (? = '' OR slug = ?) AND state NOT IN (?, ?)
+		ORDER BY volume_detached_at DESC, id LIMIT 1`, teamID, region, volumeKept, except, slug, slug, orderStopping, orderStopped))
 }
 
 // MoveVolume gives the kept data disk of order from to order to. ErrNotFound
@@ -706,8 +735,10 @@ func (s *Store) WaitingPaidOrders() ([]Order, error) {
 	return s.paidOrders(`state IN (?, ?, ?)`, orderCreating, orderBooting, orderInstalling)
 }
 
+// A paid order that restarts its stopped server is not one of them: its
+// start makes its own droplet (stopstart.go) and is never retried here.
 func (s *Store) paidOrders(where string, args ...any) ([]Order, error) {
-	rows, err := s.db.Query(`SELECT `+orderColumns+` FROM orders WHERE paid_ref IS NOT NULL AND `+where+` ORDER BY created_at, id`, args...)
+	rows, err := s.db.Query(`SELECT `+orderColumns+` FROM orders WHERE paid_ref IS NOT NULL AND restarting = 0 AND `+where+` ORDER BY created_at, id`, args...)
 	if err != nil {
 		return nil, err
 	}

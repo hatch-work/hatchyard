@@ -1002,6 +1002,24 @@ CREATE TABLE mcp_refresh_tokens (
   grace_sealed BLOB);
 CREATE INDEX mcp_refresh_grant ON mcp_refresh_tokens(grant_id);
 `,
+	`
+-- Stopping and starting a server (stopstart.go). park_request_id is the
+-- gateway's id of the park request the console queued to stop the server,
+-- '' when none is open; park_requested_at is when it was queued, and
+-- park_reported_at when its signed report came in (NULL before: a second
+-- report of the same park changes nothing). stopped_at is when the server
+-- was removed with its data disk kept, and stopped_version the release it
+-- ran then: it is started again only on that release or a newer one.
+-- restarting is 1 while the order is bringing a stopped server back, on
+-- the same order row, from its kept disk.
+ALTER TABLE orders ADD COLUMN park_request_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN park_requested_at TEXT;
+ALTER TABLE orders ADD COLUMN park_reported_at TEXT;
+ALTER TABLE orders ADD COLUMN stopped_at TEXT;
+ALTER TABLE orders ADD COLUMN stopped_version TEXT NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN restarting INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX orders_park_request ON orders(park_request_id) WHERE park_request_id != '';
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

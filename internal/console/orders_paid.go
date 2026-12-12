@@ -289,19 +289,21 @@ func (s *Server) paidTryFailed(ctx context.Context, o *Order, why string) {
 // paidOrderSlow reports whether o is a paid order still waiting for its
 // server paidSlowAfter after it was ordered.
 func (s *Server) paidOrderSlow(o Order) bool {
-	return o.PaidRef != "" && o.waiting() && s.now().Sub(o.CreatedAt) >= paidSlowAfter
+	return o.PaidRef != "" && !o.Restarting && o.waiting() && s.now().Sub(o.CreatedAt) >= paidSlowAfter
 }
 
 // teamNeedsServer reports whether a payment of teamID should order a server
-// (R8): the team has no order creating, booting, installing or ready. A team
-// that pays again keeps the server it has.
+// (R8): the team has no order creating, booting, installing or ready, and
+// none stopping, stopped or starting again (holdsServer). A team that pays
+// again keeps the server it has; a stopped one stays on its plan and is
+// started again, never ordered anew.
 func (s *Server) teamNeedsServer(teamID int64) (bool, error) {
 	orders, err := s.store.TeamOrders(teamID)
 	if err != nil {
 		return false, err
 	}
 	for _, o := range orders {
-		if o.waiting() || o.State == orderReady {
+		if o.holdsServer() {
 			return false, nil
 		}
 	}
