@@ -244,7 +244,10 @@ type agent struct {
 	// than the field), so the agent stops sending it until it restarts.
 	metrics   *metricsReader
 	sshWarned bool
-	noMetrics bool
+	// sshReloadPending says sshd still has to read the support sign-in
+	// settings again (agent_ssh.go).
+	sshReloadPending bool
+	noMetrics        bool
 	// mu guards writing to out and errOut, and every capture.
 	mu     *sync.Mutex
 	out    io.Writer

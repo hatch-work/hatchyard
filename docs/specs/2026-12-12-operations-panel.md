@@ -183,8 +183,8 @@ had set the key removes it. Old agents ignore the body.
 
 ### On the server
 
-The agent (root, in its sandbox) writes, when the answer differs from what
-is there:
+The agent (root, in its sandbox) writes, in this order, when the answer
+differs from what is there (the drop-in that names the others last):
 
 - `/etc/ssh/hatchyard/ca.pub`: the CA public key;
 - `/etc/ssh/hatchyard/principals/root`: the one principal
@@ -193,9 +193,15 @@ is there:
   `TrustedUserCAKeys /etc/ssh/hatchyard/ca.pub` and
   `AuthorizedPrincipalsFile /etc/ssh/hatchyard/principals/%u`.
 
-It checks the result with `sshd -t` and only then reloads sshd
-(`systemctl reload ssh`, else `sshd`). A failed check removes the drop-in
-and leaves sshd as it was. The agent's unit may write only these two
+It makes `/run/sshd` when it is missing (sshd -t refuses to run without
+it, and with Ubuntu 24.04's socket-activated ssh it exists only once
+ssh.service has started), checks the result with `sshd -t`, and only then
+reloads sshd: `systemctl reload` of ssh.service or sshd.service, whichever
+is active; with only ssh.socket active, `systemctl restart ssh.socket`
+(open sessions stay); with neither, nothing, since sshd reads it when it
+starts. Any failure (a write, the check, the reload) removes all three
+files, so sshd never points at a half-written trust; a failed reload is
+owed and done at the next check-in. The agent's unit may write only these two
 folders (`ReadWritePaths=-/etc/ssh/hatchyard -/etc/ssh/sshd_config.d`);
 `/etc/ssh/hatchyard` is made, as root, when the unit is written (agent
 install, or the unit refresh in `hatchyard upgrade`).
