@@ -843,6 +843,10 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 	if !s.apiBody(w, r, &body) {
 		return
 	}
+	if run, ok := s.testRunForToken(body.Token); ok {
+		s.testRunRegister(w, r, &run, body) // a test run's server (testrun.go)
+		return
+	}
 	o, ok := s.orderForToken(w, body.Token)
 	if !ok {
 		return
@@ -940,6 +944,10 @@ type progressBody struct {
 func (s *Server) apiProgress(w http.ResponseWriter, r *http.Request) {
 	var body progressBody
 	if !s.apiBody(w, r, &body) {
+		return
+	}
+	if run, ok := s.testRunForToken(body.Token); ok {
+		s.testRunProgress(w, r, &run, body) // a test run's server (testrun.go)
 		return
 	}
 	o, ok := s.orderForToken(w, body.Token)

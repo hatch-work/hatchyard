@@ -799,6 +799,85 @@ uptime monitor that sends `GET` does count, and keeps the app awake.
 Sleeping is on for servers with a domain; on a server reached by its IP
 address apps are not served, so nothing sleeps.
 
+## Test runs
+
+This section is for the people who run Hatchyard. A test run makes a
+throwaway server the way a team's server is made, installs every app in the
+catalog on it one at a time, checks each one answers, and deletes the
+server. It tells you which apps or which part of server setup broke with a
+release, before a customer finds it. It is never a gate: CI, releases and
+deploys do not wait for it.
+
+**When a run starts.** Only when [ordering servers](#order-a-server) is set
+up, since a run uses the same DigitalOcean token:
+
+- every night at the quiet hour (04:00 UTC by default);
+- once, within a minute, when the console runs a release or a catalog
+  (the recipes it was built with) that no run has tested yet;
+- when a site admin presses **Run now** on **Test runs**.
+
+At most one run goes at a time. At most two runs a day start on their own,
+and three more with Run now (both counted over the last 24 hours).
+
+**What a run does.**
+
+1. Makes one server with a 10 GB data disk, on the console's release, with
+   the same first-boot script, name and recovery key steps as an ordered
+   server. The server and its disk carry their own tag and name,
+   `hatchyard-testrun-<run id>`: a run never touches anything else, and an
+   ordered server's tag is never used.
+2. Waits for it to register (at most 45 minutes), recording when it was
+   made, first booted, registered, and when its gateway answered healthy.
+3. For every recipe: creates the app with its defaults (secret settings,
+   such as an admin password, are made up for the run and sent as
+   credentials, never stored), installs it (the apps it requires come with
+   it), waits up to 12 minutes for Running, then asks its address over
+   HTTPS until it answers below 500 (up to 4 minutes). It records the time
+   to Running, the address's status, memory and CPU, and for an app that
+   failed the last 20 lines of its log, with anything that looks like a
+   password, key, token or address with a user in it hidden. Then it
+   removes the app with its data. Databases that other apps require are
+   tested through those apps, and apps that need a credential the run does
+   not have are skipped.
+4. Checks from the console that ports 6443 and 10250 do not answer, and
+   that the server's agent checked in.
+5. Deletes the server, its disk and its DNS names.
+
+A run is stopped and its server deleted at 2 hours whatever it is doing.
+If the console restarts in the middle, the run is marked interrupted and
+its server deleted; every minute the console also deletes any server or
+detached disk with the test run tag that belongs to no run going.
+
+A test server is not a workspace: it has no install, order or bill, and no
+customer page, fleet list, server check or upgrade sweep sees it.
+
+**Results.** Site admins see **Test runs** in the admin menu: every run,
+newest first, with why it ran, the release, its result, the app counts,
+how long it took and its estimated cost. A run's page shows the setup
+timings, the server checks and every app's result: Passed, Install failed,
+Stopped running, Address failed, Timed out or Skipped. When an app that
+passed the run before fails, or a run's server does not set up, a problem
+opens on **Health**; it closes when the next run passes.
+
+**Settings.**
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `HATCHYARD_CONSOLE_TESTRUNS` | `on` | `off` starts no new run. A run already going still has its server deleted. |
+| `HATCHYARD_CONSOLE_TESTRUN_HOUR` | `4` | The UTC hour of the nightly run, 0 to 23. |
+| `HATCHYARD_CONSOLE_TESTRUN_SIZE` | `s-4vcpu-8gb` | The test server's size. |
+
+**Cost.** A run takes about one to two hours on an `s-4vcpu-8gb` server
+(about $0.07 an hour with its disk), so about $0.15 a run and $5 to $10 a
+month at two runs a day. The page's estimate rounds each run up to whole
+hours.
+
+**Not yet: the upgrade variant.** A second kind of run is planned that makes
+the server on the previous release, installs a few apps, upgrades the
+server to the console's release the way the **Upgrade server** button
+does, and checks the apps still run and their data is still there. It
+would run once per new release, not nightly, and share the limits above.
+
 ## Server problems (operators only)
 
 This section is for the people who run Hatchyard. Nothing here is shown to

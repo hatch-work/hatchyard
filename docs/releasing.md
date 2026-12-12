@@ -52,11 +52,14 @@ next section says how it reaches production.
 ## From release to production
 
 A release reaches production only after it has run on staging. Staging is
-one console and one server kept for this, apart from production and from
-customers: the staging console has its own volume and no mail, billing or
-error-reporting secrets, and the staging server is a normal install with a
-data disk. Their addresses and keys are kept by the maintainers, not in this
-repository; the steps below name them by environment variable.
+one console kept for this, apart from production and from customers: it has
+its own volume and no mail, billing or error-reporting secrets. There is no
+always-on staging server any more: the staging console's
+[test runs](console.md#test-runs) make a fresh server on the release, try
+every catalog app on it and delete it, and a server for the checks below is
+ordered on the staging console for the release and deleted after it. Their
+addresses and keys are kept by the maintainers, not in this repository; the
+steps below name them by environment variable.
 
 1. **CI is green on the exact commit.** Check the `ci` workflow run for that
    sha, not only for `main`, before you tag.
@@ -68,23 +71,17 @@ repository; the steps below name them by environment variable.
    `ARG VERSION=vX.Y.Z` in `<folder>/deploy/console/Dockerfile`, and deploy
    that folder to the staging console's service on the container host.
    The console then knows `vX.Y.Z` as its release.
-5. **Upgrade the staging server** with an upgrade request, the way a console
-   upgrades a server ([Upgrade from the console](install.md#upgrade-from-the-console)):
-
-   ```sh
-   curl -fsS -X POST "$STAGING_GATEWAY_URL/api/installs" \
-     -H "Authorization: Bearer $(cat "$STAGING_OPERATOR_KEY_FILE")" \
-     -H 'Content-Type: application/json' \
-     -d '{"kind":"upgrade","action":"run","version":"vX.Y.Z","requested_by":"release:staging"}'
-   ```
-
-   Then watch `GET $STAGING_GATEWAY_URL/api/installs` (same key) until the
-   request is `done`; the server restarts its agent and gateway on the way,
-   so a few failed reads are normal. A request that ends `failed` stops the
-   release: read its message, fix the cause, cut a new version. (A site
-   admin can use the workspace's **Upgrade server** button in the staging
-   console instead.)
-6. **Run the staging check** from the repository:
+5. **Start a test run** on the staging console: as a site admin, open
+   **Test runs** and press **Run now** (the console also starts one by
+   itself within a minute of running a release it has not tested). The run
+   makes a server the way a customer's is made, on `vX.Y.Z`, installs every
+   catalog app on it and deletes it. Wait until it says **Passed**. A run
+   whose server did not set up stops the release; an app that failed is
+   read on the run's page and either fixed first or known and accepted.
+   Then order a server on the staging console for the checks below; it is
+   made on `vX.Y.Z` too.
+6. **Run the staging check** from the repository, against the server
+   ordered in step 5:
 
    ```sh
    STAGING_CONSOLE_URL=https://<the staging console> \
@@ -103,7 +100,7 @@ repository; the steps below name them by environment variable.
    when any fails. Do not go on until it says "Staging passed every check."
 7. **The Hatch session runs its bakery MCP check against staging**: an AI
    client signs in through the staging console and does real work on the
-   staging server over MCP. Its result is the go or no-go.
+   staging server over MCP. Its result is the go or no-go. Delete the ordered server after it.
 8. **Deploy production**: the production console with the same export and
    `VERSION`, then the production server upgrade (its **Upgrade server**
    button, or the same upgrade request with its own key). Ordered servers

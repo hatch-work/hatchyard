@@ -199,6 +199,9 @@ type Config struct {
 	// in the same mode (Stripe test key with the registrar's sandbox, live
 	// key with the live registrar).
 	Domains *DomainsConfig
+	// TestRuns sets the scheduled test runs (testrun.go). They run only
+	// when Provision is set.
+	TestRuns TestRunConfig
 }
 
 // Server is the console's HTTP side.
@@ -468,6 +471,8 @@ type Server struct {
 	// afterHealthReport, when set (tests only), runs in sweepHealthOnce
 	// between reading the report and acting on it.
 	afterHealthReport func()
+	// testRuns is the scheduled test runs (testrun.go).
+	testRuns *testRunState
 }
 
 // New checks the configuration and builds the server.
@@ -609,6 +614,7 @@ func New(cfg Config) (*Server, error) {
 	s.checkOrderGateway = func(ctx context.Context, url, key string, ip netip.Addr) (string, *checkProblem) {
 		return checkGatewayWith(ctx, s.pinnedGatewayClient(url, key, ip))
 	}
+	s.setupTestRuns(cfg.TestRuns)
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -674,7 +680,7 @@ func New(cfg Config) (*Server, error) {
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
 		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing",
-		"domains", "domains_buy", "domain", "suggest"} {
+		"domains", "domains_buy", "domain", "suggest", "admin_testruns", "admin_testrun"} {
 		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -962,6 +968,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /admin/servers/{id}/mark-running", s.withSiteAdminOrder(s.adminMarkRunning))
 	handle("POST /admin/servers/{id}/finish-stop", s.withSiteAdminOrder(s.adminFinishStop))
 	handle("GET /admin/health", s.requireSiteAdmin(s.healthPage))
+	handle("GET /admin/testruns", s.requireSiteAdmin(s.testRunsPage))
+	handle("GET /admin/testruns/{id}", s.requireSiteAdmin(s.testRunPage))
+	handle("POST /admin/testruns/run", s.requireSiteAdmin(s.testRunNow))
 	handle("POST /signout", s.requireSignedIn(s.signOut))
 	handle("POST /signout-everywhere", s.requireSignedIn(s.signOutEverywhere))
 	handle("GET /team", s.requireRole(s.teamPage, RoleAdmin, RoleDeveloper))
@@ -1565,6 +1574,8 @@ type page struct {
 	Hub *hubInfo
 	// Health is the site admin's Health page (health.go).
 	Health *healthReport
+	// TestRuns is the site admin's Test runs pages (testrun_pages.go).
+	TestRuns *testRunsView
 	// Nav is the sidebar and page header; render fills it in.
 	Nav navInfo
 	// Landing is the public homepage (signed out, at /): its own layout,

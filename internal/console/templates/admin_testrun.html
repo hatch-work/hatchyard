@@ -1,0 +1,45 @@
+{{define "pill"}}{{with .TestRuns}}{{with .Run}}<span class="pill pill-{{.Tone}}">{{.Status}}</span>{{end}}{{end}}{{end}}
+{{define "actions"}}<a class="btn btn-secondary" href="/admin/testruns">All test runs</a>{{end}}
+{{define "content"}}{{with .TestRuns}}{{with .Run}}{{if .Reason}}<p class="{{if eq .Tone "ok"}}callout callout-ok{{else if eq .Tone "plain"}}hint{{else}}callout callout-warn{{end}}" role="status">{{.Reason}}</p>{{end}}
+{{if .Active}}<p class="hint" role="status">This run is going. Reload the page to see the latest.</p>{{end}}
+<section class="card">
+  <div class="card-head"><div><h2>The run</h2><p class="card-sub">Started {{.When}}: {{.Trigger}}.</p></div></div>
+  <div class="table-wrap"><table>
+    <tr><th>Release</th><td><code>{{.Release}}</code></td></tr>
+    <tr><th>Catalog</th><td>{{if .Catalog}}<code>{{.Catalog}}</code>{{else}}<span class="muted">Not known</span>{{end}}</td></tr>
+    <tr><th>Server size</th><td><code>{{.Size}}</code></td></tr>
+    <tr><th>Apps</th><td>{{.Passed}} passed, {{.Failed}} failed, {{.Skipped}} skipped</td></tr>
+    <tr><th>Took</th><td>{{if .Duration}}{{.Duration}}{{else}}<span class="muted">Not started</span>{{end}}</td></tr>
+    <tr><th>Cost</th><td>{{if .Cost}}about {{.Cost}}{{else}}<span class="muted">None</span>{{end}}</td></tr>
+  </table></div>
+</section>
+<section class="card">
+  <div class="card-head"><div><h2>Server setup</h2><p class="card-sub">How long each step took, from the server being asked for.</p></div></div>
+  <div class="table-wrap"><table>
+    <tr><th>Step</th><th>Took</th></tr>
+    <tr><td>Server made</td><td>{{if .Created}}{{.Created}}{{else}}<span class="muted">Not yet</span>{{end}}</td></tr>
+    <tr><td>First boot</td><td>{{if .FirstBoot}}{{.FirstBoot}} after it was made{{else}}<span class="muted">Not yet</span>{{end}}</td></tr>
+    <tr><td>Connected to the console</td><td>{{if .Registered}}{{.Registered}} after it was made{{else}}<span class="muted">Not yet (last step: {{.FirstBootStep}})</span>{{end}}</td></tr>
+    <tr><td>Gateway healthy</td><td>{{if .Healthy}}{{.Healthy}} after it was made{{else}}<span class="muted">Not yet</span>{{end}}</td></tr>
+  </table></div>
+</section>{{end}}
+<section class="card">
+  <div class="card-head"><div><h2>Server checks</h2></div></div>
+  <div class="table-wrap"><table>
+    <tr><th>Check</th><th>Result</th><th>What it means</th></tr>
+    {{range .Checks}}<tr><td><strong>{{.Name}}</strong></td><td><span class="pill pill-{{.Tone}}">{{.Result}}</span></td><td>{{.Detail}}</td></tr>
+    {{end}}
+  </table></div>
+</section>
+<section class="card">
+  <div class="card-head"><div><h2>Apps</h2><p class="card-sub">Each app is installed with its defaults, checked, then removed with its data before the next one.</p></div></div>
+  {{if .Apps}}<div class="table-wrap"><table>
+    <tr><th>App</th><th>Result</th><th>To Running</th><th>Address</th><th>Memory</th><th>CPU</th><th>Notes</th></tr>
+    {{range .Apps}}<tr><td><strong>{{.Title}}</strong><br><small class="hint">{{.Recipe}} {{.Version}}</small></td><td><span class="pill pill-{{.Tone}}">{{.Outcome}}</span></td>
+      <td>{{if .Running}}{{.Running}}{{else}}<span class="muted">None</span>{{end}}</td><td>{{if .URL}}{{.URL}}{{else}}<span class="muted">None</span>{{end}}</td>
+      <td>{{if .Memory}}{{.Memory}}{{else}}<span class="muted">None</span>{{end}}</td><td>{{if .CPU}}{{.CPU}}{{else}}<span class="muted">None</span>{{end}}</td>
+      <td>{{.Note}}{{if .Log}}<details class="tech"><summary>Last log lines</summary><pre><code>{{.Log}}</code></pre></details>{{end}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<div class="empty"><p>No app was tried in this run yet.</p></div>{{end}}
+</section>
+{{end}}{{end}}

@@ -336,6 +336,10 @@ func (s *Server) apiCheckin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in, err := s.store.installByRow(c.ConsoleInstall)
+	if errors.Is(err, ErrNotFound) && s.testRunCheckin(c, body, r.Header.Get(gateway.CheckinSignatureHeader)) {
+		w.WriteHeader(http.StatusNoContent) // a test run's server (testrun.go)
+		return
+	}
 	if errors.Is(err, ErrNotFound) {
 		refuse("no install has that id")
 		return

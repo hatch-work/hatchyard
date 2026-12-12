@@ -79,6 +79,7 @@
           <li><a href="/admin/servers">{{template "icon" "hosting"}}Servers</a></li>
           <li><a href="/servers"{{if eq .Nav.Section "hosting"}} aria-current="page"{{end}}>{{template "icon" "hosting"}}Hosting</a></li>
           <li><a href="/admin/health"{{if eq .Nav.Section "admin-health"}} aria-current="page"{{end}}>{{template "icon" "activity"}}Health</a></li>
+          <li><a href="/admin/testruns"{{if eq .Nav.Section "admin-testruns"}} aria-current="page"{{end}}>{{template "icon" "ok"}}Test runs</a></li>
         </ul>
         {{end}}<form method="post" action="/signout" class="menu-foot"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="menu-button">{{template "icon" "logout"}}Sign out</button></form>
       </div>

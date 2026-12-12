@@ -1,0 +1,22 @@
+{{define "actions"}}{{with .TestRuns}}{{if .CanRun}}<form method="post" action="/admin/testruns/run"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Run now</button></form>{{end}}{{end}}{{end}}
+{{define "content"}}{{with .TestRuns}}<p class="hint">A test run makes a throwaway server the way a team's server is made, installs every app in the catalog on it one at a time, checks each one answers, and deletes the server. It tells you where to look before a customer finds a problem; it never holds up a release or a deploy.</p>
+{{if .Off}}<p class="callout callout-warn" role="status">{{.Off}}</p>{{else if not .CanRun}}<p class="hint" role="status">{{.RunWhy}}</p>{{end}}
+<section class="card">
+  <div class="card-head"><div><h2>Runs</h2><p class="card-sub">The newest first. Open a run to see every app's result.</p></div></div>
+  {{if .Runs}}<div class="table-wrap"><table>
+    <tr><th>Started</th><th>Why</th><th>Release</th><th>Result</th><th>Apps</th><th>Took</th><th>Cost</th></tr>
+    {{range .Runs}}<tr><td class="health-when"><a href="/admin/testruns/{{.ID}}">{{.When}}</a></td><td>{{.Trigger}}</td><td><code>{{.Release}}</code></td>
+      <td><span class="pill pill-{{.Tone}}">{{.Status}}</span></td>
+      <td>{{if or .Passed .Failed .Skipped}}{{.Passed}} passed{{if .Failed}}, <strong>{{.Failed}} failed</strong>{{end}}{{if .Skipped}}, {{.Skipped}} skipped{{end}}{{else}}<span class="muted">None tried</span>{{end}}</td>
+      <td>{{if .Duration}}{{.Duration}}{{else}}<span class="muted">Not started</span>{{end}}</td>
+      <td>{{if .Cost}}about {{.Cost}}{{else}}<span class="muted">None</span>{{end}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<div class="empty"><p>No test run yet.{{if .CanRun}} The first one starts on its own within a minute, or use Run now.{{end}}</p></div>{{end}}
+</section>
+<section class="card">
+  <div class="card-head"><div><h2>How runs are made</h2></div></div>
+  <p class="hint">{{.Schedule}}</p>
+  <p class="hint">{{.Server}}</p>
+  <p class="hint">An app that passed the run before and fails now opens a problem on Health. Apps that need a credential a test server does not have are skipped, and so are databases, which are tested through the apps that need them.</p>
+</section>
+{{end}}{{end}}

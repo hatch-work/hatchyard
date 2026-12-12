@@ -1125,6 +1125,7 @@ CREATE TABLE ops_tokens (
   expires_at TEXT NOT NULL
 );
 `,
+	testRunsMigration,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

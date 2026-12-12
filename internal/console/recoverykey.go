@@ -141,6 +141,10 @@ func (s *Server) apiRecoveryKey(w http.ResponseWriter, r *http.Request) {
 	if !s.apiBody(w, r, &body) {
 		return
 	}
+	if run, ok := s.testRunForToken(body.Token); ok {
+		s.testRunRecoveryKey(w, r, &run) // a test run's server (testrun.go)
+		return
+	}
 	o, ok := s.orderForToken(w, body.Token)
 	if !ok {
 		return

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -79,6 +80,35 @@ func consoleAllowPrivateGateways() (bool, error) {
 		return false, fmt.Errorf("HATCHYARD_CONSOLE_ALLOW_PRIVATE_GATEWAYS must be 1 (allow gateways on private networks) or 0 (got %q)", v)
 	}
 }
+
+// consoleTestRuns reads the test run settings: HATCHYARD_CONSOLE_TESTRUNS
+// (on, the default, or off), HATCHYARD_CONSOLE_TESTRUN_HOUR (the UTC hour
+// of the nightly run, default 4) and HATCHYARD_CONSOLE_TESTRUN_SIZE (the
+// test server's size, default s-4vcpu-8gb).
+func consoleTestRuns() (console.TestRunConfig, error) {
+	cfg := console.TestRunConfig{Hour: 4, Size: envOr("HATCHYARD_CONSOLE_TESTRUN_SIZE", "s-4vcpu-8gb")}
+	switch v := os.Getenv("HATCHYARD_CONSOLE_TESTRUNS"); v {
+	case "", "on":
+	case "off":
+		cfg.Off = true
+	default:
+		return cfg, fmt.Errorf("HATCHYARD_CONSOLE_TESTRUNS must be on or off (got %q)", v)
+	}
+	if raw := os.Getenv("HATCHYARD_CONSOLE_TESTRUN_HOUR"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > 23 {
+			return cfg, fmt.Errorf("HATCHYARD_CONSOLE_TESTRUN_HOUR must be the UTC hour of the nightly test run, from 0 to 23 (got %q)", raw)
+		}
+		cfg.Hour = n
+	}
+	if !testRunSizeShape.MatchString(cfg.Size) {
+		return cfg, fmt.Errorf("HATCHYARD_CONSOLE_TESTRUN_SIZE must be a DigitalOcean size such as s-4vcpu-8gb (got %q)", cfg.Size)
+	}
+	return cfg, nil
+}
+
+// testRunSizeShape is a DigitalOcean size slug.
+var testRunSizeShape = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,40}$`)
 
 // consoleOIDCDevClients reads HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS: unset,
 // empty or 0 is off, 1 accepts dev sign-in clients, anything else is a
@@ -376,6 +406,10 @@ their owner (chmod 600); a variable below overrides its default file.
                                        hours a failed or orphaned server is kept before it is deleted (default 24)
   HATCHYARD_WORKSPACE_DOMAIN           the domain (in DigitalOcean) under which ordered workspaces get their own name
   HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE  file holding a DigitalOcean token with domain:read, domain:create, domain:update and domain:delete
+  HATCHYARD_CONSOLE_TESTRUNS           on (the default when ordering is set up) or off: a nightly test server that installs
+                                       every catalog app and is deleted again; results on the admin Test runs page
+  HATCHYARD_CONSOLE_TESTRUN_HOUR       the UTC hour the nightly test run starts (default 4)
+  HATCHYARD_CONSOLE_TESTRUN_SIZE       the test server's size (default s-4vcpu-8gb)
   HATCHYARD_ABUSE_EMAIL                optional: where abuse reports go; published at /.well-known/security.txt
                                        and named in the suspended-workspace banner
   HATCHYARD_CONSOLE_OIDC_DEV_CLIENTS   1 to accept sign-in clients added with --dev (plain http to localhost),
@@ -463,6 +497,10 @@ their owner (chmod 600); a variable below overrides its default file.
 	if err != nil {
 		return fail(io, err)
 	}
+	testRuns, err := consoleTestRuns()
+	if err != nil {
+		return fail(io, err)
+	}
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
 		return fail(io, fmt.Errorf("the database folder could not be created: %v", err))
 	}
@@ -497,6 +535,7 @@ their owner (chmod 600); a variable below overrides its default file.
 		Mail:                 mailer,
 		Billing:              billing,
 		Domains:              domains,
+		TestRuns:             testRuns,
 	})
 	if err != nil {
 		return fail(io, err)
@@ -527,6 +566,10 @@ their owner (chmod 600); a variable below overrides its default file.
 	go runTemplates(ctx, srv)
 	if provision != nil {
 		go sweepOrders(ctx, srv)
+		// Test runs (console/testrun.go): a throwaway server on a schedule
+		// that tries every catalog app. It runs while turned off too, so a
+		// run already going still has its server deleted.
+		go srv.RunTestRuns(ctx)
 	}
 	// The email outbox is swept whatever else is set up: every email the
 	// console sends goes through it.

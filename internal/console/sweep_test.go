@@ -166,6 +166,10 @@ func newSweepWorldOn(t *testing.T, e *testEnv) *sweepWorld {
 		MaxServers: defaultMaxServers, MaxOrdersPerHour: defaultMaxOrdersPerHour, FailedRetention: defaultFailedRetention}
 	e.srv.useNames(&WorkspaceNames{DNS: newRecordingDNS(), Domain: "example.com"})
 	orderID := a.mustOrder("First's server")
+	testRunID, _ := newRowID()
+	if err := e.store.InsertTestRun(TestRun{ID: testRunID, Trigger: triggerManual, State: runQueued, QueuedAt: e.clock.Now()}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Each pattern's concrete path, with the first account's ids.
 	w.fill = func(pattern string) (method, path string) {
@@ -181,6 +185,7 @@ func newSweepWorldOn(t *testing.T, e *testEnv) *sweepWorld {
 			"/marketplace/tools/{name}", "/marketplace/tools/gitea",
 			"/servers/{id}", "/servers/"+orderID,
 			"/admin/accounts/{id}", "/admin/accounts/"+itoa(acctA),
+			"/admin/testruns/{id}", "/admin/testruns/"+testRunID,
 			"/team/members/{id}", "/team/members/"+itoa(acctA),
 			"/avatars/{file}", "/avatars/"+itoa(acctA)+".png",
 			"/team/invites/{id}", "/team/invites/"+itoa(teamInvite),
