@@ -931,3 +931,103 @@ Still open:
   privilege drop), the netguard and backup-helper guard profiles, the
   5-minute rule check loop, disk measurement, and shared-database dumps
   through the runtime (the exec allowlist already takes them).
+
+### 11.2 The runtime split, the runner and standalone (third part, 2026-12-12)
+
+What is built since 11.1, and where it differs from the sections above:
+
+- **The engine's runtime split is inside `internal/engine`**, not a
+  separate `kuberuntime` package. The core (verify the recipe, check
+  inputs, secrets, resolve, shared databases, bootstrap, report and scrub)
+  ends in a `placement` that goes to `placeKube` (`kube.go`, the
+  Kubernetes code moved unchanged) or `placeDocker` (`docker.go`, through
+  the `DockerRuntime` interface that `dockerruntime.Runtime` meets). A
+  package of its own would have meant exporting most of the engine's
+  internals for one caller.
+- **An app's allow list** (`AllowMode` / `AllowFrom`) is on its Caddy
+  routes: a locked route is a subroute that proxies only for a
+  `remote_ip` match (the connection's address, never `X-Forwarded-For`)
+  and answers 403 to everyone else; a locked app with an empty list
+  answers 403 to all.
+- **First-run setup calls** (`bootstrap` requests to the app) go through
+  `hy-probe call <url>` inside the app's container: the request as JSON on
+  stdin, the status and body as JSON on stdout. The exec allowlist takes
+  `request` or `call` against the app's own loopback address only.
+- **The runner's state** (the app range, each app's network, and the shared
+  databases' administrator values) is in a volume of its own,
+  `hatchyard-runner` at `/state`, in files of mode 0600, not in
+  standalone's database as section 3.5 had it: the runner has no other way
+  to keep it, and standalone never needs it.
+- **The runtime socket** (`/run/hatchyard/runtime.sock`): status, logs,
+  restart, stop and start of an app, served by the runner to standalone's
+  user only (`SO_PEERCRED`). The gateway reads app logs through it.
+  `/api/install` says `runtime: docker`, and the gateway registers no
+  Kubernetes tools then.
+- **`hatchyard standalone`** makes the master key and the operator key on
+  `/data` at first start (the operator key is in `/data/operator.key`) and
+  a new agent key at each start, copies both keys onto the run volume for
+  the runner, and serves the gateway on `:8080` (for Caddy) and on
+  `agent.sock` (for the runner). **`hatchyard runner`** fills the probe
+  volume, serves the runtime socket, and takes recipe requests over
+  `agent.sock`, running them with the engine on Docker; other kinds of
+  request are refused in plain words. Both start as root only to give
+  their folders to their own user (10001 and 10002) and read the Docker
+  socket's group, then drop to it for good (the runner needs `CHOWN` for
+  that). **`hatchyard healthcheck`** is compose's check of standalone.
+- **`hatchyard up --docker`** writes `compose.yaml` (and `.env` for a
+  domain) to `/opt/hatchyard` and runs `docker compose up`. It refuses a
+  development build's unpinned images; `--image` and `--caddy-image` pin
+  others.
+- **Caddy's starting config** is `HATCHYARD_CADDYFILE` in its environment,
+  written to its tmpfs at each start: Docker Compose does not place an
+  inline config into a read-only container (found live).
+- **Local mode's domain**: `config.ValidateStackDomain` takes `localhost`
+  as the stack's domain, so apps are `<name>.localhost`. A domain of an
+  app's own and `up --domain` still need a public name.
+- **Guard profiles** for the netguard container (the host's network,
+  `NET_ADMIN` only, read-only root, no volumes; the only container with
+  the host's network) and the backup helper (no network, the app's
+  volumes read-only, only the backup's own volume writable,
+  `DAC_READ_SEARCH` only).
+- **The egress rules** are applied by the runner at start, whenever a new
+  app network is made (before anything joins it) and after each request,
+  and checked every 5 minutes, put back when missing. While they cannot be
+  put in place the runner starts no apps, and the request says why and
+  what to do. The netguard container also reads the host's routes for the
+  choice of the app range.
+
+Live run (a throwaway Ubuntu 24.04 server, Docker 29 from Docker's apt
+repository, the image built from this source and pushed to a registry on
+the server's loopback so it has a digest): `hatchyard up --docker` in local
+mode brought up caddy, standalone (healthy) and the runner.
+Standalone ran as 10001, the runner as 10002 with groups 10001 and the
+Docker socket's, and no capabilities left. `/api/install` said `runtime:
+docker`. Uptime Kuma, installed through the gateway's API with the
+operator key, became healthy and stayed private as its manual setup asks.
+listmonk (its database on the shared PostgreSQL) came up healthy and
+answered through Caddy at `lists.localhost:8080` with its own page;
+nothing answered on the server's public address. The egress rules were in
+`DOCKER-USER` with one same-network rule per app network. From an app
+network, the metadata address and the server's SSH port were blocked, and
+the internet was reachable. The run found three faults, fixed before the
+end:
+- Compose refused Caddy's inline config.
+- The client took the netguard container for one of compose's.
+- The printed command for the operator key ran as root without
+  capabilities, so it could not read the key.
+
+Still open:
+
+- A host Caddy has no route for answers 200 with an empty body (Caddy's
+  default); a plain 404 would say more.
+- App control (restart, stop, start) from the gateway still goes through
+  the Kubernetes sleep code and answers "not available here" on Docker;
+  the runtime socket already does it.
+- An app whose first run needs a person (a manual setup page) cannot be
+  shown that page on Docker yet.
+- Log lines from the runtime socket carry no timestamps.
+- The health page does not show the runner's egress refusal yet; the
+  request's message does.
+- `install.sh --docker`, the release's signed image digests in
+  `compose.yaml`, disk measurement, shared-database dumps through the
+  runtime, and Caddy's default route (11.1).
