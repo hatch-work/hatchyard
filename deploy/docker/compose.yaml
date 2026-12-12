@@ -140,12 +140,10 @@ services:
         	http_port {$$HATCHYARD_HTTP_PORT}
         	# No ACME email: Let's Encrypt no longer mails about expiry, Caddy
         	# renews by itself, and an empty one (local mode) stops Caddy.
-        	# A certificate is fetched on demand only for a name Hatchyard says
-        	# it serves: console, yard, published app hosts and checked custom
-        	# domains. Anything else gets no certificate.
-        	on_demand_tls {
-        		ask http://hatchyard:8081/internal/tls-ask
-        	}
+        	# No on-demand certificates: Caddy fetches one for console, yard
+        	# and each app host the runner adds a route for, and for no other
+        	# name. On-demand TLS, with its ask check, comes with custom
+        	# domains.
         }
 
         {$$HATCHYARD_CONSOLE_ADDRESS}, {$$HATCHYARD_YARD_ADDRESS} {

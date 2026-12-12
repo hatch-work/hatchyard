@@ -142,11 +142,13 @@ Caddy terminates TLS for the console, the gateway and every app.
   It is one file in `internal/dockerrt/caddy.go`; replacing the proxy means
   replacing that file and the compose service.
 
-The ask URL is `http://hatchyard:8081/internal/tls-ask?domain=<name>` on the
-front network (section 3.2). It answers 200 only for `console.<domain>`,
-`yard.<domain>`, the hosts of installed apps that are published, and custom
-domains whose check passed; 404 for anything else. Let's Encrypt's rate
-limits are therefore spent only on names we serve.
+Phase 1 turns no on-demand certificates on. Caddy fetches a certificate for
+`console.<domain>`, `yard.<domain>` and each app host the runner adds a route
+for (its automatic HTTPS acts on every config change), and for no other name,
+so Let's Encrypt's rate limits are spent only on names we serve. On-demand
+TLS, with an ask endpoint on the front network that answers 200 only for
+those names and custom domains whose check passed, comes with custom domains;
+until then nothing listens for it and the Caddyfile does not name it.
 
 Local mode has no TLS: Caddy serves plain HTTP on 8080, cookies are not
 marked Secure in that mode only, and the console refuses to start in local

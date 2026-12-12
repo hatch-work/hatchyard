@@ -190,7 +190,6 @@ func TestCaddyfile(t *testing.T) {
 	cf := c.Services["caddy"].Environment["HATCHYARD_CADDYFILE"]
 	for _, want := range []string{
 		"admin unix//run/caddy/admin.sock",
-		"ask http://hatchyard:8081/internal/tls-ask",
 		"reverse_proxy hatchyard:8080",
 		"{$$HATCHYARD_CONSOLE_ADDRESS}",
 	} {
@@ -201,6 +200,11 @@ func TestCaddyfile(t *testing.T) {
 	// Caddy's own placeholders are escaped, so compose leaves them to Caddy.
 	if regexp.MustCompile(`\{\$[A-Z]`).MatchString(cf) {
 		t.Error("a Caddy placeholder is not escaped with $$")
+	}
+	// No on-demand certificates until custom domains, and so no ask
+	// endpoint that nothing serves.
+	if strings.Contains(cf, "on_demand") || strings.Contains(cf, "tls-ask") {
+		t.Error("the Caddyfile turns on on-demand TLS")
 	}
 	if strings.Contains(cf, "admin localhost") || strings.Contains(cf, "admin :") {
 		t.Error("the admin API listens on a network port")
