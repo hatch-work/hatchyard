@@ -256,10 +256,10 @@ func (e *Engine) template(ctx context.Context, r *run, pc ProjectCluster, app ga
 			res.URLs = append(res.URLs, "https://"+x)
 		}
 	}
-	// Who can reach it: the allow list on every Ingress, the Middleware
-	// with the guards, which go first.
+	// Who can reach and open it: the allow list and the door on every
+	// Ingress, the Middlewares with the guards, which go first.
 	every := append(append([][]generate.Object{guards}, sets...), envs, ings)
-	if every, err = generate.Restrict(ns, app.Name, app.AllowMode, app.AllowCIDRs(), every); err != nil {
+	if every, err = generate.Reach(ns, app.Name, app.AllowMode, app.AllowCIDRs(), app.Access, every); err != nil {
 		return Result{}, err
 	}
 	guards, envs, ings = every[0], every[len(every)-2], every[len(every)-1]

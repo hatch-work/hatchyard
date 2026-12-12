@@ -102,9 +102,10 @@ func (e *Engine) placeKube(ctx context.Context, r *run, p placement) (_ Result, 
 		n.objects = objs
 		sets = append(sets, objs)
 	}
-	// Who can reach it: the allow list on every Ingress of the app and its
-	// dependencies, the Middleware in the first set applied.
-	if sets, err = generate.Restrict(app.Namespace, app.Name, app.AllowMode, app.AllowCIDRs(), sets); err != nil {
+	// Who can reach and open it: the allow list and the door
+	// (generate.DoorRouting) on every Ingress of the app and its
+	// dependencies, the Middlewares in the first set applied.
+	if sets, err = generate.Reach(app.Namespace, app.Name, app.AllowMode, app.AllowCIDRs(), app.Access, sets); err != nil {
 		return Result{}, err
 	}
 	for i, n := range nodes {
