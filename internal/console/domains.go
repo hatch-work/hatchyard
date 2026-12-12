@@ -846,6 +846,7 @@ func (s *Server) applyDomainChange(ctx context.Context, ch domainChange) (gatewa
 		if err := s.store.ForgetDomainVerified(ch.TeamID, ch.Host); err != nil {
 			panic(err)
 		}
+		s.recheckDoorRedirects(ctx, ch.TeamID, "")
 	}
 	s.audit(ch.AccountID, "domain_"+ch.Change, "stack "+ch.In.InstallID+" app "+a.ID+" host "+ch.Host)
 	if installAction(a) == "add" {
@@ -945,6 +946,7 @@ func (s *Server) installBaseDomain(w http.ResponseWriter, r *http.Request, in *I
 		panic(err)
 	}
 	in.BaseDomain, in.BaseVerified = base, false
+	s.recheckDoorRedirects(r.Context(), st.member.TeamID, "")
 	s.audit(st.account.ID, "install_base_domain", "install "+in.ID)
 	notice := "The base domain is cleared. New apps get only the workspace's own names."
 	if base != "" {

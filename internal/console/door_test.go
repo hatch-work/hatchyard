@@ -564,3 +564,37 @@ func TestDoorClientIsPushedWithSignIn(t *testing.T) {
 		t.Fatalf("rotations recorded %d (%v)", n, err)
 	}
 }
+
+// A verified domain removed, or a server moved to a new domain, takes the
+// door's sign-in addresses under it away at once.
+func TestDoorRedirectsFollowDomainChanges(t *testing.T) {
+	f := newDoorFix(t)
+	if err := f.e.store.SetDomainVerified(f.team, "crm.acme-own.example", "host", f.e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"hosts":["crm.acme.example.test","crm.acme-own.example"]}`
+	if rec := f.doorCall("PUT", f.hostsPath(), f.client, f.secret, body); rec.Code != http.StatusOK {
+		t.Fatalf("hosts: %d", rec.Code)
+	}
+	redirects := func() []string {
+		c, err := f.e.store.OAuthClient(f.client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.RedirectURIs
+	}
+	if err := f.e.store.ForgetDomainVerified(f.team, "crm.acme-own.example"); err != nil {
+		t.Fatal(err)
+	}
+	f.e.srv.recheckDoorRedirects(context.Background(), f.team, "")
+	if r := redirects(); !slices.Equal(r, []string{"https://crm.acme.example.test/.hatchyard/door/callback"}) {
+		t.Fatalf("after the domain went: %v", r)
+	}
+	if _, err := f.e.store.db.Exec(`UPDATE installs SET url = 'https://yard.new.example.test' WHERE id = ?`, f.row); err != nil {
+		t.Fatal(err)
+	}
+	f.e.srv.recheckDoorRedirects(context.Background(), 0, doorStackID)
+	if r := redirects(); len(r) != 0 {
+		t.Fatalf("after the move: %v", r)
+	}
+}

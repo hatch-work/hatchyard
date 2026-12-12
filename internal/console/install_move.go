@@ -120,5 +120,10 @@ func (s *Server) recordMove(accountID int64, in *Install, gwURL, domain string) 
 		oldDomain = ""
 	}
 	clearBase := in.BaseDomain != "" && ipBasedHost(in.BaseDomain)
-	return s.store.MoveInstall(accountID, in.TeamID, in.ID, in.InstallID, in.URL, gwURL, oldDomain, domain, clearBase, s.now())
+	if err := s.store.MoveInstall(accountID, in.TeamID, in.ID, in.InstallID, in.URL, gwURL, oldDomain, domain, clearBase, s.now()); err != nil {
+		return err
+	}
+	// The door's addresses under the old domain go at once (door_api.go).
+	s.recheckDoorRedirects(context.Background(), in.TeamID, in.InstallID)
+	return nil
 }

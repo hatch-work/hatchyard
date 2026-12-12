@@ -10,6 +10,7 @@ package console
 // server, and at most doorCallsPerMinute times a minute.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"mime"
@@ -197,4 +198,73 @@ func (s *Server) doorHostOK(in *Install, host string) (bool, error) {
 		}
 	}
 	return s.store.DomainVerified(in.TeamID, host)
+}
+
+// recheckDoorRedirects drops, at once, every door redirect address that
+// no longer passes doorHostOK: a verified domain was removed, a base
+// domain changed, or a server moved to a new domain. Each door client of
+// team teamID's servers, and of every server row of stack stackID (a move
+// changes them all), is checked. The door registers its hosts again
+// within ten minutes; until then an address dropped here cannot sign in.
+// A failure is logged.
+func (s *Server) recheckDoorRedirects(ctx context.Context, teamID int64, stackID string) {
+	rows, err := s.store.db.Query(`SELECT d.client_id, i.id, i.team_id FROM door_clients d
+		JOIN mcp_gateways g ON g.id = d.gateway_id JOIN installs i ON i.id = g.install_row
+		WHERE i.team_id = ? OR i.install_id = ?`, teamID, stackID)
+	if err != nil {
+		s.logFrom(ctx).Error("the door's sign-in addresses could not be read", "err", err)
+		return
+	}
+	type door struct {
+		client, row string
+		team        int64
+	}
+	var ds []door
+	for rows.Next() {
+		var d door
+		if err := rows.Scan(&d.client, &d.row, &d.team); err != nil {
+			rows.Close()
+			s.logFrom(ctx).Error("the door's sign-in addresses could not be read", "err", err)
+			return
+		}
+		ds = append(ds, d)
+	}
+	rows.Close()
+	for _, d := range ds {
+		if err := s.recheckDoor(d.client, d.row, d.team); err != nil {
+			s.logFrom(ctx).Error("a door's sign-in addresses could not be checked again", "err", err)
+		}
+	}
+}
+
+// recheckDoor keeps those of door client clientID's redirect addresses
+// that still pass doorHostOK for install row of team.
+func (s *Server) recheckDoor(clientID, row string, team int64) error {
+	in, err := s.store.Install(team, row)
+	if err != nil {
+		return err
+	}
+	c, err := s.store.OAuthClient(clientID)
+	if err != nil {
+		return err
+	}
+	var keep []string
+	for _, u := range c.RedirectURIs {
+		host, ok := strings.CutPrefix(u, "https://")
+		if ok {
+			host, ok = strings.CutSuffix(host, doorCallbackPath)
+		}
+		if !ok {
+			continue
+		}
+		if good, err := s.doorHostOK(&in, host); err != nil {
+			return err
+		} else if good {
+			keep = append(keep, u)
+		}
+	}
+	if len(keep) == len(c.RedirectURIs) {
+		return nil
+	}
+	return s.store.setDoorRedirects(clientID, keep)
 }
