@@ -2,9 +2,13 @@ package console
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
 // gatewayOf is the workspace's gateway_url and mcp_url, and whether each
@@ -85,5 +89,63 @@ func TestWorkspaceGatewayURL(t *testing.T) {
 		if _, _, g, m := gatewayOf(t, rec); g || m || strings.Contains(body, fixtureIP) || strings.Contains(body, "192-0-2-10") {
 			t.Errorf("%s: an IP-based address was given: %s", aud, body)
 		}
+	}
+}
+
+// Hatch reads gateway_url from /api/workspace and exchanges with exactly
+// that value as resource; with sign-in off for the gateway, both fields
+// are left out and the exchange refuses it too.
+func TestWorkspaceGatewayURLIsTheExchangeResource(t *testing.T) {
+	f := newMCPFix(t)
+	e := f.e
+	// The test gateways listen on 127.0.0.1, which is never shown: give
+	// server A a name, as a real one has. Server B stays IP-based.
+	const named = "https://yard.a.example.test"
+	if _, err := e.store.db.Exec(`UPDATE mcp_gateways SET audience = ? WHERE install_row = ?`, named, f.a.row); err != nil {
+		t.Fatal(err)
+	}
+	secret := e.addClient(oidcHatch)
+	oe := &oidcEnv{testEnv: e, acct: f.adminID}
+	code := oe.mustCode(f.admin, func(q url.Values) { q.Set("scope", "openid hatchyard:team "+gateway.GatewayScope) }).Get("code")
+	person := mustTokens(t, e.postToken(codeForm(code), "hatch", secret)).AccessToken
+	read := func() *httptest.ResponseRecorder {
+		t.Helper()
+		rec := e.bearerGet("/api/workspace", person)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("workspace: %d %s", rec.Code, rec.Body.String())
+		}
+		return rec
+	}
+	gw, mcp, _, _ := gatewayOf(t, read())
+	if gw != named || mcp != named+"/mcp" {
+		t.Fatalf("gateway_url %q mcp_url %q", gw, mcp)
+	}
+	exchange := func(resource string) *httptest.ResponseRecorder {
+		form := url.Values{"grant_type": {grantTokenExchange}, "subject_token": {person}, "subject_token_type": {tokenTypeAccess},
+			"resource": {resource}, "scope": {"apps:read"}}
+		return e.postToken(form, "hatch", secret)
+	}
+	rec := exchange(gw)
+	if m := jsonMap(t, rec); rec.Code != http.StatusOK || m["scope"] != "apps:read" || m["access_token"] == nil {
+		t.Fatalf("exchange with gateway_url: %d %v", rec.Code, m)
+	}
+	// Sign-in off for server A (no live order, not turned on): neither
+	// field, and the exchange refuses the same address.
+	if _, err := e.store.db.Exec(`UPDATE orders SET state = ? WHERE install_row = ?`, orderDeleted, f.a.row); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, g, m := gatewayOf(t, read()); g || m {
+		t.Fatal("gateway fields while sign-in is off")
+	}
+	wantOAuthError(t, "sign-in off", exchange(gw), http.StatusBadRequest, "invalid_target")
+	// Turned on again by a team admin: back.
+	if err := e.store.setInstallSignIn(f.team, f.a.row, true); err != nil {
+		t.Fatal(err)
+	}
+	if gw2, _, _, _ := gatewayOf(t, read()); gw2 != named {
+		t.Fatalf("after sign-in on: %q", gw2)
+	}
+	if rec := exchange(gw); rec.Code != http.StatusOK {
+		t.Fatalf("exchange after sign-in on: %d %s", rec.Code, rec.Body.String())
 	}
 }
