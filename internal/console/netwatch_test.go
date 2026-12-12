@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"sync"
@@ -60,6 +62,10 @@ func netDialOpen(open map[string]bool) func(ctx context.Context, network, addr s
 func netInstall(t *testing.T, e *testEnv, acct int64, id, pinIP string) {
 	t.Helper()
 	seedInstall(t, e, acct, id, "Box "+id[:4], nil, "operator-key", pinIP)
+	// The gateway on its usual port, 443.
+	if _, err := e.store.db.Exec(`UPDATE installs SET url = ? WHERE id = ?`, "https://gateway.example.test", id); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // netProblem reports whether the console problem key is open.
@@ -253,8 +259,27 @@ func TestNetOverlappingTickSkipped(t *testing.T) {
 func TestNetPortsOpenRaises(t *testing.T) {
 	e, acct := netEnv(t)
 	netInstall(t, e, acct, netIDA, "203.0.113.5")
-	e.srv.netDial = netDialOpen(map[string]bool{"6443": true})
+	dial := netDialOpen(map[string]bool{"6443": true})
+	var mu sync.Mutex
+	var hosts []string
+	e.srv.netDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(addr)
+		mu.Lock()
+		hosts = append(hosts, host)
+		mu.Unlock()
+		return dial(ctx, network, addr)
+	}
 	e.srv.netTickOnce(context.Background(), 0)
+	// Every dial went to the pinned IP: the liveness port and the four
+	// closed ports.
+	if len(hosts) != 5 {
+		t.Fatalf("dials %v", hosts)
+	}
+	for _, h := range hosts {
+		if h != "203.0.113.5" {
+			t.Fatalf("dialled %q, not the pinned IP", h)
+		}
+	}
 	p, open := netProblem(t, e, "server-ports:"+netIDA)
 	if !open || p.Kind != problemServerPorts || !strings.Contains(p.Detail, "6443") || strings.Contains(p.Detail, "10250") {
 		t.Fatalf("ports problem %+v open=%v", p, open)
@@ -464,8 +489,14 @@ func TestNetTrafficRecorded(t *testing.T) {
 }
 
 func TestNetTrafficNoAccessQuiet(t *testing.T) {
+	for _, status := range []int{401, 403} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) { testNetTrafficNoAccess(t, status) })
+	}
+}
+
+func testNetTrafficNoAccess(t *testing.T, status int) {
 	e, do := trafficEnv(t)
-	do.bandwidthErr = &doError{op: "read bandwidth", status: 403, msg: "You do not have access for the attempted action."}
+	do.bandwidthErr = &doError{op: "read bandwidth", status: status, msg: "You do not have access for the attempted action."}
 	e.log.Reset()
 	e.srv.netTickOnce(context.Background(), 0)
 	tr := e.srv.netStatuses()[netIDA].Traffic
@@ -481,10 +512,10 @@ func TestNetTrafficNoAccessQuiet(t *testing.T) {
 	}
 	calls := do.bandwidthCallCount()
 	if calls != 1 {
-		t.Fatalf("%d calls after a 403, want 1", calls)
+		t.Fatalf("%d calls after a %d, want 1", calls, status)
 	}
-	for _, n := range []int{2, 4, 6} {
-		e.clock.Advance(time.Minute)
+	for _, n := range []int{10, 20, 30} {
+		e.clock.Advance(5 * time.Minute)
 		e.srv.netTickOnce(context.Background(), n)
 	}
 	if do.bandwidthCallCount() != calls {
@@ -497,7 +528,7 @@ func TestNetTrafficNoAccessQuiet(t *testing.T) {
 	do.mu.Lock()
 	do.bandwidthErr = nil
 	do.mu.Unlock()
-	e.srv.netTickOnce(context.Background(), 8)
+	e.srv.netTickOnce(context.Background(), 40)
 	if do.bandwidthCallCount() != calls+2 {
 		t.Fatalf("not asked again after an hour: %d calls", do.bandwidthCallCount())
 	}
@@ -506,13 +537,68 @@ func TestNetTrafficNoAccessQuiet(t *testing.T) {
 	}
 }
 
-func TestNetTrafficEveryOtherTick(t *testing.T) {
+// Traffic is read every 10 ticks (about 5 minutes): ticks 0 and 10 in 11.
+func TestNetTrafficEvery10Ticks(t *testing.T) {
 	e, do := trafficEnv(t)
-	for n := range 4 {
+	for n := range 11 {
 		e.srv.netTickOnce(context.Background(), n)
 	}
 	if got := do.bandwidthCallCount(); got != 4 {
-		t.Fatalf("%d bandwidth calls in 4 ticks, want 4 (in and out on ticks 0 and 2)", got)
+		t.Fatalf("%d bandwidth calls in 11 ticks, want 4 (in and out on ticks 0 and 10)", got)
+	}
+}
+
+// A 429 stops traffic reads for every server until DigitalOcean's reset
+// time, or 15 minutes without one, with one Warn line.
+func TestNetTrafficRateLimitBacksOff(t *testing.T) {
+	for _, withReset := range []bool{true, false} {
+		t.Run(fmt.Sprint("reset=", withReset), func(t *testing.T) {
+			e, do := trafficEnv(t)
+			acct := e.addAccount("second@example.test", "a long test password", false)
+			netInstall(t, e, acct, netIDB, "203.0.113.5")
+			orderID := strings.Repeat("d", 32)
+			seedOrder(t, e, acct, orderID, "Box two", orderReady, time.Hour)
+			if _, err := e.store.db.Exec(`UPDATE orders SET install_row = ?, droplet_id = 4343 WHERE id = ?`, netIDB, orderID); err != nil {
+				t.Fatal(err)
+			}
+			wait := 15 * time.Minute
+			de := &doError{op: "read bandwidth", status: 429, msg: "API rate limit exceeded"}
+			if withReset {
+				wait = 7 * time.Minute
+				de.reset = e.clock.Now().Add(wait)
+			}
+			do.bandwidthErr = de
+			e.log.Reset()
+			e.srv.netTickOnce(context.Background(), 0)
+			first := do.bandwidthCallCount()
+			if first < 1 || first > 2 {
+				t.Fatalf("%d calls on the first read", first)
+			}
+			for _, id := range []string{netIDA, netIDB} {
+				if tr := e.srv.netStatuses()[id].Traffic; !strings.Contains(tr.Note, "rate limit") {
+					t.Fatalf("traffic of %s: %+v", id[:4], tr)
+				}
+			}
+			if n := strings.Count(e.log.String(), "level=WARN"); n != 1 || !strings.Contains(e.log.String(), "rate limit") {
+				t.Fatalf("%d Warn lines: %s", n, e.log.String())
+			}
+			if ps, _ := e.store.OpenProblems(); len(ps) != 0 {
+				t.Fatalf("a rate limit opened problems: %+v", ps)
+			}
+			e.clock.Advance(wait - time.Minute)
+			e.srv.netTickOnce(context.Background(), 10)
+			if do.bandwidthCallCount() != first {
+				t.Fatal("traffic was read before the rate limit reset")
+			}
+			do.mu.Lock()
+			do.bandwidthErr = nil
+			do.mu.Unlock()
+			e.clock.Advance(time.Minute)
+			e.srv.netTickOnce(context.Background(), 20)
+			if do.bandwidthCallCount() != first+4 {
+				t.Fatalf("not read again after the reset: %d calls", do.bandwidthCallCount())
+			}
+		})
 	}
 }
 
@@ -624,5 +710,218 @@ func TestNetDownNoRealertWhileOpen(t *testing.T) {
 	}
 	if c.n() != 2 {
 		t.Fatalf("%d alerts after a second episode, want 2", c.n())
+	}
+}
+
+// A server_down the watch alerts while a health sweep is asking the
+// gateways (after the sweep read the problems) is not forgotten by that
+// sweep, so the next sweep does not alert it again. Its gateway being
+// unreachable is not alerted either while server_down is open.
+func TestNetDownAlertSurvivesSweepRace(t *testing.T) {
+	e, acct := netEnv(t)
+	c := &captureLog{}
+	e.srv.capture = c.capture
+	e.srv.healthTimeout = 300 * time.Millisecond
+	netInstall(t, e, acct, netIDA, "203.0.113.5")
+	healthScript(e, map[string][]bool{netIDA: {false, false, false, false, false, false, false, false}})
+	ctx := context.Background()
+	e.srv.afterHealthReport = func() {
+		e.srv.afterHealthReport = nil
+		e.srv.netTickOnce(ctx, 1)
+		e.srv.netTickOnce(ctx, 3)
+	}
+	e.srv.sweepHealthOnce(ctx, e.clock.Now())
+	if c.n() != 1 {
+		t.Fatalf("%d alerts after the watch found the server down, want 1", c.n())
+	}
+	for range 4 {
+		e.clock.Advance(5 * time.Minute)
+		e.srv.netTickOnce(ctx, 5)
+		e.srv.sweepHealthOnce(ctx, e.clock.Now())
+	}
+	if n := c.n(); n != 1 {
+		c.mu.Lock()
+		keys := append([]string(nil), c.keys...)
+		c.mu.Unlock()
+		t.Fatalf("one outage alerted %d times: %v", n, keys)
+	}
+}
+
+// Liveness never waits on the slow checks: while every server's
+// certificate check hangs, a liveness run still finishes and is recorded.
+func TestNetLivenessNotHeldBySlowChecks(t *testing.T) {
+	e, acct := netEnv(t)
+	for i := range netWorkers + 2 {
+		netInstall(t, e, acct, fmt.Sprintf("%032x", i+1), "203.0.113.5")
+	}
+	release := make(chan struct{})
+	var hung atomic.Int32
+	e.srv.netTLS = func(ctx context.Context, _, _ string) (*x509.Certificate, error) {
+		hung.Add(1)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil, errors.New("released")
+	}
+	done := make(chan struct{})
+	go func() {
+		e.srv.netSlowTick(context.Background(), true, false)
+		close(done)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for hung.Load() < netWorkers && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if hung.Load() < netWorkers {
+		t.Fatalf("only %d certificate checks started", hung.Load())
+	}
+	start := time.Now()
+	e.srv.netLiveTick(context.Background())
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("liveness waited %s on the slow checks", d)
+	}
+	for id, st := range e.srv.netStatuses() {
+		if !st.Answering.OK {
+			t.Errorf("%s not recorded answering: %+v", id[:4], st.Answering)
+		}
+	}
+	close(release)
+	<-done
+}
+
+// The loop decides what is due from when each last ran, so skipped ticks
+// cannot starve the slow checks or traffic.
+func TestNetDueByTime(t *testing.T) {
+	e, _ := netEnv(t)
+	now := e.clock.Now()
+	if slow, traffic := e.srv.netDue(now); !slow || !traffic {
+		t.Fatal("nothing has run, yet not due")
+	}
+	e.srv.netSlowTick(context.Background(), true, true)
+	for _, c := range []struct {
+		after         time.Duration
+		slow, traffic bool
+	}{{30 * time.Second, false, false}, {5*time.Minute - 15*time.Second, false, true}, {10*time.Minute - 15*time.Second, true, true}} {
+		slow, traffic := e.srv.netDue(now.Add(c.after))
+		if slow != c.slow || traffic != c.traffic {
+			t.Errorf("after %s: slow %v traffic %v", c.after, slow, traffic)
+		}
+	}
+}
+
+// An AAAA record does not count as pointing somewhere else; an A record
+// elsewhere still does.
+func TestNetAddressIgnoresIPv6(t *testing.T) {
+	e, acct := netEnv(t)
+	netInstall(t, e, acct, netIDA, "203.0.113.5")
+	e.srv.lookupIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.5"), netip.MustParseAddr("2001:db8::5")}, nil
+	}
+	e.srv.netTickOnce(context.Background(), 0)
+	if st := e.srv.netStatuses()[netIDA].Address; !st.OK {
+		t.Fatalf("an AAAA record failed the address check: %+v", st)
+	}
+	e.srv.lookupIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("2001:db8::5")}, nil
+	}
+	e.srv.netTickOnce(context.Background(), netSlowEvery)
+	if st := e.srv.netStatuses()[netIDA].Address; st.OK {
+		t.Fatal("a name with no A record passed the address check")
+	}
+}
+
+// An install removed while its check ran is not alerted as down.
+func TestNetRemovedMidCheckNoAlert(t *testing.T) {
+	e, acct := netEnv(t)
+	c := &captureLog{}
+	e.srv.capture = c.capture
+	netInstall(t, e, acct, netIDA, "203.0.113.5")
+	calls := 0
+	e.srv.netHealth = func(context.Context, *Install) error {
+		calls++
+		if calls == 2 {
+			if err := e.store.DeleteInstall(teamOf(t, e, acct), netIDA); err != nil {
+				t.Error(err)
+			}
+		}
+		return errors.New("the gateway could not be reached")
+	}
+	e.srv.netTickOnce(context.Background(), 1)
+	e.srv.netTickOnce(context.Background(), 3)
+	if c.n() != 0 {
+		t.Fatal("a removed install was alerted as down")
+	}
+	if _, open := netProblem(t, e, "server-down:"+netIDA); open {
+		t.Fatal("a removed install's server_down opened")
+	}
+}
+
+// The real network paths, with no seams: /healthz goes to the pinned
+// address whatever DNS says, a redirect is refused, the certificate must
+// be for the gateway's name, and the dial guard refuses addresses the
+// console never connects to.
+func TestNetRealPaths(t *testing.T) {
+	e, acct := netEnv(t)
+	e.srv.netDial, e.srv.netHealth, e.srv.netTLS = nil, nil, nil
+	e.srv.allowLoopbackHTTP = true
+	var redirect atomic.Bool
+	var hits atomic.Int32
+	gw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path != "/healthz" || r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if redirect.Load() {
+			http.Redirect(w, r, "https://elsewhere.example.test/healthz", http.StatusFound)
+			return
+		}
+		w.Write([]byte("ok"))
+	}))
+	t.Cleanup(gw.Close)
+	_, port, _ := net.SplitHostPort(gw.Listener.Addr().String())
+	// httptest's certificate is for example.com; DNS says example.com is at
+	// 192.0.2.1, which is not the server.
+	e.srv.resolver = fakeDNS(net.ParseIP("192.0.2.1"))
+	hc, err := e.srv.newGatewayHTTPClient(gw.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.gatewayHTTP = hc
+	netInstall(t, e, acct, netIDA, "127.0.0.1")
+	if _, err := e.store.db.Exec(`UPDATE installs SET url = ? WHERE id = ?`, "https://example.com:"+port, netIDA); err != nil {
+		t.Fatal(err)
+	}
+	in, err := e.store.Install(teamOf(t, e, acct), netIDA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	if c := e.srv.netLiveness(ctx, &in); !c.OK || hits.Load() != 1 {
+		t.Fatalf("pinned liveness: %+v, %d hits", c, hits.Load())
+	}
+	redirect.Store(true)
+	if c := e.srv.netLiveness(ctx, &in); c.OK {
+		t.Fatal("a redirect from /healthz was followed")
+	}
+	redirect.Store(false)
+
+	if _, err := e.srv.netCert(ctx, "127.0.0.1", "example.com", port); err != nil {
+		t.Fatalf("the gateway's certificate for its name: %v", err)
+	}
+	if _, err := e.srv.netCert(ctx, "127.0.0.1", "other.example.test", port); err == nil {
+		t.Fatal("a certificate for another name was accepted")
+	}
+
+	for _, ip := range []string{"169.254.169.254", "224.0.0.1", "10.0.0.1"} {
+		if e.srv.netPortOpen(ctx, netip.MustParseAddr(ip), port, time.Second) {
+			t.Errorf("the dial guard let the watch connect to %s", ip)
+		}
+	}
+	// The guard is what refused: loopback, which tests allow, connects.
+	if !e.srv.netPortOpen(ctx, netip.MustParseAddr("127.0.0.1"), port, time.Second) {
+		t.Fatal("the gateway's own port did not connect")
 	}
 }

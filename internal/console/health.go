@@ -613,8 +613,20 @@ type healthProblem struct {
 // on is unknown: it neither starts nor clears its episode.
 func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 	rep := s.healthReport(ctx, now, s.sweepDeadline)
+	if s.afterHealthReport != nil {
+		s.afterHealthReport()
+	}
 	current := map[string]healthProblem{}
 	unknown := map[string]bool{}
+	// A server the network watch has found down (server_down) was alerted
+	// at once; its gateway being unreachable is the same outage, so it is
+	// not alerted again as unreachable while that problem is open.
+	downOpen := map[string]bool{}
+	for _, p := range rep.Console {
+		if p.kind == problemServerDown {
+			downOpen[p.key] = true
+		}
+	}
 	for _, o := range rep.StuckOrders {
 		current["stuck-order:"+o.ID] = healthProblem{
 			"health: an ordered server is stuck while being set up",
@@ -626,6 +638,9 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 	for _, g := range rep.Unreachable {
 		if g.Problem == problemNotInTime {
 			unknown["unreachable:"+g.id] = true
+			continue
+		}
+		if downOpen[netProblemKey(problemServerDown, g.id)] {
 			continue
 		}
 		current["unreachable:"+g.id] = healthProblem{
@@ -706,6 +721,13 @@ func (s *Server) sweepHealthOnce(ctx context.Context, now time.Time) {
 	}
 	for key := range s.health.since {
 		if rep.ConsoleUnread && strings.HasPrefix(key, consoleProblemKey("")) {
+			continue
+		}
+		// A console problem whose episode started at or after now was
+		// opened after this sweep read the problems (the network watch
+		// alerts server_down itself, while the sweep asks the gateways):
+		// it is not this sweep's to forget.
+		if strings.HasPrefix(key, consoleProblemKey("")) && !s.health.since[key].Before(now) {
 			continue
 		}
 		if _, still := current[key]; !still && !unknown[key] && !unknownServer[problemServer(key)] {

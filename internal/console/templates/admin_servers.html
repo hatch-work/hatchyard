@@ -20,7 +20,7 @@
   </div>{{end}}
 </section>
 <section class="card">
-  <div class="card-head"><div><h2>Server checks</h2><p class="card-sub">The console checks every server from the outside: whether it answers every 30 seconds, traffic every minute, and its address, HTTPS and closed ports every 10 minutes.</p></div></div>
+  <div class="card-head"><div><h2>Server checks</h2><p class="card-sub">The console checks every server from the outside: whether it answers every 30 seconds, traffic every 5 minutes, and its address, HTTPS and closed ports every 10 minutes.</p></div></div>
   {{if .NetRows}}<div class="table-wrap"><table>
     <tr><th>Server</th><th>Answering</th><th>Address</th><th>HTTPS</th><th>Closed ports</th><th>Traffic</th></tr>
     {{range .NetRows}}<tr><td><strong>{{.Name}}</strong><br><small class="hint">{{.Email}}</small></td>{{if .Seen}}<td>{{template "net-cell" .Answering}}</td><td>{{template "net-cell" .Address}}</td><td>{{template "net-cell" .HTTPS}}</td><td>{{template "net-cell" .Ports}}</td><td>{{template "net-cell" .Traffic}}</td>{{else}}<td colspan="5"><span class="pill pill-plain">Not checked yet</span></td>{{end}}</tr>

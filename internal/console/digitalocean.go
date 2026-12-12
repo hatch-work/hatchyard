@@ -186,6 +186,9 @@ type doError struct {
 	status int
 	id     string
 	msg    string
+	// reset, on a 429, is when DigitalOcean's ratelimit-reset header says
+	// the limit resets; zero when it gave none.
+	reset time.Time
 }
 
 func (e *doError) Error() string {
@@ -243,6 +246,12 @@ func (c *doAPI) do(ctx context.Context, op, method, path string, body, out any, 
 		}
 		json.Unmarshal(raw, &e)
 		de := &doError{op: op, status: resp.StatusCode, id: c.scrub(shortText(e.ID, 64)), msg: c.scrub(shortText(e.Message, 200))}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			// ratelimit-reset is Unix epoch seconds.
+			if sec, err := strconv.ParseInt(resp.Header.Get("ratelimit-reset"), 10, 64); err == nil && sec > 0 {
+				de.reset = time.Unix(sec, 0)
+			}
+		}
 		if resp.StatusCode == http.StatusNotFound {
 			return fmt.Errorf("%w: %w", errDropletGone, de)
 		}
@@ -518,9 +527,13 @@ func (c *doAPI) DropletBandwidth(ctx context.Context, dropletID int64, direction
 	if err := c.do(ctx, "read bandwidth", http.MethodGet, "/v2/monitoring/metrics/droplet/bandwidth?"+q.Encode(), nil, &resp, http.StatusOK); err != nil {
 		return 0, err
 	}
-	var sum float64
-	var n int
+	// Each series (one per public interface) is averaged over the window,
+	// and the series are added up.
+	var total float64
+	var series int
 	for _, r := range resp.Data.Result {
+		var sum float64
+		var n int
 		for _, v := range r.Values {
 			var text string
 			if err := json.Unmarshal(v[1], &text); err != nil {
@@ -533,9 +546,13 @@ func (c *doAPI) DropletBandwidth(ctx context.Context, dropletID int64, direction
 			sum += f
 			n++
 		}
+		if n > 0 {
+			total += sum / float64(n)
+			series++
+		}
 	}
-	if n == 0 {
+	if series == 0 {
 		return 0, errNoBandwidth
 	}
-	return sum / float64(n), nil
+	return total, nil
 }

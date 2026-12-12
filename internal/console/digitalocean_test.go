@@ -389,3 +389,25 @@ func TestDropletBandwidthErrors(t *testing.T) {
 		t.Fatal("an empty answer gave a number")
 	}
 }
+
+// Several series (public interfaces) are each averaged and then added up;
+// a 429 carries DigitalOcean's ratelimit-reset time.
+func TestDropletBandwidthSeriesAndRateLimit(t *testing.T) {
+	_, c := newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"status":"success","data":{"result":[{"values":[[1,"1"],[2,"3"]]},{"values":[[1,"2"]]}]}}`))
+	})
+	got, err := c.DropletBandwidth(context.Background(), 4242, "inbound", time.Unix(0, 0), time.Unix(300, 0))
+	if err != nil || got != 4 {
+		t.Fatalf("two series: %v %v, want 4", got, err)
+	}
+	_, c = newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ratelimit-reset", "1700000420")
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"id":"too_many_requests","message":"API rate limit exceeded"}`))
+	})
+	_, err = c.DropletBandwidth(context.Background(), 4242, "inbound", time.Unix(0, 0), time.Unix(300, 0))
+	var de *doError
+	if !errors.As(err, &de) || de.status != http.StatusTooManyRequests || !de.reset.Equal(time.Unix(1700000420, 0)) {
+		t.Fatalf("429: %v", err)
+	}
+}

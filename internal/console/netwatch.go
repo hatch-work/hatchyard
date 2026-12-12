@@ -23,19 +23,29 @@ import (
 )
 
 // The network watch checks every server from the outside, the way its
-// customers reach it. Every netTick it asks each gateway's open /healthz and
-// opens TCP 443 on the server's pinned IP: netDownAfter misses in a row open
-// the console problem server_down, and the first success clears it. Every
-// netSlowEvery ticks, for a server this console ordered (one with a pinned
-// IP), it also checks that the gateway's name and its workspace's names
-// point at that IP (server_address), that its certificate is valid with
-// more than certMinLeft left (server_cert_expiring), and that the internal
-// ports in netClosedPorts refuse connections (server_ports_open). Every
-// netTrafficEvery ticks it reads each ordered server's public traffic in
-// and out from DigitalOcean's monitoring, averaged over trafficWindow. The
-// results are kept in memory only, like the health sweep's; a restart starts
-// them afresh, and the console_problems table records the episodes. Nothing
-// here is shown to customers: the site admin's Servers page draws it.
+// customers reach it. It runs two loops, each with its own pool of
+// netWorkers, so the quick liveness check never waits on the slower ones:
+//
+//   - Liveness, every netTick: it asks each gateway's open /healthz and
+//     opens TCP on the server's pinned IP at the gateway's port (443).
+//     netDownAfter misses in a row open the console problem server_down,
+//     alerted at once; the first success clears it.
+//   - The slow checks, about every netSlowEvery ticks, for a server this
+//     console ordered (one with a pinned IP): the gateway's name and its
+//     workspace's names point at that IP (server_address), its certificate
+//     is valid with more than certMinLeft left (server_cert_expiring), and
+//     the internal ports in netClosedPorts refuse connections
+//     (server_ports_open). With them, about every netTrafficEvery ticks, it
+//     reads each ordered server's public traffic in and out from
+//     DigitalOcean's monitoring, averaged over trafficWindow. Each server
+//     gets netSlowDeadline for all of it.
+//
+// Each loop skips a run while its last one still runs, rather than stacking
+// them, and decides what is due from when it last ran, not from a count of
+// ticks. The results are kept in memory only, like the health sweep's; a
+// restart starts them afresh, and the console_problems table records the
+// episodes. Nothing here is shown to customers: the site admin's Servers
+// page draws it.
 //
 // The watch connects only to an install's pinned IP (Install.PinIP), or,
 // for an added install with no pinned IP, to its URL through the console's
@@ -49,19 +59,26 @@ const (
 	// netDownAfter is how many misses in a row open server_down: two, about
 	// a minute. A miss between successes never opens it.
 	netDownAfter = 2
-	// netWorkers is how many servers are checked at once.
+	// netWorkers is how many servers each loop checks at once.
 	netWorkers = 8
 	// netSlowEvery is how many ticks apart the slow checks run (address,
-	// HTTPS and closed ports): on tick 0 and every 20th tick, about every
-	// 10 minutes.
+	// HTTPS and closed ports): about every 10 minutes.
 	netSlowEvery = 20
+	// netSlowDeadline bounds one server's slow checks and traffic read
+	// together; a check the deadline cuts short counts as not made.
+	netSlowDeadline = 15 * time.Second
+	// netPortTimeout bounds each closed-port probe. A cloud firewall drops
+	// packets silently, so a closed port often does not answer at all.
+	netPortTimeout = 2 * time.Second
 	// certMinLeft is how long a gateway's certificate must still be valid.
 	// Let's Encrypt certificates renew 30 days before they end, so under 14
 	// days left means renewing has failed for two weeks.
 	certMinLeft = 14 * 24 * time.Hour
 	// netTrafficEvery is how many ticks apart traffic is read: about every
-	// minute.
-	netTrafficEvery = 2
+	// 5 minutes, the length of the window it averages, so reading more
+	// often would show nothing new and spend the DigitalOcean token's rate
+	// limit, which ordering servers shares.
+	netTrafficEvery = 10
 	// trafficWindow is how far back each traffic read averages.
 	trafficWindow = 5 * time.Minute
 	// trafficNoAccessRetry is how long a DigitalOcean key without
@@ -69,6 +86,10 @@ const (
 	// has parked key-scope changes, so it raises no problem and logs
 	// nothing; the Servers page says why there are no numbers.
 	trafficNoAccessRetry = time.Hour
+	// trafficRateLimitWait is how long traffic reads stop, for every
+	// server, after DigitalOcean answers 429 without a usable
+	// ratelimit-reset time.
+	trafficRateLimitWait = 15 * time.Minute
 )
 
 const (
@@ -80,7 +101,10 @@ const (
 	trafficOff = "Not available: ordering servers is not set up on this console."
 	// trafficNoAnswer is the traffic note when DigitalOcean did not give
 	// numbers just now; the next read tries again.
-	trafficNoAnswer = "Not available just now: DigitalOcean did not give the numbers. Tried again in a minute."
+	trafficNoAnswer = "Not available just now: DigitalOcean did not give the numbers. Tried again in 5 minutes."
+	// trafficRateLimited is the traffic note while reads wait for
+	// DigitalOcean's rate limit to reset.
+	trafficRateLimited = "Not available just now: the DigitalOcean key reached its rate limit. Read again once it resets."
 )
 
 // netClosedPorts are the server's internal ports that must not accept a
@@ -100,8 +124,12 @@ var netClosedPorts = []struct {
 const netNotOurs = "Not checked: not a server this console ordered."
 
 // netNotAnswering is the detail of an HTTPS check skipped because the
-// server did not answer this tick; server_down covers it.
+// server did not answer its last liveness check; server_down covers it.
 const netNotAnswering = "Not checked: the server did not answer."
+
+// netOutOfTime is the detail of a slow check that netSlowDeadline cut
+// short. It leaves the check's problem as it was.
+const netOutOfTime = "Not checked: the server's checks ran out of time."
 
 // netCheck is one check's last result. A zero Checked is a check not made
 // yet, or not made for this server; Detail then says why.
@@ -133,16 +161,25 @@ type netTraffic struct {
 	Note            string
 }
 
-// netState is the watch's memory, keyed by install row id. running is set
-// while a tick runs, so a tick that would overlap it is skipped rather than
-// stacked.
+// netState is the watch's memory, keyed by install row id. liveRunning and
+// slowRunning are set while a run of each loop is under way, so a run that
+// would overlap it is skipped rather than stacked.
 type netState struct {
-	mu      sync.Mutex
-	byID    map[string]*netStatus
-	running atomic.Bool
+	mu          sync.Mutex
+	byID        map[string]*netStatus
+	liveRunning atomic.Bool
+	slowRunning atomic.Bool
+	// lastSlow and lastTraffic are when the slow checks and traffic were
+	// last started; zero before the first.
+	lastSlow, lastTraffic time.Time
 	// noAccess is when DigitalOcean last refused the key for monitoring;
-	// zero when it has not, or has answered since.
-	noAccess time.Time
+	// zero when it has not, or has answered since. rateLimited is until
+	// when traffic reads wait after a 429; zero when they do not.
+	noAccess    time.Time
+	rateLimited time.Time
+	// swept is true once the liveness loop has cleared the problems of
+	// servers that are gone; it clears them again only when one goes.
+	swept bool
 }
 
 // netProblemKinds are the problem kinds the watch raises, with their key
@@ -157,21 +194,46 @@ var netProblemKinds = map[string]string{
 // netProblemKey is the console problem key of kind for install row id.
 func netProblemKey(kind, id string) string { return netProblemKinds[kind] + ":" + id }
 
-// SweepNetwork runs the network watch at start and every netTick until ctx
-// ends. Each tick has its number, counted from 0, which decides the checks
-// that run less often.
+// SweepNetwork runs the network watch until ctx ends: liveness at start and
+// every netTick, and the slow checks and traffic when they are due. Each
+// run is in the background, so one that runs long delays neither the next
+// tick nor the other loop.
 func (s *Server) SweepNetwork(ctx context.Context) {
 	t := time.NewTicker(netTick)
 	defer t.Stop()
-	for n := 0; ; n++ {
-		// A tick runs in the background, so one that runs long does not
-		// delay the next; netTickOnce skips a tick while another runs.
-		go s.netTickOnce(ctx, n)
+	for {
+		go s.netLiveTick(ctx)
+		if slow, traffic := s.netDue(s.now()); slow || traffic {
+			go s.netSlowTick(ctx, slow, traffic)
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
+	}
+}
+
+// netDue reports whether the slow checks and traffic are due at now: never
+// started, or started at least their interval ago (less half a tick, so a
+// tick that fires a little early does not wait a whole tick more).
+func (s *Server) netDue(now time.Time) (slow, traffic bool) {
+	s.netw.mu.Lock()
+	defer s.netw.mu.Unlock()
+	due := func(last time.Time, every int) bool {
+		return last.IsZero() || now.Sub(last) >= time.Duration(every)*netTick-netTick/2
+	}
+	return due(s.netw.lastSlow, netSlowEvery), due(s.netw.lastTraffic, netTrafficEvery)
+}
+
+// netTickOnce runs tick n of a steady watch, in order: liveness, then the
+// slow checks on every netSlowEvery-th tick and traffic on every
+// netTrafficEvery-th, counted from 0. The tests drive the watch with it.
+func (s *Server) netTickOnce(ctx context.Context, n int) {
+	s.netLiveTick(ctx)
+	slow, traffic := n%netSlowEvery == 0, n%netTrafficEvery == 0
+	if slow || traffic {
+		s.netSlowTick(ctx, slow, traffic)
 	}
 }
 
@@ -194,59 +256,56 @@ func (s *Server) netCheckLimit() time.Duration {
 	return netCheckTimeout
 }
 
-// netResult is one server's results from one tick.
-type netResult struct {
-	answering netCheck
-	// slow is true when the slow checks were due this tick: address,
-	// https and ports are their results. For a server with no pinned IP
-	// they say it was not checked and why.
-	slow                  bool
-	address, https, ports netCheck
-	// traffic, when traffic was due, is its read.
-	trafficDue bool
-	traffic    netTraffic
-	// aborted is a tick that ended (the console stopping) before the
-	// server's checks finished: nothing it found is recorded.
-	aborted bool
-}
-
-// netTickOnce runs tick n: it checks every server, at most netWorkers at
-// once, records what it found, and opens or clears the problems. While an
-// earlier tick still runs, it does nothing.
-func (s *Server) netTickOnce(ctx context.Context, n int) {
-	if !s.netw.running.CompareAndSwap(false, true) {
-		return
-	}
-	defer s.netw.running.Store(false)
-	installs, err := s.store.AllInstalls()
-	if err != nil {
-		s.log.ErrorContext(ctx, "network watch: the installs could not be read", "err", err)
-		return
-	}
-	results := make([]netResult, len(installs))
+// netPool runs check(i) for each i below n, at most netWorkers at once, and
+// waits for them. An index not started before ctx ends is reported in the
+// returned slice as skipped.
+func netPool(ctx context.Context, n int, check func(i int)) (skipped []bool) {
+	skipped = make([]bool, n)
 	sem := make(chan struct{}, netWorkers)
 	var wg sync.WaitGroup
-	for i := range installs {
+	for i := range n {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
-				results[i].aborted = true
+				skipped[i] = true
 				return
 			}
 			defer func() { <-sem }()
-			results[i] = s.netCheckServer(ctx, &installs[i].Install, n%netSlowEvery == 0, n%netTrafficEvery == 0)
+			check(i)
 		}()
 	}
 	wg.Wait()
+	return skipped
+}
+
+// netLiveTick runs one liveness check of every server, records what it
+// found, opens or clears server_down, and forgets servers that are gone.
+// While an earlier run still runs, it does nothing.
+func (s *Server) netLiveTick(ctx context.Context) {
+	if !s.netw.liveRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.netw.liveRunning.Store(false)
+	installs, err := s.store.AllInstalls()
+	if err != nil {
+		s.log.ErrorContext(ctx, "network watch: the installs could not be read", "err", err)
+		return
+	}
+	results := make([]netCheck, len(installs))
+	skipped := netPool(ctx, len(installs), func(i int) {
+		results[i] = s.netLiveness(ctx, &installs[i].Install)
+	})
+	if ctx.Err() != nil {
+		return // the console is stopping: what was found is not recorded
+	}
 
 	type change struct {
-		in   *Install
-		down bool
-		slow bool
-		st   netStatus
+		in        *Install
+		st        netStatus
+		wasMissed bool // the previous check missed, or there was none
 	}
 	var changes []change
 	known := map[string]bool{}
@@ -257,51 +316,133 @@ func (s *Server) netTickOnce(ctx context.Context, n int) {
 	for i := range installs {
 		in := &installs[i].Install
 		known[in.ID] = true
-		r := results[i]
-		if r.aborted {
+		if skipped[i] {
 			continue
 		}
 		st := s.netw.byID[in.ID]
+		fresh := st == nil || st.Answering.Checked.IsZero()
 		if st == nil {
 			st = &netStatus{}
 			s.netw.byID[in.ID] = st
 		}
-		st.Answering = r.answering
+		was := fresh || st.misses > 0
+		st.Answering = results[i]
+		if results[i].OK {
+			st.misses = 0
+		} else {
+			st.misses++
+		}
+		changes = append(changes, change{in: in, st: *st, wasMissed: was})
+	}
+	// Forget servers that were removed.
+	sweep := !s.netw.swept
+	for id := range s.netw.byID {
+		if !known[id] {
+			delete(s.netw.byID, id)
+			sweep = true
+		}
+	}
+	s.netw.swept = true
+	s.netw.mu.Unlock()
+
+	for _, c := range changes {
+		switch {
+		case c.st.misses >= netDownAfter:
+			s.netDown(ctx, c.in, c.in.Name+" did not answer the last checks in a row (about a minute or more): "+c.st.Answering.Detail)
+		case c.st.Answering.OK && c.wasMissed:
+			// Only after a miss, or the first check since the console
+			// started: a healthy server costs no database write each tick.
+			s.netUp(ctx, c.in)
+		}
+	}
+	if sweep {
+		s.netClearRemoved(ctx, known)
+	}
+}
+
+// netSlowResult is one server's results from one slow run.
+type netSlowResult struct {
+	slow                  bool
+	address, https, ports netCheck
+	trafficDue            bool
+	traffic               netTraffic
+}
+
+// netSlowTick runs the slow checks (when slow) and reads traffic (when
+// traffic) for every server, each server within netSlowDeadline, records
+// what it found and opens or clears the slow checks' problems. While an
+// earlier run still runs, it does nothing.
+func (s *Server) netSlowTick(ctx context.Context, slow, traffic bool) {
+	if !s.netw.slowRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.netw.slowRunning.Store(false)
+	now := s.now()
+	s.netw.mu.Lock()
+	if slow {
+		s.netw.lastSlow = now
+	}
+	if traffic {
+		s.netw.lastTraffic = now
+	}
+	s.netw.mu.Unlock()
+	installs, err := s.store.AllInstalls()
+	if err != nil {
+		s.log.ErrorContext(ctx, "network watch: the installs could not be read", "err", err)
+		return
+	}
+	// down is each server whose last liveness check missed: its
+	// certificate is not checked while it does not answer.
+	down := make([]bool, len(installs))
+	s.netw.mu.Lock()
+	for i := range installs {
+		if st := s.netw.byID[installs[i].ID]; st != nil && !st.Answering.Checked.IsZero() && !st.Answering.OK {
+			down[i] = true
+		}
+	}
+	s.netw.mu.Unlock()
+	results := make([]netSlowResult, len(installs))
+	skipped := netPool(ctx, len(installs), func(i int) {
+		sctx, cancel := context.WithTimeout(ctx, netSlowDeadline)
+		defer cancel()
+		results[i] = s.netSlowServer(sctx, &installs[i].Install, slow, traffic, down[i])
+	})
+	if ctx.Err() != nil {
+		return
+	}
+
+	s.netw.mu.Lock()
+	if s.netw.byID == nil {
+		s.netw.byID = map[string]*netStatus{}
+	}
+	for i := range installs {
+		if skipped[i] {
+			continue
+		}
+		r := results[i]
+		st := s.netw.byID[installs[i].ID]
+		if st == nil {
+			st = &netStatus{}
+			s.netw.byID[installs[i].ID] = st
+		}
 		if r.slow {
 			st.Address, st.HTTPS, st.Ports = r.address, r.https, r.ports
 		}
 		if r.trafficDue {
 			st.Traffic = r.traffic
 		}
-		if r.answering.OK {
-			st.misses = 0
-		} else {
-			st.misses++
-		}
-		changes = append(changes, change{in: in, down: st.misses >= netDownAfter, slow: r.slow, st: *st})
-	}
-	// Forget servers that were removed.
-	for id := range s.netw.byID {
-		if !known[id] {
-			delete(s.netw.byID, id)
-		}
 	}
 	s.netw.mu.Unlock()
 
-	for _, c := range changes {
-		switch {
-		case c.down:
-			s.netDown(ctx, c.in, c.in.Name+" did not answer the last checks in a row (about a minute or more): "+c.st.Answering.Detail)
-		case c.st.Answering.OK:
-			s.netUp(ctx, c.in)
+	for i := range installs {
+		if skipped[i] || !results[i].slow {
+			continue
 		}
-		if c.slow {
-			s.netSlowProblem(ctx, c.in, problemServerAddress, c.st.Address)
-			s.netSlowProblem(ctx, c.in, problemServerCert, c.st.HTTPS)
-			s.netSlowProblem(ctx, c.in, problemServerPorts, c.st.Ports)
-		}
+		in, r := &installs[i].Install, results[i]
+		s.netSlowProblem(ctx, in, problemServerAddress, r.address)
+		s.netSlowProblem(ctx, in, problemServerCert, r.https)
+		s.netSlowProblem(ctx, in, problemServerPorts, r.ports)
 	}
-	s.netClearRemoved(ctx, known)
 }
 
 // netDown opens server_down for in. The owner wants to know at once when a
@@ -309,9 +450,13 @@ func (s *Server) netTickOnce(ctx context.Context, n int) {
 // sweep's next run (up to HealthEvery later). The alert goes through the
 // same capture and key ("console:<key>") the sweep uses, and the sweep's
 // episode is marked alerted, so the sweep does not alert it again. An
-// episode already open only has its detail brought up to date.
+// episode already open only has its detail brought up to date. An install
+// removed while its check ran is left alone.
 func (s *Server) netDown(ctx context.Context, in *Install, detail string) {
 	key := netProblemKey(problemServerDown, in.ID)
+	if _, err := s.store.Install(in.TeamID, in.ID); errors.Is(err, ErrNotFound) {
+		return
+	}
 	opened, err := s.store.OpenProblemOpened(key, problemServerDown, in.TeamID, detail, s.now())
 	if err == nil && !opened {
 		err = s.store.SetProblemDetail(key, detail)
@@ -325,10 +470,10 @@ func (s *Server) netDown(ctx context.Context, in *Install, detail string) {
 	}
 	p := consoleHealthProblem(consoleProblemRow{key: key, kind: problemServerDown, teamID: in.TeamID,
 		Label: problemLabel(problemServerDown), Detail: shorten(obs.HidePII(detail))})
+	// A new episode: its since is now, so a health sweep that read the
+	// problems before it opened keeps it (sweepHealthOnce).
 	s.health.mu.Lock()
-	if _, seen := s.health.since[p.key]; !seen {
-		s.health.since[p.key] = s.now()
-	}
+	s.health.since[p.key] = s.now()
 	s.health.alerted[p.key] = true
 	s.health.mu.Unlock()
 	s.capture(ctx, p.msg, p.key, append(p.attrs, slog.String("install_id", in.InstallID))...)
@@ -382,11 +527,13 @@ func (s *Server) netSlowProblem(ctx context.Context, in *Install, kind string, c
 	s.raiseProblem(ctx, key, kind, in.TeamID, in.Name+": "+c.Detail)
 }
 
-// netCheckServer runs one server's checks for the tick: liveness always,
-// the slow checks when slow is true, and traffic when traffic is true.
-func (s *Server) netCheckServer(ctx context.Context, in *Install, slow, traffic bool) netResult {
-	var r netResult
-	r.answering = s.netLiveness(ctx, in)
+// netSlowServer runs one server's slow checks (when slow) and reads its
+// traffic (when traffic), all within ctx's deadline (netSlowDeadline). The
+// closed ports are probed first, as they take at most netPortTimeout. The
+// certificate is not checked while down: the server did not answer its
+// last liveness check.
+func (s *Server) netSlowServer(ctx context.Context, in *Install, slow, traffic, down bool) netSlowResult {
+	var r netSlowResult
 	if slow {
 		r.slow = true
 		ip, ok := netPinIP(in)
@@ -394,12 +541,12 @@ func (s *Server) netCheckServer(ctx context.Context, in *Install, slow, traffic 
 			nc := netCheck{Detail: netNotOurs}
 			r.address, r.https, r.ports = nc, nc, nc
 		} else {
-			r.address = s.netAddress(ctx, in, ip)
-			r.ports = s.netPorts(ctx, ip)
-			if r.answering.OK {
-				r.https = s.netHTTPS(ctx, in, ip)
-			} else {
+			r.ports = netInTime(ctx, s.netPorts(ctx, ip))
+			r.address = netInTime(ctx, s.netAddress(ctx, in, ip))
+			if down {
 				r.https = netCheck{Detail: netNotAnswering}
+			} else {
+				r.https = netInTime(ctx, s.netHTTPS(ctx, in, ip))
 			}
 		}
 	}
@@ -407,15 +554,24 @@ func (s *Server) netCheckServer(ctx context.Context, in *Install, slow, traffic 
 		r.trafficDue = true
 		r.traffic = s.netTraffic(ctx, in)
 	}
-	if ctx.Err() != nil {
-		r.aborted = true
-	}
 	return r
 }
 
+// netInTime is c, or "not checked" when c failed after the server's
+// deadline had run out: the failure may be the deadline's, not the
+// server's.
+func netInTime(ctx context.Context, c netCheck) netCheck {
+	if !c.OK && ctx.Err() != nil {
+		return netCheck{Detail: netOutOfTime}
+	}
+	return c
+}
+
 // netTraffic reads the ordered server's public traffic in and out from
-// DigitalOcean. While the key is known to lack monitoring scope it asks
-// nothing for trafficNoAccessRetry.
+// DigitalOcean: two calls, as the API takes one direction per call. While
+// the key is known to lack monitoring scope it asks nothing for
+// trafficNoAccessRetry, and after a 429 it asks nothing, for any server,
+// until the rate limit resets.
 func (s *Server) netTraffic(ctx context.Context, in *Install) netTraffic {
 	droplet, err := s.store.OrderDropletByInstall(in.ID)
 	if errors.Is(err, ErrNotFound) {
@@ -431,9 +587,13 @@ func (s *Server) netTraffic(ctx context.Context, in *Install) netTraffic {
 	now := s.now()
 	s.netw.mu.Lock()
 	refused := !s.netw.noAccess.IsZero() && now.Sub(s.netw.noAccess) < trafficNoAccessRetry
+	limited := now.Before(s.netw.rateLimited)
 	s.netw.mu.Unlock()
 	if refused {
 		return netTraffic{Note: trafficNoAccess}
+	}
+	if limited {
+		return netTraffic{Note: trafficRateLimited}
 	}
 	t := netTraffic{Checked: now}
 	for _, d := range []struct {
@@ -450,6 +610,11 @@ func (s *Server) netTraffic(ctx context.Context, in *Install) netTraffic {
 				s.netw.mu.Unlock()
 				return netTraffic{Note: trafficNoAccess}
 			}
+			var de *doError
+			if errors.As(err, &de) && de.status == http.StatusTooManyRequests {
+				s.netRateLimited(ctx, now, de.reset)
+				return netTraffic{Note: trafficRateLimited}
+			}
 			return netTraffic{Note: trafficNoAnswer}
 		}
 		*d.out = v
@@ -460,6 +625,27 @@ func (s *Server) netTraffic(ctx context.Context, in *Install) netTraffic {
 	return t
 }
 
+// netRateLimited stops traffic reads for every server until reset, the
+// time DigitalOcean's ratelimit-reset gave, or for trafficRateLimitWait
+// when it gave none that is usable (or one more than an hour away). It
+// logs once at Warn when the wait starts: the same token orders servers,
+// so the operators should know it ran short.
+func (s *Server) netRateLimited(ctx context.Context, now, reset time.Time) {
+	until := reset
+	if !until.After(now) || until.Sub(now) > time.Hour {
+		until = now.Add(trafficRateLimitWait)
+	}
+	s.netw.mu.Lock()
+	was := now.Before(s.netw.rateLimited)
+	if until.After(s.netw.rateLimited) {
+		s.netw.rateLimited = until
+	}
+	s.netw.mu.Unlock()
+	if !was {
+		s.log.WarnContext(ctx, "network watch: DigitalOcean's rate limit was reached; traffic reads wait until it resets", "until", until)
+	}
+}
+
 // netHost is the host name of the install's gateway URL.
 func netHost(in *Install) string {
 	u, err := url.Parse(in.URL)
@@ -467,6 +653,15 @@ func netHost(in *Install) string {
 		return ""
 	}
 	return strings.ToLower(u.Hostname())
+}
+
+// netPort is the port of the install's gateway URL: 443 unless the URL
+// names another.
+func netPort(in *Install) string {
+	if u, err := url.Parse(in.URL); err == nil && u.Port() != "" {
+		return u.Port()
+	}
+	return "443"
 }
 
 // netAddress checks that the gateway's name points only at the server's
@@ -515,14 +710,22 @@ func (s *Server) netAddress(ctx context.Context, in *Install, ip netip.Addr) net
 	return c
 }
 
-// netAllAre reports whether every address in addrs is ip.
+// netAllAre reports whether the addresses of ip's family in addrs are
+// all ip, and there is at least one. Ordered servers have no IPv6, so an
+// AAAA record (once IPv6 is turned on somewhere) is not a mismatch.
 func netAllAre(addrs []netip.Addr, ip netip.Addr) bool {
+	n := 0
 	for _, a := range addrs {
-		if a.Unmap() != ip {
+		a = a.Unmap()
+		if a.Is4() != ip.Is4() {
+			continue
+		}
+		if a != ip {
 			return false
 		}
+		n++
 	}
-	return true
+	return n > 0
 }
 
 // netHTTPS checks the certificate the server answers with on ip:443 for
@@ -531,7 +734,7 @@ func (s *Server) netHTTPS(ctx context.Context, in *Install, ip netip.Addr) netCh
 	c := netCheck{Checked: s.now()}
 	host := netHost(in)
 	tctx, cancel := context.WithTimeout(ctx, s.netCheckLimit())
-	cert, err := s.netCert(tctx, ip.String(), host)
+	cert, err := s.netCert(tctx, ip.String(), host, netPort(in))
 	cancel()
 	if err != nil {
 		c.Detail = "The certificate is not valid for " + host + ", or could not be read."
@@ -559,21 +762,26 @@ func plainDays(n int) string {
 	return fmt.Sprintf("%d days", n)
 }
 
-// netCert is the certificate ip:443 answers with for host, verified for
-// host against the system's roots: the test seam, or a real TLS handshake
-// through the watch's checked dialer.
-func (s *Server) netCert(ctx context.Context, ip, host string) (*x509.Certificate, error) {
+// netCert is the certificate ip:port answers with for host, verified for
+// host: the test seam, or a real TLS handshake through the watch's checked
+// dialer. It trusts what the gateway client trusts: the system's roots, or
+// those of an injected client (Config.GatewayHTTP).
+func (s *Server) netCert(ctx context.Context, ip, host, port string) (*x509.Certificate, error) {
 	if s.netTLS != nil {
 		return s.netTLS(ctx, ip, host)
 	}
 	if host == "" {
 		return nil, errors.New("no host name to check the certificate for")
 	}
-	conn, err := s.netDialer()(ctx, "tcp", net.JoinHostPort(ip, "443"))
+	conn, err := s.netDialer()(ctx, "tcp", net.JoinHostPort(ip, port))
 	if err != nil {
 		return nil, err
 	}
-	tc := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+	cfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+	if t, ok := s.gatewayHTTP.Transport.(*http.Transport); ok && t.TLSClientConfig != nil {
+		cfg.RootCAs = t.TLSClientConfig.RootCAs
+	}
+	tc := tls.Client(conn, cfg)
 	defer tc.Close()
 	if err := tc.HandshakeContext(ctx); err != nil {
 		return nil, err
@@ -586,7 +794,7 @@ func (s *Server) netCert(ctx context.Context, ip, host string) (*x509.Certificat
 }
 
 // netPorts checks that each of netClosedPorts on ip refuses a connection.
-// The ports are tried at once, each with the check's timeout; a port that
+// The ports are tried at once, each for at most netPortTimeout; a port that
 // does not answer in time counts as closed.
 func (s *Server) netPorts(ctx context.Context, ip netip.Addr) netCheck {
 	open := make([]bool, len(netClosedPorts))
@@ -595,7 +803,7 @@ func (s *Server) netPorts(ctx context.Context, ip netip.Addr) netCheck {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			open[i] = s.netPortOpen(ctx, ip, p.port)
+			open[i] = s.netPortOpen(ctx, ip, fmt.Sprint(p.port), min(netPortTimeout, s.netCheckLimit()))
 		}()
 	}
 	wg.Wait()
@@ -643,7 +851,8 @@ func netPinIP(in *Install) (netip.Addr, bool) {
 }
 
 // netLiveness is the liveness check: /healthz answers 200 and, for a
-// server with a pinned IP, TCP 443 on that IP accepts a connection.
+// server with a pinned IP, TCP on that IP at the gateway's port (443)
+// accepts a connection.
 func (s *Server) netLiveness(ctx context.Context, in *Install) netCheck {
 	limit := s.netCheckLimit()
 	c := netCheck{Checked: s.now()}
@@ -662,7 +871,7 @@ func (s *Server) netLiveness(ctx context.Context, in *Install) netCheck {
 		return c
 	}
 	if ip, ok := netPinIP(in); ok {
-		if !s.netPortOpen(ctx, ip, 443) {
+		if !s.netPortOpen(ctx, ip, netPort(in), limit) {
 			c.Detail = "The health check answered, but port 443 did not accept a connection."
 			return c
 		}
@@ -716,11 +925,11 @@ func (s *Server) netHealthz(ctx context.Context, in *Install) error {
 }
 
 // netPortOpen reports whether TCP port on ip accepts a connection within
-// the check's timeout. The connection is closed at once.
-func (s *Server) netPortOpen(ctx context.Context, ip netip.Addr, port int) bool {
-	ctx, cancel := context.WithTimeout(ctx, s.netCheckLimit())
+// timeout. The connection is closed at once.
+func (s *Server) netPortOpen(ctx context.Context, ip netip.Addr, port string, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	conn, err := s.netDialer()(ctx, "tcp", net.JoinHostPort(ip.String(), fmt.Sprint(port)))
+	conn, err := s.netDialer()(ctx, "tcp", net.JoinHostPort(ip.String(), port))
 	if err != nil {
 		return false
 	}

@@ -431,6 +431,9 @@ type Server struct {
 	netDial    func(ctx context.Context, network, addr string) (net.Conn, error)
 	netHealth  func(ctx context.Context, in *Install) error
 	netTLS     func(ctx context.Context, ip, host string) (*x509.Certificate, error)
+	// afterHealthReport, when set (tests only), runs in sweepHealthOnce
+	// between reading the report and acting on it.
+	afterHealthReport func()
 }
 
 // New checks the configuration and builds the server.
