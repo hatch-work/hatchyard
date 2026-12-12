@@ -244,7 +244,7 @@ func (g *Gateway) serverFor(r *http.Request) *mcp.Server {
 		return nil
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "hatchyard", Version: "0"}, &mcp.ServerOptions{
-		Instructions: "Hatchyard gateway. Each tool is named <building block>.<operation>; you see only the tools this key may call.",
+		Instructions: g.whereInstructions(key),
 	})
 	g.mu.RLock()
 	for _, t := range g.tools {
@@ -252,7 +252,7 @@ func (g *Gateway) serverFor(r *http.Request) *mcp.Server {
 		if len(schema) == 0 {
 			schema = json.RawMessage(`{"type":"object"}`)
 		}
-		srv.AddTool(&mcp.Tool{Name: t.Name, Description: t.Description, InputSchema: schema}, g.callTool(key))
+		srv.AddTool(&mcp.Tool{Name: t.Name, Description: describeFor(t), InputSchema: schema}, g.callTool(key))
 	}
 	g.mu.RUnlock()
 	srv.AddReceivingMiddleware(g.filterToolList(key))

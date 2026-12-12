@@ -16,7 +16,8 @@ func TestInstalledListsBundlesAndOnlyTheToolsThisKeyCanCall(t *testing.T) {
 	if err := g.RegisterBundle(ctx, InstalledBundle(g)); err != nil {
 		t.Fatal(err)
 	}
-	// A key with no grant on the hatchyard bundle can still call it.
+	// A key with no grant on the hatchyard bundle can still call it, and
+	// hatchyard.where, since it has a grant elsewhere.
 	cs, err := mcpSession(t, srv.URL, reader)
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +27,7 @@ func TestInstalledListsBundlesAndOnlyTheToolsThisKeyCanCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := toolNames(list); got != "fake.echo,hatchyard.installed" {
+	if got := toolNames(list); got != "fake.echo,hatchyard.installed,hatchyard.where" {
 		t.Fatalf("reader sees %q", got)
 	}
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: InstalledTool, Arguments: map[string]any{}})
@@ -46,7 +47,7 @@ func TestInstalledListsBundlesAndOnlyTheToolsThisKeyCanCall(t *testing.T) {
 	if e := by["fake"]; strings.Join(e.Tools, ",") != "fake.echo" {
 		t.Fatalf("fake bundle = %+v (the key may not call fake.upper)", e)
 	}
-	if e := by["hatchyard"]; !e.BuiltIn || strings.Join(e.Tools, ",") != InstalledTool {
+	if e := by["hatchyard"]; !e.BuiltIn || strings.Join(e.Tools, ",") != InstalledTool+","+WhereTool {
 		t.Fatalf("hatchyard bundle = %+v", e)
 	}
 }

@@ -15,9 +15,10 @@ import (
 // Any key may call it: it shows only the tools that key can already call.
 const InstalledTool = "hatchyard.installed"
 
-// InstalledBundle is the built-in bundle with hatchyard.installed. Its read
-// scope exists so the tool is grantable and listed; allowed() also lets every
-// key call it.
+// InstalledBundle is the built-in bundle with hatchyard.installed and
+// hatchyard.where (where.go). Its read scope exists so the tools are
+// grantable and listed; allowed() also lets every key call
+// hatchyard.installed, and every key with a grant call hatchyard.where.
 func InstalledBundle(g *Gateway) Bundle {
 	return Bundle{
 		Name: "hatchyard",
@@ -32,8 +33,8 @@ func InstalledBundle(g *Gateway) Bundle {
 				}
 				return json.Marshal(map[string]any{"bundles": g.installedFor(key)})
 			},
-		}},
-		Scopes: map[string][]string{"read": {InstalledTool}},
+		}, whereTool(g)},
+		Scopes: map[string][]string{"read": {InstalledTool, WhereTool}},
 	}
 }
 

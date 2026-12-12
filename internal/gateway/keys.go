@@ -189,6 +189,11 @@ func (g *Gateway) allowed(key Key, tool string) bool {
 	if tool == InstalledTool {
 		return true
 	}
+	// hatchyard.where shows only what the key's grants already see, so
+	// any grant lets it ask (where.go).
+	if tool == WhereTool && g.hasAnyGrant(key) {
+		return true
+	}
 	for _, gr := range key.Grants {
 		bundle, scope, err := ParseGrant(gr)
 		if err != nil || bundle == "" {

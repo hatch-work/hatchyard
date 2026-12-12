@@ -134,6 +134,37 @@ Every call is there: when, which tool, whether it was allowed, how long it took.
 What it can use depends on the key's grants. Ask it to call `hatchyard.installed`
 to see the building blocks on this gateway and the tools its own key can call.
 
+When the AI connects, the gateway tells it where things live, as far as its
+key's grants show them:
+
+- Code lives in the Gitea organization `yard`.
+- Each install deploys through its own ArgoCD project, named
+  `app-<install name>`. ArgoCD application names follow the repository:
+  `yard-<repo>`, or `yard-<repo>-<component>` when one repository builds more
+  than one part.
+- ArgoCD answers "permission denied" for an application that does not exist,
+  so the AI should find the exact name with `argocd.app_list` first.
+- Apps get addresses under your domain.
+
+`hatchyard.where` returns the same facts, with the project of each install
+on the server, so the AI never has to guess them:
+
+```json
+{
+  "gitea_orgs": ["yard"],
+  "argocd_project": "app-<install name>",
+  "argocd_projects": ["app-blog", "app-shop"],
+  "argocd_app_names": "yard-<repo>, or yard-<repo>-<component> when one repository builds more than one part",
+  "apps_domain": "example.com",
+  "notes": ["Code lives in the Gitea organization yard. ..."]
+}
+```
+
+Any key with a grant may call it, and it shows only what that key's grants
+already show: the organization to a key with a Gitea grant, the projects and
+application names to a key with an ArgoCD grant, and the domain to a key with
+an ArgoCD, apps or templates grant. A server without a domain shows none.
+
 - **Gitea, read:** find repositories and branches; list a repository's root, read a
   file as raw text, or walk the whole tree; read commits and a branch's head
   commit; see forks; read pull requests, their changed files and reviews; read
@@ -191,7 +222,8 @@ to see the building blocks on this gateway and the tools its own key can call.
   server without a domain cannot limit it. A visitor from another network gets a
   `403 Forbidden`, and a sleeping app is not woken for them.
 - **Scans:** read the newest scan of a repository and its findings.
-- **Gateway:** `hatchyard.installed` lists the installed building blocks and your tools.
+- **Gateway:** `hatchyard.installed` lists the installed building blocks and your tools;
+  `hatchyard.where` says where things live (see above).
 - **Templates** (`templates:read`, `templates:deploy`): `templates.find` helps the
   AI pick a stack template: describe the project ("plain portfolio site") and it
   returns the templates that fit, best first, with when to use each and which of
