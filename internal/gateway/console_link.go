@@ -53,6 +53,53 @@ type Checkin struct {
 	Version string `json:"version"`
 	// At is when the check-in was sent.
 	At time.Time `json:"at"`
+	// Metrics is how the server is doing, when the agent could read it.
+	// An agent older than the field sends none, and a console older than
+	// it refuses a check-in that has it (it takes no field it does not
+	// know): the agent then checks in again without it.
+	Metrics *CheckinMetrics `json:"metrics,omitempty"`
+}
+
+// CheckinMetrics is a small reading of the server, taken by the agent at
+// each check-in. Percentages are 0 to 100.
+type CheckinMetrics struct {
+	// CPUPct is how busy the processors were since the last reading, from
+	// /proc/stat; -1 on the first reading after the agent starts.
+	CPUPct float64 `json:"cpu_pct"`
+	// MemPct is the memory in use (total less available), from
+	// /proc/meminfo.
+	MemPct float64 `json:"mem_pct"`
+	// Load1 is the one-minute load average.
+	Load1 float64 `json:"load1"`
+	// RootDiskPct is how full the root file system is.
+	RootDiskPct float64 `json:"root_disk_pct"`
+	// DataDiskPct is how full the data disk is, or nil when the server has
+	// none mounted.
+	DataDiskPct *float64 `json:"data_disk_pct,omitempty"`
+	// RxBytes and TxBytes are the bytes received and sent on the server's
+	// network interfaces (not loopback) in the last IntervalS seconds; 0
+	// with IntervalS 0 on the first reading.
+	RxBytes   uint64 `json:"rx_bytes"`
+	TxBytes   uint64 `json:"tx_bytes"`
+	IntervalS int    `json:"interval_s"`
+}
+
+// CheckMetrics refuses a reading with a value out of its range.
+func CheckMetrics(m *CheckinMetrics) error {
+	pct := func(v float64) bool { return v >= 0 && v <= 100 }
+	switch {
+	case !(m.CPUPct == -1 || pct(m.CPUPct)), !pct(m.MemPct), !pct(m.RootDiskPct):
+		return errors.New("a percentage is not between 0 and 100")
+	case m.DataDiskPct != nil && !pct(*m.DataDiskPct):
+		return errors.New("the data disk percentage is not between 0 and 100")
+	case !(m.Load1 >= 0 && m.Load1 <= 100000):
+		return errors.New("the load is out of range")
+	case m.IntervalS < 0 || m.IntervalS > 24*3600:
+		return errors.New("the interval is out of range")
+	case m.RxBytes > 1<<50 || m.TxBytes > 1<<50:
+		return errors.New("the byte counts are out of range")
+	}
+	return nil
 }
 
 const (

@@ -319,7 +319,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"GET /static/hatchyard-demo.webm": true, "GET /static/hatchyard-demo.jpg": true, "GET /favicon.svg": true, "GET /favicon.ico": true, "GET /setup": true, "POST /setup": true,
 		"GET /signin": true, "POST /signin": true, "GET /signup": true, "POST /signup": true, "GET /invite/{token}": true, "POST /invite/{token}": true,
 		"GET /password/forgot": true, "POST /password/forgot": true, "GET /password/reset/{token}": true, "GET /password/reset": true, "POST /password/reset": true,
-		"GET /account": true, "POST /account/password": true, "POST /account/name": true, "POST /account/avatar/photo": true, "POST /account/avatar/photo/remove": true, "POST /account/avatar": true, "POST /signout": true, "POST /signout-everywhere": true,
+		"GET /account": true, "POST /account/password": true, "POST /account/name": true, "POST /account/avatar/photo": true, "POST /account/avatar/photo/remove": true, "POST /account/avatar": true, "POST /signout": true, "POST /signout-everywhere": true, "POST /view-as/exit": true,
 		"GET /{$}": true, "GET /workspaces": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
 		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,
 		"GET /apps": true, "GET /map": true, "GET /marketplace": true, "GET /connect": true, "GET /activity": true, "GET /builds": true, "GET /backups": true, "GET /search": true,

@@ -27,10 +27,10 @@
   <h2>Accounts</h2>
   <div class="table-wrap"><table>
     <tr><th>Email</th><th>Created</th><th>Last sign-in</th><th>State</th><th></th></tr>
-    {{range $.Accounts}}<tr>
+    {{range $.Accounts}}<tr id="account-{{.ID}}">
       <td><strong>{{.Email}}</strong>{{if .Admin}} <span class="pill pill-info pill-plain">admin</span>{{end}}</td><td>{{.Created}}</td><td>{{.LastSignIn}}</td>
       <td>{{if .Disabled}}<span class="pill pill-bad">turned off</span>{{else}}<span class="pill pill-ok">on</span>{{end}}</td>
-      <td class="actions">{{if .Self}}{{else if .Disabled}}<form method="post" action="/admin/accounts/{{.ID}}/enable"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Turn on</button></form>{{else}}<form method="post" action="/admin/accounts/{{.ID}}/disable"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="btn-danger-ghost">Turn off</button></form>{{end}}</td>
+      <td class="actions">{{if not .Admin}}<form method="post" action="/admin/accounts/{{.ID}}/view-as"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary" aria-label="View as {{.Email}}, read only">View as</button></form>{{end}}{{if .Self}}{{else if .Disabled}}<form method="post" action="/admin/accounts/{{.ID}}/enable"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Turn on</button></form>{{else}}<form method="post" action="/admin/accounts/{{.ID}}/disable"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="btn-danger-ghost">Turn off</button></form>{{end}}</td>
     </tr>
     {{end}}
   </table></div>

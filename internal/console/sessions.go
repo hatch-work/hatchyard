@@ -65,6 +65,9 @@ type reqState struct {
 	// member is the account's team membership; nil when it is in no team.
 	// requireSession refuses a member whose access has ended.
 	member *Membership
+	// viewAs is set while a site admin views account read only
+	// (viewas.go): account and member are then the customer's.
+	viewAs *viewAsState
 }
 
 type ctxKey struct{}
@@ -119,6 +122,12 @@ func (s *Server) stateForSession(w http.ResponseWriter, r *http.Request, se Sess
 		se.LastSeenAt = now
 	}
 	st.session, st.account = &se, &acct
+	if se.ViewAs != 0 {
+		s.viewOf(st, &se, now)
+		if st.viewAs != nil {
+			return st
+		}
+	}
 	if m, err := s.store.MembershipOf(acct.ID); err == nil {
 		st.member = &m
 		if !m.Expired(now) {
@@ -189,7 +198,9 @@ func anonCSRF(w http.ResponseWriter, r *http.Request) (string, error) {
 	return tok, nil
 }
 
-// PruneSessions deletes expired sessions, expired pending app sign-ins,
+// PruneSessions deletes expired sessions, ends read-only views of an
+// account past their 30 minutes (viewas.go), drops server readings past
+// their time (fleet_metrics.go), and deletes expired pending app sign-ins,
 // app sign-in codes a day past their time (codeKeep), expired app access
 // tokens, app grants that are dead (DeleteDeadGrants) and password reset
 // links past their hour. The console
@@ -204,6 +215,12 @@ func (s *Server) PruneSessions() error {
 		return err
 	}
 	if err := s.store.DeleteExpiredPasswordResets(now); err != nil {
+		return err
+	}
+	if err := s.endExpiredViews(now); err != nil {
+		return err
+	}
+	if err := s.store.pruneMetrics(now); err != nil {
 		return err
 	}
 	return s.store.DeleteDeadGrants(now)

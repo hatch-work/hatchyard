@@ -71,7 +71,12 @@ func (s *Server) sessionFromSSO(w http.ResponseWriter, r *http.Request) *reqStat
 		}
 		return &reqState{}
 	}
-	return s.stateForSession(w, r, se)
+	st := s.stateForSession(w, r, se)
+	if st.viewAs != nil {
+		// A read-only view never signs in to an app as the customer.
+		return &reqState{}
+	}
+	return st
 }
 
 // browserSession is the request's session for the routes in ssoRoutes: the

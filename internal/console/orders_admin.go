@@ -206,7 +206,7 @@ func (s *Server) renderAdminServers(w http.ResponseWriter, r *http.Request, stat
 	if err != nil {
 		panic(err)
 	}
-	p := page{Title: "All servers", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.orderingUnavailable(), Error: errMsg}
+	p := page{Title: "Servers", Account: st.account, CSRF: st.session.CSRF, OrderingOff: s.orderingUnavailable(), Error: errMsg, Fleet: s.fleetList()}
 	for _, ao := range all {
 		row := orderRowOf(ao.Order)
 		row.Email = ao.Email

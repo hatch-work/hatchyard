@@ -104,15 +104,29 @@ func (a *agent) checkIn(ctx context.Context, now time.Time) (string, error) {
 	if err := gateway.CheckConsoleLink(l); err != nil {
 		return "", fmt.Errorf("the gateway's console link is not one the agent uses: %s", sentence(err))
 	}
-	body, err := json.Marshal(gateway.Checkin{InstallID: a.installID, ConsoleInstall: l.ConsoleInstall,
-		GatewayURL: a.url, Version: Version, At: now.UTC().Truncate(time.Second)})
-	if err != nil {
-		return "", err
+	c := gateway.Checkin{InstallID: a.installID, ConsoleInstall: l.ConsoleInstall,
+		GatewayURL: a.url, Version: Version, At: now.UTC().Truncate(time.Second)}
+	if !a.noMetrics {
+		c.Metrics = a.metricsNow(now)
 	}
 	host := reportHostOf(l.CheckinURL)
 	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentCheckinTimeout)
 	defer cancel()
-	code, err := agentCheckinDeps.post(pctx, l.CheckinURL, body, gateway.SignCheckin(a.key, body))
+	send := func() (int, error) {
+		body, err := json.Marshal(c)
+		if err != nil {
+			return 0, err
+		}
+		return agentCheckinDeps.post(pctx, l.CheckinURL, body, gateway.SignCheckin(a.key, body))
+	}
+	code, err := send()
+	if err == nil && code == 400 && c.Metrics != nil {
+		// A console older than the reading takes no field it does not
+		// know: the check-in goes again without it, and so do the next.
+		a.noMetrics = true
+		c.Metrics = nil
+		code, err = send()
+	}
 	if err != nil {
 		return "", fmt.Errorf("%s did not take the check-in: %s", host, a.scrub(sentence(err)))
 	}

@@ -111,6 +111,7 @@ var pageSections = map[string]string{
 	"server":            "hosting",
 	"server_delete":     "hosting",
 	"admin_servers":     "hosting",
+	"admin_server":      "hosting",
 	"team":              "team",
 	"credentials":       "credentials",
 	"credential_new":    "credentials",
@@ -237,9 +238,11 @@ func (s *Server) crumbsFor(name string, p *page, n navInfo) []crumb {
 	case "app", "apps_cleanup", "templates", "key_created", "key_revoke", "domains_buy", "domain",
 		"credential_new", "credential_edit", "credential_delete", "server", "server_new", "admin_servers":
 		return []crumb{root, here}
+	case "admin_server":
+		return []crumb{root, {"Servers", "/admin/servers"}, here}
 	case "server_delete":
 		if strings.HasPrefix(p.Back, "/admin") {
-			return []crumb{root, {"All servers", "/admin/servers"}, here}
+			return []crumb{root, {"Servers", "/admin/servers"}, here}
 		}
 		if p.Order != nil {
 			return []crumb{root, {p.Order.Name, "/servers/" + p.Order.ID}, here}

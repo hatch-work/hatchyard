@@ -76,6 +76,7 @@
         {{/* Site admins only. Add new admin pages to this list. */}}{{if .Account.Admin}}<p class="menu-label">Admin</p>
         <ul class="menu-list">
           <li><a href="/admin"{{if eq .Nav.Section "admin"}} aria-current="page"{{end}}>{{template "icon" "users"}}People &amp; invites</a></li>
+          <li><a href="/admin/servers">{{template "icon" "hosting"}}Servers</a></li>
           <li><a href="/servers"{{if eq .Nav.Section "hosting"}} aria-current="page"{{end}}>{{template "icon" "hosting"}}Hosting</a></li>
           <li><a href="/admin/health"{{if eq .Nav.Section "admin-health"}} aria-current="page"{{end}}>{{template "icon" "activity"}}Health</a></li>
         </ul>
@@ -86,7 +87,8 @@
 </header>
 <main class="main" id="main">
 <div class="main-inner{{if .Wide}} main-wide{{end}}">
-{{template "trail" .}}
+{{with .ViewAs}}<div class="callout callout-warn view-as" role="status"><p><strong>Viewing as {{.Name}} — read only.</strong> Nothing can be changed. {{.Until}}.</p><form method="post" action="/view-as/exit"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Exit</button></form></div>
+{{end}}{{template "trail" .}}
 {{if not .OwnHead}}<header class="page-head">
   <div class="page-head-text">
     <div class="title-row">{{if .TitleIcon}}<img class="app-icon app-icon-lg" src="{{.TitleIcon}}" alt="" width="48" height="48">{{end}}<h1>{{.Title}}</h1>{{block "pill" .}}{{end}}</div>

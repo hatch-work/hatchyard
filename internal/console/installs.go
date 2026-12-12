@@ -187,7 +187,7 @@ func (s *Server) withInstall(h installHandler) http.HandlerFunc {
 		if err != nil {
 			panic(err)
 		}
-		if !passive(r) {
+		if !passive(r) && stateOf(r).viewAs == nil {
 			s.noteLastInstall(stateOf(r).account.ID, &in)
 		}
 		h(w, r, &in)

@@ -1,5 +1,19 @@
 {{define "net-cell"}}<span class="pill pill-{{.Tone}}" title="{{.Detail}}">{{.Word}}</span>{{if .Value}} {{.Value}}{{end}}<br><small class="hint">{{.Detail}}{{if .When}} {{.When}}.{{end}}</small>{{end}}
 {{define "content"}}{{if .OrderingOff}}<p class="callout callout-warn">Ordering servers is not set up on this console.</p>{{end}}
+<section class="card" aria-labelledby="h-fleet">
+  <div class="card-head"><div><h2 id="h-fleet">Fleet</h2><p class="card-sub">Every server Hatchyard runs, worst first. Numbers come from each server's check-in every 5 minutes; problems from the health sweep and the network watch.</p></div></div>
+  {{with .Fleet}}{{if .Rows}}<div class="table-wrap"><table class="fleet">
+    <thead><tr><th scope="col">Server</th><th scope="col">Workspaces</th><th scope="col">Status</th><th scope="col" class="num">CPU</th><th scope="col" class="num">Memory</th><th scope="col" class="num">Disk</th><th scope="col" class="num">Data disk</th><th scope="col" class="num">Load</th><th scope="col" class="num">Problems</th><th scope="col">Release</th><th scope="col">Last check-in</th></tr></thead>
+    <tbody>{{range .Rows}}<tr>
+      <td><a href="/admin/servers/{{.ID}}"><strong>{{.Name}}</strong></a>{{if .SelfHosted}} <span class="pill pill-plain">self-hosted</span>{{end}}{{if .Size}}<br><small class="hint">{{.Size}}</small>{{end}}</td>
+      <td>{{range $i, $w := .Workspaces}}{{if $i}}<br>{{end}}{{$w.Name}} <small class="hint">{{if $w.Team}}{{$w.Team}} · {{end}}{{$w.Plan}}</small>{{end}}</td>
+      <td><span class="pill pill-{{.Tone}}">{{.Status}}</span></td>
+      <td class="num">{{.CPU}}</td><td class="num">{{.Mem}}</td><td class="num">{{.Root}}</td><td class="num">{{.Data}}</td><td class="num">{{.Load}}</td>
+      <td class="num">{{if .Problems}}<span class="pill pill-bad">{{.Problems}}</span>{{else}}0{{end}}</td>
+      <td><code>{{.Release}}</code></td><td>{{.Checkin}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>{{else}}<p class="hint">No servers yet.</p>{{end}}{{end}}
+</section>
 <section class="card">
   <h2>Orders</h2>
   {{if .Orders}}<div class="table-wrap"><table>

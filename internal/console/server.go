@@ -662,7 +662,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	for _, page := range []string{"landing", "signin", "signup", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "server_power", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
-		"servers", "server_new", "server", "server_delete", "admin_servers", "health",
+		"servers", "server_new", "server", "server_delete", "admin_servers", "admin_server", "health",
 		"ended", "oauth", "oauth_consent", "logout", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
@@ -932,6 +932,11 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /admin/invites", s.requireAdmin(s.createInvite))
 	handle("POST /admin/accounts/{id}/disable", s.requireAdmin(s.disableAccount))
 	handle("POST /admin/accounts/{id}/enable", s.requireAdmin(s.enableAccount))
+	// The operations panel (fleet.go, viewas.go): site admins only; anyone
+	// else gets "Page not found".
+	handle("POST /admin/accounts/{id}/view-as", s.requireSiteAdmin(s.viewAsStart))
+	handle("POST "+viewAsExitPath, s.requireSignedIn(s.viewAsExit))
+	handle("GET /admin/servers/{id}", s.requireSiteAdmin(s.fleetServerPage))
 	handle("GET /admin/servers", s.requireAdmin(s.adminServersPage))
 	handle("GET /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDeletePage))
 	handle("POST /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDelete))
@@ -1065,6 +1070,8 @@ type logWriter struct {
 	pattern string
 	// aborted says the request was cut off after a panic.
 	aborted bool
+	// view is the read-only view's banner (viewas.go), nil outside one.
+	view *viewAsBanner
 }
 
 func (lw *logWriter) WriteHeader(code int) {
@@ -1233,6 +1240,16 @@ func (s *Server) sessionAndCSRF(next http.Handler) http.Handler {
 		}
 		if st.member != nil {
 			r = withLogAttrs(w, r, slog.Int64("team_id", st.member.TeamID))
+		}
+		if st.viewAs != nil {
+			r = withLogAttrs(w, r, slog.Int64("viewing_admin_id", st.viewAs.Admin.ID))
+			if lw, ok := w.(*logWriter); ok {
+				lw.view = viewBannerOf(st, s.now())
+			}
+			if why := viewRefusal(r); why != "" {
+				s.message(w, http.StatusForbidden, "Read only", why)
+				return
+			}
 		}
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -1577,6 +1594,13 @@ type page struct {
 	Buy  *buyView
 	// Bought is one bought domain's page (domains_point.go).
 	Bought *domainView
+	// ViewAs is the banner of a site admin's read-only view of an account
+	// (viewas.go); render sets it.
+	ViewAs *viewAsBanner
+	// Fleet is the site admin's Servers page; FleetServer one server's
+	// page (fleet.go).
+	Fleet       *fleetView
+	FleetServer *fleetServerView
 }
 
 // render executes a page into a buffer first, so a template error is a clean
@@ -1584,6 +1608,9 @@ type page struct {
 func (s *Server) render(w http.ResponseWriter, status int, name string, p page) {
 	p.Nav = s.navFor(name, &p)
 	p.ContactEmail = s.contactEmail
+	if lw, ok := w.(*logWriter); ok && lw.view != nil {
+		p.ViewAs = lw.view
+	}
 	if p.Install != nil {
 		if sus, err := s.store.InstallSuspended(p.Install.ID); err != nil {
 			s.log.ErrorContext(logCtx(w), "the workspace's suspension could not be read", "err", err)

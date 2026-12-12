@@ -1,0 +1,52 @@
+{{define "pill"}}{{with .FleetServer}}<span class="pill pill-{{.Row.Tone}}">{{.Row.Status}}</span>{{if .Row.SelfHosted}} <span class="pill pill-plain">self-hosted</span>{{end}}{{end}}{{end}}
+{{define "content"}}{{with .FleetServer}}
+<section class="card" aria-labelledby="h-now">
+  <h2 id="h-now">Now</h2>
+  <dl class="facts">
+    <div><dt>CPU</dt><dd>{{.Row.CPU}}</dd></div>
+    <div><dt>Memory</dt><dd>{{.Row.Mem}}</dd></div>
+    <div><dt>Disk</dt><dd>{{.Row.Root}}</dd></div>
+    <div><dt>Data disk</dt><dd>{{.Row.Data}}</dd></div>
+    <div><dt>Load</dt><dd>{{.Row.Load}}</dd></div>
+    <div><dt>Size</dt><dd>{{if .Row.Size}}<span class="mono">{{.Row.Size}}</span>{{else}}—{{end}}</dd></div>
+    <div><dt>Release</dt><dd><span class="mono">{{.Row.Release}}</span></dd></div>
+    <div><dt>Last check-in</dt><dd>{{.Row.Checkin}}</dd></div>
+  </dl>
+</section>
+<section class="card" aria-labelledby="h-ws">
+  <div class="card-head"><div><h2 id="h-ws">Workspaces on this server</h2><p class="card-sub">View as opens the account read only for 30 minutes. The team sees that support viewed it.</p></div></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th scope="col">Workspace</th><th scope="col">Team</th><th scope="col">Plan</th><th scope="col">Account</th><th scope="col"></th></tr></thead>
+    <tbody>{{range .Row.Workspaces}}<tr><td><strong>{{.Name}}</strong></td><td>{{.Team}}</td><td>{{.Plan}}</td><td><a href="/admin#account-{{.AccountID}}">{{.Email}}</a></td>
+      <td class="actions">{{if .CanView}}<form method="post" action="/admin/accounts/{{.AccountID}}/view-as"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">View as</button></form>{{end}}</td></tr>
+    {{end}}</tbody>
+  </table></div>
+</section>
+<section class="card" aria-labelledby="h-problems">
+  <h2 id="h-problems">Open problems</h2>
+  {{if .ProblemsNote}}<p class="hint">{{.ProblemsNote}}</p>{{end}}
+  {{if .Problems}}<div class="table-wrap"><table>
+    <thead><tr><th scope="col">Problem</th><th scope="col">What</th><th scope="col">Since</th><th scope="col">Detail</th></tr></thead>
+    <tbody>{{range .Problems}}<tr><td>{{.Label}}</td><td>{{.What}}</td><td>{{.Since}}</td><td>{{.Detail}}</td></tr>
+    {{end}}</tbody>
+  </table></div>{{else}}<p class="hint">None.</p>{{end}}
+</section>
+<section class="card" aria-labelledby="h-charts">
+  <div class="card-head"><div><h2 id="h-charts">Over time</h2><p class="card-sub">The last 24 hours in 15-minute steps, and the last 7 days in 2-hour steps. Times are UTC.</p></div></div>
+  {{range .Charts}}<h3>{{.Title}}</h3>
+  <div class="fleet-charts"><figure><figcaption class="hint">Last 24 hours</figcaption>{{.Day}}</figure><figure><figcaption class="hint">Last 7 days</figcaption>{{.Week}}</figure></div>
+  {{end}}
+</section>
+<section class="card" aria-labelledby="h-apps">
+  <h2 id="h-apps">Apps</h2>
+  {{if .AppsNote}}<p class="hint">{{.AppsNote}}</p>{{else if .Apps}}<div class="table-wrap"><table>
+    <thead><tr><th scope="col">App</th><th scope="col">Made from</th><th scope="col">State</th></tr></thead>
+    <tbody>{{range .Apps}}<tr><td><strong>{{.Name}}</strong></td><td>{{.What}}</td><td><span class="pill pill-{{tone .State}}">{{.State}}</span></td></tr>
+    {{end}}</tbody>
+  </table></div>{{else}}<p class="hint">No apps on this server.</p>{{end}}
+</section>
+<section class="card" aria-labelledby="h-changes">
+  <div class="card-head"><div><h2 id="h-changes">Recent changes</h2><p class="card-sub">From the audit log: orders, moves, support shells and, later, the fleet's own placement and resizing.</p></div></div>
+  {{if .Changes}}<ul class="facts-list">{{range .Changes}}<li><span class="hint">{{.When}}</span><span>{{.What}}</span></li>{{end}}</ul>{{else}}<p class="hint">Nothing yet.</p>{{end}}
+</section>
+{{end}}{{end}}

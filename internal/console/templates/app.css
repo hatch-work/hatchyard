@@ -2507,3 +2507,11 @@ table.tools tr:has(td):hover { background: none; }
   .ap .name h1 { font-size: 2rem; }
   .ap .list > li { flex-wrap: wrap; }
 }
+
+/* ---------- operations panel (fleet.go, viewas.go) ---------- */
+.view-as { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.view-as form { margin: 0; }
+.fleet td { vertical-align: top; }
+.fleet-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem 1.5rem; margin: 0 0 1.25rem; }
+.fleet-charts figure { margin: 0; min-width: 0; }
+.fleet-charts figcaption { margin: 0 0 0.25rem; }

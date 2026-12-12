@@ -343,6 +343,14 @@ func (s *Server) apiCheckin(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.recordCheckin(in.InstallID, c.Version, now); err != nil {
 		panic(err)
 	}
+	if c.Metrics != nil {
+		// A reading out of range is left out; the check-in still counts.
+		if err := gateway.CheckMetrics(c.Metrics); err != nil {
+			s.log.WarnContext(r.Context(), "check-in: the server's reading was left out", "install", in.ID, "why", err.Error())
+		} else if err := s.store.recordMetrics(in.InstallID, now, c.Metrics); err != nil {
+			s.log.ErrorContext(r.Context(), "check-in: the server's reading could not be kept", "install", in.ID, "err", err)
+		}
+	}
 	s.checkinAddress(context.WithoutCancel(r.Context()), &in, string(key), c.GatewayURL)
 	w.WriteHeader(http.StatusNoContent)
 }

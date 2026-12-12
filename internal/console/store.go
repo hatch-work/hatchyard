@@ -1041,6 +1041,48 @@ ALTER TABLE installs ADD COLUMN mcp_signin INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE installs ADD COLUMN last_checkin_at TEXT;
 ALTER TABLE installs ADD COLUMN checkin_version TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- The operations panel (fleet.go, fleet_metrics.go, viewas.go).
+-- server_metrics are the readings servers send with their check-ins, by
+-- the gateway's install id (one server may be on several install rows).
+-- res 0 is one raw reading per row (n = 1), kept 48 hours; res 1 is the
+-- hour starting at "at" (unix seconds), its values the sums of n readings,
+-- kept 30 days. data_n counts the readings that had a data disk, data
+-- their sum. rx and tx are bytes; secs the seconds they were counted over.
+CREATE TABLE server_metrics (
+  install_id TEXT NOT NULL,
+  res        INTEGER NOT NULL,
+  at         INTEGER NOT NULL,
+  n          INTEGER NOT NULL,
+  cpu_n      INTEGER NOT NULL,
+  cpu        REAL NOT NULL,
+  mem        REAL NOT NULL,
+  load1      REAL NOT NULL,
+  root_disk  REAL NOT NULL,
+  data_n     INTEGER NOT NULL,
+  data_disk  REAL NOT NULL,
+  rx         INTEGER NOT NULL,
+  tx         INTEGER NOT NULL,
+  secs       INTEGER NOT NULL,
+  PRIMARY KEY (install_id, res, at)
+);
+-- A site admin viewing a customer's account read only: the session's own
+-- account stays the admin's; view_as is the account shown, until
+-- view_as_until.
+ALTER TABLE sessions ADD COLUMN view_as INTEGER;
+ALTER TABLE sessions ADD COLUMN view_as_until TEXT;
+-- What Hatchyard support did in a team's account, for the team to see in
+-- its activity: kind is "viewed" or "shell"; detail names a workspace by
+-- its install row, or is ''.
+CREATE TABLE support_access (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  team_id  INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  at       TEXT NOT NULL,
+  kind     TEXT NOT NULL,
+  detail   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX support_access_team ON support_access(team_id, at);
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also
@@ -1369,6 +1411,10 @@ type Session struct {
 	// ReturnClient is the sign-in client this session goes back to after
 	// Choose a plan, or "".
 	ReturnClient string
+	// ViewAs is the account a site admin is viewing read only (viewas.go),
+	// 0 when none; ViewAsUntil is when that view ends.
+	ViewAs      int64
+	ViewAsUntil time.Time
 }
 
 // NewSession is what CreateSession stores.
@@ -1394,12 +1440,12 @@ func (s *Store) CreateSession(ns NewSession) error {
 	return err
 }
 
-const sessionColumns = `id_hash, account_id, csrf, created_at, last_seen_at, coalesce(sso_hash, ''), coalesce(return_client, '')`
+const sessionColumns = `id_hash, account_id, csrf, created_at, last_seen_at, coalesce(sso_hash, ''), coalesce(return_client, ''), coalesce(view_as, 0), coalesce(view_as_until, '')`
 
 func scanSession(row *sql.Row) (Session, error) {
 	var se Session
-	var created, seen string
-	err := row.Scan(&se.IDHash, &se.AccountID, &se.CSRF, &created, &seen, &se.SSOHash, &se.ReturnClient)
+	var created, seen, until string
+	err := row.Scan(&se.IDHash, &se.AccountID, &se.CSRF, &created, &seen, &se.SSOHash, &se.ReturnClient, &se.ViewAs, &until)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNotFound
 	}
@@ -1407,6 +1453,9 @@ func scanSession(row *sql.Row) (Session, error) {
 		return Session{}, err
 	}
 	se.CreatedAt, se.LastSeenAt = parseTS(created), parseTS(seen)
+	if until != "" {
+		se.ViewAsUntil = parseTS(until)
+	}
 	return se, nil
 }
 

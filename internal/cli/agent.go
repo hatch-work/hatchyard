@@ -239,6 +239,11 @@ type agent struct {
 	// request ran since (agent_record.go).
 	lastRecord, recordWarned time.Time
 	recordDue                bool
+	// metrics is the reading sent with each check-in (agent_metrics.go);
+	// noMetrics says the console refused a check-in with one (it is older
+	// than the field), so the agent stops sending it until it restarts.
+	metrics   *metricsReader
+	noMetrics bool
 	// mu guards writing to out and errOut, and every capture.
 	mu     *sync.Mutex
 	out    io.Writer

@@ -117,6 +117,9 @@ func avatarPhotoURL(id int64, version string) string {
 // aiAvatar stands for a call an AI key made.
 var aiAvatar = Avatar{Style: defaultAvatarStyle, Colour: defaultAvatarColour, Initials: "AI"}
 
+// supportAvatar marks what Hatchyard support did in a team's activity.
+var supportAvatar = Avatar{Style: defaultAvatarStyle, Colour: defaultAvatarColour, Initials: "HY"}
+
 // avatarChoice is one option on the account page's avatar form.
 type avatarChoice struct {
 	Value, Label string

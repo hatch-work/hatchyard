@@ -660,6 +660,25 @@ func (s *Server) peopleActivity(r *http.Request, byRowID, byGatewayID map[string
 		}
 		out = append(out, ovActivity{at: a.At, When: day(a.At), Stack: name, Who: who, Avatar: avatars[a.AccountID], What: peopleActions[a.Action], Result: "Done", Tone: "ok"})
 	}
+	if readOnly {
+		return out
+	}
+	// What Hatchyard support did in the account (viewas.go, ops_ssh.go).
+	support, err := s.store.supportOf(st.member.TeamID, 50)
+	if err != nil {
+		panic(err)
+	}
+	for _, a := range support {
+		name := ""
+		if f := strings.Fields(a.Detail); len(f) >= 2 && f[0] == "install" {
+			name = byRowID[f[1]]
+		}
+		if stack != "" && name != stack {
+			continue
+		}
+		out = append(out, ovActivity{at: a.At, When: day(a.At), Stack: name, Who: "Hatchyard support", Avatar: supportAvatar,
+			What: supportWords[a.Kind], Result: "Done", Tone: "ok"})
+	}
 	return out
 }
 
