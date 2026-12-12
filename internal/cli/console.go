@@ -542,6 +542,9 @@ their owner (chmod 600); a variable below overrides its default file.
 	// The network watch checks every server from the outside every 30
 	// seconds and raises console problems, which the Health sweep alerts.
 	go srv.SweepNetwork(ctx)
+	// The issuer sweep tells every hosted server to accept this console's
+	// sign-in tokens, every 10 minutes, and removes old MCP sign-ins.
+	go srv.RunIssuerSweep(ctx)
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
 	select {

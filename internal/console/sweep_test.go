@@ -279,6 +279,14 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		// no pending request, the start-again page.
 		"GET /oauth/authorize": http.StatusBadRequest,
 		"GET /oauth/continue":  http.StatusBadRequest,
+		// MCP sign-in: the metadata and the token keys are public; with no
+		// pending request the consent page is the start-again page; a
+		// registration that is not JSON is refused.
+		"GET /.well-known/oauth-authorization-server": http.StatusOK,
+		"GET /api/oauth/gateway-jwks":                 http.StatusOK,
+		"POST /api/oauth/register":                    http.StatusBadRequest,
+		"GET /oauth/consent":                          http.StatusBadRequest,
+		"POST /oauth/consent":                         http.StatusBadRequest,
 		// Sign-out from an app: nothing to end, no address to go back to.
 		"GET /oauth/logout": http.StatusOK,
 		// The token and revoke endpoints: no client credentials.
@@ -317,7 +325,8 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"GET /marketplace/templates/{name}/import": true, "GET /marketplace/apps/{name}/import": true, "GET /marketplace/tools/{name}/import": true,
 		"GET /robots.txt": true, "GET /.well-known/security.txt": true, "GET /abuse": true, "GET /install.sh": true, "GET /suggest": true, "POST /suggest": true,
 		"GET /.well-known/openid-configuration": true, "GET /api/oauth/jwks": true,
-		"GET /oauth/authorize": true, "GET /oauth/continue": true, "GET /oauth/logout": true, "POST /api/oauth/token": true, "POST /api/oauth/revoke": true,
+		"GET /oauth/authorize": true, "GET /oauth/continue": true, "GET /oauth/consent": true, "POST /oauth/consent": true,
+		"GET /.well-known/oauth-authorization-server": true, "GET /api/oauth/gateway-jwks": true, "POST /api/oauth/register": true, "GET /oauth/logout": true, "POST /api/oauth/token": true, "POST /api/oauth/revoke": true,
 		"GET /api/oauth/userinfo": true, "GET /api/workspace": true,
 		"GET /api/needs": true, "POST /api/needs": true, "GET /api/needs/closed": true, "GET /api/needs/{id}": true,
 		"POST /api/needs/{id}/done": true, "POST /api/needs/{id}/dismiss": true, "POST /api/needs/{id}/reopen": true,

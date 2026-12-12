@@ -152,6 +152,7 @@ func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install,
 	row := rowOf(*in)
 	p := page{Title: "Connect your AI", Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice, Name: name, MCPURL: mcpURLFor(in),
 		TeamAdmin: s.canAdmin(r)}
+	p.SignIn = s.signInSectionFor(r, in)
 	c, ok := s.installClient(in)
 	if !ok {
 		p.Reach = s.keyUnreadableNote(r, in)

@@ -1,0 +1,298 @@
+package console
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
+)
+
+// The gateways the console signs access tokens for, and the trusted issuer
+// policy that makes each accept them.
+//
+// A hosted server (one the console ordered) is told to trust this console
+// right after it registers, and the issuer sweep tells every hosted server
+// again every issuerSweepEvery: PUT /api/admin/trusted-issuer with the
+// operator key the console holds, only when the policy the gateway reports
+// differs, so the sweep is idempotent. A gateway someone added by hand
+// (self-hosted) is never changed: it keeps working with pasted keys only.
+//
+// mcp_gateways gives each gateway a number, the install_id in its tokens.
+// Only a gateway whose policy is in place (issuer_set_at) is a resource a
+// client may ask a token for.
+
+const (
+	// issuerSweepEvery is how often the issuer sweep runs.
+	issuerSweepEvery = 10 * time.Minute
+	// gatewayTokenLife is how long a gateway access token lasts (and the
+	// policy's max_ttl).
+	gatewayTokenLife = 600 * time.Second
+	// bundlesCacheFor is how long a gateway's building blocks are kept for
+	// deciding grants.
+	bundlesCacheFor = time.Minute
+)
+
+// mcpGateway is one row of mcp_gateways, with its install.
+type mcpGateway struct {
+	ID       int64
+	Audience string
+	SetAt    time.Time // zero: the policy is not in place
+	Install  Install
+}
+
+// issuerPolicy is the trusted issuer policy for a gateway.
+func (s *Server) issuerPolicy(g mcpGateway) gateway.TrustedIssuer {
+	return gateway.TrustedIssuer{
+		Issuer:    s.publicURL,
+		JWKSURI:   s.publicURL + gatewayJWKSPath,
+		Audience:  g.Audience,
+		InstallID: g.ID,
+		KidPrefix: atKIDPrefix,
+		Typ:       atTyp,
+		MaxTTL:    int64(gatewayTokenLife / time.Second),
+	}
+}
+
+// gatewayAudience is the audience of a gateway at url: its https address
+// without a trailing slash, or "" when it has none a token can name.
+func gatewayAudience(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	return strings.TrimRight(raw, "/")
+}
+
+// ensureGateway gives install in its row, with its current address as
+// audience. A changed address clears issuer_set_at: the policy must be
+// sent again before tokens name it.
+func (s *Store) ensureGateway(in Install, audience string) (mcpGateway, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return mcpGateway{}, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO mcp_gateways (install_row, audience) VALUES (?, ?) ON CONFLICT(install_row) DO NOTHING`, in.ID, audience); err != nil {
+		return mcpGateway{}, err
+	}
+	if _, err := tx.Exec(`UPDATE mcp_gateways SET audience = ?, issuer_set_at = NULL WHERE install_row = ? AND audience != ?`, audience, in.ID, audience); err != nil {
+		return mcpGateway{}, err
+	}
+	g := mcpGateway{Install: in}
+	var set sql.NullString
+	if err := tx.QueryRow(`SELECT id, audience, issuer_set_at FROM mcp_gateways WHERE install_row = ?`, in.ID).Scan(&g.ID, &g.Audience, &set); err != nil {
+		return mcpGateway{}, err
+	}
+	if set.Valid {
+		g.SetAt = parseTS(set.String)
+	}
+	return g, tx.Commit()
+}
+
+// markIssuerSet records that gateway id took the policy for audience.
+func (s *Store) markIssuerSet(id int64, audience string, at time.Time) error {
+	_, err := s.db.Exec(`UPDATE mcp_gateways SET issuer_set_at = ? WHERE id = ? AND audience = ?`, ts(at), id, audience)
+	return err
+}
+
+// hostedInstalls is every install a live order registered.
+func (s *Store) hostedInstalls() ([]Install, error) {
+	rows, err := s.db.Query(`SELECT `+installColumnsOf("i")+` FROM installs i
+		WHERE EXISTS (SELECT 1 FROM orders o WHERE o.install_row = i.id AND o.state != ?) ORDER BY i.id`, orderDeleted)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Install
+	for rows.Next() {
+		in, err := scanInstall(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, in)
+	}
+	return out, rows.Err()
+}
+
+// teamGatewayFor is the gateway of one of teamID's installs whose audience
+// is audience and whose policy is in place, or ErrNotFound.
+func (s *Store) teamGatewayFor(teamID int64, audience string) (mcpGateway, error) {
+	var g mcpGateway
+	var set string
+	err := s.db.QueryRow(`SELECT g.id, g.audience, g.issuer_set_at, i.id FROM mcp_gateways g JOIN installs i ON i.id = g.install_row
+		WHERE i.team_id = ? AND g.audience = ? AND g.issuer_set_at IS NOT NULL`, teamID, audience).Scan(&g.ID, &g.Audience, &set, &g.Install.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return mcpGateway{}, ErrNotFound
+	}
+	if err != nil {
+		return mcpGateway{}, err
+	}
+	g.SetAt = parseTS(set)
+	if g.Install, err = s.Install(teamID, g.Install.ID); err != nil {
+		return mcpGateway{}, err
+	}
+	return g, nil
+}
+
+// gatewayByID is gateway id when it belongs to an install of teamID and its
+// policy is in place, else ErrNotFound.
+func gatewayByID(q queryRower, teamID, id int64) (mcpGateway, error) {
+	var g mcpGateway
+	var set string
+	err := q.QueryRow(`SELECT g.id, g.audience, g.issuer_set_at, i.id, i.name FROM mcp_gateways g JOIN installs i ON i.id = g.install_row
+		WHERE g.id = ? AND i.team_id = ? AND g.issuer_set_at IS NOT NULL`, id, teamID).Scan(&g.ID, &g.Audience, &set, &g.Install.ID, &g.Install.Name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return mcpGateway{}, ErrNotFound
+	}
+	if err != nil {
+		return mcpGateway{}, err
+	}
+	g.SetAt = parseTS(set)
+	g.Install.TeamID = teamID
+	return g, nil
+}
+
+// resourceAudience is the audience a client's resource names: the
+// gateway's address, with or without /mcp and a trailing slash (RFC 8707
+// asks for an absolute URI with no fragment). "" for anything else.
+func resourceAudience(resource string) string {
+	if len(resource) > maxGatewayURL {
+		return ""
+	}
+	r := strings.TrimRight(resource, "/")
+	r = strings.TrimSuffix(r, "/mcp")
+	return gatewayAudience(r)
+}
+
+// pushIssuer makes in's gateway trust this console, when in is hosted and
+// has an https address and this console has one too. It reports the
+// gateway row (SetAt zero when the policy is not in place).
+func (s *Server) pushIssuer(ctx context.Context, in Install) (mcpGateway, error) {
+	audience := gatewayAudience(in.URL)
+	if audience == "" || !strings.HasPrefix(s.publicURL, "https://") {
+		return mcpGateway{}, nil
+	}
+	g, err := s.store.ensureGateway(in, audience)
+	if err != nil {
+		return mcpGateway{}, err
+	}
+	c, ok := s.installClient(&in)
+	if !ok {
+		return g, errors.New("the stored operator key could not be opened")
+	}
+	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+	defer cancel()
+	want := s.issuerPolicy(g)
+	have, err := c.TrustedIssuer(ctx)
+	if err != nil {
+		return g, err
+	}
+	if have == nil || *have != want {
+		if err := c.SetTrustedIssuer(ctx, want); err != nil {
+			if client.StatusCode(err) == http.StatusNotFound {
+				// A gateway older than access tokens: keys only, until it
+				// is upgraded.
+				return g, nil
+			}
+			return g, err
+		}
+		s.audit(in.AccountID, "gateway_issuer_set", "install "+in.ID)
+	}
+	now := s.now()
+	if err := s.store.markIssuerSet(g.ID, g.Audience, now); err != nil {
+		return g, err
+	}
+	g.SetAt = now
+	return g, nil
+}
+
+// pushIssuerAfterRegister is pushIssuer right after an ordered server
+// registered. A failure is only logged: the sweep tries again.
+func (s *Server) pushIssuerAfterRegister(ctx context.Context, in Install) {
+	if _, err := s.pushIssuer(ctx, in); err != nil {
+		s.log.WarnContext(ctx, "a new server could not be told to accept sign-in tokens yet; the issuer sweep tries again", "install", in.ID, "err", err)
+	}
+}
+
+// SweepIssuers is one issuer sweep: every hosted server's policy is
+// checked and set where it differs, then old MCP sign-in rows are removed.
+func (s *Server) SweepIssuers(ctx context.Context) {
+	ins, err := s.store.hostedInstalls()
+	if err != nil {
+		s.log.ErrorContext(ctx, "the issuer sweep could not list the servers", "err", err)
+		return
+	}
+	for _, in := range ins {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := s.pushIssuer(ctx, in); err != nil {
+			s.log.WarnContext(ctx, "a server could not be told to accept sign-in tokens; it is tried again in 10 minutes", "install", in.ID, "err", err)
+		}
+	}
+	if err := s.store.PruneMCP(s.now()); err != nil {
+		s.log.ErrorContext(ctx, "old MCP sign-in records could not be removed", "err", err)
+	}
+}
+
+// RunIssuerSweep runs SweepIssuers at start and every issuerSweepEvery
+// until ctx ends.
+func (s *Server) RunIssuerSweep(ctx context.Context) {
+	t := time.NewTicker(issuerSweepEvery)
+	defer t.Stop()
+	for {
+		s.SweepIssuers(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// bundlesCache keeps each gateway's building blocks for bundlesCacheFor,
+// so a token exchange does not ask the gateway every time.
+type bundlesCache struct {
+	mu sync.Mutex
+	m  map[string]bundlesEntry
+}
+
+type bundlesEntry struct {
+	at      time.Time
+	bundles []gateway.Bundle
+}
+
+// gatewayBundles is in's building blocks, from the cache when fresh.
+func (s *Server) gatewayBundles(ctx context.Context, in Install) ([]gateway.Bundle, error) {
+	now := s.now()
+	s.mcpBundles.mu.Lock()
+	e, ok := s.mcpBundles.m[in.ID]
+	s.mcpBundles.mu.Unlock()
+	if ok && now.Sub(e.at) < bundlesCacheFor && !now.Before(e.at) {
+		return e.bundles, nil
+	}
+	c, ok := s.installClient(&in)
+	if !ok {
+		return nil, errors.New("the stored operator key could not be opened")
+	}
+	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+	defer cancel()
+	bs, err := c.ListBundles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mcpBundles.mu.Lock()
+	if s.mcpBundles.m == nil || len(s.mcpBundles.m) > 10000 {
+		s.mcpBundles.m = map[string]bundlesEntry{}
+	}
+	s.mcpBundles.m[in.ID] = bundlesEntry{at: now, bundles: bs}
+	s.mcpBundles.mu.Unlock()
+	return bs, nil
+}

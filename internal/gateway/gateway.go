@@ -91,6 +91,10 @@ type Options struct {
 	MaxApps int
 	// HealthEvery is how often RunHealth looks; 0 means one minute.
 	HealthEvery time.Duration
+	// TokenHTTP is the client the trusted issuer's JWKS is fetched with;
+	// nil means a 10 s client that follows no redirects. Tests that run a
+	// console in the same process set their own.
+	TokenHTTP *http.Client
 }
 
 // Gateway is the in-process heart of the service: the registry, keys, grants,
@@ -205,7 +209,7 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 			return nil, fmt.Errorf("HATCHYARD_SETUP_URL %q is not an address like http://127.0.0.1:8081", opts.SetupURL)
 		}
 	}
-	g := &Gateway{store: s, secrets: opts.Secrets, opts: opts, bundles: map[string]Bundle{}, tools: map[string]Tool{}, executors: map[string]Executor{}}
+	g := &Gateway{store: s, secrets: opts.Secrets, opts: opts, bundles: map[string]Bundle{}, tools: map[string]Tool{}, executors: map[string]Executor{}, tokenHTTP: opts.TokenHTTP}
 	g.executors["http"] = HTTPExecutor{}
 	g.health.init()
 	if err := g.initInstalls(); err != nil {

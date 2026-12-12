@@ -361,9 +361,12 @@ type Server struct {
 	// keysState is the last reload problem logged ("" for none), so a
 	// failing reload is logged once, not every minute; keysMu guards it.
 	// discoveryDoc is /.well-known/openid-configuration, made once.
-	keys         *oidckeys.Keys
-	keysMu       sync.Mutex
-	keysState    string
+	keys      *oidckeys.Keys
+	keysMu    sync.Mutex
+	keysState string
+	// atKeys sign gateway access tokens (mcp_keys.go); keysState covers
+	// their reload problems too.
+	atKeys       *oidckeys.Keys
 	discoveryDoc []byte
 	// keyOps orders the two things that need both the database connection
 	// and the signing keys' lock (oauth_keys.go, RotateSigningKeys): token
@@ -397,6 +400,11 @@ type Server struct {
 	// may be exchanged for (oauth_exchange.go).
 	needsCalls *rateLimit
 	exchanges  *rateLimit
+	// Sign-in for MCP clients (mcp_*.go): mcpRegisters caps client
+	// registrations per address; mcpBundles keeps each gateway's building
+	// blocks a minute.
+	mcpRegisters *rateLimit
+	mcpBundles   bundlesCache
 	// mail is Config.Mail (nil: no email); resets holds the forgotten-
 	// password limits and background sends (reset.go).
 	mail   mail.Sender
@@ -514,6 +522,7 @@ func New(cfg Config) (*Server, error) {
 		workspaceCalls:   newRateLimit(workspaceCallsPerMinute, time.Minute),
 		needsCalls:       newRateLimit(needsCallsPerMinute, time.Minute),
 		exchanges:        newRateLimit(exchangesPerMinute, time.Minute),
+		mcpRegisters:     newRateLimit(mcpRegistersPerHour, time.Hour),
 		mail:             cfg.Mail,
 		resets:           newPasswordResets(),
 	}
@@ -633,7 +642,7 @@ func New(cfg Config) (*Server, error) {
 	for _, page := range []string{"landing", "signin", "signup", "setup", "home", "message", "invite", "account", "admin",
 		"install_new", "install", "install_edit", "install_remove", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers", "health",
-		"ended", "oauth", "logout", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
+		"ended", "oauth", "oauth_consent", "logout", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
 		"template_new", "template_run", "templates", "overview", "backups",
 		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing",
@@ -836,6 +845,14 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// The OpenID provider's public documents: no session, cached an hour.
 	handle("GET /.well-known/openid-configuration", s.discovery)
 	handle("GET /api/oauth/jwks", s.jwksHandler)
+	// Sign-in for MCP clients (mcp_*.go): the authorization server's
+	// metadata, client registration, the gateway token keys, and the
+	// consent page a person allows a client on.
+	handle("GET /.well-known/oauth-authorization-server", s.authServerMetadata)
+	handle("POST "+mcpRegisterPath, s.mcpRegister)
+	handle("GET "+gatewayJWKSPath, s.gatewayJWKS)
+	handle("GET "+consentPath, s.consentPage)
+	handle("POST "+consentPath, s.consentSubmit)
 	// App sign-in (oauth_authorize.go): open to anyone; each finds the
 	// session itself, through the Lax sign-in cookie if need be.
 	handle("GET /oauth/authorize", s.oauthAuthorize)
@@ -1327,6 +1344,10 @@ func (s *Server) requireSession(h http.HandlerFunc) http.HandlerFunc {
 
 // page is what every template sees.
 type page struct {
+	// Consent is the MCP consent page's content (mcp_authorize.go);
+	// SignIn the keys page's MCP sign-in section (mcp_connections.go).
+	Consent *consentView
+	SignIn  *signInSection
 	// Teams and TeamID are the order form's team choice.
 	Teams   []Team
 	TeamID  int64

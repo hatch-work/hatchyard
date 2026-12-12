@@ -47,6 +47,10 @@ func (g *Gateway) Handler() http.Handler {
 	})
 	mcpHandler := mcp.NewStreamableHTTPHandler(g.serverFor, &mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: MaxRequestBody})
 	mux.Handle("/mcp", g.authenticate(g.limit(mcpHandler)))
+	// Where an MCP client finds the console that signs people in (RFC
+	// 9728), when one is trusted.
+	mux.HandleFunc("GET "+protectedResourcePath, g.protectedResource(""))
+	mux.HandleFunc("GET "+protectedResourcePath+"/mcp", g.protectedResource("/mcp"))
 	// /api/scans is open to the scans:report grant, not only operators; the
 	// more specific pattern wins over /api/.
 	mux.Handle("POST /api/scans", g.authenticate(http.HandlerFunc(g.apiPostScan)))
@@ -178,12 +182,12 @@ func (g *Gateway) authenticate(next http.Handler) http.Handler {
 		switch {
 		case errors.Is(err, ErrRevoked):
 			_ = g.Record(r.Context(), Call{KeyName: key.Name, Tool: r.URL.Path, Status: StatusRevoked, Error: "this key was revoked"})
-			w.Header().Set("WWW-Authenticate", `Bearer realm="hatchyard"`)
+			w.Header().Set("WWW-Authenticate", g.bearerChallenge())
 			http.Error(w, "this key was revoked", http.StatusUnauthorized)
 			return
 		case errors.Is(err, ErrUnauthenticated):
 			g.recordAnon(r, StatusUnauthenticated, "no valid key")
-			w.Header().Set("WWW-Authenticate", `Bearer realm="hatchyard"`)
+			w.Header().Set("WWW-Authenticate", g.bearerChallenge())
 			http.Error(w, "a valid key is required", http.StatusUnauthorized)
 			return
 		case err != nil:

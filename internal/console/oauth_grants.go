@@ -449,8 +449,11 @@ func revokeAccountGrants(tx *sql.Tx, accountID int64, at time.Time) error {
 	if _, err := tx.Exec(`DELETE FROM oauth_refresh_tokens WHERE grant_id IN (SELECT id FROM oauth_grants WHERE account_id = ?)`, accountID); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`DELETE FROM oauth_access_tokens WHERE account_id = ?`, accountID)
-	return err
+	if _, err := tx.Exec(`DELETE FROM oauth_access_tokens WHERE account_id = ?`, accountID); err != nil {
+		return err
+	}
+	// MCP clients' sign-ins end with them (mcp_store.go).
+	return revokeAccountMCPGrants(tx, accountID, at)
 }
 
 // RevokeAccountGrants revokes every grant of accountID with its tokens.
@@ -493,6 +496,9 @@ func (s *Store) RevokeAllGrants(at time.Time) error {
 		}
 	}
 	if _, err := tx.Exec(`UPDATE oauth_grants SET revoked_at = ? WHERE revoked_at IS NULL`, ts(at)); err != nil {
+		return err
+	}
+	if err := revokeAllMCPGrants(tx, at); err != nil {
 		return err
 	}
 	return tx.Commit()

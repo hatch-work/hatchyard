@@ -41,6 +41,11 @@ func (s *Server) tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("Pragma", "no-cache")
+	if publicClientForm(r) {
+		// A self-registered MCP client: no secret (mcp_token.go).
+		s.mcpTokenEndpoint(w, r)
+		return
+	}
 	client, ok := s.clientForEndpoint(w, r)
 	if !ok {
 		return
@@ -293,6 +298,10 @@ func (s *Server) revokeEndpoint(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("Pragma", "no-cache")
+	if publicClientForm(r) {
+		s.mcpRevokeEndpoint(w, r)
+		return
+	}
 	client, ok := s.clientForEndpoint(w, r)
 	if !ok {
 		return

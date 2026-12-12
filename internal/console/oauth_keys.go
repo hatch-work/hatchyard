@@ -64,7 +64,21 @@ func normKeyRow(r oidckeys.Sealed) oidckeys.Sealed {
 // console and `hatchyard console oidc rotate --now`) one waits for the other
 // and then sees what it wrote; each row it replaces must pass
 // oidckeys.CheckUpdate. Rows are never deleted: Prune leaves tombstones.
-type keyTable struct{ st *Store }
+type keyTable struct {
+	st *Store
+	// table is the table the keys live in: oauth_keys (the ID-token keys)
+	// when empty, or oauth_at_keys (the gateway access-token keys,
+	// mcp_keys.go). It is never taken from a request.
+	table string
+}
+
+// name is the key table's name.
+func (k keyTable) name() string {
+	if k.table == "" {
+		return "oauth_keys"
+	}
+	return k.table
+}
 
 var _ oidckeys.KeyStore = keyTable{}
 
@@ -99,7 +113,7 @@ func scanKeyRow(sc rowScanner) (oidckeys.Sealed, error) {
 
 // Load returns every row, tombstones included.
 func (k keyTable) Load(ctx context.Context) ([]oidckeys.Sealed, error) {
-	rows, err := k.st.db.QueryContext(ctx, `SELECT `+keyColumns+` FROM oauth_keys`)
+	rows, err := k.st.db.QueryContext(ctx, `SELECT `+keyColumns+` FROM `+k.name())
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +137,7 @@ func (k keyTable) SaveAll(ctx context.Context, rows ...oidckeys.Sealed) error {
 	return k.writeLocked(ctx, func(conn *sql.Conn) error {
 		for _, r := range rows {
 			r = normKeyRow(r)
-			prev, err := scanKeyRow(conn.QueryRowContext(ctx, `SELECT `+keyColumns+` FROM oauth_keys WHERE kid = ?`, r.KID))
+			prev, err := scanKeyRow(conn.QueryRowContext(ctx, `SELECT `+keyColumns+` FROM `+k.name()+` WHERE kid = ?`, r.KID))
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
 			case err != nil:
@@ -137,7 +151,7 @@ func (k keyTable) SaveAll(ctx context.Context, rows ...oidckeys.Sealed) error {
 			if sealed == nil {
 				sealed = []byte{}
 			}
-			if _, err := conn.ExecContext(ctx, `INSERT INTO oauth_keys (`+keyColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)
+			if _, err := conn.ExecContext(ctx, `INSERT INTO `+k.name()+` (`+keyColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(kid) DO UPDATE SET sealed_private = excluded.sealed_private, public_jwk = excluded.public_jwk, created_at = excluded.created_at,
   activated_at = excluded.activated_at, retired_at = excluded.retired_at, unpublish_at = excluded.unpublish_at`,
 				r.KID, sealed, string(r.PublicJWK), keyTimeText(r.CreatedAt), keyTimeOrNull(r.ActivatedAt), keyTimeOrNull(r.RetiredAt), keyTimeOrNull(r.UnpublishAt)); err != nil {
@@ -156,11 +170,11 @@ ON CONFLICT(kid) DO UPDATE SET sealed_private = excluded.sealed_private, public_
 func (k keyTable) Prune(ctx context.Context, before time.Time) error {
 	b := keyTimeText(before)
 	return k.writeLocked(ctx, func(conn *sql.Conn) error {
-		if _, err := conn.ExecContext(ctx, `UPDATE oauth_keys SET sealed_private = x'', public_jwk = '', retired_at = ?, unpublish_at = ?
+		if _, err := conn.ExecContext(ctx, `UPDATE `+k.name()+` SET sealed_private = x'', public_jwk = '', retired_at = ?, unpublish_at = ?
 WHERE retired_at IS NULL AND activated_at IS NULL AND created_at < ?`, b, b, b); err != nil {
 			return err
 		}
-		_, err := conn.ExecContext(ctx, `UPDATE oauth_keys SET sealed_private = x'', public_jwk = ''
+		_, err := conn.ExecContext(ctx, `UPDATE `+k.name()+` SET sealed_private = x'', public_jwk = ''
 WHERE retired_at IS NOT NULL AND (unpublish_at IS NULL OR unpublish_at <= ?) AND (length(sealed_private) > 0 OR public_jwk != '')`, b)
 		return err
 	})
@@ -227,7 +241,11 @@ func (s *Server) loadSigningKeys(ctx context.Context) error {
 		return fmt.Errorf("the sign-in keys could not be loaded: %w", err)
 	}
 	s.keys = keys
-	if w := keys.Warnings(); len(w) > 0 {
+	if err := s.loadGatewayKeys(ctx); err != nil {
+		return err
+	}
+	// One line for both key sets: they are sealed with the same master key.
+	if w := append(keys.Warnings(), s.atKeys.Warnings()...); len(w) > 0 {
 		s.log.ErrorContext(ctx, "a sign-in key could not be opened with this master key, or was damaged, and was replaced; people signed in to apps through Hatchyard may have to sign in again",
 			"details", strings.Join(w, "; "))
 	}
@@ -280,7 +298,7 @@ func (s *Server) RotateSigningKeys(ctx context.Context) error {
 	if err := s.keys.Prune(ctx); err != nil {
 		return fmt.Errorf("old sign-in keys could not be pruned: %w", err)
 	}
-	return nil
+	return s.rotateGatewayKeys(ctx)
 }
 
 // SweepSigningKeys is the hourly key sweep as the console's housekeeping
@@ -296,7 +314,13 @@ func (s *Server) SweepSigningKeys(ctx context.Context) {
 // line reaches the running console. A failure is logged at Error once, when
 // it starts or changes, not every minute; the return to normal once at Info.
 func (s *Server) ReloadSigningKeys(ctx context.Context) {
+	// Both key sets are sealed with the same master key, so one state and
+	// one log line cover them: the gateway token keys' error counts when
+	// the sign-in keys have none of their own.
 	err := s.keys.Reload(ctx)
+	if atErr := s.atKeys.Reload(ctx); err == nil && atErr != nil {
+		err = fmt.Errorf("the gateway token keys: %w", atErr)
+	}
 	state := ""
 	if err != nil {
 		state = err.Error()
@@ -313,7 +337,7 @@ func (s *Server) ReloadSigningKeys(ctx context.Context) {
 	}
 	switch {
 	case errors.Is(err, oidckeys.ErrOpenKey):
-		s.log.ErrorContext(ctx, "the sign-in keys changed, but the new key could not be opened with this master key, so the console cannot sign anyone in to apps. Restart the console with the current master key.",
+		s.log.ErrorContext(ctx, "the sign-in keys changed, but the new key could not be opened with this master key, so the console cannot sign anyone in to apps or give MCP clients tokens. Restart the console with the current master key.",
 			"err", err)
 	case err != nil:
 		s.log.ErrorContext(ctx, "the sign-in keys could not be read", "err", err)
@@ -342,6 +366,11 @@ func rotateSigningKeysNow(ctx context.Context, st *Store, sealer *Sealer, now fu
 	}
 	if err := keys.RetireNow(ctx); err != nil {
 		return false, fmt.Errorf("a new sign-in key could not be made: %w", err)
+	}
+	// The access-token keys are sealed with the same master key: they go
+	// too.
+	if err := retireGatewayKeysNow(ctx, st, sealer, now); err != nil {
+		return false, fmt.Errorf("a new gateway token key could not be made: %w", err)
 	}
 	// A stolen key could have signed anything, so every app sign-in ends
 	// and everyone signs in again.

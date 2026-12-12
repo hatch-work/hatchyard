@@ -927,6 +927,78 @@ CREATE INDEX oauth_access_parent ON oauth_access_tokens(parent_hash) WHERE paren
 ALTER TABLE orders ADD COLUMN recovery_key BLOB;
 ALTER TABLE orders ADD COLUMN recovery_key_fetched_at TEXT;
 `,
+	`
+-- Sign-in for MCP clients (mcp_*.go). oauth_at_keys holds the keys gateway
+-- access tokens are signed with, apart from the ID-token keys (same shape
+-- as oauth_keys; every kid starts "at-").
+CREATE TABLE oauth_at_keys (kid TEXT PRIMARY KEY,
+  sealed_private BLOB NOT NULL DEFAULT x'',
+  public_jwk TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, activated_at TEXT, retired_at TEXT, unpublish_at TEXT);
+-- A gateway the console signs access tokens for. id is the install_id in
+-- its tokens: AUTOINCREMENT, so an id is never given to another gateway.
+-- audience is the gateway's own URL, the tokens' aud. issuer_set_at is when
+-- the gateway last took the console as its trusted issuer; NULL until it
+-- has, and then no token is made for it.
+CREATE TABLE mcp_gateways (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  install_row   TEXT NOT NULL UNIQUE REFERENCES installs(id) ON DELETE CASCADE,
+  audience      TEXT NOT NULL,
+  issuer_set_at TEXT);
+-- MCP clients that registered themselves (RFC 7591): public clients, with
+-- no secret. redirect_uris is a JSON array. last_used_at is NULL until a
+-- member first allowed the client; one never allowed is deleted after a day.
+CREATE TABLE mcp_clients (
+  id            TEXT PRIMARY KEY,
+  name          TEXT NOT NULL,
+  redirect_uris TEXT NOT NULL,
+  created_at    TEXT NOT NULL,
+  last_used_at  TEXT);
+-- A pending sign-in of an MCP client, keyed by the SHA-256 of the
+-- browser's __Host-hy_mcpz cookie. resource is what the client sent.
+CREATE TABLE mcp_requests (
+  id_hash        TEXT PRIMARY KEY,
+  client_id      TEXT NOT NULL REFERENCES mcp_clients(id) ON DELETE CASCADE,
+  redirect_uri   TEXT NOT NULL,
+  state          TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  resource       TEXT NOT NULL,
+  scope          TEXT NOT NULL,
+  created_at     TEXT NOT NULL,
+  expires_at     TEXT NOT NULL);
+-- A member's approval of one MCP client for one gateway. role and team_id
+-- are the membership's when it was given: a refresh after either changes is
+-- refused and ends the grant. scope is the gateway grants given.
+CREATE TABLE mcp_grants (
+  id           TEXT PRIMARY KEY,
+  client_id    TEXT NOT NULL REFERENCES mcp_clients(id) ON DELETE CASCADE,
+  account_id   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  team_id      INTEGER NOT NULL,
+  role         TEXT NOT NULL,
+  gateway_id   INTEGER NOT NULL REFERENCES mcp_gateways(id) ON DELETE CASCADE,
+  scope        TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  last_used_at TEXT NOT NULL,
+  revoked_at   TEXT);
+CREATE INDEX mcp_grants_account ON mcp_grants(account_id);
+CREATE INDEX mcp_grants_gateway ON mcp_grants(gateway_id);
+-- One-time codes, by hash, bound to the redirect address, the PKCE
+-- challenge and the resource.
+CREATE TABLE mcp_codes (
+  code_hash      TEXT PRIMARY KEY,
+  grant_id       TEXT NOT NULL REFERENCES mcp_grants(id) ON DELETE CASCADE,
+  redirect_uri   TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  expires_at     TEXT NOT NULL,
+  used_at        TEXT);
+-- Refresh tokens, by hash; each is used once and replaced.
+CREATE TABLE mcp_refresh_tokens (
+  token_hash TEXT PRIMARY KEY,
+  grant_id   TEXT NOT NULL REFERENCES mcp_grants(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  used_at    TEXT);
+CREATE INDEX mcp_refresh_grant ON mcp_refresh_tokens(grant_id);
+`,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

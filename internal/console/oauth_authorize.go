@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/oidc"
 )
 
@@ -53,7 +54,7 @@ const (
 // knownScopes are the scopes the provider grants, in the order a granted
 // scope is stored. scopeNeeds is the "Needs you" queue (needs_api.go);
 // scopeNeedsAssist is not here, as only token exchange grants it.
-var knownScopes = []string{"openid", "email", "profile", "hatchyard:team", scopeNeeds}
+var knownScopes = []string{"openid", "email", "profile", "hatchyard:team", scopeNeeds, gateway.GatewayScope}
 
 // oneParam is parameter k of q and whether it was given at most once (OAuth
 // refuses a repeated parameter).
@@ -167,6 +168,11 @@ func checkAuthorize(q url.Values, req *authRequest) string {
 	if q.Has("request_uri") {
 		return "request_uri_not_supported"
 	}
+	// Gateway tokens go to self-registered MCP clients only; an app
+	// registered here gets them by token exchange.
+	if q.Has("resource") {
+		return "invalid_target"
+	}
 	if mode, ok := oneParam(q, "response_mode"); !ok || (mode != "" && mode != "query") {
 		return "invalid_request"
 	}
@@ -197,6 +203,11 @@ func (s *Server) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	clientID, ok1 := oneParam(q, "client_id")
+	if ok1 && isDynClientID(clientID) {
+		// A self-registered MCP client (mcp_authorize.go).
+		s.mcpAuthorize(w, r, q, clientID)
+		return
+	}
 	redirect, ok2 := oneParam(q, "redirect_uri")
 	var client OAuthClient
 	found := false

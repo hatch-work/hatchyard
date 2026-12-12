@@ -55,6 +55,47 @@ in an `Authorization` header as `Bearer hy_...`.
 **Any other MCP client**: it is a Streamable HTTP MCP server. Address as above,
 bearer token in the `Authorization` header.
 
+## Connect with sign-in
+
+If the console runs your server (you ordered it there), your AI can sign in
+with your Hatchyard account instead of holding a key. Give it the address
+alone, with no header:
+
+**Claude (claude.ai, Desktop, Mobile)**: Settings, Connectors, Add custom
+connector. Name it Hatchyard and paste `https://yard.example.com/mcp`. Leave
+the advanced settings empty.
+
+**Claude Code**
+
+```sh
+claude mcp add --transport http hatchyard https://yard.example.com/mcp
+```
+
+Then run `/mcp` in Claude Code and pick Hatchyard to sign in.
+
+The first time, the AI opens a Hatchyard page in your browser. Sign in, check
+the app's name, the address it sends you back to, the workspace and the
+server, and the tools it may use, then choose Allow. The app registered
+itself, so its name is its own claim: allow it only when you just asked to
+connect it.
+
+What it may use depends on your role in the team:
+
+| Role | What the AI gets |
+|---|---|
+| Admin | every scope of every building block |
+| Developer | every scope except `admin` ones |
+| Contributor | only `read`, and `propose` where a building block has it; never `templates:deploy` or `apps:admin` |
+
+The AI gets an access token that lasts 10 minutes, and renews it on its own
+for up to 90 days. The token works on that one server only. To cut it off,
+open the workspace's **Connect your AI** page and choose **Disconnect**: it
+cannot renew from then on, and its last token stops within 10 minutes.
+Leaving the team, or a change of your role, ends it the same way.
+
+A gateway you run yourself, without the console, has no sign-in: use a key
+as in steps 1 and 2.
+
 ## 3. Try it
 
 Ask your AI to list its Hatchyard tools, then to do something small: "Create a

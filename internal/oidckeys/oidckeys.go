@@ -57,7 +57,7 @@ const (
 // State: ActivatedAt and RetiredAt zero = pending; ActivatedAt set and
 // RetiredAt zero = current; RetiredAt set = retired.
 type Sealed struct {
-	KID       string // RFC 7638 thumbprint, base64url SHA-256
+	KID       string // Options.KIDPrefix + RFC 7638 thumbprint, base64url SHA-256
 	PublicJWK []byte // the public key as a JWK (JSON); never holds "d"
 	Sealed    []byte // the PKCS#8 private key, sealed with aad "oidc-key:<kid>"
 
@@ -129,6 +129,14 @@ type Options struct {
 	// Without it New fails with ErrOpenKey, so a process with the wrong
 	// master key cannot churn the keys. Reload never repairs.
 	ReplaceUnopenable bool
+	// KIDPrefix starts every key's kid: the kid is KIDPrefix followed by
+	// the RFC 7638 thumbprint. A second key set, such as the console's
+	// gateway access-token keys ("at-"), uses one so a verifier can tell
+	// its keys from the ID-token keys by kid alone. At most 16 letters,
+	// digits, dots, dashes or underscores; default none.
+	KIDPrefix string
+	// Typ is the typ header Sign puts on every token. Default JWT.
+	Typ string
 }
 
 // Errors. None of them, nor any error or warning this package returns,
@@ -139,7 +147,21 @@ var (
 	ErrBadKeyRow   = errors.New("oidckeys: a stored signing key is not valid")
 	ErrStaleUpdate = errors.New("oidckeys: refused to move a key row backwards; reload the keys and try again")
 	ErrCompromised = errors.New("oidckeys: the signing key was reported compromised and replacing it failed; run the retire again")
+	ErrKIDPrefix   = errors.New("oidckeys: the kid prefix must be at most 16 letters, digits, dots, dashes or underscores")
 )
+
+// validKIDPrefix reports whether p may start a kid.
+func validKIDPrefix(p string) bool {
+	if len(p) > 16 {
+		return false
+	}
+	for _, c := range p {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
 
 // CheckUpdate reports whether a store may replace prev with next (same KID).
 // Stores call it inside their write; see KeyStore.
@@ -214,6 +236,12 @@ func New(ctx context.Context, store KeyStore, sealer Sealer, opts Options) (*Key
 	opts.Now = func() time.Time { return normTime(base()) }
 	if opts.Rand == nil {
 		opts.Rand = rand.Reader
+	}
+	if opts.Typ == "" {
+		opts.Typ = "JWT"
+	}
+	if !validKIDPrefix(opts.KIDPrefix) {
+		return nil, ErrKIDPrefix
 	}
 	k := &Keys{store: store, sealer: sealer, opts: opts}
 	rows, err := store.Load(ctx)
@@ -460,7 +488,7 @@ func (k *Keys) loadState(ctx context.Context, rows []Sealed, initial bool) (load
 		if !now.Before(r.UnpublishAt) {
 			continue // no longer published (tombstones too)
 		}
-		pub, err := parsePublic(r)
+		pub, err := parsePublic(r, k.opts.KIDPrefix)
 		if err != nil {
 			out.warns = append(out.warns, fmt.Sprintf("retired signing key %s is damaged; it was taken out of the key set", r.KID))
 			r.UnpublishAt = now
@@ -523,7 +551,7 @@ func (k *Keys) blockedLocked() bool {
 	return k.blocked != "" && k.blocked == k.st.current.row.KID
 }
 
-// Sign makes a compact JWS (alg ES256, kid, typ JWT) over claims with the
+// Sign makes a compact JWS (alg ES256, kid, typ Options.Typ) over claims with the
 // current key. A []byte or json.RawMessage is used as the payload as is;
 // anything else is marshalled to JSON. It fails with ErrCompromised while a
 // RetireNow of the current key has not succeeded.
@@ -549,7 +577,7 @@ func (k *Keys) Sign(claims any) (string, error) {
 	}
 	signer, err := jose.NewSigner(
 		jose.SigningKey{Algorithm: jose.ES256, Key: jose.JSONWebKey{Key: sk.priv, KeyID: kid}},
-		(&jose.SignerOptions{}).WithType("JWT"),
+		(&jose.SignerOptions{}).WithType(jose.ContentType(k.opts.Typ)),
 	)
 	if err != nil {
 		return "", fmt.Errorf("oidckeys: make signer: %w", err)
@@ -823,6 +851,7 @@ func (k *Keys) generate(now time.Time) (entry, error) {
 	if err != nil {
 		return entry{}, err
 	}
+	kid = k.opts.KIDPrefix + kid
 	pub.KeyID = kid
 	pubJSON, err := pub.MarshalJSON()
 	if err != nil {
@@ -846,7 +875,7 @@ func (k *Keys) generate(now time.Time) (entry, error) {
 
 // load checks a stored row and opens its private half.
 func (k *Keys) load(r Sealed) (entry, error) {
-	pub, err := parsePublic(r)
+	pub, err := parsePublic(r, k.opts.KIDPrefix)
 	if err != nil {
 		return entry{}, err
 	}
@@ -872,7 +901,7 @@ func (k *Keys) load(r Sealed) (entry, error) {
 
 // parsePublic reads a row's public JWK and checks it is public, P-256 and
 // matches the kid.
-func parsePublic(r Sealed) (jose.JSONWebKey, error) {
+func parsePublic(r Sealed, prefix string) (jose.JSONWebKey, error) {
 	var pub jose.JSONWebKey
 	if err := pub.UnmarshalJSON(r.PublicJWK); err != nil || !pub.IsPublic() || !pub.Valid() {
 		return jose.JSONWebKey{}, ErrBadKeyRow
@@ -882,7 +911,7 @@ func parsePublic(r Sealed) (jose.JSONWebKey, error) {
 		return jose.JSONWebKey{}, ErrBadKeyRow
 	}
 	tp, err := thumbprint(pub)
-	if err != nil || tp != r.KID || pub.KeyID != r.KID {
+	if err != nil || prefix+tp != r.KID || pub.KeyID != r.KID {
 		return jose.JSONWebKey{}, ErrBadKeyRow
 	}
 	pub.Algorithm, pub.Use = string(jose.ES256), "sig"

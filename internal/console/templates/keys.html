@@ -18,7 +18,23 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
   <p class="hint">For Hatch, paste the address and the key when it asks to connect.</p>
   {{else}}{{template "mcppending" .}}{{end}}
 </section>
-<section class="card">
+{{with .SignIn}}<section class="card">
+  <div class="card-head"><div><h2>Connect with sign-in</h2><p class="card-sub">Claude, Claude Code and other MCP clients can sign in with your Hatchyard account instead of using a key: give them the MCP URL with no header. You choose on a Hatchyard page what each may do.</p></div></div>
+  {{if $.MCPURL}}<div class="code">
+    <div class="code-label">Claude Code <span>Select to copy</span></div>
+    <pre>claude mcp add --transport http hatchyard {{$.MCPURL}}</pre>
+  </div>{{end}}
+  <h3>{{if .All}}Apps signed in to this workspace{{else}}Your apps signed in to this workspace{{end}}</h3>
+  {{if .Rows}}<div class="table-wrap"><table>
+    <tr><th>App</th>{{if .All}}<th>Member</th>{{end}}<th>May do</th><th>Since</th><th>Last used</th><th></th></tr>
+    {{range .Rows}}<tr><td><strong>{{.Client}}</strong><span class="sub">Self-registered</span></td>{{if $.SignIn.All}}<td>{{.Member}}</td>{{end}}<td>{{.Grants}}</td><td>{{.Since}}</td><td>{{.LastUsed}}</td><td class="actions"><form method="post" action="/installs/{{$.Install.ID}}/connections/{{.GrantID}}/revoke">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <button type="submit" class="btn-danger-ghost">Disconnect</button>
+    </form></td></tr>
+    {{end}}
+  </table></div>{{else}}<div class="empty"><p>No apps are signed in.</p></div>{{end}}
+</section>
+{{end}}<section class="card">
   <div class="card-head"><div><h2>Make a key</h2><p class="card-sub">Give it only what it needs. The key is shown once, on the next page; the console does not keep it.</p></div><span class="pill pill-info pill-plain">Step 2</span></div>
   {{if .TeamAdmin}}<form method="post" action="/installs/{{.Install.ID}}/keys" class="form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">

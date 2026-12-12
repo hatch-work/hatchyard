@@ -137,6 +137,9 @@ func CheckClient(c NewClient) error {
 	if c.ID == sourceHatchyard {
 		return errors.New("The client id hatchyard is kept for the console itself. Choose another")
 	}
+	if strings.HasPrefix(c.ID, dynPrefix) {
+		return errors.New("Client ids starting dyn- are kept for apps that register themselves. Choose another")
+	}
 	if len(c.Name) > maxClientName || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 {
 		return fmt.Errorf("The client name must be plain text of at most %d characters", maxClientName)
 	}

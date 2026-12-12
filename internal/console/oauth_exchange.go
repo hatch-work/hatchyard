@@ -44,6 +44,11 @@ type exchangeResponse struct {
 
 // exchangeGrant is grant_type=urn:ietf:params:oauth:grant-type:token-exchange.
 func (s *Server) exchangeGrant(w http.ResponseWriter, r *http.Request, client OAuthClient, form url.Values) {
+	if form.Has("resource") {
+		// A gateway access token for the person (mcp_exchange.go).
+		s.gatewayExchange(w, r, client, form)
+		return
+	}
 	subject, ok1 := oneParam(form, "subject_token")
 	subjectType, ok2 := oneParam(form, "subject_token_type")
 	scope, ok3 := oneParam(form, "scope")

@@ -889,6 +889,8 @@ func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	s.audit(o.AccountID, "order_registered", "order "+o.ID+" install "+rowID)
+	// MCP clients may sign in to it from now on (mcp_gateways.go).
+	s.pushIssuerAfterRegister(r.Context(), in)
 	if o.Slug != "" {
 		// Its apps get names under <slug>.<domain>, the workspace's own
 		// domain, from the gateway itself. That is no base domain: one

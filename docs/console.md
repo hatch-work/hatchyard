@@ -942,6 +942,95 @@ another team is 404.
   the request goes some other way (the app is removed, say), the item is
   closed the next time it is read.
 
+## Sign-in for MCP clients
+
+MCP clients (Claude, Claude Code, any client that follows the MCP
+authorization spec) sign in to a hosted server's gateway through the console
+instead of holding an `hy_` key. The console is the authorization server;
+each hosted gateway is a protected resource that trusts it.
+
+**How a hosted server learns to trust the console.** When an ordered server
+registers, and every 10 minutes after, the console sets the gateway's trusted
+issuer with the server's operator key (`PUT /api/admin/trusted-issuer`): this
+console's address as issuer, its token key set at
+`/api/oauth/gateway-jwks`, the gateway's own address as audience, a numeric
+install id, the key id prefix `at-` and the type `at+jwt`. It sends the
+policy only when it differs, so the sweep changes nothing on a server that is
+already right. Servers connected by hand (self-hosted) are never told; they
+keep working with keys.
+
+**The flow** (RFC 9728, 8414, 7591, 8707, PKCE S256):
+
+1. The client calls `https://yard.example.com/mcp` with no token and gets
+   `401` with `WWW-Authenticate: Bearer realm="hatchyard",
+   resource_metadata="https://yard.example.com/.well-known/oauth-protected-resource"`.
+2. That document names the console:
+   `{"resource":"https://yard.example.com","authorization_servers":["https://console.example.com"],"bearer_methods_supported":["header"],"scopes_supported":["hatchyard:gateway"]}`.
+3. `GET /.well-known/oauth-authorization-server` on the console gives the
+   endpoints.
+4. The client registers itself: `POST /api/oauth/register` with JSON
+   `{"client_name":"Claude","redirect_uris":["https://claude.example.com/callback"]}`.
+   The answer (201) has a `client_id` starting `dyn-` and
+   `"token_endpoint_auth_method":"none"`: public clients only, no secret.
+   Redirect addresses must be `https`, or `http` on `127.0.0.1`, `[::1]` or
+   `localhost` (any port matches, RFC 8252); no fragments, at most 8.
+   Registration is limited to 20 an hour per address; a client nobody allowed
+   within a day is removed.
+5. The browser goes to `/oauth/authorize` with `response_type=code`,
+   `client_id`, `redirect_uri`, `state`, `code_challenge` (S256),
+   `resource=https://yard.example.com/mcp` and an optional `scope`
+   (`hatchyard:gateway`, or a list such as `gitea:read apps:read`). The
+   resource must be a gateway of a hosted server in the member's team.
+6. The member signs in and allows the app on the consent page. The code goes
+   back to the redirect address with `state` and `iss`.
+7. `POST /api/oauth/token` with `grant_type=authorization_code`, `client_id`,
+   `code`, `redirect_uri`, `code_verifier` and `resource`:
+
+```json
+{"access_token":"eyJ…","token_type":"Bearer","expires_in":600,
+ "refresh_token":"hyr_…","scope":"apps:read gitea:read gitea:propose"}
+```
+
+The access token is a JWT (`typ` `at+jwt`, ES256, key id `at-…`) with `aud`
+the gateway's address, numeric `team_id` and `install_id`, `sub` the member
+and `scope` the grants. It lasts 10 minutes. `grant_type=refresh_token`
+(with `client_id`, `refresh_token`, and optionally `resource` and a narrower
+`scope`) gives a new pair; each refresh token works once. `POST
+/api/oauth/revoke` with `client_id` and `token` ends the grant.
+
+**Rules.** Grants are the member's role's (see Connect your AI) met with what
+the client asked for. A code works once, for one minute, and only with the
+same client, redirect address, verifier and resource; a second use ends the
+grant. A refresh token presented again after its 30-second grace ends the
+grant. Disconnecting the app, leaving the team or a role change stops the
+refresh token at once; the last access token ends within 10 minutes. The
+audit log has every registration, consent, code, token and revocation, by id,
+never the token.
+
+**Hatch.** A registered app exchanges a person's token for a gateway token,
+with no browser step. The person's token needs the scope `hatchyard:gateway`
+(ask for it at sign-in):
+
+```sh
+curl -u hatch:$CLIENT_SECRET https://console.example.com/api/oauth/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+  -d subject_token=$PERSON_TOKEN \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
+  -d resource=https://yard.example.com \
+  -d scope="gitea:read apps:read"
+```
+
+```json
+{"access_token":"eyJ…","issued_token_type":"urn:ietf:params:oauth:token-type:access_token",
+ "token_type":"Bearer","expires_in":600,"scope":"apps:read gitea:read"}
+```
+
+`scope` is optional: without it the token has everything the person's role
+allows on that server. There is no refresh token: exchange again. The token
+never outlives the person's token, membership or sign-in. A resource that is
+not a hosted gateway of the person's team is `invalid_target`; a person's
+token without `hatchyard:gateway` is `invalid_scope`.
+
 ## Limits
 
 - Sign-in: after 5 failed sign-ins for one email, or 20 from one address,

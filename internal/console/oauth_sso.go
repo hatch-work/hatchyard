@@ -26,6 +26,7 @@ const ssoCookie = "__Host-hy_sso"
 var ssoRoutes = map[string]bool{
 	"/oauth/authorize": true,
 	"/oauth/continue":  true,
+	"/oauth/consent":   true,
 	"/oauth/logout":    true,
 	"/signup":          true,
 	"/billing/return":  true,
