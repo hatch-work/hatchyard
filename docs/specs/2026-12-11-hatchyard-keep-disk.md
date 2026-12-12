@@ -157,6 +157,13 @@ no protection there, and one key is simpler to hand over.
 6. Says it is now safe to delete the server and keep the disk, and how to
    start again.
 
+A console with no shell on the server queues `{"kind": "park", "action":
+"run", "report_url": ...}` instead; the installer agent runs the same steps
+and, since the gateway is gone by the end, sends the outcome to
+`report_url`, signed with the operator key. `safe_to_delete` is true only
+when that run unmounted the disk; no report means not safe. The contract is
+in docs/install.md, "Park from the console".
+
 It deletes nothing. Run again after a cut-off, it picks up: k3s already
 stopped skips the drain, the record is written again, the mounts that are
 left are unmounted. The disk stays in `/etc/fstab` with `nofail`: a server

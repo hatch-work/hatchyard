@@ -167,6 +167,7 @@ func runAgent(args []string, io IO) int {
 		return 0
 	}
 	a.loop(ctx)
+	a.afterLoop(ctx)
 	if a.restartInto != "" && ctx.Err() == nil {
 		return a.restart(io, args, stop, shutdown)
 	}
@@ -254,6 +255,9 @@ type agent struct {
 	// reached is set once the agent has reached the gateway: an upgrade
 	// that started it is then confirmed.
 	reached bool
+	// parked is set by a park request whose run parked the server
+	// (agent_park.go): the agent then takes nothing else and stops.
+	parked bool
 }
 
 // lockedWriter writes to w holding mu.
@@ -420,6 +424,11 @@ func (a *agent) loop(ctx context.Context) {
 			// agent restarts into it before it takes anything else.
 			break
 		}
+		if a.parked {
+			// The server is parked: k3s, the gateway and the data disk
+			// are gone until it is started again.
+			break
+		}
 	}
 	a.logf(ctx, slog.LevelInfo, "stopping")
 }
@@ -450,6 +459,8 @@ func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 		a.logf(ctx, slog.LevelInfo, "request %s: backup %s %s", req.ID, req.Action, req.Set["item"])
 	case "upgrade":
 		a.logf(ctx, slog.LevelInfo, "request %s: upgrade hatchyard to %q", req.ID, upgradeVersionOf(req))
+	case "park":
+		a.logf(ctx, slog.LevelInfo, "request %s: park this server, reporting to %s", req.ID, reportHostOf(parkReportURLOf(req)))
 	case "policy":
 		a.logf(ctx, slog.LevelInfo, "request %s: policy retain_days %q, visible_days %q, max_size %q, cookie_zone %q", req.ID, req.Set[gateway.PolicyRetainDays], req.Set[gateway.PolicyVisibleDays], req.Set[gateway.PolicyMaxSize], req.Set[gateway.PolicyCookieZone])
 	default:
@@ -483,6 +494,10 @@ func (a *agent) handle(ctx context.Context, req gateway.InstallRequest) {
 		a.logf(ctx, slog.LevelInfo, "stopping: request %s is left running; the gateway hands it out again when its lease ends", req.ID)
 		return
 	}
+	if req.Kind == "park" {
+		a.finishPark(ctx, req, state, msg)
+		return
+	}
 	a.finishWithin(ctx, req.ID, state, msg, true, reportPatience(req))
 }
 
@@ -506,12 +521,14 @@ func (a *agent) check(req gateway.InstallRequest) string {
 		return a.checkPolicy(req)
 	case "upgrade":
 		return a.checkUpgrade(req)
+	case "park":
+		return a.checkPark(req)
 	case "", "bundle":
 		if req.Template != nil {
 			return "A building block request carries no template plan, so nothing was run."
 		}
 	default:
-		return fmt.Sprintf("The request kind %q is not one this agent knows (bundle, recipe, template, backup, policy or upgrade), so nothing was run.", req.Kind)
+		return fmt.Sprintf("The request kind %q is not one this agent knows (bundle, recipe, template, backup, policy, upgrade or park), so nothing was run.", req.Kind)
 	}
 	switch req.Action {
 	case "add", "upgrade", "remove":
@@ -612,6 +629,10 @@ func (a *agent) execute(ctx context.Context, req gateway.InstallRequest) (state,
 	case req.Kind == "upgrade":
 		rctx, cancel := start()
 		summary, err = a.runUpgradeRequest(rctx, runIO, req)
+		cancel()
+	case req.Kind == "park":
+		rctx, cancel := start()
+		summary, err = a.runParkRequest(rctx, runIO, req)
 		cancel()
 	case req.Kind == "recipe" || req.Kind == "template":
 		rctx, cancel := start()

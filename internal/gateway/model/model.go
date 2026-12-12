@@ -252,11 +252,11 @@ const MaxFindings = 200
 // stores it; the installer agent on the box runs it.
 type InstallInput struct {
 	// Kind is "bundle" (the default), "recipe", "template", "backup",
-	// "policy" or "upgrade". A recipe request names an app record by its
+	// "policy", "upgrade" or "park". A recipe request names an app record by its
 	// id (App); the recipe, size and settings come from that record, never
 	// from the request. A policy request has action "set" and one set key,
 	// "retain_days" (1 to 3650, as text). An upgrade request has action
-	// "run" and Version.
+	// "run" and Version. A park request has action "run" and ReportURL.
 	Kind        string            `json:"kind,omitempty"`
 	Action      string            `json:"action"` // add, upgrade or remove; now or restore (backup); set (policy); run (upgrade)
 	Bundle      string            `json:"bundle,omitempty"`
@@ -272,6 +272,10 @@ type InstallInput struct {
 	// v0.3.12: the installer agent installs that release's hatchyard on
 	// the box and runs its hatchyard upgrade.
 	Version string `json:"version,omitempty"`
+	// ReportURL is a {kind: park} request's report address: park stops
+	// the gateway, so the installer agent POSTs the outcome there
+	// (gateway.ParkReport), signed with the operator key.
+	ReportURL string `json:"report_url,omitempty"`
 }
 
 // InstallUpdate is what the agent reports on a request it holds.
@@ -306,7 +310,7 @@ type InstallRequest struct {
 	ID        string `json:"id"`
 	InstallID string `json:"install_id"`
 	Nonce     string `json:"nonce"`
-	Kind      string `json:"kind"` // bundle, recipe, template, backup, policy or upgrade
+	Kind      string `json:"kind"` // bundle, recipe, template, backup, policy, upgrade or park
 	Action    string `json:"action"`
 	Bundle    string `json:"bundle"`
 	App       string `json:"app,omitempty"`    // a recipe request's app id
@@ -319,7 +323,10 @@ type InstallRequest struct {
 	Template *TemplateWork `json:"template,omitempty"`
 	// Version is an upgrade request's Hatchyard release, such as v0.3.12.
 	// It is kept in Set under "version" and filled from there.
-	Version     string            `json:"version,omitempty"`
+	Version string `json:"version,omitempty"`
+	// ReportURL is a park request's report address. It is kept in Set
+	// under "report_url" and filled from there.
+	ReportURL   string            `json:"report_url,omitempty"`
 	Set         map[string]string `json:"set"`
 	Purge       bool              `json:"purge"`
 	RequestedBy string            `json:"requested_by"`

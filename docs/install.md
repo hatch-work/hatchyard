@@ -1013,6 +1013,108 @@ sudo hatchyard up --data-disk auto
 
 On a server that already runs, it says there is nothing to start.
 
+### Park from the console
+
+A console with no shell on the server parks it with a park request in the
+install queue (operator key; the console uses `client.QueuePark`). The
+installer agent then runs the same steps as `sudo hatchyard park`, except
+that it does not stop its own service until the end, and it never makes a
+recovery key (it would show in the request's message): the server must
+have one already.
+
+Park stops k3s, and with it the gateway, and unmounts the disk that holds
+the gateway's database. So the outcome cannot be read from the gateway
+afterwards. Instead the request names a report address, and the agent, which
+runs on the server itself and outlives k3s, sends the outcome there when the
+run ends, signed with the operator key.
+
+**Request**
+
+```
+POST /api/installs
+Authorization: Bearer <operator key>
+
+{ "kind": "park", "action": "run",
+  "report_url": "https://console.example.com/api/servers/park-report",
+  "requested_by": "console:park" }
+```
+
+`report_url` is required: `https://`, a domain name (not an IP address or
+`localhost`), no user or password, no `#fragment`, at most 2048 characters.
+Nothing else may be in the body.
+
+**Answers from the gateway**
+
+| Status | Body | Meaning |
+|---|---|---|
+| 201 | the request: `id`, `kind: "park"`, `bundle: "park"`, `report_url`, `state: "pending"`, ... | Queued. Keep `id`; the report carries it. |
+| 400 | `{"error": "..."}` | The body is not a park request as above. Nothing is queued. |
+| 403 | `{"error": "this key is not an operator key"}` | Only an operator key may park. |
+| 409 | `{"error": "...", "reason": "no_data_disk"}` | The agent's latest look (under 5 minutes old) says this server keeps its apps' data on the root disk. The error is park's own words. |
+| 409 | `{"error": "a park of this server is already waiting or running; wait for its report"}` | One park at a time. |
+
+A held workspace (unpaid or ended) can still be parked. While a park is
+waiting or running, the gateway refuses every other install request with
+409 and `"reason": "parking"`: it would only run once the server is started
+again.
+
+While the gateway still answers, `GET /api/installs` shows the request
+`pending`, then `running` (with the latest line in `progress`, about every
+minute), or `failed` with the reason in `message` when the agent refused it
+or the park stopped while k3s still ran. It never shows `done` for a park
+that ran: by then the gateway is stopped. When a parked server is started
+again, its gateway may hand the request out again; the agent answers it
+"already handled" and does not park again. That answer says nothing about
+deleting.
+
+**The report**
+
+When the run ends, the agent sends:
+
+```
+POST <report_url>
+Content-Type: application/json
+X-Hatchyard-Signature: sha256=<hex HMAC-SHA256 of the body, keyed with the operator key>
+
+{ "install_id": "<GET /api/install id>",
+  "install_request": "<the id from the 201 answer>",
+  "state": "parked",
+  "safe_to_delete": true,
+  "message": "This server is parked: ... It is safe to delete this server and keep the data disk. ...",
+  "at": "2026-12-11T09:00:00Z" }
+```
+
+`state` is `parked` or `failed`. `safe_to_delete` is `true` only with
+`parked`, and only when this run of park unmounted the data disk itself.
+Every refusal (no data disk, k3s on etcd, more than one machine, the disk not
+mounted or without its marker, no recovery key, another hatchyard command
+running) and every stop part way (the apps did not stop, the setup record
+was not written, the disk would not unmount) is `failed`, with
+`safe_to_delete: false` and park's own words in `message`, saying how the
+server stands and what to do. A refusal is also reported `failed` to the
+gateway, which still answers then.
+
+The receiver:
+
+1. Checks the signature over the raw body with the server's operator key, in
+   constant time (`gateway.VerifyParkReport`), and that `install_id` and
+   `install_request` are the ones of the park it queued. Anything else is
+   answered 4xx and ignored.
+2. Answers 2xx (204 is enough). The same report may arrive more than once:
+   handle it once.
+3. Deletes the server only on a checked report with `state: "parked"` and
+   `safe_to_delete: true`. It keeps the disk.
+
+The agent tries a report again after a network error, a 5xx, 408 or 429,
+waiting 2 seconds and doubling to a minute, for about 15 minutes; a 4xx ends
+it. A report that never arrives means **not safe**: treat a park with no
+report 45 minutes after the gateway stopped answering as stopped part way,
+and do not delete the server. Someone with a shell on the server can then
+run `sudo hatchyard park`, which says "already parked" when it is.
+
+After a park that finished, the agent stops its own service; `sudo
+hatchyard up --data-disk auto` starts the server and the agent again.
+
 ### When the server is replaced
 
 Attach the disk to a new server (Ubuntu 24.04 or Debian 12, with nothing

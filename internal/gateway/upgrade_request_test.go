@@ -109,7 +109,7 @@ func TestQueueUpgradeRequestRefused(t *testing.T) {
 		"app":           {map[string]any{"kind": "upgrade", "action": "run", "version": "v0.3.13", "app": "0123456789abcdef0123456789abcdef"}, upgradeTakes},
 		"other target":  {map[string]any{"kind": "upgrade", "action": "run", "version": "v0.3.13", "bundle": "gitea"}, upgradeTakes},
 		"purge":         {map[string]any{"kind": "upgrade", "action": "run", "version": "v0.3.13", "purge": true}, upgradeTakes},
-		"run on bundle": {map[string]any{"action": "run", "bundle": "gitea"}, "run is only for upgrade requests"},
+		"run on bundle": {map[string]any{"action": "run", "bundle": "gitea"}, "run is only for upgrade and park requests"},
 		"version on":    {map[string]any{"action": "add", "bundle": "gitea", "version": "v0.3.13"}, "version is only for upgrade requests"},
 	} {
 		code, m, raw := h.do(t, h.operator, "POST", "/api/installs", c.body)

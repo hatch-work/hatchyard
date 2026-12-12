@@ -505,6 +505,20 @@ func (c *Client) QueueUpgrade(ctx context.Context, version, requestedBy string) 
 	})
 }
 
+// QueuePark queues a park of the server (POST /api/installs, kind park):
+// the installer agent stops every app and k3s, writes the setup record
+// and unmounts the data disk. Park stops the gateway, so the outcome is
+// not read back from it: the agent POSTs a gateway.ParkReport to
+// reportURL, signed with the operator key (gateway.VerifyParkReport).
+// Only a verified report with safe_to_delete true for this request's id
+// says the server may be deleted.
+func (c *Client) QueuePark(ctx context.Context, reportURL, requestedBy string) (gateway.InstallRequest, error) {
+	return c.QueueInstall(ctx, gateway.InstallInput{
+		Kind: "park", Action: gateway.ParkAction, ReportURL: reportURL,
+		RequestedBy: requestedBy,
+	})
+}
+
 // Install reads GET /api/install: the stack's id, the biggest app size,
 // the days of tool call records kept and shown, the cookie zone in force
 // ("" when the cookie filter is off), the workspace hold ("" when none),

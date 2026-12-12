@@ -162,6 +162,8 @@ func (g *Gateway) auditInstall(ctx context.Context, keyName, tool string, r Inst
 		summary = fmt.Sprintf(`{"id":%q,"kind":"backup","action":%q,"item":%q,"snapshot":%q,"state":%q%s}`, r.ID, r.Action, r.Set["item"], r.Set["snapshot"], r.State, extra)
 	case "upgrade":
 		summary = fmt.Sprintf(`{"id":%q,"kind":"upgrade","action":%q,"version":%q,"state":%q%s}`, r.ID, r.Action, r.Set[UpgradeVersionKey], r.State, extra)
+	case "park":
+		summary = fmt.Sprintf(`{"id":%q,"kind":"park","action":%q,"report_host":%q,"state":%q%s}`, r.ID, r.Action, reportHost(r.Set[ParkReportURLKey]), r.State, extra)
 	case "policy":
 		summary = fmt.Sprintf(`{"id":%q,"kind":"policy","action":%q,"retain_days":%q,"visible_days":%q,"max_size":%q,"cookie_zone":%q,"hold":%q,"state":%q%s}`, r.ID, r.Action, r.Set[PolicyRetainDays], r.Set[PolicyVisibleDays], r.Set[PolicyMaxSize], r.Set[PolicyCookieZone], r.Set[PolicyHold], r.State, extra)
 	}
@@ -178,6 +180,9 @@ func (g *Gateway) withInstallID(r InstallRequest) InstallRequest {
 	}
 	if r.Kind == "upgrade" {
 		r.Version = r.Set[UpgradeVersionKey]
+	}
+	if r.Kind == "park" {
+		r.ReportURL = r.Set[ParkReportURLKey]
 	}
 	return r
 }
@@ -218,6 +223,15 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 			return g.applyHold(ctx, keyName, in)
 		}
 	}
+	if in.Kind == "park" {
+		if err := g.checkParkRequest(in); err != nil {
+			return InstallRequest{}, err
+		}
+		in.Bundle = ParkBundle
+		in.Set = map[string]string{ParkReportURLKey: in.ReportURL}
+	} else if in.ReportURL != "" {
+		return InstallRequest{}, refuse(http.StatusBadRequest, "report_url is only for park requests")
+	}
 	if in.Kind == "upgrade" {
 		if err := g.checkUpgradeRequest(in); err != nil {
 			return InstallRequest{}, err
@@ -243,8 +257,8 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 			return InstallRequest{}, refuse(http.StatusBadRequest, "an upgrade request's action is run")
 		}
 	case UpgradeAction:
-		if in.Kind != "upgrade" {
-			return InstallRequest{}, refuse(http.StatusBadRequest, "run is only for upgrade requests")
+		if in.Kind != "upgrade" && in.Kind != "park" {
+			return InstallRequest{}, refuse(http.StatusBadRequest, "run is only for upgrade and park requests")
 		}
 	case PolicyAction:
 		if in.Kind != "policy" {
@@ -256,12 +270,18 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 			return InstallRequest{}, refuse(http.StatusBadRequest, "publish is only for apps")
 		}
 	default:
-		return InstallRequest{}, refuse(http.StatusBadRequest, "action must be add, upgrade, remove or publish; now or restore for a backup; set for a policy request; run for an upgrade of Hatchyard")
+		return InstallRequest{}, refuse(http.StatusBadRequest, "action must be add, upgrade, remove or publish; now or restore for a backup; set for a policy request; run for an upgrade of Hatchyard or a park")
 	}
 	// One at a time with a stop (appctl.go): the app's state read by
 	// queueRecipe and the request stored below are one step.
 	g.ctlMu.Lock()
 	defer g.ctlMu.Unlock()
+	// A park stops every app and puts the server away: a request queued
+	// behind it would only run once the server is brought back. A second
+	// park gets the queue's own answer below.
+	if err := g.refuseWhileParking(in.Kind); err != nil {
+		return InstallRequest{}, err
+	}
 	if holdBlocks(in) {
 		if err := g.refuseHeld(); err != nil {
 			return InstallRequest{}, err
@@ -287,10 +307,10 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 		if err := g.queueTemplate(in, &recipeReq); err != nil {
 			return InstallRequest{}, err
 		}
-	case "backup", "policy", "upgrade":
+	case "backup", "policy", "upgrade", "park":
 		recipeReq.Kind = in.Kind
 	default:
-		return InstallRequest{}, refuse(http.StatusBadRequest, "kind must be bundle, recipe, template, backup, policy or upgrade")
+		return InstallRequest{}, refuse(http.StatusBadRequest, "kind must be bundle, recipe, template, backup, policy, upgrade or park")
 	}
 	if in.Kind != "template" && in.Template != nil {
 		return InstallRequest{}, refuse(http.StatusBadRequest, "only a template request carries template work")
@@ -323,7 +343,7 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 		name, _, _ := strings.Cut(r.Recipe, "@")
 		r.Recipe, r.RecipeSHA256 = name+"@"+to.Version, to.SHA256
 	}
-	if recipeReq.Kind == "backup" || recipeReq.Kind == "policy" || recipeReq.Kind == "upgrade" {
+	if recipeReq.Kind == "backup" || recipeReq.Kind == "policy" || recipeReq.Kind == "upgrade" || recipeReq.Kind == "park" {
 		r.Kind = recipeReq.Kind
 	}
 	if err := g.store.InsertInstallRequest(r); err != nil {
@@ -336,6 +356,8 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 				what = "the policy"
 			case "upgrade":
 				return InstallRequest{}, refuse(http.StatusConflict, "an upgrade of Hatchyard on this server is already waiting or running; wait until it has finished, then send another")
+			case "park":
+				return InstallRequest{}, refuse(http.StatusConflict, "a park of this server is already waiting or running; wait for its report")
 			case "bundle":
 			default:
 				what = "app " + r.App
@@ -484,6 +506,7 @@ func (g *Gateway) ReportInstall(ctx context.Context, keyName, id string, u Insta
 // InstallKind names the work of an install request in a log line: deploy,
 // upgrade, publish or remove for an app or a template install; backup or
 // restore; policy; hatchyard_upgrade for an upgrade of Hatchyard itself;
+// park;
 // building_block_add (and _upgrade, _remove) for a building block.
 func InstallKind(r InstallRequest) string {
 	switch r.Kind {
@@ -501,6 +524,8 @@ func InstallKind(r InstallRequest) string {
 		return "policy"
 	case "upgrade":
 		return "hatchyard_upgrade"
+	case "park":
+		return "park"
 	}
 	return "building_block_" + r.Action
 }
@@ -539,6 +564,8 @@ func (g *Gateway) logInstallFailure(ctx context.Context, r InstallRequest) {
 		attrs = append(attrs, "item", r.Set["item"])
 	case "upgrade":
 		attrs = append(attrs, "version", r.Set[UpgradeVersionKey])
+	case "park":
+		attrs = append(attrs, "report_host", reportHost(r.Set[ParkReportURLKey]))
 	case "policy":
 		attrs = append(attrs, "retain_days", r.Set[PolicyRetainDays], "visible_days", r.Set[PolicyVisibleDays], "max_size", r.Set[PolicyMaxSize], "cookie_zone", r.Set[PolicyCookieZone])
 	default:
@@ -636,6 +663,12 @@ func (g *Gateway) apiQueueInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Kind == "upgrade" {
 		if err := strictUpgradeBody(body); err != nil {
+			writeQueueError(w, err)
+			return
+		}
+	}
+	if in.Kind == "park" {
+		if err := strictParkBody(body); err != nil {
 			writeQueueError(w, err)
 			return
 		}
