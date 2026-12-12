@@ -177,7 +177,7 @@ func TestLocalModeIsLoopback(t *testing.T) {
 func TestCaddyfileValuesHaveDefaults(t *testing.T) {
 	c := load(t)
 	env := c.Services["caddy"].Environment
-	for _, m := range regexp.MustCompile(`\{\$\$([A-Z_]+)\}`).FindAllStringSubmatch(c.Configs["caddyfile"].Content, -1) {
+	for _, m := range regexp.MustCompile(`\{\$\$([A-Z_]+)\}`).FindAllStringSubmatch(env["HATCHYARD_CADDYFILE"], -1) {
 		v, ok := env[m[1]]
 		if !ok || defaultOf(v) == "" || defaultOf(v) == v {
 			t.Errorf("the Caddyfile reads %s, which has no non-empty default in Caddy's environment (%q)", m[1], v)
@@ -187,7 +187,7 @@ func TestCaddyfileValuesHaveDefaults(t *testing.T) {
 
 func TestCaddyfile(t *testing.T) {
 	c := load(t)
-	cf := c.Configs["caddyfile"].Content
+	cf := c.Services["caddy"].Environment["HATCHYARD_CADDYFILE"]
 	for _, want := range []string{
 		"admin unix//run/caddy/admin.sock",
 		"ask http://hatchyard:8081/internal/tls-ask",

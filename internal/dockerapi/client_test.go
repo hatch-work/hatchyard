@@ -316,6 +316,11 @@ func TestUnmanagedContainersAreNotTouched(t *testing.T) {
 			t.Errorf("changed an object that is not ours: %s", call)
 		}
 	}
+	// The runner's one-shot netguard container is its own to remove.
+	f.addContainer("hy-netguard", managed("hatchyard", dockerguard.LabelRole, dockerguard.RoleNetguard), "exited")
+	if err := c.RemoveContainer(ctx, "hy-netguard", true); err != nil {
+		t.Errorf("remove netguard: %v", err)
+	}
 	if _, err := c.InspectContainer(ctx, "../../images/x"); err == nil {
 		t.Error("a path in an id worked")
 	}

@@ -99,20 +99,20 @@ func composeCaddy(t *testing.T) (caddyfile string, env []string) {
 		Services map[string]struct {
 			Environment map[string]string `yaml:"environment"`
 		} `yaml:"services"`
-		Configs map[string]struct {
-			Content string `yaml:"content"`
-		} `yaml:"configs"`
 	}
 	if err := yaml.Unmarshal(docker.Compose, &c); err != nil {
 		t.Fatal(err)
 	}
 	for k, v := range c.Services["caddy"].Environment {
+		if k == "HATCHYARD_CADDYFILE" {
+			continue
+		}
 		if i := strings.Index(v, ":-"); strings.HasPrefix(v, "${") && i > 0 {
 			v = strings.TrimSuffix(v[i+2:], "}")
 		}
 		env = append(env, "-e", k+"="+v)
 	}
-	return strings.ReplaceAll(c.Configs["caddyfile"].Content, "$$", "$"), env
+	return strings.ReplaceAll(c.Services["caddy"].Environment["HATCHYARD_CADDYFILE"], "$$", "$"), env
 }
 
 // startCaddy starts Caddy as compose.yaml does in local mode: on hy-front,

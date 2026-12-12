@@ -145,8 +145,13 @@ func (c *Client) changeable(ctx context.Context, id string) (Container, error) {
 	return ct, nil
 }
 
-// own reports whether labels mark one of Hatchyard's own objects.
+// own reports whether labels mark one of Hatchyard's own objects. The
+// one-shot netguard container is Hatchyard's, but the runner makes and
+// removes it, not compose (found live).
 func own(labels map[string]string) bool {
+	if labels[dockerguard.LabelRole] == dockerguard.RoleNetguard {
+		return false
+	}
 	return labels[dockerguard.LabelApp] == dockerguard.AppHatchyard || labels[dockerguard.LabelRole] == dockerguard.RoleCaddy
 }
 

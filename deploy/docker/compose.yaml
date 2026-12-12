@@ -115,7 +115,11 @@ services:
 
   caddy:
     image: docker.io/library/caddy:2@sha256:0000000000000000000000000000000000000000000000000000000000000000
-    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    # Caddy's starting config is HATCHYARD_CADDYFILE below, written to its
+    # tmpfs at each start: compose cannot place a config of its own into a
+    # read-only container (found live), and this keeps compose.yaml the one
+    # file to download.
+    command: ["/bin/sh", "-c", "printf '%s\\n' \"$$HATCHYARD_CADDYFILE\" > /config/Caddyfile && exec caddy run --config /config/Caddyfile --adapter caddyfile"]
     restart: unless-stopped
     # Every value the Caddyfile reads has a default: an empty one would
     # leave a directive without its argument, and Caddy would not start.
@@ -126,6 +130,27 @@ services:
       HATCHYARD_HTTP_PORT: ${HATCHYARD_HTTP_PORT:-8080}
       HATCHYARD_CONSOLE_ADDRESS: ${HATCHYARD_CONSOLE_ADDRESS:-http://console.localhost:8080}
       HATCHYARD_YARD_ADDRESS: ${HATCHYARD_YARD_ADDRESS:-http://yard.localhost:8080}
+      # Caddy's starting config. The runner adds each app's routes through
+      # the admin socket; console and yard are here so they answer before it
+      # does. Caddy reads the {$...} values from this environment; $$ keeps
+      # compose from reading them first.
+      HATCHYARD_CADDYFILE: |
+        {
+        	admin unix//run/caddy/admin.sock|0660
+        	http_port {$$HATCHYARD_HTTP_PORT}
+        	# No ACME email: Let's Encrypt no longer mails about expiry, Caddy
+        	# renews by itself, and an empty one (local mode) stops Caddy.
+        	# A certificate is fetched on demand only for a name Hatchyard says
+        	# it serves: console, yard, published app hosts and checked custom
+        	# domains. Anything else gets no certificate.
+        	on_demand_tls {
+        		ask http://hatchyard:8081/internal/tls-ask
+        	}
+        }
+
+        {$$HATCHYARD_CONSOLE_ADDRESS}, {$$HATCHYARD_YARD_ADDRESS} {
+        	reverse_proxy hatchyard:8080
+        }
     # Local mode: 127.0.0.1:8080 only (the HTTPS line publishes an unused
     # loopback port there). Domain mode: 80 and 443 on the box.
     ports:
@@ -133,9 +158,6 @@ services:
       - ${HATCHYARD_PUBLISH_HTTPS:-127.0.0.1:8443:8443}
     networks:
       - hy-front
-    configs:
-      - source: caddyfile
-        target: /etc/caddy/Caddyfile
     volumes:
       - caddy-data:/data
       - caddy-admin:/run/caddy
@@ -203,27 +225,3 @@ volumes:
     labels:
       <<: *labels
       work.hatch.role: run
-
-configs:
-  # Caddy's starting config. The runner adds each app's routes through the
-  # admin socket; console and yard are here so they answer before it does.
-  # Caddy reads the {$...} values from its environment above; $$ keeps
-  # compose from reading them first.
-  caddyfile:
-    content: |
-      {
-      	admin unix//run/caddy/admin.sock|0660
-      	http_port {$$HATCHYARD_HTTP_PORT}
-      	# No ACME email: Let's Encrypt no longer mails about expiry, Caddy
-      	# renews by itself, and an empty one (local mode) stops Caddy.
-      	# A certificate is fetched on demand only for a name Hatchyard says
-      	# it serves: console, yard, published app hosts and checked custom
-      	# domains. Anything else gets no certificate.
-      	on_demand_tls {
-      		ask http://hatchyard:8081/internal/tls-ask
-      	}
-      }
-
-      {$$HATCHYARD_CONSOLE_ADDRESS}, {$$HATCHYARD_YARD_ADDRESS} {
-      	reverse_proxy hatchyard:8080
-      }
