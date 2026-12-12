@@ -629,6 +629,23 @@ type InstallInfo struct {
 	// Version is the Hatchyard release the gateway runs, such as v0.3.12,
 	// or dev for a local build.
 	Version string `json:"version"`
+	// Runtime is where the apps run: kubernetes or docker. A gateway from
+	// before the field sends none, which means kubernetes.
+	Runtime string `json:"runtime"`
+}
+
+// Where apps run (Options.Runtime, InstallInfo.Runtime).
+const (
+	RuntimeKubernetes = "kubernetes"
+	RuntimeDocker     = "docker"
+)
+
+// runtime is where the apps run; kubernetes when none was given.
+func (g *Gateway) runtime() string {
+	if g.opts.Runtime == RuntimeDocker {
+		return RuntimeDocker
+	}
+	return RuntimeKubernetes
 }
 
 // version is the release the gateway runs; dev when none was given.
@@ -640,7 +657,7 @@ func (g *Gateway) version() string {
 }
 
 func (g *Gateway) apiInstallID(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, InstallInfo{ID: g.installID, MaxSize: g.MaxSize(), RetainDays: g.RetainDays(), VisibleDays: g.VisibleDays(), CookieZone: g.opts.CookieZone, Hold: g.Hold(), Version: g.version()})
+	writeJSON(w, http.StatusOK, InstallInfo{ID: g.installID, MaxSize: g.MaxSize(), RetainDays: g.RetainDays(), VisibleDays: g.VisibleDays(), CookieZone: g.opts.CookieZone, Hold: g.Hold(), Version: g.version(), Runtime: g.runtime()})
 }
 
 func (g *Gateway) apiQueueInstall(w http.ResponseWriter, r *http.Request) {

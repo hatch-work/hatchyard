@@ -71,6 +71,10 @@ type Options struct {
 	// Version is the Hatchyard release the gateway runs, such as v0.3.12,
 	// or dev for a local build: hatchyard version's value.
 	Version string
+	// Runtime is where the apps run: RuntimeKubernetes (also "") or
+	// RuntimeDocker (the Docker edition). GET /api/install reports it, so
+	// the console and tool words can say what this server has.
+	Runtime string
 	// ArchiveDir is where Prune writes the rows it removes, as usage
 	// metadata (archive.go): <data dir>/archive. Empty means rows older
 	// than the retained days are deleted without an archive (tests and

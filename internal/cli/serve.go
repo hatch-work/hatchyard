@@ -21,6 +21,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/ports"
+	"github.com/hatch-work/hatchyard/internal/runnerapi"
 	"github.com/hatch-work/hatchyard/internal/tools/argocd"
 	"github.com/hatch-work/hatchyard/internal/tools/fake"
 	"github.com/hatch-work/hatchyard/internal/tools/jenkins"
@@ -69,6 +70,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	retain := fs.Int("retain-days", 0, "days of audit log to keep (overrides the policy file)")
 	visible := fs.Int("visible-days", 0, "days of audit log to show, at most the days kept (overrides the policy file)")
 	perMinute := fs.Int("calls-per-minute", 0, "calls a minute each key may make (overrides the policy file)")
+	runtimeF := fs.String("runtime", envOr("HATCHYARD_RUNTIME", gateway.RuntimeKubernetes), "where the apps run: kubernetes, or docker in the Docker edition (or HATCHYARD_RUNTIME)")
+	runtimeSock := fs.String("runtime-socket", envOr("HATCHYARD_RUNTIME_SOCKET", ""), "Docker edition: the runner's runtime socket, for app logs (or HATCHYARD_RUNTIME_SOCKET)")
+	agentSock := fs.String("agent-socket", envOr("HATCHYARD_AGENT_SOCKET", ""), "Docker edition: also serve the gateway on this unix socket, the runner's only way to it (or HATCHYARD_AGENT_SOCKET)")
 	maxSize := fs.String("max-size", "", "the biggest size an app may be given: small, medium or large (overrides the policy file)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -138,6 +142,13 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 			*cookieZoneF = ""
 		}
 	}
+	if *runtimeF != gateway.RuntimeKubernetes && *runtimeF != gateway.RuntimeDocker {
+		return fail(io, fmt.Errorf("--runtime is kubernetes or docker, not %q", *runtimeF))
+	}
+	docker := *runtimeF == gateway.RuntimeDocker
+	if (*runtimeSock != "" || *agentSock != "") && !docker {
+		return fail(io, errors.New("--runtime-socket and --agent-socket are for the Docker edition; set --runtime docker too"))
+	}
 	if *keyFile == "" {
 		return fail(io, errors.New("the gateway needs its master key: pass --master-key-file or set HATCHYARD_MASTER_KEY_FILE"))
 	}
@@ -160,7 +171,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if *setupListen != "" && *ipAddr == "" {
 		return fail(io, errors.New("--setup-listen is only for IP mode; set --ip (HATCHYARD_IP) too"))
 	}
-	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, AuditVisibleDays: *visible, CookieZone: *cookieZoneF, Version: Version, ArchiveDir: filepath.Join(filepath.Dir(*dbPath), "archive"), ArchiveKey: gateway.ArchiveKeyFrom(masterKey), MaxSize: *maxSize, ProblemAfter: *problemAfter, MaxApps: *maxApps, OnAuditError: func(err error) {
+	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, AuditVisibleDays: *visible, CookieZone: *cookieZoneF, Version: Version, ArchiveDir: filepath.Join(filepath.Dir(*dbPath), "archive"), ArchiveKey: gateway.ArchiveKeyFrom(masterKey), MaxSize: *maxSize, ProblemAfter: *problemAfter, MaxApps: *maxApps, Runtime: *runtimeF, OnAuditError: func(err error) {
 		logger.Error("the audit log could not be written", "kind", "audit", "err", err.Error())
 	}})
 	if err != nil {
@@ -200,7 +211,13 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	}
 	// The kube tools exist only where a service account token is present (inside
 	// the cluster, or when pointed at one with the flags).
-	if _, statErr := os.Stat(*kubeToken); statErr == nil {
+	if docker {
+		// The Docker edition: no cluster. An app's log comes from the
+		// runner; the kube tools, builds and sleep are not here.
+		if *runtimeSock != "" {
+			g.SetAppLogs(runnerapi.AppLogs{C: runnerapi.New(*runtimeSock)})
+		}
+	} else if _, statErr := os.Stat(*kubeToken); statErr == nil {
 		caFile := *kubeCA
 		if _, err := os.Stat(caFile); err != nil {
 			caFile = ""
@@ -293,6 +310,18 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	go obs.KeepRunning(ctx, "the health check", g.RunHealth)
 	go obs.KeepRunning(ctx, "the template runner", g.RunTemplates)
 	go func() { errc <- srv.Serve(ln) }()
+	if *agentSock != "" {
+		aln, err := listenUnix(*agentSock, 0o660)
+		if err != nil {
+			ln.Close()
+			return fail(io, fmt.Errorf("could not listen on the agent socket %s: %v", *agentSock, err))
+		}
+		asrv := &http.Server{Handler: g.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
+			ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn)}
+		fmt.Fprintf(io.Stderr, "hatchyard gateway listening on %s for the runner\n", *agentSock)
+		go func() { errc <- asrv.Serve(aln) }()
+		defer asrv.Close()
+	}
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
