@@ -65,10 +65,16 @@ CREATE INDEX access_requests_unmailed ON access_requests(team_id, created_at) WH
 -- give back what they could open. The trigger fills it on every way a
 -- membership ends; the push sweep empties it, trying again until each
 -- server took the change. No foreign keys: a team or account deleted
--- leaves nothing to do, and the sweep drops the row.
+-- leaves nothing to do, and the sweep drops the row. seen_at is when a
+-- sweep first saw the row (the sweep gives up 7 days after); a server
+-- that does not take it makes the row wait until next_try_at, longer each
+-- time (tries).
 CREATE TABLE door_member_drops (
-  team_id    INTEGER NOT NULL,
-  account_id INTEGER NOT NULL,
+  team_id     INTEGER NOT NULL,
+  account_id  INTEGER NOT NULL,
+  seen_at     TEXT,
+  next_try_at TEXT,
+  tries       INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (team_id, account_id));
 CREATE TRIGGER door_member_left AFTER DELETE ON memberships
 BEGIN INSERT OR IGNORE INTO door_member_drops (team_id, account_id) VALUES (OLD.team_id, OLD.account_id); END;

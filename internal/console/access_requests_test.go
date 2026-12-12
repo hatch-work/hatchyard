@@ -471,18 +471,25 @@ func TestRemovedMemberComesOffApps(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.e.srv.SweepIssuers(t.Context())
-	drops, _ := f.e.store.memberDrops(10)
+	drops, _ := f.e.store.memberDrops(time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), 10)
 	if len(drops) != 1 || drops[0].AccountID != f.devID {
 		t.Fatalf("drops %+v", drops)
 	}
+	// Not tried again before its wait is over.
 	f.g.mu.Lock()
 	f.g.allowRefuse = ""
 	f.g.mu.Unlock()
+	n := len(f.accessSets())
+	f.e.srv.SweepIssuers(t.Context())
+	if len(f.accessSets()) != n {
+		t.Fatal("tried again at once")
+	}
+	f.e.clock.Advance(memberDropFirstWait)
 	f.e.srv.SweepIssuers(t.Context())
 	if s := f.accessSets(); s[len(s)-1] != "remove="+itoa(f.devID) {
 		t.Fatalf("sets %v", s)
 	}
-	if drops, _ := f.e.store.memberDrops(10); len(drops) != 0 {
+	if drops, _ := f.e.store.memberDrops(time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), 10); len(drops) != 0 {
 		t.Fatalf("drops left %+v", drops)
 	}
 	if g, _ := f.e.store.accessRequestOf(f.team, id); g.State != reqEnded {
@@ -504,5 +511,52 @@ func TestAccessRequestPageKeepsAppsAWhile(t *testing.T) {
 	f.e.clock.Advance(appsCacheFor)
 	if rec := f.dev.do("GET", path, nil); rec.Code != http.StatusOK {
 		t.Fatalf("after 30 seconds: %d", rec.Code)
+	}
+}
+
+// The wait after each failure doubles up to 6 hours; after 7 days the
+// sweep gives up, with a warning, and the row goes.
+func TestMemberDropBacksOffAndGivesUp(t *testing.T) {
+	for tries, want := range map[int]time.Duration{1: time.Minute, 2: 2 * time.Minute, 5: 16 * time.Minute, 9: 256 * time.Minute, 10: 6 * time.Hour, 40: 6 * time.Hour} {
+		if got := memberDropWait(tries); got != want {
+			t.Errorf("wait after %d: %v, want %v", tries, got, want)
+		}
+	}
+	f := newAccessFix(t)
+	f.g.changeApp(f.appID, func(a *gateway.App) { a.Members = []int64{f.devID} })
+	f.g.mu.Lock()
+	f.g.allowRefuse = "never"
+	f.g.mu.Unlock()
+	if _, err := f.e.store.RemoveMember(f.team, f.devID, f.e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 60; i++ {
+		f.e.srv.SweepIssuers(t.Context())
+		f.e.clock.Advance(6 * time.Hour)
+	}
+	if drops, _ := f.e.store.memberDrops(time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), 10); len(drops) != 0 {
+		t.Fatalf("not given up: %+v", drops)
+	}
+	if !strings.Contains(f.e.log.String(), "giving up") {
+		t.Fatal("no warning on giving up")
+	}
+}
+
+// A listed person who left the team between drawing the card and saving
+// it does not stop the save: the person unticked is still removed.
+func TestReachPeopleSkipsWhoLeft(t *testing.T) {
+	f := newAccessFix(t)
+	f.g.changeApp(f.appID, func(a *gateway.App) { a.Members = []int64{f.devID, f.conID} })
+	tok := f.admin.csrf(f.appPath)
+	if _, err := f.e.store.RemoveMember(f.team, f.conID, f.e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.admin.do("POST", f.appPath+"/reach", url.Values{"csrf": {tok}, "action": {"people"}, "people": {"some"},
+		"member": {itoa(f.conID)}, "was": {itoa(f.devID), itoa(f.conID)}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+	}
+	if s := f.accessSets(); !slices.Equal(s, []string{"remove=" + itoa(f.devID)}) {
+		t.Fatalf("sets %v", s)
 	}
 }

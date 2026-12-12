@@ -5,12 +5,17 @@ package console
 // door_store.go); the push sweep (SweepIssuers) takes the person off
 // every app of the team's servers that lists them, as a removal each
 // server makes to its list as saved (client.RemoveAppMembers), and drops
-// the row once every server took it. A server that does not answer keeps
-// the row for the next sweep. So an invite back starts with no app
-// opened by an old list, and their grants for a time are recorded ended.
+// the row once every server with a front door took it. A server that does
+// not answer keeps the row, tried again after 1 minute, then twice as
+// long each time up to 6 hours; after 7 days the sweep gives up with a
+// warning (the server's door still refuses anyone not on the team, so a
+// leftover entry opens nothing until they are invited back). So an invite
+// back starts with no app opened by an old list, and their grants for a
+// time are recorded ended.
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"slices"
 	"time"
@@ -21,12 +26,25 @@ import (
 // memberDrop is one person to take off a team's apps.
 type memberDrop struct {
 	TeamID, AccountID int64
+	// SeenAt is when a sweep first saw it (zero: this sweep); Tries how
+	// many sweeps failed.
+	SeenAt time.Time
+	Tries  int
 }
 
-// memberDrops is the people still to take off their old team's apps,
-// at most limit.
-func (s *Store) memberDrops(limit int) ([]memberDrop, error) {
-	rows, err := s.db.Query(`SELECT team_id, account_id FROM door_member_drops ORDER BY rowid LIMIT ?`, limit)
+// Member drop timing: the first wait after a failure, the longest, and
+// when the sweep gives up.
+const (
+	memberDropFirstWait = time.Minute
+	memberDropMaxWait   = 6 * time.Hour
+	memberDropGiveUp    = 7 * 24 * time.Hour
+)
+
+// memberDrops is the people due to be taken off their old team's apps
+// at now, at most limit, those never tried first.
+func (s *Store) memberDrops(now time.Time, limit int) ([]memberDrop, error) {
+	rows, err := s.db.Query(`SELECT team_id, account_id, seen_at, tries FROM door_member_drops
+		WHERE next_try_at IS NULL OR next_try_at <= ? ORDER BY next_try_at IS NOT NULL, next_try_at, rowid LIMIT ?`, ts(now), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -34,12 +52,36 @@ func (s *Store) memberDrops(limit int) ([]memberDrop, error) {
 	var out []memberDrop
 	for rows.Next() {
 		var d memberDrop
-		if err := rows.Scan(&d.TeamID, &d.AccountID); err != nil {
+		var seen sql.NullString
+		if err := rows.Scan(&d.TeamID, &d.AccountID, &seen, &d.Tries); err != nil {
 			return nil, err
+		}
+		if seen.Valid {
+			d.SeenAt = parseTS(seen.String)
 		}
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// memberDropWait is how long d waits after its tries-th failure.
+func memberDropWait(tries int) time.Duration {
+	w := memberDropFirstWait
+	for i := 1; i < tries && w < memberDropMaxWait; i++ {
+		w *= 2
+	}
+	return min(w, memberDropMaxWait)
+}
+
+// memberDropFailed records a failed try of d at now: it waits longer.
+func (s *Store) memberDropFailed(d memberDrop, now time.Time) error {
+	seen := d.SeenAt
+	if seen.IsZero() {
+		seen = now
+	}
+	_, err := s.db.Exec(`UPDATE door_member_drops SET seen_at = ?, tries = ?, next_try_at = ? WHERE team_id = ? AND account_id = ?`,
+		ts(seen), d.Tries+1, ts(now.Add(memberDropWait(d.Tries+1))), d.TeamID, d.AccountID)
+	return err
 }
 
 // memberDropDone forgets d, and records d's running grants for a time
@@ -69,7 +111,7 @@ const memberDropBatch = 50
 
 // dropLeftMembers takes the people who left a team off its apps' lists.
 func (s *Server) dropLeftMembers(ctx context.Context) {
-	ds, err := s.store.memberDrops(memberDropBatch)
+	ds, err := s.store.memberDrops(s.now(), memberDropBatch)
 	if err != nil {
 		s.log.ErrorContext(ctx, "the people who left a team could not be read", "err", err)
 		return
@@ -79,7 +121,15 @@ func (s *Server) dropLeftMembers(ctx context.Context) {
 			return
 		}
 		if !s.dropFromTeamApps(ctx, d) {
-			continue
+			if !d.SeenAt.IsZero() && s.now().Sub(d.SeenAt) >= memberDropGiveUp {
+				s.log.WarnContext(ctx, "a person who left a team could not be taken off its apps for 7 days; giving up (the servers' doors still refuse them)",
+					"team", d.TeamID, "account", d.AccountID)
+			} else {
+				if err := s.store.memberDropFailed(d, s.now()); err != nil {
+					s.log.ErrorContext(ctx, "a failed try to take a person off a team's apps could not be recorded", "err", err)
+				}
+				continue
+			}
 		}
 		if err := s.store.memberDropDone(d, s.now()); err != nil {
 			s.log.ErrorContext(ctx, "a person who left a team could not be marked done", "err", err)
@@ -98,6 +148,14 @@ func (s *Server) dropFromTeamApps(ctx context.Context, d memberDrop) bool {
 	ok := true
 	for i := range ins {
 		in := &ins[i]
+		// A server without a front door lets no one in by these lists.
+		if _, ready, err := s.store.doorReadyFor(in.ID); err != nil {
+			s.log.ErrorContext(ctx, "a server's front door could not be read", "err", err)
+			ok = false
+			continue
+		} else if !ready {
+			continue
+		}
 		c, opened := s.installClient(in)
 		if !opened {
 			ok = false

@@ -221,11 +221,17 @@ func (s *Server) reachPeople(w http.ResponseWriter, r *http.Request, in *Install
 	if err != nil {
 		panic(err)
 	}
+	// ids is the members ticked. A person ticked when the card was drawn
+	// (in "was") who has left the team since is skipped; anyone else not
+	// on the team is refused.
 	ids := func(field string) ([]int64, bool) {
 		var out []int64
 		for _, raw := range r.PostForm[field] {
 			id, err := strconv.ParseInt(raw, 10, 64)
 			i := slices.IndexFunc(ms, func(m doorMember) bool { return m.ID == id })
+			if err == nil && i < 0 && slices.Contains(r.PostForm["was"], raw) {
+				continue
+			}
 			if err != nil || i < 0 {
 				return nil, false
 			}
@@ -256,7 +262,16 @@ func (s *Server) reachPeople(w http.ResponseWriter, r *http.Request, in *Install
 			res, err = c.SetAppMemberAccess(ctx, a.ID, nil, &scope, &ticked)
 			break
 		}
-		was, _ := ids("was") // a person no longer on the team is not sent back
+		// Who was ticked when the card was drawn. Someone who left the team
+		// since is skipped (the push sweep takes them off), and the rest
+		// still count, so the admin's removals apply.
+		var was []int64
+		for _, raw := range r.PostForm["was"] {
+			id, err := strconv.ParseInt(raw, 10, 64)
+			if err == nil && slices.ContainsFunc(ms, func(m doorMember) bool { return m.ID == id && m.Role != string(RoleAdmin) }) && !slices.Contains(was, id) {
+				was = append(was, id)
+			}
+		}
 		for _, id := range ticked {
 			if !slices.Contains(was, id) {
 				added = append(added, id)

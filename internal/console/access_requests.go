@@ -537,14 +537,14 @@ func (s *Server) approveAccess(w http.ResponseWriter, r *http.Request, req acces
 }
 
 // accessApp is the server client and app of request req, read now.
-func (s *Server) accessApp(ctx context.Context, req accessRequest) (*client.Client, gateway.App, error) {
+func (s *Server) accessApp(ctx context.Context, req accessRequest) (*client.Client, gateway.App, string, error) {
 	in, err := s.store.teamInstallOfStack(req.TeamID, req.StackID)
 	if err != nil {
-		return nil, gateway.App{}, err
+		return nil, gateway.App{}, "", err
 	}
 	c, ok := s.installClient(&in)
 	if !ok {
-		return nil, gateway.App{}, errKeyUnopened
+		return nil, gateway.App{}, "", errKeyUnopened
 	}
 	// The app's people are about to change: the request page reads them
 	// again.
@@ -552,7 +552,7 @@ func (s *Server) accessApp(ctx context.Context, req accessRequest) (*client.Clie
 	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	defer cancel()
 	a, err := c.App(ctx, req.AppID)
-	return c, a, err
+	return c, a, in.ID, err
 }
 
 // addToApp puts req's asker on the app's people, as an addition the
@@ -561,7 +561,7 @@ func (s *Server) accessApp(ctx context.Context, req accessRequest) (*client.Clie
 // (everyone on the team may open it): an approval for a time must then
 // not end it. It answers a status and the page's words when it could not.
 func (s *Server) addToApp(ctx context.Context, req accessRequest) (lasting bool, status int, msg string) {
-	c, a, err := s.accessApp(ctx, req)
+	c, a, row, err := s.accessApp(ctx, req)
 	if errors.Is(err, ErrNotFound) || client.StatusCode(err) == http.StatusNotFound || (err == nil && appGone(a.State)) {
 		return false, http.StatusConflict, "This app is no longer on the team's servers. Nothing was changed."
 	}
@@ -592,6 +592,7 @@ func (s *Server) addToApp(ctx context.Context, req accessRequest) (lasting bool,
 		s.log.WarnContext(ctx, "an app's server did not take a new person", "err", err)
 		return false, http.StatusBadGateway, "The app's server did not take the change. Try again in a minute. Nothing was changed."
 	}
+	s.accessApps.drop(row)
 	return false, 0, ""
 }
 
@@ -816,7 +817,7 @@ func (s *Server) endAccessGrants(ctx context.Context) {
 // server makes to its list as saved. An app or server that is gone needs
 // nothing. With nobody left listed, the team's admins alone may open it.
 func (s *Server) removeFromApp(ctx context.Context, g accessRequest) error {
-	c, a, err := s.accessApp(ctx, g)
+	c, a, row, err := s.accessApp(ctx, g)
 	if errors.Is(err, ErrNotFound) || client.StatusCode(err) == http.StatusNotFound || (err == nil && appGone(a.State)) {
 		return nil
 	}
@@ -828,6 +829,9 @@ func (s *Server) removeFromApp(ctx context.Context, g accessRequest) error {
 	}
 	cctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	defer cancel()
-	_, err = c.RemoveAppMembers(cctx, a.ID, []int64{g.AccountID})
-	return err
+	if _, err = c.RemoveAppMembers(cctx, a.ID, []int64{g.AccountID}); err != nil {
+		return err
+	}
+	s.accessApps.drop(row)
+	return nil
 }
