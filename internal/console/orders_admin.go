@@ -206,6 +206,11 @@ func (s *Server) renderAdminServers(w http.ResponseWriter, r *http.Request, stat
 	for _, o := range orphans {
 		p.Orphans = append(p.Orphans, orphanRow{DropletID: o.DropletID, Tag: o.Tag, FirstSeen: day(o.FirstSeen)})
 	}
+	installs, err := s.store.AllInstalls()
+	if err != nil {
+		panic(err)
+	}
+	p.NetRows = s.netRows(installs)
 	s.render(w, status, "admin_servers", p)
 }
 

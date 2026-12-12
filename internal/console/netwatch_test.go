@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
+	"net/http"
 	"net/netip"
 	"strings"
 	"sync"
@@ -512,5 +513,52 @@ func TestNetTrafficEveryOtherTick(t *testing.T) {
 	}
 	if got := do.bandwidthCallCount(); got != 4 {
 		t.Fatalf("%d bandwidth calls in 4 ticks, want 4 (in and out on ticks 0 and 2)", got)
+	}
+}
+
+func TestAdminServersShowsChecks(t *testing.T) {
+	e, acct := netEnv(t)
+	e.addAccount("admin@example.test", "admin-password-1", true)
+	a := e.browser("192.0.2.10")
+	a.mustSignIn("admin@example.test", "admin-password-1")
+	netInstall(t, e, acct, netIDA, "203.0.113.5")
+	netInstall(t, e, acct, netIDB, "")
+	now := e.clock.Now()
+	e.srv.netw.mu.Lock()
+	e.srv.netw.byID = map[string]*netStatus{netIDA: {
+		Answering: netCheck{OK: true, Checked: now.Add(-20 * time.Second), Latency: 87 * time.Millisecond, Detail: "The health check answered 200 and port 443 accepted a connection."},
+		Address:   netCheck{OK: true, Checked: now, Detail: "The gateway's name points at the server."},
+		HTTPS:     netCheck{OK: true, Checked: now, Detail: "45 days left."},
+		Ports:     netCheck{Checked: now, Detail: "6443 is open to the internet (6443 Kubernetes API)."},
+		Traffic:   netTraffic{InMbps: 1.25, OutMbps: 12.5, Checked: now},
+	}}
+	e.srv.netw.mu.Unlock()
+
+	rec := a.do("GET", "/admin/servers", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin servers: %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"Answering", "87 ms", "Checked 20s ago",
+		"Address", "Closed ports", "6443 is open",
+		"HTTPS", "45 days left",
+		"Traffic", "1.2 Mbps in", "12.5 Mbps out",
+		"Not checked yet",
+		`<span class="pill pill-ok"`, ">OK</span>", ">Problem</span>",
+		`title="6443 is open to the internet (6443 Kubernetes API)."`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the Servers page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "203.0.113") {
+		t.Error("the Servers page shows a server's IP")
+	}
+
+	// It stays a site admin's page.
+	u, _ := e.signedInBrowser("user@example.test", "192.0.2.12")
+	if rec := u.do("GET", "/admin/servers", nil); rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "Closed ports") {
+		t.Fatalf("a customer saw the Servers page: %d", rec.Code)
 	}
 }

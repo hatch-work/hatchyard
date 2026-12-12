@@ -290,7 +290,7 @@ func (s *Server) netTickOnce(ctx context.Context, n int) {
 		switch {
 		case c.down:
 			s.raiseProblem(ctx, key, problemServerDown, c.in.TeamID,
-				fmt.Sprintf("%s has not answered %d checks in a row: %s", c.in.Name, c.st.misses, c.st.Answering.Detail))
+				c.in.Name+" did not answer the last checks in a row (about a minute or more): "+c.st.Answering.Detail)
 		case c.st.Answering.OK:
 			s.clearProblem(ctx, key)
 		}
@@ -623,7 +623,11 @@ func (s *Server) netLiveness(ctx context.Context, in *Install) netCheck {
 		}
 	}
 	c.OK = true
-	c.Detail = fmt.Sprintf("Answered in %d ms.", c.Latency.Milliseconds())
+	c.Detail = "The health check answered 200"
+	if _, ok := netPinIP(in); ok {
+		c.Detail += " and port 443 accepted a connection"
+	}
+	c.Detail += "."
 	return c
 }
 
@@ -690,4 +694,95 @@ func (s *Server) netDialer() func(ctx context.Context, network, addr string) (ne
 		return s.dialCheck(address)
 	}}
 	return d.DialContext
+}
+
+// --- the admin Servers page ---
+
+// netCell is one check as the Servers page draws it: a pill with a word
+// (never color alone), a short value, and the detail both as the pill's
+// title and as visible small text.
+type netCell struct {
+	Tone   string // the pill's tone: ok, bad or plain
+	Word   string // "OK", "Problem" or "Not checked"
+	Value  string // such as "87 ms" or "45 days left"; may be empty
+	Detail string
+	When   string // "Checked 20s ago", or empty when not checked
+}
+
+// netRow is one server's checks on the Servers page. Seen is false while
+// the watch has no results for it yet.
+type netRow struct {
+	Name, Email                               string
+	Seen                                      bool
+	Answering, Address, HTTPS, Ports, Traffic netCell
+}
+
+// netRows are every install's checks, in the order of the installs.
+func (s *Server) netRows(installs []adminInstall) []netRow {
+	sts := s.netStatuses()
+	now := s.now()
+	rows := make([]netRow, 0, len(installs))
+	for _, ai := range installs {
+		row := netRow{Name: ai.Name, Email: ai.Email}
+		st, ok := sts[ai.ID]
+		if ok {
+			row.Seen = true
+			row.Answering = netCellOf(st.Answering, now)
+			if st.Answering.OK {
+				row.Answering.Value = fmt.Sprintf("%d ms", st.Answering.Latency.Milliseconds())
+			}
+			row.Address = netCellOf(st.Address, now)
+			row.HTTPS = netCellOf(st.HTTPS, now)
+			row.Ports = netCellOf(st.Ports, now)
+			row.Traffic = netTrafficCell(st.Traffic, now)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// netCellOf is a check's cell: OK or Problem once checked, Not checked
+// before (or for a check the watch does not make for the server).
+func netCellOf(c netCheck, now time.Time) netCell {
+	cell := netCell{Detail: c.Detail}
+	switch {
+	case c.Checked.IsZero():
+		cell.Tone, cell.Word = "plain", "Not checked"
+		if cell.Detail == "" {
+			cell.Detail = "Not checked yet."
+		}
+		return cell
+	case c.OK:
+		cell.Tone, cell.Word = "ok", "OK"
+	default:
+		cell.Tone, cell.Word = "bad", "Problem"
+	}
+	cell.When = checkedAgo(now, c.Checked)
+	return cell
+}
+
+// netTrafficCell is the traffic cell: the numbers once read, else why not.
+func netTrafficCell(t netTraffic, now time.Time) netCell {
+	if t.Checked.IsZero() || t.Note != "" {
+		d := t.Note
+		if d == "" {
+			d = "Not checked yet."
+		}
+		return netCell{Tone: "plain", Word: "Not checked", Detail: d}
+	}
+	return netCell{Tone: "ok", Word: "OK", Value: fmt.Sprintf("%.1f Mbps in · %.1f Mbps out", t.InMbps, t.OutMbps),
+		Detail: "Public traffic, averaged over the last 5 minutes.", When: checkedAgo(now, t.Checked)}
+}
+
+// checkedAgo is "Checked 20s ago" under a minute, else "Checked 3 minutes
+// ago" in agoText's words.
+func checkedAgo(now, t time.Time) string {
+	d := now.Sub(t)
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("Checked %ds ago", int(d/time.Second))
+	}
+	return "Checked " + agoText(now, t)
 }

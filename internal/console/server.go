@@ -1388,8 +1388,11 @@ type page struct {
 	Order       *orderRow
 	OrderingOff bool
 	Orphans     []orphanRow
-	FormAction  string
-	Back        string
+	// NetRows are each server's network checks (netwatch.go), on the
+	// admin Servers page.
+	NetRows    []netRow
+	FormAction string
+	Back       string
 	// ToWorkspaces points a message page at All workspaces, not the start page.
 	ToWorkspaces bool
 	// Team and credentials.

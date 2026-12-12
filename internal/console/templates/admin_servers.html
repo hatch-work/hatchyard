@@ -1,3 +1,4 @@
+{{define "net-cell"}}<span class="pill pill-{{.Tone}}" title="{{.Detail}}">{{.Word}}</span>{{if .Value}} {{.Value}}{{end}}<br><small class="hint">{{.Detail}}{{if .When}} {{.When}}.{{end}}</small>{{end}}
 {{define "content"}}{{if .OrderingOff}}<p class="callout callout-warn">Ordering servers is not set up on this console.</p>{{end}}
 <section class="card">
   <h2>Orders</h2>
@@ -17,6 +18,14 @@
   </details>{{else}}<div class="empty">
     <p>Nobody has ordered a server yet.</p>
   </div>{{end}}
+</section>
+<section class="card">
+  <div class="card-head"><div><h2>Server checks</h2><p class="card-sub">The console checks every server from the outside: whether it answers every 30 seconds, traffic every minute, and its address, HTTPS and closed ports every 10 minutes.</p></div></div>
+  {{if .NetRows}}<div class="table-wrap"><table>
+    <tr><th>Server</th><th>Answering</th><th>Address</th><th>HTTPS</th><th>Closed ports</th><th>Traffic</th></tr>
+    {{range .NetRows}}<tr><td><strong>{{.Name}}</strong><br><small class="hint">{{.Email}}</small></td>{{if .Seen}}<td>{{template "net-cell" .Answering}}</td><td>{{template "net-cell" .Address}}</td><td>{{template "net-cell" .HTTPS}}</td><td>{{template "net-cell" .Ports}}</td><td>{{template "net-cell" .Traffic}}</td>{{else}}<td colspan="5"><span class="pill pill-plain">Not checked yet</span></td>{{end}}</tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">No servers yet.</p>{{end}}
 </section>
 <section class="card">
   <div class="card-head"><div><h2>Orphan servers</h2><p class="card-sub">Servers in the DigitalOcean account with an order tag but no live order. The console deletes them once they have been orphans for the retention time.</p></div></div>
