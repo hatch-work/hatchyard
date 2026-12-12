@@ -77,6 +77,7 @@ func appInstall(args []string, io IO) int {
 	size := fs.String("size", "small", "small, medium or large")
 	set := setFlag{}
 	fs.Var(set, "set", "a setting of the recipe, as key=value (repeatable)")
+	useKept := fs.Bool("use-kept-data", false, "install a removed app of this name again over the data it kept (hatchyard app list shows it as removed, data kept), with the settings it had")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
@@ -87,12 +88,18 @@ func appInstall(args []string, io IO) int {
 	if *name == "" {
 		*name = pos[0]
 	}
+	if *useKept && (len(set) > 0 || flagGiven(fs, "size")) {
+		return fail2(io, "--use-kept-data installs the app with the settings and size it had; leave out --set and --size")
+	}
 	api, err := openAppAPI(f.dir)
 	if err != nil {
 		return fail(io, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), appTimeout)
 	defer cancel()
+	if *useKept {
+		return appInstallKept(ctx, io, api, pos[0], *name)
+	}
 	a, err := api.CreateApp(ctx, gateway.AppInput{Name: *name, Recipe: pos[0], Size: *size, Config: set, CreatedBy: "cli"})
 	if err != nil {
 		return fail(io, err)
@@ -103,6 +110,52 @@ func appInstall(args []string, io IO) int {
 	}
 	fmt.Fprintf(io.Stdout, "Queued the install of %s (%s %s, %s) as request %s.\nThe agent on the box runs it; see where it stands with: hatchyard app list\n", a.Name, a.Recipe, a.RecipeVersion, a.Size, req.ID)
 	return 0
+}
+
+// appInstallKept installs the removed app called name again over the data
+// it kept: the same app record, so the same volumes, settings and size.
+func appInstallKept(ctx context.Context, io IO, api appAPI, recipe, name string) int {
+	apps, err := api.ListApps(ctx)
+	if err != nil {
+		return fail(io, err)
+	}
+	var a *gateway.App
+	for i := range apps {
+		if apps[i].Name == name {
+			a = &apps[i]
+		}
+	}
+	switch {
+	case a == nil:
+		return fail(io, fmt.Errorf("there is no app named %s, so there is no kept data to install it over. Install it new without --use-kept-data; see the apps with: hatchyard app list", name))
+	case a.State != "removed":
+		return fail(io, fmt.Errorf("%s is %s, not removed, so there is no kept data to install it over. See it with: hatchyard app list", name, a.State))
+	case !a.DataKept:
+		return fail(io, fmt.Errorf("%s was removed with its data, so there is no kept data to install it over", name))
+	case a.Template != "":
+		return fail(io, fmt.Errorf("%s was installed from the template %s, which only the console can install again", name, a.Template))
+	case a.Recipe != recipe:
+		return fail(io, fmt.Errorf("%s was a %s app, so its kept data is %s's. Install it again with: hatchyard app install %s --name %s --use-kept-data", name, a.Recipe, a.Recipe, a.Recipe, name))
+	}
+	req, err := api.QueueInstall(ctx, gateway.InstallInput{Kind: "recipe", Action: "add", App: a.ID, RequestedBy: "cli"})
+	if err != nil {
+		return fail(io, err)
+	}
+	fmt.Fprintf(io.Stdout, "Queued the install of %s (%s %s, %s) over its kept data as request %s.\nThe agent on the box runs it; see where it stands with: hatchyard app list\n", a.Name, a.Recipe, a.RecipeVersion, a.Size, req.ID)
+	return 0
+}
+
+// appState is an app's state for app list: a removed app says whether
+// its data is kept (it holds its name until it is removed again with
+// --purge) or not.
+func appState(a gateway.App) string {
+	if a.State != "removed" {
+		return a.State
+	}
+	if a.DataKept {
+		return "removed, data kept"
+	}
+	return "removed, no data kept"
 }
 
 func appList(args []string, io IO) int {
@@ -140,7 +193,7 @@ func appList(args []string, io IO) int {
 		if a.UpgradeTo != nil {
 			recipe += fmt.Sprintf(" (upgrading to %s r%d)", a.UpgradeTo.Version, a.UpgradeTo.Revision)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", a.Name, recipe, a.Size, a.State, addr)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", a.Name, recipe, a.Size, appState(a), addr)
 	}
 	w.Flush()
 	for _, a := range apps {

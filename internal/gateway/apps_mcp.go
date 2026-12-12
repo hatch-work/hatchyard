@@ -313,7 +313,7 @@ func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, con
 	case err == nil:
 		if a.Recipe != recipe {
 			if keepsData(a) {
-				return nil, errors.New(keptDataHoldsName(a))
+				return nil, errors.New(keptDataHoldsName(a, fmt.Sprintf("To install %s again with its data, call apps.install with recipe %s and name %s", a.Name, a.Recipe, a.Name)))
 			}
 			return nil, fmt.Errorf("an app named %s already exists with recipe %s; choose another name", name, a.Recipe)
 		}

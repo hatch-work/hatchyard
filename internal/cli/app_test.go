@@ -98,6 +98,59 @@ func TestAppListAndRemove(t *testing.T) {
 	}
 }
 
+func TestAppListSaysWhetherARemovedAppKeptItsData(t *testing.T) {
+	dir := t.TempDir()
+	writeInstall(t, dir, nil)
+	f := useFakeAppAPI(t)
+	f.apps = []gateway.App{
+		{ID: testAppID, Name: "status", Recipe: "uptime-kuma", RecipeVersion: "2.5.13", Size: "small", State: "removed", DataKept: true},
+		{ID: "f" + testAppID[1:], Name: "old", Recipe: "uptime-kuma", RecipeVersion: "2.5.13", Size: "small", State: "removed"},
+	}
+	code, out, _ := run(t, "app", "list", "--config-dir", dir)
+	if code != 0 || !strings.Contains(out, "removed, data kept") || !strings.Contains(out, "removed, no data kept") {
+		t.Fatalf("list %d:\n%s", code, out)
+	}
+}
+
+func TestAppInstallUseKeptData(t *testing.T) {
+	dir := t.TempDir()
+	writeInstall(t, dir, nil)
+	f := useFakeAppAPI(t)
+	f.apps = []gateway.App{
+		{ID: testAppID, Name: "status", Recipe: "uptime-kuma", RecipeVersion: "2.5.13", Size: "medium", State: "removed", DataKept: true},
+		{ID: "f" + testAppID[1:], Name: "old", Recipe: "uptime-kuma", State: "removed"},
+		{ID: "e" + testAppID[1:], Name: "web", Recipe: "uptime-kuma", State: "running"},
+	}
+	code, out, errOut := run(t, "app", "install", "uptime-kuma", "--name", "status", "--use-kept-data", "--config-dir", dir)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	// The removed app's own record is installed again: nothing new is
+	// recorded, so its volumes, settings and size are the ones it had.
+	if len(f.created) != 0 || len(f.queued) != 1 || f.queued[0].Action != "add" || f.queued[0].App != testAppID || f.queued[0].Kind != "recipe" {
+		t.Fatalf("created %+v queued %+v", f.created, f.queued)
+	}
+	if !strings.Contains(out, "Queued the install of status (uptime-kuma 2.5.13, medium) over its kept data") {
+		t.Fatalf("out %q", out)
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"uptime-kuma", "--name", "status", "--size", "large"}, "leave out --set and --size"},
+		{[]string{"open-webui", "--name", "status"}, "hatchyard app install uptime-kuma --name status --use-kept-data"},
+		{[]string{"uptime-kuma", "--name", "old"}, "removed with its data"},
+		{[]string{"uptime-kuma", "--name", "web"}, "is running, not removed"},
+		{[]string{"uptime-kuma", "--name", "nope"}, "no app named nope"},
+	} {
+		f.queued = nil
+		args := append(append([]string{"app", "install"}, c.args...), "--use-kept-data", "--config-dir", dir)
+		if code, _, errOut := run(t, args...); code == 0 || !strings.Contains(errOut, c.want) || len(f.queued) != 0 {
+			t.Errorf("%v: exit %d: %s", c.args, code, errOut)
+		}
+	}
+}
+
 func TestAppUpgrade(t *testing.T) {
 	dir := t.TempDir()
 	writeInstall(t, dir, nil)

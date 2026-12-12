@@ -236,7 +236,7 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	if err := g.store.InsertApp(a, randomHex(24)); err != nil {
 		if errors.Is(err, store.ErrAppTaken) {
 			if old, err := g.store.AppByName(in.Name); err == nil && keepsData(old) {
-				return App{}, refuse(http.StatusConflict, "%s", keptDataHoldsName(old))
+				return App{}, refuse(http.StatusConflict, "%s", keptDataHoldsName(old, keptDataAgainCLI(old)))
 			}
 			return App{}, refuse(http.StatusConflict, "an app named %s already exists", in.Name)
 		}
@@ -397,10 +397,25 @@ func keepsData(a App) bool { return a.State == "removed" && a.DataKept }
 
 // keptDataHoldsName says, in plain words, why a new app may not take the
 // name of a removed app whose data is kept, and how to free it. A new app
-// never takes over another app's data.
-func keptDataHoldsName(a App) string {
-	return fmt.Sprintf("the name %s is taken: an app of that name (recipe %s) was removed and its data is kept. "+
-		"Choose another name, install %s again to use its data, or remove %s again with purge to delete its data and free the name", a.Name, a.Recipe, a.Name, a.Name)
+// never takes over another app's data. again says how that app is
+// installed again over its data, for whoever asked (keptDataAgainCLI, or
+// the MCP tool's words); "" when it cannot be (a template install).
+func keptDataHoldsName(a App, again string) string {
+	what := "recipe " + a.Recipe
+	if a.Template != "" {
+		what, again = "template "+a.Template, ""
+	}
+	if again != "" {
+		again = " " + again + "."
+	}
+	return fmt.Sprintf("the name %s is taken: an app of that name (%s) was removed and its data is kept.%s "+
+		"Otherwise choose another name, or remove %s again with purge to delete its data and free the name", a.Name, what, again, a.Name)
+}
+
+// keptDataAgainCLI is how an operator installs a removed app again over
+// its kept data: the command, and the API request it sends.
+func keptDataAgainCLI(a App) string {
+	return fmt.Sprintf(`To install %s again with its data, run on the server: hatchyard app install %s --name %s --use-kept-data (over the API: POST /api/installs {"kind":"recipe","action":"add","app":"%s"})`, a.Name, a.Recipe, a.Name, a.ID)
 }
 
 // DeleteApp forgets an app and every value kept for it. Only an app with

@@ -83,10 +83,19 @@ func TestKeptDataHoldsTheName(t *testing.T) {
 	if code != http.StatusConflict || !strings.Contains(raw, "its data is kept") || !strings.Contains(raw, "remove status again with purge") {
 		t.Fatalf("create over kept data: %d %s", code, raw)
 	}
+	// It names the command that installs the app again over its data,
+	// and the request that command sends.
+	if !strings.Contains(raw, "hatchyard app install uptime-kuma --name status --use-kept-data") || !strings.Contains(raw, `\"action\":\"add\",\"app\":\"`+id+`\"`) {
+		t.Fatalf("create over kept data does not say how to install it again: %s", raw)
+	}
 	deploy := appsSession(t, h, "apps:deploy")
 	text, isErr := callText(t, deploy, "apps.install", map[string]any{"recipe": "open-webui", "name": "status"})
-	if !isErr || !strings.Contains(text, "its data is kept") || !strings.Contains(text, "purge") {
+	if !isErr || !strings.Contains(text, "its data is kept") || !strings.Contains(text, "purge") || !strings.Contains(text, "call apps.install with recipe uptime-kuma and name status") {
 		t.Fatalf("apps.install over kept data: %s", text)
+	}
+	// The API's way, as the refusal says: the removed app installed again.
+	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"kind": "recipe", "action": "add", "app": id}); code != http.StatusCreated {
+		t.Fatalf("install over kept data: %d %s", code, raw)
 	}
 }
 
