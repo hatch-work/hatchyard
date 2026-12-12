@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -65,6 +66,33 @@ func (s *Store) sshCAKey() ([]byte, error) {
 func (s *Store) putSSHCAKey(sealed []byte, public string, at time.Time) error {
 	_, err := s.db.Exec(`INSERT INTO ssh_ca (only, sealed, public, created_at) VALUES (1, ?, ?, ?) ON CONFLICT DO NOTHING`, sealed, public, ts(at))
 	return err
+}
+
+// liveOrderOn is the newest order the console made for in's gateway (its
+// install id and address), not stopped or deleted, or ErrNotFound.
+func (s *Store) liveOrderOn(in Install) (Order, error) {
+	return scanOrder(s.db.QueryRow(`SELECT `+orderColumns+` FROM orders WHERE state NOT IN (?, ?, ?, ?)
+		AND install_row IN (SELECT id FROM installs WHERE install_id = ? AND url = ?)
+		ORDER BY created_at DESC, id LIMIT 1`,
+		orderDeleted, orderDeleting, orderStopped, orderStopping, in.InstallID, in.URL))
+}
+
+// teamsOn is every team with a workspace on in's gateway.
+func (s *Store) teamsOn(in Install) ([]int64, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT team_id FROM installs WHERE install_id = ? AND url = ? ORDER BY team_id`, in.InstallID, in.URL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // --- the key ---
@@ -116,24 +144,26 @@ func (s *Server) sshSigner() (ssh.Signer, error) {
 	return signer, nil
 }
 
-// sshServer reports whether install row in is a server the console looks
-// after: one it created, whose order is live. Only those trust the key.
-func (s *Server) sshServer(in *Install) (Order, bool) {
-	o, err := s.store.OrderOfInstall(in.TeamID, in.ID)
+// sshServer reports whether install row in is on a server the console
+// looks after: its gateway (install id and address) is one the console
+// created, whose order is live. Only those trust the key. It returns the
+// order and its own install row, the server's.
+func (s *Server) sshServer(in *Install) (Order, Install, bool) {
+	o, err := s.store.liveOrderOn(*in)
 	if err != nil {
-		return Order{}, false
+		return Order{}, Install{}, false
 	}
-	switch o.State {
-	case orderDeleted, orderDeleting, orderStopped, orderStopping:
-		return Order{}, false
+	server, err := s.store.installByRow(o.InstallRow)
+	if err != nil || server.PinIP == "" {
+		return Order{}, Install{}, false
 	}
-	return o, in.PinIP != ""
+	return o, server, true
 }
 
 // sshAnswer is the check-in answer for in: the key and principal for a
 // server the console created, nil otherwise.
 func (s *Server) sshAnswer(in *Install) *gateway.CheckinAnswer {
-	if _, ok := s.sshServer(in); !ok {
+	if _, _, ok := s.sshServer(in); !ok {
 		return nil
 	}
 	signer, err := s.sshSigner()
@@ -169,8 +199,11 @@ type sshCertRequest struct {
 type sshCertAnswer struct {
 	Certificate string `json:"certificate"`
 	// Address is where to connect; the command line never prints it.
-	Address   string    `json:"address"`
+	Address string `json:"address"`
+	// HostAlias names the server in ssh's known hosts; Name is the
+	// workspace's name, for messages.
 	HostAlias string    `json:"host_alias"`
+	Name      string    `json:"name"`
 	User      string    `json:"user"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
@@ -191,18 +224,24 @@ func (s *Server) apiSSHCert(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "public_key must be one ed25519 public key in authorized_keys form")
 		return
 	}
+	// The certificate works only from the address that asked for it.
+	from, err := netip.ParseAddr(clientIP(r, s.proxyHops))
+	if err != nil {
+		apiError(w, http.StatusBadRequest, "the console could not tell which address you are asking from")
+		return
+	}
 	in, msg := s.sshTarget(req.Server)
 	if msg != "" {
 		apiError(w, http.StatusNotFound, msg)
 		return
 	}
-	o, ok := s.sshServer(&in)
+	o, server, ok := s.sshServer(&in)
 	if !ok {
 		apiError(w, http.StatusForbidden, "Support shells are only for servers Hatchyard created and runs. This one was added by hand or is stopped.")
 		return
 	}
 	now := s.now()
-	if at, _, _ := s.store.installCheckin(in.ID); at.IsZero() || now.Sub(at) > checkinFresh {
+	if at, _, _, _ := s.store.gatewayCheckin(server); at.IsZero() || now.Sub(at) > checkinFresh {
 		apiError(w, http.StatusConflict, "This server has not checked in for 15 minutes, so it may not trust the console's key yet. Check it on the Servers page.")
 		return
 	}
@@ -225,23 +264,33 @@ func (s *Server) apiSSHCert(w http.ResponseWriter, r *http.Request) {
 		Key:             pub,
 		Serial:          serial,
 		CertType:        ssh.UserCert,
-		KeyId:           acct.Email + " " + in.ID,
-		ValidPrincipals: []string{gateway.SSHPrincipalFor(in.InstallID)},
+		KeyId:           fmt.Sprintf("hatchyard account %d install %s", acct.ID, server.ID),
+		ValidPrincipals: []string{gateway.SSHPrincipalFor(server.InstallID)},
 		ValidAfter:      uint64(now.Add(-sshCertSkew).Unix()),
 		ValidBefore:     uint64(until.Unix()),
-		Permissions:     ssh.Permissions{Extensions: map[string]string{"permit-pty": ""}},
+		Permissions: ssh.Permissions{
+			CriticalOptions: map[string]string{"source-address": from.Unmap().String()},
+			Extensions:      map[string]string{"permit-pty": ""},
+		},
 	}
 	if err := cert.SignCert(rand.Reader, signer); err != nil {
 		panic(err)
 	}
-	s.audit(acct.ID, "ssh_cert_issued", fmt.Sprintf("install %s order %s serial %d", in.ID, o.ID, serial))
-	if err := s.store.noteSupport(in.TeamID, "shell", "install "+in.ID, now); err != nil {
-		s.log.ErrorContext(r.Context(), "the team's activity could not note the shell", "err", err)
+	s.audit(acct.ID, "ssh_cert_issued", fmt.Sprintf("install %s order %s serial %d from %s", server.ID, o.ID, serial, from.Unmap()))
+	// Every team with a workspace on the server sees it.
+	teams, err := s.store.teamsOn(server)
+	if err != nil {
+		s.log.ErrorContext(r.Context(), "the teams on the server could not be listed, so their activity does not note the shell", "err", err)
+	}
+	for _, team := range teams {
+		if err := s.store.noteSupport(team, "shell", "install "+server.ID, now); err != nil {
+			s.log.ErrorContext(r.Context(), "a team's activity could not note the shell", "err", err)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(sshCertAnswer{
 		Certificate: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cert))),
-		Address:     in.PinIP, HostAlias: in.Name, User: "root", ExpiresAt: until,
+		Address:     server.PinIP, HostAlias: "hatchyard-" + server.ID, Name: server.Name, User: "root", ExpiresAt: until,
 	})
 }
 

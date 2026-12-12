@@ -1,4 +1,13 @@
-{{define "content"}}<p class="lead">Enter the code <code>hatchyard ops</code> showed on your own machine. The command line is then signed in as you for 12 hours, and can open support shells on the servers Hatchyard runs. Every shell is recorded, and the customer sees it in their activity.</p>
+{{define "content"}}{{with .OpsDevice}}<section class="card">
+  <p>A sign-in for the hatchyard command line was started from <strong>{{.From}}</strong>, <code>{{.Agent}}</code>, {{.Ago}} seconds ago.</p>
+  <p><strong>Approve only if you started it yourself.</strong> Approving signs that command line in as you for 8 hours, and it can open root shells on the servers Hatchyard runs.</p>
+  <form method="post" action="/ops/device/decide" class="form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="code" value="{{.Code}}">
+    <button type="submit" name="decision" value="approve">Approve</button>
+    <button type="submit" name="decision" value="deny" class="secondary">Deny</button>
+  </form>
+</section>{{else}}<p class="lead">Enter the code <code>hatchyard ops</code> showed on your own machine. You are shown where the sign-in came from before anything is allowed. An approved command line is signed in as you for 8 hours, and can open support shells on the servers Hatchyard runs. Every shell is recorded, and the customer sees it in their activity.</p>
 {{if not .Notice}}<section class="card">
   <form method="post" action="/ops/device" class="form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -6,6 +15,6 @@
       <label for="code">Code</label>
       <input id="code" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="ABCD-EFGH" required>
     </div>
-    <button type="submit">Sign in the command line</button>
+    <button type="submit">Continue</button>
   </form>
-</section>{{end}}{{end}}
+</section>{{end}}{{end}}{{end}}

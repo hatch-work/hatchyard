@@ -55,6 +55,7 @@ func (e *testEnv) opsCall(path, token string, body any) *httptest.ResponseRecord
 	raw, _ := json.Marshal(body)
 	req := httptest.NewRequest("POST", testPublicURL+path, bytes.NewReader(raw))
 	req.RemoteAddr = "198.51.100.20:50000"
+	req.Header.Set("User-Agent", "hatchyard-ops-test/1")
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -79,9 +80,24 @@ func (e *testEnv) signInCLI(b *browser) string {
 	if rec := e.opsCall("/api/ops/device/token", "", map[string]string{"device_code": dev.DeviceCode}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "authorization_pending") {
 		e.t.Fatalf("token before it is allowed: %d %s", rec.Code, rec.Body.String())
 	}
+	// Step one, the code, allows nothing: it shows where the sign-in was
+	// started.
 	tok := b.csrf(OpsDevicePath)
-	if rec := b.do("POST", OpsDevicePath, url.Values{"csrf": {tok}, "code": {strings.ToLower(strings.ReplaceAll(dev.UserCode, "-", ""))}}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "is signed in") {
-		e.t.Fatalf("allow: %d %s", rec.Code, rec.Body.String())
+	rec = b.do("POST", OpsDevicePath, url.Values{"csrf": {tok}, "code": {strings.ToLower(strings.ReplaceAll(dev.UserCode, "-", ""))}})
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "started from <strong>198.51.100.20</strong>") ||
+		!strings.Contains(body, "hatchyard-ops-test/1") || !strings.Contains(body, "Approve only if you started it yourself") {
+		e.t.Fatalf("confirm: %d %s", rec.Code, body)
+	}
+	if rec := e.opsCall("/api/ops/device/token", "", map[string]string{"device_code": dev.DeviceCode}); !strings.Contains(rec.Body.String(), "authorization_pending") {
+		e.t.Fatal("entering the code allowed the sign-in")
+	}
+	if rec := b.do("POST", OpsDevicePath+"/decide", url.Values{"csrf": {tok}, "code": {dev.UserCode}, "decision": {"approve"}}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "is signed in") {
+		e.t.Fatalf("approve: %d %s", rec.Code, rec.Body.String())
+	}
+	var detail string
+	e.store.db.QueryRow(`SELECT detail FROM audit WHERE action = 'ops_device_approved' ORDER BY id DESC`).Scan(&detail)
+	if !strings.Contains(detail, "198.51.100.20") {
+		e.t.Fatalf("approval audited as %q", detail)
 	}
 	rec = e.opsCall("/api/ops/device/token", "", map[string]string{"device_code": dev.DeviceCode})
 	var got struct{ Token string }
@@ -161,20 +177,20 @@ func TestSSHCertIssued(t *testing.T) {
 	if !bytes.Equal(cert.SignatureKey.Marshal(), ca.Marshal()) || cert.CertType != ssh.UserCert ||
 		len(cert.ValidPrincipals) != 1 || cert.ValidPrincipals[0] != ans.SSHPrincipal ||
 		time.Unix(int64(cert.ValidBefore), 0).Sub(now) != sshCertLife || now.Sub(time.Unix(int64(cert.ValidAfter), 0)) != sshCertSkew ||
-		!strings.Contains(cert.KeyId, "ops@example.test") || !strings.Contains(cert.KeyId, w.in.ID) {
+		strings.Contains(cert.KeyId, "@") || !strings.Contains(cert.KeyId, "account ") || !strings.Contains(cert.KeyId, w.in.ID) {
 		t.Fatalf("certificate %+v", cert)
 	}
-	if _, fwd := cert.Permissions.Extensions["permit-port-forwarding"]; fwd || len(cert.Permissions.CriticalOptions) != 0 {
+	if _, fwd := cert.Permissions.Extensions["permit-port-forwarding"]; fwd || len(cert.Permissions.CriticalOptions) != 1 || cert.Permissions.CriticalOptions["source-address"] != "198.51.100.20" {
 		t.Fatal("the certificate allows more than a terminal")
 	}
-	checker := ssh.CertChecker{IsUserAuthority: func(auth ssh.PublicKey) bool { return bytes.Equal(auth.Marshal(), ca.Marshal()) }, Clock: func() time.Time { return now }}
+	checker := ssh.CertChecker{IsUserAuthority: func(auth ssh.PublicKey) bool { return bytes.Equal(auth.Marshal(), ca.Marshal()) }, Clock: func() time.Time { return now }, SupportedCriticalOptions: []string{"source-address"}}
 	if err := checker.CheckCert(ans.SSHPrincipal, cert); err != nil {
 		t.Fatalf("the server would refuse it: %v", err)
 	}
 	if err := checker.CheckCert("hatchyard-"+strings.Repeat("9", 32), cert); err == nil {
 		t.Fatal("another server would take it")
 	}
-	if got.Address != "127.0.0.1" || got.User != "root" || got.HostAlias != "Fleet one" {
+	if got.Address != "127.0.0.1" || got.User != "root" || got.HostAlias != "hatchyard-"+w.in.ID || got.Name != "Fleet one" {
 		t.Fatalf("answer %+v", got)
 	}
 	if auditCount(t, w.testEnv, "ssh_cert_issued") != 1 {
@@ -237,7 +253,7 @@ func TestSSHCertRefusals(t *testing.T) {
 	if c := ask(token, w.in.ID, key); c != http.StatusUnauthorized {
 		t.Errorf("a former admin: %d", c)
 	}
-	// The token ends after 12 hours.
+	// The token ends after 8 hours.
 	w.clock.Advance(opsTokenLife)
 	if _, err := w.store.db.Exec(`UPDATE accounts SET admin = 1 WHERE email = 'ops@example.test'`); err != nil {
 		t.Fatal(err)

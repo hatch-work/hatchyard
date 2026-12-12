@@ -47,7 +47,7 @@ func TestViewAsReadOnly(t *testing.T) {
 		t.Fatal("a view shows the admin menu")
 	}
 	tok := csrfField.FindStringSubmatch(body)[1]
-	for _, p := range []string{"/account/name", "/installs", "/signout", "/team/invites"} {
+	for _, p := range []string{"/account/name", "/installs", "/team/invites"} {
 		rec := admin.do("POST", p, url.Values{"csrf": {tok}, "name": {"Changed"}})
 		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "read only") {
 			t.Errorf("POST %s in a view: %d", p, rec.Code)
@@ -110,6 +110,57 @@ func TestViewAsExpires(t *testing.T) {
 	admin.do("GET", "/admin", nil)
 	if auditCount(t, e, "view_as_ended") != 2 {
 		t.Fatal("one view's end was audited twice")
+	}
+}
+
+// Signing out in a view ends the view first, audited; a session deleted
+// any other way with a view open (a new password) still ends it in the
+// audit log.
+func TestViewAsEndsWithTheSession(t *testing.T) {
+	e, admin, _, custID := viewSetup(t)
+	beginView(t, admin, custID)
+	tok := admin.csrf("/account")
+	if rec := admin.do("POST", "/signout", url.Values{"csrf": {tok}}); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/signin" {
+		t.Fatalf("sign out in a view: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if auditCount(t, e, "view_as_ended") != 1 || auditCount(t, e, "signout") != 1 {
+		t.Fatal("signing out did not end the view first")
+	}
+	var detail string
+	e.store.db.QueryRow(`SELECT detail FROM audit WHERE action = 'view_as_ended'`).Scan(&detail)
+	if !strings.Contains(detail, "signed out") {
+		t.Fatalf("ended as %q", detail)
+	}
+
+	admin.mustSignIn("admin@example.test", "a long test password")
+	beginView(t, admin, custID)
+	acct, err := e.store.AccountByEmail("admin@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.ChangePassword(acct.ID, "x", "", e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if auditCount(t, e, "view_as_ended") != 2 {
+		t.Fatal("a session deleted with its view open left the view unended")
+	}
+}
+
+// The Exit button works on a page drawn without a form token of its own:
+// the refusal of a page a view may not open.
+func TestViewAsExitOnRefusal(t *testing.T) {
+	e, admin, _, custID := viewSetup(t)
+	beginView(t, admin, custID)
+	rec := admin.do("GET", "/billing/return", nil)
+	m := csrfField.FindStringSubmatch(rec.Body.String())
+	if rec.Code != http.StatusForbidden || m == nil || m[1] == "" {
+		t.Fatalf("the refusal page has no working Exit: %d", rec.Code)
+	}
+	if rec := admin.do("POST", viewAsExitPath, url.Values{"csrf": {m[1]}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("exit from the refusal page: %d", rec.Code)
+	}
+	if auditCount(t, e, "view_as_ended") != 1 {
+		t.Fatal("the exit was not audited")
 	}
 }
 

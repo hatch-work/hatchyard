@@ -1044,13 +1044,14 @@ ALTER TABLE installs ADD COLUMN checkin_version TEXT NOT NULL DEFAULT '';
 	`
 -- The operations panel (fleet.go, fleet_metrics.go, viewas.go).
 -- server_metrics are the readings servers send with their check-ins, by
--- the gateway's install id (one server may be on several install rows).
+-- the install row whose check-in carried them (gatewayCheckin picks a
+-- server's row: the one its agent checks in as).
 -- res 0 is one raw reading per row (n = 1), kept 48 hours; res 1 is the
 -- hour starting at "at" (unix seconds), its values the sums of n readings,
 -- kept 30 days. data_n counts the readings that had a data disk, data
 -- their sum. rx and tx are bytes; secs the seconds they were counted over.
 CREATE TABLE server_metrics (
-  install_id TEXT NOT NULL,
+  install_row TEXT NOT NULL REFERENCES installs(id) ON DELETE CASCADE,
   res        INTEGER NOT NULL,
   at         INTEGER NOT NULL,
   n          INTEGER NOT NULL,
@@ -1064,13 +1065,23 @@ CREATE TABLE server_metrics (
   rx         INTEGER NOT NULL,
   tx         INTEGER NOT NULL,
   secs       INTEGER NOT NULL,
-  PRIMARY KEY (install_id, res, at)
+  PRIMARY KEY (install_row, res, at)
 );
 -- A site admin viewing a customer's account read only: the session's own
 -- account stays the admin's; view_as is the account shown, until
 -- view_as_until.
 ALTER TABLE sessions ADD COLUMN view_as INTEGER;
 ALTER TABLE sessions ADD COLUMN view_as_until TEXT;
+-- Every view ends in the audit log: the console ends views itself (with
+-- why) before the sessions it deletes; a session deleted any other way
+-- with a view still open (a new password, a turned-off account) ends it
+-- here.
+CREATE TRIGGER sessions_view_ended BEFORE DELETE ON sessions WHEN OLD.view_as IS NOT NULL
+BEGIN
+  INSERT INTO audit (at, account_id, action, detail)
+  VALUES (strftime('%Y-%m-%dT%H:%M:%S', 'now') || '.000000000Z', OLD.account_id, 'view_as_ended',
+          'account ' || OLD.view_as || ': the session ended');
+END;
 -- What Hatchyard support did in a team's account, for the team to see in
 -- its activity: kind is "viewed" or "shell"; detail names a workspace by
 -- its install row, or is ''.
@@ -1100,6 +1111,9 @@ CREATE TABLE ops_devices (
   user_hash   TEXT NOT NULL UNIQUE,
   account_id  INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
   approved_at TEXT,
+  -- Where the command line asked from, shown to the admin who approves.
+  requester_ip    TEXT NOT NULL,
+  requester_agent TEXT NOT NULL,
   created_at  TEXT NOT NULL,
   expires_at  TEXT NOT NULL
 );

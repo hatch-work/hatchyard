@@ -208,6 +208,10 @@ func anonCSRF(w http.ResponseWriter, r *http.Request) (string, error) {
 // was pruned.
 func (s *Server) PruneSessions() error {
 	now := s.now()
+	// Views past their time end first, with why, before their sessions go.
+	if err := s.endExpiredViews(now); err != nil {
+		return err
+	}
 	if err := s.store.DeleteExpiredSessions(now.Add(-sessionIdle), now.Add(-sessionMax)); err != nil {
 		return err
 	}
@@ -215,9 +219,6 @@ func (s *Server) PruneSessions() error {
 		return err
 	}
 	if err := s.store.DeleteExpiredPasswordResets(now); err != nil {
-		return err
-	}
-	if err := s.endExpiredViews(now); err != nil {
 		return err
 	}
 	if err := s.store.pruneOps(now); err != nil {

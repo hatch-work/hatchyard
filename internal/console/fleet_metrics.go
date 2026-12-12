@@ -48,9 +48,9 @@ func (m metricRow) load() float64 { return avg(m.Load, m.N) }
 func (m metricRow) root() float64 { return avg(m.Root, m.N) }
 func (m metricRow) data() float64 { return avg(m.Data, m.DataN) }
 
-// recordMetrics keeps a reading the server with gateway install id
-// installID sent at at.
-func (s *Store) recordMetrics(installID string, at time.Time, m *gateway.CheckinMetrics) error {
+// recordMetrics keeps a reading sent at at with a check-in on install row
+// row (the one the check-in named and whose key signed it).
+func (s *Store) recordMetrics(row string, at time.Time, m *gateway.CheckinMetrics) error {
 	r := metricRow{N: 1, Mem: m.MemPct, Load: m.Load1, Root: m.RootDiskPct, Rx: int64(m.RxBytes), Tx: int64(m.TxBytes), Secs: int64(m.IntervalS)}
 	if m.CPUPct >= 0 {
 		r.CPUN, r.CPU = 1, m.CPUPct
@@ -64,9 +64,9 @@ func (s *Store) recordMetrics(installID string, at time.Time, m *gateway.Checkin
 	}
 	defer tx.Rollback()
 	args := func(res int, bucket int64) []any {
-		return []any{installID, res, bucket, r.N, r.CPUN, r.CPU, r.Mem, r.Load, r.Root, r.DataN, r.Data, r.Rx, r.Tx, r.Secs}
+		return []any{row, res, bucket, r.N, r.CPUN, r.CPU, r.Mem, r.Load, r.Root, r.DataN, r.Data, r.Rx, r.Tx, r.Secs}
 	}
-	const cols = `INSERT INTO server_metrics (install_id, res, at, n, cpu_n, cpu, mem, load1, root_disk, data_n, data_disk, rx, tx, secs)
+	const cols = `INSERT INTO server_metrics (install_row, res, at, n, cpu_n, cpu, mem, load1, root_disk, data_n, data_disk, rx, tx, secs)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	res, err := tx.Exec(cols+` ON CONFLICT DO NOTHING`, args(metricsRaw, at.Unix())...)
 	if err != nil {
@@ -76,7 +76,7 @@ func (s *Store) recordMetrics(installID string, at time.Time, m *gateway.Checkin
 		return nil // the same second twice: kept once
 	}
 	hour := at.Truncate(time.Hour).Unix()
-	if _, err := tx.Exec(cols+` ON CONFLICT (install_id, res, at) DO UPDATE SET
+	if _, err := tx.Exec(cols+` ON CONFLICT (install_row, res, at) DO UPDATE SET
 		n = n + excluded.n, cpu_n = cpu_n + excluded.cpu_n, cpu = cpu + excluded.cpu, mem = mem + excluded.mem,
 		load1 = load1 + excluded.load1, root_disk = root_disk + excluded.root_disk, data_n = data_n + excluded.data_n,
 		data_disk = data_disk + excluded.data_disk, rx = rx + excluded.rx, tx = tx + excluded.tx, secs = secs + excluded.secs`,
@@ -106,9 +106,9 @@ func scanMetric(sc interface{ Scan(...any) error }) (metricRow, error) {
 
 // latestMetric is the newest raw reading of a server, and false when it
 // has sent none in metricsRawKeep.
-func (s *Store) latestMetric(installID string) (metricRow, bool, error) {
-	m, err := scanMetric(s.db.QueryRow(`SELECT `+metricCols+` FROM server_metrics WHERE install_id = ? AND res = ? ORDER BY at DESC LIMIT 1`,
-		installID, metricsRaw))
+func (s *Store) latestMetric(row string) (metricRow, bool, error) {
+	m, err := scanMetric(s.db.QueryRow(`SELECT `+metricCols+` FROM server_metrics WHERE install_row = ? AND res = ? ORDER BY at DESC LIMIT 1`,
+		row, metricsRaw))
 	if err == sql.ErrNoRows {
 		return metricRow{}, false, nil
 	}
@@ -117,9 +117,9 @@ func (s *Store) latestMetric(installID string) (metricRow, bool, error) {
 
 // metricSeries is a server's rows of resolution res since since, oldest
 // first.
-func (s *Store) metricSeries(installID string, res int, since time.Time) ([]metricRow, error) {
-	rows, err := s.db.Query(`SELECT `+metricCols+` FROM server_metrics WHERE install_id = ? AND res = ? AND at >= ? ORDER BY at`,
-		installID, res, since.Unix())
+func (s *Store) metricSeries(row string, res int, since time.Time) ([]metricRow, error) {
+	rows, err := s.db.Query(`SELECT `+metricCols+` FROM server_metrics WHERE install_row = ? AND res = ? AND at >= ? ORDER BY at`,
+		row, res, since.Unix())
 	if err != nil {
 		return nil, err
 	}

@@ -104,24 +104,32 @@ func TestAgentCheckinMetricsFallBack(t *testing.T) {
 		t.Fatalf("check-ins %+v", f.checkins)
 	}
 	saved := agentCheckinDeps.post
+	refusal := `{"error":"the check-in's time is more than 10 minutes from the console's clock; check the server's clock"}`
 	agentCheckinDeps.post = func(ctx context.Context, url string, body []byte, sig string) (int, []byte, error) {
 		code, ans, err := saved(ctx, url, body, sig)
 		if bytes.Contains(body, []byte(`"metrics"`)) {
-			return 400, nil, err
+			return 400, []byte(refusal), err
 		}
 		return code, ans, err
 	}
+	// Another 400 is not about the reading: it stays on.
 	f.now = f.now.Add(6 * time.Minute)
 	a.maybeCheckIn(ctx)
-	if len(f.checkins) != 3 || f.checkins[2].Metrics != nil || !a.noMetrics {
+	if len(f.checkins) != 2 || a.noMetrics {
+		t.Fatalf("a 400 about the clock turned the reading off: %d check-ins", len(f.checkins))
+	}
+	refusal = `{"error":"` + gateway.CheckinNotUnderstood + `"}`
+	f.now = f.now.Add(6 * time.Minute)
+	a.maybeCheckIn(ctx)
+	if len(f.checkins) != 4 || f.checkins[3].Metrics != nil || !a.noMetrics {
 		t.Fatalf("after a 400: %d check-ins, last %+v", len(f.checkins), f.checkins[len(f.checkins)-1])
 	}
-	if !gateway.VerifyCheckin(fakeOperatorKey, f.sent[2].body, f.sent[2].sig) {
+	if !gateway.VerifyCheckin(fakeOperatorKey, f.sent[3].body, f.sent[3].sig) {
 		t.Fatal("the check-in sent again is not signed")
 	}
 	f.now = f.now.Add(6 * time.Minute)
 	a.maybeCheckIn(ctx)
-	if len(f.checkins) != 4 || f.checkins[3].Metrics != nil {
+	if len(f.checkins) != 5 || f.checkins[4].Metrics != nil {
 		t.Fatal("the reading came back after the console refused it")
 	}
 }

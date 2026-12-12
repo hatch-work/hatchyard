@@ -949,6 +949,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// (or, to start a sign-in, nothing); the page is for site admins.
 	handle("GET "+OpsDevicePath, s.requireSiteAdmin(s.opsDevicePage))
 	handle("POST "+OpsDevicePath, s.requireSiteAdmin(s.opsDeviceSubmit))
+	handle("POST "+OpsDevicePath+"/decide", s.requireSiteAdmin(s.opsDeviceDecide))
 	handle("POST /api/ops/device", s.apiOpsDevice)
 	handle("POST /api/ops/device/token", s.apiOpsDeviceToken)
 	handle("POST /api/ops/ssh-cert", s.apiSSHCert)
@@ -1616,6 +1617,7 @@ type page struct {
 	// Fleet is the site admin's Servers page; FleetServer one server's
 	// page (fleet.go).
 	Fleet       *fleetView
+	OpsDevice   *opsDeviceConfirm
 	FleetServer *fleetServerView
 }
 
@@ -1810,6 +1812,7 @@ func (s *Server) dummyHash(ctx context.Context) (string, error) {
 
 func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
+	s.endViewBeforeSignOut(st)
 	if err := s.store.DeleteSession(st.session.IDHash, st.session.AccountID); err != nil {
 		panic(err)
 	}
@@ -1820,6 +1823,7 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) signOutEverywhere(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
+	s.endViewBeforeSignOut(st)
 	if err := s.store.DeleteAccountSessions(st.session.AccountID); err != nil {
 		panic(err)
 	}

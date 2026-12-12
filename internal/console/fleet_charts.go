@@ -57,16 +57,16 @@ func fleetPoints(rows []metricRow, from time.Time, step time.Duration, of func(m
 	return out
 }
 
-// fleetCharts fills v's charts for the server with gateway install id
-// installID.
-func (s *Server) fleetCharts(v *fleetServerView, installID string, now time.Time) error {
+// fleetCharts fills v's charts from the readings kept on install row
+// row.
+func (s *Server) fleetCharts(v *fleetServerView, row string, now time.Time) error {
 	dayFrom := now.Add(-24 * time.Hour).Truncate(15 * time.Minute)
 	weekFrom := now.Add(-7 * 24 * time.Hour).Truncate(2 * time.Hour)
-	day, err := s.store.metricSeries(installID, metricsRaw, dayFrom)
+	day, err := s.store.metricSeries(row, metricsRaw, dayFrom)
 	if err != nil {
 		return err
 	}
-	week, err := s.store.metricSeries(installID, metricsHour, weekFrom)
+	week, err := s.store.metricSeries(row, metricsHour, weekFrom)
 	if err != nil {
 		return err
 	}

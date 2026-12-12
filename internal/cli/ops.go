@@ -9,7 +9,7 @@ package cli
 //
 // Sign-in is a device sign-in: the console gives a short code, the admin
 // enters it at <console>/ops/device in a browser where they are signed
-// in, and the command line gets an ops token, good for 12 hours, kept in
+// in, and the command line gets an ops token, good for 8 hours, kept in
 // the user's config folder (0600). ops ssh makes a fresh ed25519 key in a
 // private temporary folder, has the console sign it for one server for 15
 // minutes, and runs the system ssh with it. The server's address comes
@@ -45,7 +45,7 @@ Tools for Hatchyard's site admins, run on your own machine.
 
   login   signs this command line in to the console: open the address it
           shows, in a browser where you are signed in as a site admin, and
-          enter the code. The sign-in lasts 12 hours.
+          enter the code. The sign-in lasts 8 hours.
   ssh     opens a root shell on a server Hatchyard runs, named by its
           workspace's name or its id from the Servers page. It signs in
           first when needed. The certificate is good for 15 minutes, for
@@ -302,11 +302,12 @@ type opsCert struct {
 	Certificate string `json:"certificate"`
 	Address     string `json:"address"`
 	HostAlias   string `json:"host_alias"`
+	Name        string `json:"name"`
 	User        string `json:"user"`
 }
 
 var (
-	aliasUnsafe  = regexp.MustCompile(`[^A-Za-z0-9.-]+`)
+	hostAliasRe  = regexp.MustCompile(`^hatchyard-[0-9a-f]{32}$`)
 	hostnameSafe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)
 )
 
@@ -365,16 +366,27 @@ func opsSSH(base string, saved opsConfig, server string, io IO) int {
 	if err := writeFile0600(certPath, []byte(cert.Certificate+"\n")); err != nil {
 		return fail(io, err)
 	}
-	alias := strings.Trim(aliasUnsafe.ReplaceAllString(cert.HostAlias, "-"), "-")
-	if alias == "" {
-		alias = "hatchyard-server"
+	// The known hosts name is the server's id, which does not change when
+	// its workspace is renamed; the name is only for messages.
+	alias := cert.HostAlias
+	if !hostAliasRe.MatchString(alias) {
+		return fail(io, errors.New("the console sent a server id this command can not use"))
+	}
+	name := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, cert.Name)
+	if name == "" {
+		name = alias
 	}
 	cfgDir, err := opsConfigPath()
 	if err != nil {
 		return fail(io, err)
 	}
 	known := filepath.Join(filepath.Dir(cfgDir), "ops_known_hosts")
-	fmt.Fprintf(io.Stdout, "Opening a root shell on %s. The certificate is good for 15 minutes; a shell opened in that time stays open.\n", alias)
+	fmt.Fprintf(io.Stdout, "Opening a root shell on %s. The certificate is good for 15 minutes, from this machine only; a shell opened in that time stays open.\n", name)
 	code := opsDeps.runSSH([]string{
 		"-i", keyPath,
 		"-o", "CertificateFile=" + certPath,
@@ -388,7 +400,7 @@ func opsSSH(base string, saved opsConfig, server string, io IO) int {
 		"--", cert.Address,
 	})
 	if code == 255 {
-		fmt.Fprintf(io.Stderr, "hatchyard: the shell on %s could not be opened. The server may be off or not reachable, may not trust the console's certificates yet (it learns them at its next check-in), or its host key changed since the last shell (then remove its line from %s). Check the server on the Servers page.\n", alias, known)
+		fmt.Fprintf(io.Stderr, "hatchyard: the shell on %s could not be opened. The server may be off or not reachable, may not trust the console's certificates yet (it learns them at its next check-in), or its host key changed since the last shell (then remove the line for %s from %s). Check the server on the Servers page.\n", name, alias, known)
 	}
 	return code
 }

@@ -4,8 +4,10 @@ package console
 // (GET /admin/servers), worst first, and one server's own page (GET
 // /admin/servers/{id}) with its charts, problems, apps, workspaces and
 // recent changes. Customers never see servers: Hatchyard places their
-// workspaces. A server is one gateway (its install id); the workspaces on
-// it are the console's install rows for that gateway. A row with no order
+// workspaces. A server is one gateway: its install id and its address, the
+// address the console reaches (a gateway that only reports another's install
+// id is a server of its own). Its workspaces are the console's install rows
+// for that gateway; an ordered row leads. A row with no order
 // is a server someone added by hand to a console they run themselves:
 // it is marked self-hosted.
 //
@@ -51,6 +53,8 @@ type fleetRow struct {
 	Load       string
 	Problems   int
 	score      float64
+	// checkinRow is the install row the server checks in as: its readings.
+	checkinRow string
 }
 
 // fleetView is the Servers page's list.
@@ -65,7 +69,7 @@ type fleetGroup struct {
 	order *Order
 }
 
-// fleetGroups is every server, by its gateway's install id, in the order
+// fleetGroups is every server, by its gateway's install id and address, in the order
 // their first workspace comes.
 func (s *Server) fleetGroups() ([]*fleetGroup, error) {
 	installs, err := s.store.AllInstalls()
@@ -86,10 +90,11 @@ func (s *Server) fleetGroups() ([]*fleetGroup, error) {
 	var out []*fleetGroup
 	byGW := map[string]*fleetGroup{}
 	for _, ai := range installs {
-		g := byGW[ai.InstallID]
+		key := ai.InstallID + "\x00" + ai.URL
+		g := byGW[key]
 		if g == nil {
 			g = &fleetGroup{}
-			byGW[ai.InstallID] = g
+			byGW[key] = g
 			out = append(out, g)
 		}
 		g.rows = append(g.rows, ai)
@@ -149,7 +154,8 @@ func (s *Server) fleetRowOf(g *fleetGroup, counts map[string]int, now time.Time)
 		row.Workspaces = append(row.Workspaces, s.fleetWorkspaceOf(ai))
 		row.Problems += counts[ai.ID]
 	}
-	at, version, _ := s.store.installCheckin(lead.ID)
+	at, version, ckRow, _ := s.store.gatewayCheckin(lead.Install)
+	row.checkinRow = ckRow
 	if version != "" {
 		row.Release = version
 	}
@@ -157,7 +163,7 @@ func (s *Server) fleetRowOf(g *fleetGroup, counts map[string]int, now time.Time)
 		row.Checkin = agoText(now, at)
 	}
 	worst := -1.0
-	if m, ok, _ := s.store.latestMetric(lead.InstallID); ok {
+	if m, ok, _ := s.store.latestMetric(ckRow); ok {
 		row.CPU, row.Mem, row.Root, row.Data = pctText(m.cpu()), pctText(m.mem()), pctText(m.root()), pctText(m.data())
 		row.Load = fmt.Sprintf("%.2f", m.load())
 		worst = max(m.cpu(), m.mem(), m.root(), m.data())
@@ -292,7 +298,7 @@ func (s *Server) fleetServerPage(w http.ResponseWriter, r *http.Request) {
 	}
 	v := &fleetServerView{Row: s.fleetRowOf(g, s.problemCounts(), now)}
 	lead := g.rows[0]
-	if err := s.fleetCharts(v, lead.InstallID, now); err != nil {
+	if err := s.fleetCharts(v, v.Row.checkinRow, now); err != nil {
 		panic(err)
 	}
 	// The problems the console raised about any of its workspaces.

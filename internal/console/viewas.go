@@ -42,6 +42,9 @@ type viewAsState struct {
 // viewAsBanner is the banner every page of a view shows.
 type viewAsBanner struct {
 	Name, Until string
+	// CSRF is the session's token, so Exit works on every page, those
+	// drawn without one (s.message) too.
+	CSRF string
 }
 
 // --- the store ---
@@ -195,7 +198,9 @@ func (s *Server) viewOf(st *reqState, se *Session, now time.Time) {
 // GETs that sign in to an app, edit a credential or finish a payment.
 func viewRefusal(r *http.Request) string {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if r.Method == http.MethodPost && r.URL.Path == viewAsExitPath {
+		// The exit, and signing out, which ends the view first
+		// (endViewBeforeSignOut).
+		if r.Method == http.MethodPost && (r.URL.Path == viewAsExitPath || r.URL.Path == "/signout" || r.URL.Path == "/signout-everywhere") {
 			return ""
 		}
 		return "You are viewing this account read only, so nothing was changed. Exit the view at the top of the page to work as yourself."
@@ -256,6 +261,15 @@ func (s *Server) viewAsExit(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin", http.StatusSeeOther)
 }
 
+// endViewBeforeSignOut ends st's view, if it has one, before a sign-out
+// deletes its session.
+func (s *Server) endViewBeforeSignOut(st *reqState) {
+	if st == nil || st.viewAs == nil || st.session == nil {
+		return
+	}
+	s.endView(st.session.IDHash, st.viewAs.Admin.ID, "the admin signed out")
+}
+
 // viewBannerOf is the banner for a view, or nil.
 func viewBannerOf(st *reqState, now time.Time) *viewAsBanner {
 	if st == nil || st.viewAs == nil || st.account == nil {
@@ -266,5 +280,9 @@ func viewBannerOf(st *reqState, now time.Time) *viewAsBanner {
 		name = st.account.Email + " (" + st.account.TeamName + ")"
 	}
 	left := st.viewAs.Until.Sub(now).Round(time.Minute)
-	return &viewAsBanner{Name: name, Until: fmt.Sprintf("%d minutes left", int(left/time.Minute))}
+	b := &viewAsBanner{Name: name, Until: fmt.Sprintf("%d minutes left", int(left/time.Minute))}
+	if st.session != nil {
+		b.CSRF = st.session.CSRF
+	}
+	return b
 }

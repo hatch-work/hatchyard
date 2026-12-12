@@ -51,15 +51,21 @@ The body stays well under the 4 KiB cap and the signature scheme is
 unchanged. Compatibility both ways:
 
 - An old agent sends no block; the console takes the check-in as before.
-- An old console refuses unknown fields with 400. The agent then checks in
+- An old console refuses unknown fields with 400 "the body is not a
+  check-in" (`gateway.CheckinNotUnderstood`). On that answer only, the
+  agent checks in
   again at once without the block and stops sending it until it restarts.
 - A block with a value out of range is left out with a log line; the
   check-in still counts.
 
 ### Storage and retention
 
-`server_metrics` (console migration 50), keyed by the gateway's install id
-(one server may have several install rows):
+`server_metrics` (console migration 50), keyed by the install row the
+check-in named and whose key signed it. Check-in times are kept per row
+too; a server's latest is the newest on any row with its gateway's install
+id **and** address, so a gateway that only reports another's install id
+is not taken for it. The Servers page groups install rows into servers the
+same way.
 
 - `res 0`: one raw row per check-in, kept 48 hours.
 - `res 1`: one row per hour holding the sums and counts of that hour's
@@ -129,7 +135,9 @@ admin; each server's page has it for the accounts on it.
 - Every request but GET and HEAD is refused before its handler, with
   "You are viewing this account read only, so nothing was changed. Exit the
   view at the top of the page to work as yourself." The one exception is
-  POST `/view-as/exit`, which still needs the CSRF token.
+  POST `/view-as/exit`, which still needs the CSRF token (the banner
+  carries it, so Exit works on refusal pages too), and the sign-outs, which
+  end the view first.
 - GET pages that would act as the customer or show what they must prove
   themselves for are refused: `/oauth/*` (app sign-in and MCP consent),
   credential editing, invite and password links, sign-up and setup, and
@@ -141,9 +149,12 @@ admin; each server's page has it for the accounts on it.
 - The admin menu is hidden in a view; admin pages answer as they do for
   the customer.
 - It ends after 30 minutes (on the next page, or by the hourly prune if the
-  admin never comes back), on Exit, or if the admin stops being a site
+  admin never comes back; views past their time end before expired
+  sessions are deleted), on Exit, on sign-out, or if the admin stops being a site
   admin. `view_as_started` and `view_as_ended` (with how it ended) are
-  audited once each.
+  audited once each. A session deleted any other way with a view open (a
+  new password, a turned-off account) ends it in the audit log through a
+  database trigger.
 - The customer's team sees "Hatchyard support viewed your account" in its
   activity (Overview and Activity; `support_access`). Contributors, who
   see only their own actions, do not.
@@ -220,29 +231,38 @@ POST `/api/ops/ssh-cert` (bearer ops token, below) with
 - the server must be one the console created and that checked in within
   15 minutes;
 - validity: from 1 minute ago to 15 minutes from now; one principal; key
-  ID `<admin email> <install row id>`; extensions permit-pty only (no
-  agent, port or X11 forwarding); no source address;
+  ID `hatchyard account <account id> install <install row id>` (no email
+  in a server's logs); critical option `source-address` set to the address
+  that asked, so only that machine can use it; extensions permit-pty only (no
+  agent, port or X11 forwarding);
 - at most 20 certificates an hour per admin;
-- audited as `ssh_cert_issued` with the admin, server and serial; the
-  team sees "Hatchyard support opened a shell on your server".
+- audited as `ssh_cert_issued` with the admin, server, serial and address;
+  every team with a workspace on the server
+  sees "Hatchyard support opened a shell on your server".
 
 The answer holds the certificate, the address to connect to and a host
-alias (the server's name). The CLI never prints the address.
+alias `hatchyard-<install row id>` (stable when a workspace is renamed),
+and the workspace name for messages. The CLI never prints the address.
 
 ### The CLI: `hatchyard ops ssh <workspace-or-server>`
 
 1. Signs in to the console. There was no CLI sign-in before, so this adds
    a device sign-in: POST `/api/ops/device` gives a device code and a user
    code; the CLI says "Open <console>/ops/device and enter ABCD-EFGH";
-   a signed-in site admin enters it and approves (audited); the CLI polls
-   POST `/api/ops/device/token` and gets an ops token good for 12 hours,
-   kept in the user's config folder (0600) and reused. Codes live 10
+   a signed-in site admin enters it, is then shown "A sign-in for the
+   hatchyard command line was started from <address>, <user agent>, N
+   seconds ago. Approve only if you started it yourself." and approves or
+   denies (both audited with the address); the CLI polls
+   POST `/api/ops/device/token` and gets an ops token good for 8 hours,
+   kept in the user's config folder (0600) and reused. A token ends with
+   the account's other access: sign out everywhere, a new password, a
+   turned-off account or lost site admin. Codes live 10
    minutes; tokens are stored only as hashes and can be ended with
    `hatchyard ops logout`.
 2. Makes an ed25519 key in a fresh temporary folder (0700).
 3. Asks for a certificate, writes it beside the key.
 4. Runs the system `ssh` with `-i key -o CertificateFile=... -o
-   HostKeyAlias=<server name> -o UserKnownHostsFile=<config>/ops_known_hosts
+   HostKeyAlias=hatchyard-<install row id> -o UserKnownHostsFile=<config>/ops_known_hosts
    -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -o
    LogLevel=QUIET root@<address>`. QUIET keeps ssh from naming the address
    in its own errors; when ssh ends with 255 the command says in plain words

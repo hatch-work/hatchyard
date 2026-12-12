@@ -273,7 +273,7 @@ func TestSweepLinks(t *testing.T) {
 	}
 	// A recent check-in: the link works, so it is not asked.
 	in, _ := e.store.Install(f.team, f.b.row)
-	if err := e.store.recordCheckin(in.InstallID, "v1", e.clock.Now()); err != nil {
+	if err := e.store.recordCheckin(in.ID, "v1", e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.b.g.SetConsoleLink(nil); err != nil {

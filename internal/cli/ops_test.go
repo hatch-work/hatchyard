@@ -59,7 +59,7 @@ func newOpsFake(t *testing.T) *opsConsoleFake {
 			json.NewEncoder(w).Encode(map[string]string{"error": "no server is named that"})
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]string{"certificate": "ssh-ed25519-cert-v01@openssh.com AAAA", "address": "192.0.2.10", "host_alias": "Acme box", "user": "root"})
+		json.NewEncoder(w).Encode(map[string]string{"certificate": "ssh-ed25519-cert-v01@openssh.com AAAA", "address": "192.0.2.10", "host_alias": "hatchyard-" + strings.Repeat("ab", 16), "name": "Acme box", "user": "root"})
 	})
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -107,11 +107,11 @@ func TestOpsSSH(t *testing.T) {
 	if code := runOps([]string{"ssh", "--console", f.srv.URL, "acme"}, IO{Stdout: &out, Stderr: &errOut}); code != 0 {
 		t.Fatalf("exit %d: %s %s", code, out.String(), errOut.String())
 	}
-	if !strings.Contains(out.String(), "ABCD-EFGH") || strings.Contains(out.String()+errOut.String(), "192.0.2.10") {
+	if !strings.Contains(out.String(), "ABCD-EFGH") || !strings.Contains(out.String(), "root shell on Acme box") || strings.Contains(out.String()+errOut.String(), "192.0.2.10") {
 		t.Fatalf("said %q %q", out.String(), errOut.String())
 	}
 	joined := strings.Join(*args, " ")
-	for _, want := range []string{"HostKeyAlias=Acme-box", "IdentitiesOnly=yes", "LogLevel=QUIET", "StrictHostKeyChecking=accept-new", "-l root", "-- 192.0.2.10"} {
+	for _, want := range []string{"HostKeyAlias=hatchyard-" + strings.Repeat("ab", 16), "IdentitiesOnly=yes", "LogLevel=QUIET", "StrictHostKeyChecking=accept-new", "-l root", "-- 192.0.2.10"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("ssh args lack %q: %s", want, joined)
 		}

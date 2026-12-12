@@ -452,6 +452,10 @@ func revokeAccountGrants(tx *sql.Tx, accountID int64, at time.Time) error {
 	if _, err := tx.Exec(`DELETE FROM oauth_access_tokens WHERE account_id = ?`, accountID); err != nil {
 		return err
 	}
+	// A site admin's command line sign-ins end too (ops_device.go).
+	if _, err := tx.Exec(`DELETE FROM ops_tokens WHERE account_id = ?`, accountID); err != nil {
+		return err
+	}
 	// MCP clients' sign-ins end with them (mcp_store.go).
 	return revokeAccountMCPGrants(tx, accountID, at)
 }

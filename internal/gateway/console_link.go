@@ -98,6 +98,12 @@ type CheckinAnswer struct {
 	SSHPrincipal string `json:"ssh_principal,omitempty"`
 }
 
+// CheckinNotUnderstood is the error a console answers (HTTP 400) to a
+// check-in body it can not read, such as one with a field it does not
+// know. Consoles from before the field had the same words, so an agent
+// leaves a newer field out only on this answer.
+const CheckinNotUnderstood = "the body is not a check-in"
+
 // MaxCheckinAnswerBytes caps a check-in answer the agent reads.
 const MaxCheckinAnswerBytes = 8 << 10
 

@@ -37,7 +37,7 @@ func TestCheckinMetricsKeptAndPruned(t *testing.T) {
 	if rec := e.sendCheckin(c, gwKeyA); rec.Code != http.StatusNoContent {
 		t.Fatalf("check-in: %d %s", rec.Code, rec.Body.String())
 	}
-	m, ok, err := e.store.latestMetric(in.InstallID)
+	m, ok, err := e.store.latestMetric(in.ID)
 	if err != nil || !ok || m.cpu() != 12.5 || m.mem() != 50 || m.data() != 40 {
 		t.Fatalf("latest %+v %v %v", m, ok, err)
 	}
@@ -65,7 +65,7 @@ func TestCheckinMetricsKeptAndPruned(t *testing.T) {
 	if n := metricCount(t, e, metricsRaw); n != 2 {
 		t.Fatalf("%d raw readings, want 2", n)
 	}
-	hours, err := e.store.metricSeries(in.InstallID, metricsHour, e.clock.Now().Add(-2*time.Hour))
+	hours, err := e.store.metricSeries(in.ID, metricsHour, e.clock.Now().Add(-2*time.Hour))
 	if err != nil || len(hours) != 1 {
 		t.Fatalf("hours %v %v", hours, err)
 	}

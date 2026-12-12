@@ -87,7 +87,7 @@
 </header>
 <main class="main" id="main">
 <div class="main-inner{{if .Wide}} main-wide{{end}}">
-{{with .ViewAs}}<div class="callout callout-warn view-as" role="status"><p><strong>Viewing as {{.Name}} — read only.</strong> Nothing can be changed. {{.Until}}.</p><form method="post" action="/view-as/exit"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Exit</button></form></div>
+{{with .ViewAs}}<div class="callout callout-warn view-as" role="status"><p><strong>Viewing as {{.Name}} — read only.</strong> Nothing can be changed. {{.Until}}.</p><form method="post" action="/view-as/exit"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="secondary">Exit</button></form></div>
 {{end}}{{template "trail" .}}
 {{if not .OwnHead}}<header class="page-head">
   <div class="page-head-text">
@@ -117,7 +117,8 @@
   <header class="auth-top">{{template "wordmark"}}<a class="auth-home" href="/">Back to the homepage</a></header>
   <div class="auth-box">
   <main class="auth-card" id="main">
-    <h1>{{.Title}}</h1>
+    {{with .ViewAs}}<div class="callout callout-warn view-as" role="status"><p><strong>Viewing as {{.Name}} — read only.</strong> {{.Until}}.</p><form method="post" action="/view-as/exit"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="secondary">Exit</button></form></div>
+    {{end}}<h1>{{.Title}}</h1>
     {{block "lead" .}}{{end}}
     {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
     {{if .Error}}<p class="error" role="alert" id="form-error">{{.Error}}</p>{{end}}

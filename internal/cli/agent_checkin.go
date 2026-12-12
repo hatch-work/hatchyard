@@ -123,9 +123,10 @@ func (a *agent) checkIn(ctx context.Context, now time.Time) (string, error) {
 		return agentCheckinDeps.post(pctx, l.CheckinURL, body, gateway.SignCheckin(a.key, body))
 	}
 	code, answer, err := send()
-	if err == nil && code == 400 && c.Metrics != nil {
+	if err == nil && code == 400 && c.Metrics != nil && notUnderstood(answer) {
 		// A console older than the reading takes no field it does not
 		// know: the check-in goes again without it, and so do the next.
+		// Any other 400 (a clock off, say) leaves the reading on.
 		a.noMetrics = true
 		c.Metrics = nil
 		code, answer, err = send()
@@ -149,6 +150,15 @@ func (a *agent) checkIn(ctx context.Context, now time.Time) (string, error) {
 		}
 	}
 	return host, nil
+}
+
+// notUnderstood reports whether a console's 400 answer says it could not
+// read the check-in's body (gateway.CheckinNotUnderstood).
+func notUnderstood(answer []byte) bool {
+	var e struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal(answer, &e) == nil && e.Error == gateway.CheckinNotUnderstood
 }
 
 // postSignedAnswer is postSigned that also returns the answer's body, at

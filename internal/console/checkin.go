@@ -112,11 +112,31 @@ func (s *Store) installByRow(id string) (Install, error) {
 	return scanInstall(s.db.QueryRow(`SELECT `+installColumns+` FROM installs WHERE id = ?`, id))
 }
 
-// recordCheckin notes a good check-in on every row of the gateway
-// gwInstallID.
-func (s *Store) recordCheckin(gwInstallID, version string, at time.Time) error {
-	_, err := s.db.Exec(`UPDATE installs SET last_checkin_at = ?, checkin_version = ? WHERE install_id = ?`, ts(at), version, gwInstallID)
+// recordCheckin notes a good check-in on install row id: the row the
+// check-in named and whose key signed it. Other rows of the same gateway
+// see it through gatewayCheckin, by the gateway's address as well as its
+// install id, so a gateway that only says another's install id is not
+// taken for it.
+func (s *Store) recordCheckin(id, version string, at time.Time) error {
+	_, err := s.db.Exec(`UPDATE installs SET last_checkin_at = ?, checkin_version = ? WHERE id = ?`, ts(at), version, id)
 	return err
+}
+
+// gatewayCheckin is the latest check-in of in's gateway: on any row with
+// in's install id and address. row is the row that took it ("" when none
+// has), whose readings (fleet_metrics.go) are the server's.
+func (s *Store) gatewayCheckin(in Install) (at time.Time, version, row string, err error) {
+	var when string
+	err = s.db.QueryRow(`SELECT id, last_checkin_at, checkin_version FROM installs
+		WHERE install_id = ? AND url = ? AND last_checkin_at IS NOT NULL ORDER BY last_checkin_at DESC, id LIMIT 1`,
+		in.InstallID, in.URL).Scan(&row, &when, &version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, "", "", nil
+	}
+	if err != nil {
+		return time.Time{}, "", "", err
+	}
+	return parseTS(when), version, row, nil
 }
 
 // installCheckin is when install row id last checked in (zero: never) and
@@ -132,6 +152,17 @@ func (s *Store) installCheckin(id string) (time.Time, string, error) {
 		return time.Time{}, version, err
 	}
 	return parseTS(*at), version, nil
+}
+
+// serverCheckin is gatewayCheckin for install row id: when its server
+// last checked in and the release it said it runs.
+func (s *Store) serverCheckin(id string) (time.Time, string, error) {
+	in, err := s.installByRow(id)
+	if err != nil {
+		return time.Time{}, "", err
+	}
+	at, version, _, err := s.gatewayCheckin(in)
+	return at, version, err
 }
 
 // linkInstalls is every install whose server may answer: all but those of
@@ -229,7 +260,7 @@ func (s *Server) SweepLinks(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if at, _, err := s.store.installCheckin(in.ID); err == nil && !at.IsZero() && now.Sub(at) < checkinFresh {
+		if at, _, _, err := s.store.gatewayCheckin(in); err == nil && !at.IsZero() && now.Sub(at) < checkinFresh {
 			continue
 		}
 		if err := s.sweepLink(ctx, in); err != nil {
@@ -293,7 +324,7 @@ func (s *Server) apiCheckin(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
-		apiError(w, http.StatusBadRequest, "the body is not a check-in")
+		apiError(w, http.StatusBadRequest, gateway.CheckinNotUnderstood)
 		return
 	}
 	refuse := func(why string) {
@@ -340,14 +371,14 @@ func (s *Server) apiCheckin(w http.ResponseWriter, r *http.Request) {
 		writeCheckinAnswer(w, s.sshAnswer(&in))
 		return
 	}
-	if err := s.store.recordCheckin(in.InstallID, c.Version, now); err != nil {
+	if err := s.store.recordCheckin(in.ID, c.Version, now); err != nil {
 		panic(err)
 	}
 	if c.Metrics != nil {
 		// A reading out of range is left out; the check-in still counts.
 		if err := gateway.CheckMetrics(c.Metrics); err != nil {
 			s.log.WarnContext(r.Context(), "check-in: the server's reading was left out", "install", in.ID, "why", err.Error())
-		} else if err := s.store.recordMetrics(in.InstallID, now, c.Metrics); err != nil {
+		} else if err := s.store.recordMetrics(in.ID, now, c.Metrics); err != nil {
 			s.log.ErrorContext(r.Context(), "check-in: the server's reading could not be kept", "install", in.ID, "err", err)
 		}
 	}
@@ -410,7 +441,7 @@ func (s *Server) checkinNote(id string) string {
 	if s.store == nil {
 		return ""
 	}
-	at, version, err := s.store.installCheckin(id)
+	at, version, err := s.store.serverCheckin(id)
 	if err != nil || at.IsZero() {
 		return ""
 	}
