@@ -99,6 +99,10 @@ var errNoRecord = errors.New("This cluster already runs a Hatchyard gateway, but
 const errNoRecordAdvice = "The operator key cannot be recovered; on a machine that has one, create another with: hatchyard keys create --name operator2 --grant operator"
 
 func runUp(args []string, io IO) int {
+	if len(args) > 0 && (args[0] == "--docker" || args[0] == "-docker") {
+		// The Docker edition: compose, not k3s (docker_up.go).
+		return runUpDocker(args[1:], io)
+	}
 	fs := newFlagSet("up", io)
 	domain := fs.String("domain", "", "your domain; the gateway will answer at yard.<domain> (this or --ip is required)")
 	ipFlag := fs.String("ip", "", "the server's IP address, for a server with no domain: Hatchyard answers on ports of the server, with no names and no certificates (docs/install.md, IP address only)")

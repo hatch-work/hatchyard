@@ -111,7 +111,7 @@ func TestComposeShape(t *testing.T) {
 			t.Errorf("%s lacks %s", s.name, s.cap)
 		}
 	}
-	allowedAdds := map[string][]string{"caddy": {"NET_BIND_SERVICE"}, "runner": {"SETUID", "SETGID"}, "hatchyard": {"CHOWN", "SETUID", "SETGID"}}
+	allowedAdds := map[string][]string{"caddy": {"NET_BIND_SERVICE"}, "runner": {"CHOWN", "SETUID", "SETGID"}, "hatchyard": {"CHOWN", "SETUID", "SETGID"}}
 	for name, s := range c.Services {
 		for _, a := range s.CapAdd {
 			if !slices.Contains(allowedAdds[name], a) {

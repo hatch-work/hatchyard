@@ -77,6 +77,10 @@ services:
     image: *hatchyard-image
     command: ["runner"]
     restart: unless-stopped
+    environment:
+      # Its own image, by digest: volume-prepare and netguard run from it.
+      HATCHYARD_IMAGE: *hatchyard-image
+      HATCHYARD_DOMAIN: ${HATCHYARD_DOMAIN:-localhost}
     # No network interface at all. It talks to standalone over unix sockets
     # in hatchyard-run, and to Caddy over Caddy's admin socket.
     network_mode: none
@@ -88,13 +92,17 @@ services:
       # The runner copies hy-probe from its image into this volume at
       # start; every app container mounts it read-only (section 3.8).
       - hatchyard-probe:/run/hatchyard-probe
-    # The entrypoint starts as root only to read the socket's group id,
-    # then drops to the runner user with that group (and the admin socket's
-    # group, 10001).
+      # The runner's own small state: the app range and each app's network,
+      # and the shared databases' administrator values. Only it mounts this.
+      - hatchyard-runner:/state
+    # It starts as root only to hand /state and the probe volume to the
+    # runner user (10002) and read the Docker socket's group, then drops to
+    # that user with that group and 10001 (the run volume's sockets and
+    # Caddy's admin socket).
     group_add: ["10001"]
     read_only: true
     cap_drop: [ALL]
-    cap_add: [SETUID, SETGID]
+    cap_add: [CHOWN, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 256
     labels:
@@ -171,6 +179,11 @@ volumes:
     labels:
       <<: *labels
       work.hatch.role: run
+  hatchyard-runner:
+    name: hatchyard-runner
+    labels:
+      <<: *labels
+      work.hatch.role: data
   caddy-data:
     name: caddy-data
     labels:
