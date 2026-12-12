@@ -122,14 +122,23 @@ func TestConsoleServesWithPortWinningAndPrintsTheSetupTokenOnce(t *testing.T) {
 			t.Error("the console did not stop")
 		}
 	}()
+	// Under the race detector, beside other test processes, the console
+	// can take many seconds to open its database and listen: wait up to
+	// 30 s, but stop at once if it has exited.
 	var resp *http.Response
 	var err error
-	for i := 0; i < 100; i++ {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
 		resp, err = http.Get("http://127.0.0.1:" + port + "/healthz")
-		if err == nil {
+		if err == nil || time.Now().After(deadline) {
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case code := <-done:
+			done <- code
+			t.Fatalf("the console exited with %d before it answered (stderr %q)", code, stderr.String())
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 	if err != nil {
 		t.Fatalf("healthz: %v (stderr %q)", err, stderr.String())
