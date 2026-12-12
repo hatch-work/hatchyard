@@ -140,6 +140,9 @@ func runAgent(args []string, io IO) int {
 	if len(args) > 0 && args[0] == "check-upgrade" {
 		return agentCheckUpgrade(args[1:], io)
 	}
+	if len(args) > 0 && args[0] == "park-run" {
+		return agentParkRun(args[1:], io)
+	}
 	fs := newFlagSet("agent", io)
 	var f installFlags
 	f.bind(fs)
@@ -258,6 +261,9 @@ type agent struct {
 	// parked is set by a park request whose run parked the server
 	// (agent_park.go): the agent then takes nothing else and stops.
 	parked bool
+	// serverStopped is set by a park request that stopped the apps, did
+	// not finish, and could not start the server again.
+	serverStopped bool
 }
 
 // lockedWriter writes to w holding mu.

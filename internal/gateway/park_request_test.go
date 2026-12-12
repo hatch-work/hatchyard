@@ -6,9 +6,54 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testReportURL = "https://console.example.com/api/servers/park-report"
+
+// parkHarness is the queue harness whose operator key is the install's
+// own, named operator: the only key that may park. The harness's first
+// operator key (named ops) is left in otherOperator.
+func parkHarness(t *testing.T) (apiHarness, *fakeClock) {
+	t.Helper()
+	h, clk := queueHarness(t)
+	op, _, err := h.g.CreateKey(context.Background(), ParkKeyName, []string{OperatorGrant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherOperator = h.operator
+	h.operator = op
+	return h, clk
+}
+
+var otherOperator string
+
+// Another operator key may not park: the report is signed with the
+// install's own, so a console holding another could never check it.
+func TestQueueParkOnlyWithTheInstallsOwnOperatorKey(t *testing.T) {
+	h, _ := parkHarness(t)
+	code, m, raw := h.do(t, otherOperator, "POST", "/api/installs", parkBody())
+	if code != http.StatusForbidden || !strings.Contains(m["error"].(string), "operator.key") {
+		t.Fatalf("other operator key: %d %s", code, raw)
+	}
+}
+
+// A park whose lease ran out, as a server brought back from its disk
+// holds it, does not shut the queue: its agent acknowledges it.
+func TestQueueParkWithALapsedLeaseDoesNotRefuse(t *testing.T) {
+	h, clk := parkHarness(t)
+	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", parkBody()); code != http.StatusCreated {
+		t.Fatalf("queue: %d %s", code, raw)
+	}
+	if code, _, raw := h.do(t, h.operator, "GET", "/api/installs/next", nil); code != 200 {
+		t.Fatalf("next: %d %s", code, raw)
+	}
+	if code, m, _ := h.do(t, h.operator, "POST", "/api/installs", map[string]any{"action": "add", "bundle": "gitea"}); code != http.StatusConflict || m["reason"] != ReasonParking {
+		t.Fatalf("while running: %d %v", code, m)
+	}
+	clk.Add(InstallLease + time.Minute)
+	queue(t, h, "add", "gitea")
+}
 
 func parkBody() map[string]any {
 	return map[string]any{"kind": "park", "action": "run", "report_url": testReportURL, "requested_by": "console:park"}
@@ -17,7 +62,7 @@ func parkBody() map[string]any {
 // A park request is queued under its own target, one at a time, handed
 // out with its report address, and audited with the address's host only.
 func TestQueueParkRequest(t *testing.T) {
-	h, _ := queueHarness(t)
+	h, _ := parkHarness(t)
 	code, m, raw := h.do(t, h.operator, "POST", "/api/installs", parkBody())
 	if code != http.StatusCreated {
 		t.Fatalf("queue: %d %s", code, raw)
@@ -44,7 +89,7 @@ func TestQueueParkRequest(t *testing.T) {
 // While a park is open, the server takes no other request: it would run
 // only after the server is brought back.
 func TestQueueRefusesOtherRequestsWhileParking(t *testing.T) {
-	h, _ := queueHarness(t)
+	h, _ := parkHarness(t)
 	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", parkBody()); code != http.StatusCreated {
 		t.Fatalf("queue: %d %s", code, raw)
 	}
@@ -63,7 +108,7 @@ func TestQueueRefusesOtherRequestsWhileParking(t *testing.T) {
 }
 
 func TestQueueParkRequestRefusals(t *testing.T) {
-	h, _ := queueHarness(t)
+	h, _ := parkHarness(t)
 	for name, c := range map[string]struct {
 		body map[string]any
 		want string
@@ -98,7 +143,7 @@ func TestQueueParkRequestRefusals(t *testing.T) {
 // gateway refuses at once, in park's own words. With no fresh look, the
 // agent decides.
 func TestQueueParkRefusedWithoutADataDisk(t *testing.T) {
-	h, _ := queueHarness(t)
+	h, _ := parkHarness(t)
 	if err := h.g.ReportDataDisk(context.Background(), DataDiskReport{}); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +162,7 @@ func TestQueueParkRefusedWithoutADataDisk(t *testing.T) {
 // A held workspace can still be parked: parking is how an unpaid server
 // is put away.
 func TestQueueParkAllowedWhileHeld(t *testing.T) {
-	h, _ := queueHarness(t)
+	h, _ := parkHarness(t)
 	setHold(t, h, "unpaid")
 	if code, _, raw := h.do(t, h.operator, "POST", "/api/installs", parkBody()); code != http.StatusCreated {
 		t.Fatalf("held: %d %s", code, raw)

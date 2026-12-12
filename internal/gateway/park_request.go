@@ -72,6 +72,13 @@ type ParkReport struct {
 	// SafeToDelete is true only with state parked: this run unmounted the
 	// data disk, so the server may be deleted and the disk kept.
 	SafeToDelete bool `json:"safe_to_delete"`
+	// ServerStopped, with state failed: park stopped the apps and k3s,
+	// did not finish, and starting the server again did not work either.
+	// The server answers nothing until someone with a shell on it starts
+	// it (sudo hatchyard up --data-disk auto). False otherwise: a park
+	// that failed before stopping anything, or that started the server
+	// again, leaves it running and its gateway answering.
+	ServerStopped bool `json:"server_stopped"`
 	// Message says what happened, in plain words.
 	Message string `json:"message"`
 	// At is when the run ended.
@@ -115,10 +122,19 @@ func CheckReportURL(s string) error {
 	return nil
 }
 
-// checkParkRequest checks a {kind: park} request: action run, a good
-// report address, and nothing else. A server whose agent last said it has
-// no data disk is refused at once, in park's own words.
-func (g *Gateway) checkParkRequest(in InstallInput) error {
+// ParkKeyName is the only key that may queue a park: the install's own
+// operator key (/etc/hatchyard/operator.key on the server), which the
+// installer agent signs the report with.
+const ParkKeyName = "operator"
+
+// checkParkRequest checks a {kind: park} request: sent with the install's
+// own operator key, action run, a good report address, and nothing else.
+// A server whose agent last said it has no data disk is refused at once,
+// in park's own words.
+func (g *Gateway) checkParkRequest(keyName string, in InstallInput) error {
+	if keyName != ParkKeyName {
+		return refuse(http.StatusForbidden, "Only this server's own operator key (named operator, the one in /etc/hatchyard/operator.key) may park it: the outcome is signed with that key, so a report for another key could not be checked")
+	}
 	if in.Action != ParkAction {
 		return refuse(http.StatusBadRequest, "a park request's action is run")
 	}
@@ -150,7 +166,10 @@ func (g *Gateway) freshDiskReport() (DataDiskReport, bool) {
 }
 
 // refuseWhileParking refuses a request of another kind while a park
-// request is open. The caller holds ctlMu.
+// request is waiting, or running under a lease the agent still renews.
+// A park whose lease ran out is not counted: that is the old request a
+// server brought back from its disk still holds, and its agent
+// acknowledges it without parking again. The caller holds ctlMu.
 func (g *Gateway) refuseWhileParking(kind string) error {
 	if kind == "park" {
 		return nil
@@ -159,8 +178,9 @@ func (g *Gateway) refuseWhileParking(kind string) error {
 	if err != nil {
 		return refuse(http.StatusInternalServerError, "the install queue could not be read")
 	}
+	now := g.now()
 	for _, r := range open {
-		if r.Kind == "park" {
+		if r.Kind == "park" && (r.State == "pending" || r.LeaseUntil.After(now)) {
 			return refuseFor(ReasonParking, http.StatusConflict, "This server is being parked: every app is stopping and the server will be put away, so it takes no other request. Send it again once the server is started again.")
 		}
 	}

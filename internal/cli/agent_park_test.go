@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +24,9 @@ const testParkReportURL = "https://console.example.com/api/servers/park-report"
 
 // parkDisk is the fake data disk of the latest parkAgent.
 var parkDisk *fakeDisk
+
+// parkStartFails has the start after a failed park fail too.
+var parkStartFails bool
 
 // parkQueue is the gateway as the agent sees it while parking: it stops
 // answering once k3s is stopped.
@@ -87,6 +93,24 @@ func parkAgent(t *testing.T) (*keepDisk, *agent, *parkQueue, *parkPoster, string
 	agentParkDeps.post = p.post
 	agentParkDeps.patience = time.Minute
 	agentParkDeps.underSystemd = func() bool { return true }
+	// The transient unit runs hatchyard agent park-run; here, in this
+	// process.
+	agentParkDeps.parkOutside = func(ctx context.Context, dir, id string, out io.Writer) error {
+		k.call("park-run")
+		if code := runAgent([]string{"park-run", "--config-dir", dir, "--request", id}, IO{Stdout: out, Stderr: out}); code != 0 {
+			return fmt.Errorf("exit status %d", code)
+		}
+		return nil
+	}
+	parkDeps.startAgain = func(ctx context.Context, dir string, log func(string)) error {
+		k.call("startAgain")
+		if parkStartFails {
+			return errors.New("k3s did not start")
+		}
+		k.k3sUp = true
+		return nil
+	}
+	parkStartFails = false
 	agentDeps.ticker = func(time.Duration) (<-chan time.Time, func()) { return make(chan time.Time), func() {} }
 	agentDeps.sleep = func(context.Context, time.Duration) {}
 	a := &agent{dir: dir, key: fakeOperatorKey, installID: testInstallID, q: q, mu: new(sync.Mutex), out: new(bytes.Buffer), errOut: new(bytes.Buffer)}
@@ -140,8 +164,13 @@ func TestAgentParksAndReportsSafeToDelete(t *testing.T) {
 	k, a, q, p, dir := parkAgent(t)
 	key := saveKey(t, dir)
 	a.handle(context.Background(), parkRequest())
-	if got := strings.Join(k.calls, ","); got != "stopApps,unmount" {
+	// The park runs outside the agent's sandbox (hatchyard agent
+	// park-run), and never stops the agent's own service.
+	if got := strings.Join(k.calls, ","); got != "park-run,stopApps,unmount" {
 		t.Fatalf("calls %s", got)
+	}
+	if r, ok := readParkResult(dir, "park-1"); !ok || !r.Parked {
+		t.Fatalf("result %+v %t", r, ok)
 	}
 	rep := onlyReport(t, p)
 	if rep.State != gateway.ParkStateParked || !rep.SafeToDelete || !strings.Contains(rep.Message, "safe to delete") {
@@ -217,7 +246,7 @@ func TestAgentParkFailuresAreNeverSafe(t *testing.T) {
 			}
 		}, "keeps its apps' data on the root disk", "", true},
 		"etcd":          {func(t *testing.T, k *keepDisk, dir string) { parkDeps.etcd = func(string) bool { return true } }, "etcd", "", true},
-		"many machines": {func(t *testing.T, k *keepDisk, dir string) { k.nodes = 2 }, "one machine", "", true},
+		"many machines": {func(t *testing.T, k *keepDisk, dir string) { k.nodes = 2 }, "one machine", "park-run", true},
 		"no recovery key": {func(t *testing.T, k *keepDisk, dir string) {
 			if err := os.Remove(filepath.Join(dir, recoveryKeyFile)); err != nil {
 				t.Fatal(err)
@@ -233,10 +262,20 @@ func TestAgentParkFailuresAreNeverSafe(t *testing.T) {
 				k.k3sUp = false
 				return errors.New("draining the node timed out")
 			}
-		}, "draining the node timed out", "stopApps", false},
+		}, "draining the node timed out", "park-run,stopApps,startAgain", true},
 		"disk stays mounted": {func(t *testing.T, k *keepDisk, dir string) {
 			parkDeps.unmount = func(context.Context, func(string)) error { k.call("unmount"); return errors.New("the disk is busy") }
-		}, "do not delete the server yet", "stopApps,unmount", false},
+		}, "do not delete the server yet", "park-run,stopApps,unmount,startAgain", true},
+		"cannot start again": {func(t *testing.T, k *keepDisk, dir string) {
+			parkDeps.unmount = func(context.Context, func(string)) error { k.call("unmount"); return errors.New("the disk is busy") }
+			parkStartFails = true
+		}, "Someone with a shell on the server must run: sudo hatchyard up --data-disk auto", "park-run,stopApps,unmount,startAgain", false},
+		"the run says nothing": {func(t *testing.T, k *keepDisk, dir string) {
+			agentParkDeps.parkOutside = func(context.Context, string, string, io.Writer) error {
+				k.call("park-run")
+				return errors.New("systemd-run: exit status 1")
+			}
+		}, "ended without saying how it went", "park-run", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			k, a, q, p, dir := parkAgent(t)
@@ -248,6 +287,12 @@ func TestAgentParkFailuresAreNeverSafe(t *testing.T) {
 			}
 			rep := onlyReport(t, p)
 			if rep.State != gateway.ParkStateFailed || rep.SafeToDelete || !strings.Contains(rep.Message, c.want) {
+				t.Fatalf("report %+v", rep)
+			}
+			if rep.ServerStopped != (name == "cannot start again") {
+				t.Fatalf("server_stopped %t", rep.ServerStopped)
+			}
+			if strings.HasSuffix(c.calls, "startAgain") && !parkStartFails && !strings.Contains(rep.Message, "The server was started again") {
 				t.Fatalf("report %+v", rep)
 			}
 			if c.gateway && (len(q.finals) != 1 || q.finals[0].State != "failed" || !strings.Contains(q.finals[0].Message, c.want)) {
@@ -327,6 +372,69 @@ func TestAgentParkChecksTheReportAddress(t *testing.T) {
 	for _, f := range q.finals {
 		if f.State != "failed" || !strings.Contains(f.Message, "nothing was run") {
 			t.Fatalf("final %+v", f)
+		}
+	}
+}
+
+// An agent run by hand shares the server's mounts and parks in its own
+// process. A result left by an earlier park never counts for this one.
+func TestAgentParksInItsOwnProcessWhenRunByHand(t *testing.T) {
+	k, a, _, p, dir := parkAgent(t)
+	saveKey(t, dir)
+	agentParkDeps.underSystemd = func() bool { return false }
+	if err := writeParkResult(dir, parkResult{Request: "park-0", Parked: true}); err != nil {
+		t.Fatal(err)
+	}
+	a.handle(context.Background(), parkRequest())
+	if got := strings.Join(k.calls, ","); got != "stopApps,unmount" {
+		t.Fatalf("calls %s", got)
+	}
+	if rep := onlyReport(t, p); !rep.SafeToDelete {
+		t.Fatalf("report %+v", rep)
+	}
+	k.calls = nil
+	a.afterLoop(context.Background())
+	if len(k.calls) != 0 {
+		t.Fatalf("by hand, the agent stopped a service: %v", k.calls)
+	}
+
+	// A result for another request is not this run's word.
+	_, a, _, p, dir = parkAgent(t)
+	saveKey(t, dir)
+	agentParkDeps.parkOutside = func(_ context.Context, dir, _ string, _ io.Writer) error {
+		return writeParkResult(dir, parkResult{Request: "park-0", Parked: true})
+	}
+	a.handle(context.Background(), parkRequest())
+	if rep := onlyReport(t, p); rep.SafeToDelete || a.parked {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
+// A redirect is not followed and ends the report like a refusal.
+func TestAgentParkReportRedirectIsARefusal(t *testing.T) {
+	_, a, _, p, dir := parkAgent(t)
+	saveKey(t, dir)
+	p.status = func(int) (int, error) { return 302, nil }
+	a.handle(context.Background(), parkRequest())
+	if len(p.sent) != 1 {
+		t.Fatalf("sent %d times", len(p.sent))
+	}
+}
+
+// The report goes to public addresses only: the agent sends from the
+// server's own network.
+func TestParkReportGoesToPublicAddressesOnly(t *testing.T) {
+	for _, s := range []string{"127.0.0.1", "10.42.0.5", "192.168.1.1", "172.16.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fd00:ec2::254", "224.0.0.1"} {
+		if publicIP(net.ParseIP(s)) {
+			t.Errorf("%s counts as public", s)
+		}
+		if err := publicOnly("tcp", net.JoinHostPort(s, "443"), nil); err == nil {
+			t.Errorf("%s was not refused", s)
+		}
+	}
+	for _, s := range []string{"192.0.2.10", "198.51.100.7", "203.0.113.9", "2001:db8::1"} {
+		if !publicIP(net.ParseIP(s)) {
+			t.Errorf("%s does not count as public", s)
 		}
 	}
 }

@@ -72,7 +72,7 @@ var recordDeps = struct {
 // recovery key itself, locks, temporary files and a move's progress.
 func skipConfigFile(name string) bool {
 	switch {
-	case name == recoveryKeyFile, name == moveStateFile, name == upgradeMarkerFile, name == parkedFile, name == restoreMarkerFile:
+	case name == recoveryKeyFile, name == moveStateFile, name == upgradeMarkerFile, name == parkedFile, name == restoreMarkerFile, name == parkResultFile:
 		return true
 	case strings.HasPrefix(name, "."), strings.HasSuffix(name, ".lock"), strings.HasSuffix(name, ".tmp"):
 		return true

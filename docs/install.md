@@ -1041,23 +1041,33 @@ On a server that already runs, it says there is nothing to start.
 ### Park from the console
 
 A console with no shell on the server parks it with a park request in the
-install queue (operator key; the console uses `client.QueuePark`). The
-installer agent then runs the same steps as `sudo hatchyard park`, except
-that it does not stop its own service until the end, and it never makes a
-recovery key (it would show in the request's message): the server must
-have one already.
+install queue (the console uses `client.QueuePark`). The installer agent
+then runs the same steps as `sudo hatchyard park`, except that it does not
+stop its own service until the end, and it never makes a recovery key (it
+would show in the request's message): the server must have one already.
+The agent's service runs in a sandbox with a mount namespace of its own,
+where an unmount would not unmount the disk on the server, so it runs the
+park outside it, in a transient unit (`systemd-run`, unit
+`hatchyard-park`, running `hatchyard agent park-run`; its lines are in
+`journalctl -u hatchyard-park`), and reads that run's outcome from
+`park-result.json` in the config folder. Only that file's word that this
+run unmounted the disk counts as parked.
 
 Park stops k3s, and with it the gateway, and unmounts the disk that holds
 the gateway's database. So the outcome cannot be read from the gateway
 afterwards. Instead the request names a report address, and the agent, which
 runs on the server itself and outlives k3s, sends the outcome there when the
-run ends, signed with the operator key.
+run ends, signed with the server's own operator key.
 
 **Request**
 
+Only the server's own operator key may send it: the key named `operator`,
+the one in `/etc/hatchyard/operator.key`, which the console gets when the
+server registers. The report is signed with that key.
+
 ```
 POST /api/installs
-Authorization: Bearer <operator key>
+Authorization: Bearer <the server's operator key>
 
 { "kind": "park", "action": "run",
   "report_url": "https://console.example.com/api/servers/park-report",
@@ -1066,7 +1076,11 @@ Authorization: Bearer <operator key>
 
 `report_url` is required: `https://`, a domain name (not an IP address or
 `localhost`), no user or password, no `#fragment`, at most 2048 characters.
-Nothing else may be in the body.
+Nothing else may be in the body. The address is shown in full by `GET
+/api/installs`, which observer keys may read, so it must not carry a
+secret: the signature is what proves a report. The agent sends only to a
+public address: a name that leads to the server itself, a private network
+or a link-local address is not sent to.
 
 **Answers from the gateway**
 
@@ -1074,23 +1088,28 @@ Nothing else may be in the body.
 |---|---|---|
 | 201 | the request: `id`, `kind: "park"`, `bundle: "park"`, `report_url`, `state: "pending"`, ... | Queued. Keep `id`; the report carries it. |
 | 400 | `{"error": "..."}` | The body is not a park request as above. Nothing is queued. |
-| 403 | `{"error": "this key is not an operator key"}` | Only an operator key may park. |
+| 403 | `{"error": "this key is not an operator key"}` | Not an operator key. |
+| 403 | `{"error": "Only this server's own operator key (named operator, ...) may park it: ..."}` | Another operator key. |
 | 409 | `{"error": "...", "reason": "no_data_disk"}` | The agent's latest look (under 5 minutes old) says this server keeps its apps' data on the root disk. The error is park's own words. |
 | 409 | `{"error": "a park of this server is already waiting or running; wait for its report"}` | One park at a time. |
+| 409 | `{"error": "This server is being parked: ...", "reason": "parking"}` | Answer to **any other** install request while a park waits, or runs under a lease the agent still renews: it would only run once the server is started again. |
 
-A held workspace (unpaid or ended) can still be parked. While a park is
-waiting or running, the gateway refuses every other install request with
-409 and `"reason": "parking"`: it would only run once the server is started
-again.
+A held workspace (unpaid or ended) can still be parked.
 
 While the gateway still answers, `GET /api/installs` shows the request
 `pending`, then `running` (with the latest line in `progress`, about every
-minute), or `failed` with the reason in `message` when the agent refused it
-or the park stopped while k3s still ran. It never shows `done` for a park
-that ran: by then the gateway is stopped. When a parked server is started
-again, its gateway may hand the request out again; the agent answers it
-"already handled" and does not park again. That answer says nothing about
-deleting.
+minute), or `failed` with the reason in `message`. A `failed` there is
+final: the park did not happen, or the server was started again (see the
+report). Some refusals reach only the gateway, never the report address: a
+request for another install, or one that is not well formed; so read a
+gateway `failed` as the end too.
+
+**Never read the gateway's `done` as safe.** Once a park has run, the
+gateway is gone. When the server is started again (a reboot, or `up
+--data-disk auto` here or on a new server), its gateway still holds the
+request as `running`; once that lease has run out it no longer refuses
+other requests, hands the request out again, and the agent answers it
+`done` or `failed`, "already handled", without parking again.
 
 **The report**
 
@@ -1105,6 +1124,7 @@ X-Hatchyard-Signature: sha256=<hex HMAC-SHA256 of the body, keyed with the opera
   "install_request": "<the id from the 201 answer>",
   "state": "parked",
   "safe_to_delete": true,
+  "server_stopped": false,
   "message": "This server is parked: ... It is safe to delete this server and keep the data disk. ...",
   "at": "2026-12-11T09:00:00Z" }
 ```
@@ -1116,8 +1136,16 @@ mounted or without its marker, no recovery key, another hatchyard command
 running) and every stop part way (the apps did not stop, the setup record
 was not written, the disk would not unmount) is `failed`, with
 `safe_to_delete: false` and park's own words in `message`, saying how the
-server stands and what to do. A refusal is also reported `failed` to the
-gateway, which still answers then.
+server stands and what to do. A `failed` park is also reported to the
+gateway, while it answers.
+
+A park that stopped the apps and then failed starts the server again: it
+binds the disk, starts k3s and lets the apps run, so the gateway answers
+again and the park can be sent again once the cause is fixed; `message`
+says so. Only if that start fails too is `server_stopped` `true`: the apps
+and k3s stay stopped, the gateway does not answer, and someone with a shell
+on the server must run `sudo hatchyard up --data-disk auto`. The console
+shows that server as needing attention; it never deletes it.
 
 The receiver:
 
@@ -1131,14 +1159,19 @@ The receiver:
    `safe_to_delete: true`. It keeps the disk.
 
 The agent tries a report again after a network error, a 5xx, 408 or 429,
-waiting 2 seconds and doubling to a minute, for about 15 minutes; a 4xx ends
-it. A report that never arrives means **not safe**: treat a park with no
-report 45 minutes after the gateway stopped answering as stopped part way,
-and do not delete the server. Someone with a shell on the server can then
-run `sudo hatchyard park`, which says "already parked" when it is.
+waiting 2 seconds and doubling to a minute, for about 15 minutes; a 3xx
+(redirects are not followed) or another 4xx ends it. A report that never
+arrives means **not safe**: treat a park with no report 45 minutes after the
+gateway stopped answering as stopped part way, and do not delete the server.
+Someone with a shell on the server can then run `sudo hatchyard park`, which
+says "already parked" when it is.
 
-After a park that finished, the agent stops its own service; `sudo
-hatchyard up --data-disk auto` starts the server and the agent again.
+After a park that finished, the agent stops its own service. The service
+stays enabled and the disk stays in `/etc/fstab`, so a reboot of a parked
+server mounts the disk and starts k3s and the agent again (the apps stay
+stopped until `sudo hatchyard up --data-disk auto`): the server is then no
+longer parked, and the earlier `safe_to_delete` no longer holds. Delete the
+server soon after the report, and do not reboot it in between.
 
 ### When the server is replaced
 

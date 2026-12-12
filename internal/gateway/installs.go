@@ -224,7 +224,7 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 		}
 	}
 	if in.Kind == "park" {
-		if err := g.checkParkRequest(in); err != nil {
+		if err := g.checkParkRequest(keyName, in); err != nil {
 			return InstallRequest{}, err
 		}
 		in.Bundle = ParkBundle

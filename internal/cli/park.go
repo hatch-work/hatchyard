@@ -38,6 +38,9 @@ var parkDeps = struct {
 	unmount func(ctx context.Context, log func(string)) error
 	// etcd says k3s keeps its state in embedded etcd.
 	etcd func(dir string) bool
+	// startAgain brings a server whose park stopped part way back: binds
+	// k3s's storage to the disk, starts k3s and lets the apps run.
+	startAgain func(ctx context.Context, dir string, log func(string)) error
 }{
 	k3sActive: func(ctx context.Context) bool { return datadisk.New(nil).K3sActive(ctx) },
 	stopApps: func(ctx context.Context, dir string, log func(string)) error {
@@ -55,6 +58,16 @@ var parkDeps = struct {
 	},
 	unmount: func(ctx context.Context, log func(string)) error { return datadisk.New(log).Unmount(ctx) },
 	etcd:    func(dir string) bool { return recordDeps.paths(dir).Etcd() },
+	startAgain: func(ctx context.Context, dir string, log func(string)) error {
+		mv, err := newMover(dir, log)
+		if err != nil {
+			return err
+		}
+		if err := datadisk.New(log).Bind(ctx); err != nil {
+			return err
+		}
+		return mv.Start(ctx)
+	},
 }
 
 // parkedFile is in the config folder (on the root disk) once park has
@@ -166,6 +179,8 @@ type parkRun struct {
 	// busyAdvice follows the refusal when another command holds the
 	// installer lock.
 	busyAdvice string
+	// stopping is called just before the apps start to stop.
+	stopping func()
 	// beforeRecord is called with k3s stopped, just before the setup
 	// record is written, so what it writes to the config folder is in the
 	// record.
@@ -198,6 +213,9 @@ func parkServer(ctx context.Context, p parkRun) error {
 		if err := p.stopAgent(); err != nil {
 			return fmt.Errorf("could not stop the installer agent (%s). Nothing else was changed; run again: %s", sentence(err), p.again)
 		}
+	}
+	if p.stopping != nil {
+		p.stopping()
 	}
 	if err := parkDeps.stopApps(ctx, p.dir, p.log); err != nil {
 		return fmt.Errorf("%s Run again: %s. %s", sentence(err), p.again, startLine)
