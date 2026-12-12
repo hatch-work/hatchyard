@@ -353,6 +353,10 @@ func TestSetAppAllowNetworksKeepsTheList(t *testing.T) {
 	if code != http.StatusOK || len(a.AllowFrom) != 1 || !strings.Contains(raw, `"applies":"unchanged"`) {
 		t.Fatalf("networks alone: %d %s", code, raw)
 	}
+	// Spelled differently, it is still the same mode and keeps the list.
+	if code, _, a, raw := h.patchAllow(t, h.operator, id, map[string]any{"allow_mode": " Networks "}); code != http.StatusOK || len(a.AllowFrom) != 1 {
+		t.Fatalf("Networks alone: %d %s", code, raw)
+	}
 	if code, _, a, raw := h.patchAllow(t, h.operator, id, map[string]any{"allow_mode": "networks", "allow_from": []string{}}); code != http.StatusOK || len(a.AllowFrom) != 0 || a.AllowMode != AllowNetworks {
 		t.Fatalf("an empty list: %d %s", code, raw)
 	}

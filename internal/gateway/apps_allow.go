@@ -103,7 +103,7 @@ func (g *Gateway) planAllow(ctx context.Context, keyName, id, mode string, from 
 	if err != nil {
 		return allowPlan{}, err
 	}
-	if from == nil && mode == AllowNetworks {
+	if from == nil && strings.EqualFold(strings.TrimSpace(mode), AllowNetworks) {
 		from = slices.Clone(cur.AllowFrom)
 	}
 	if from == nil {
