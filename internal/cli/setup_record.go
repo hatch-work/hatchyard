@@ -72,7 +72,7 @@ var recordDeps = struct {
 // recovery key itself, locks, temporary files and a move's progress.
 func skipConfigFile(name string) bool {
 	switch {
-	case name == recoveryKeyFile, name == moveStateFile, name == upgradeMarkerFile:
+	case name == recoveryKeyFile, name == moveStateFile, name == upgradeMarkerFile, name == parkedFile, name == restoreMarkerFile:
 		return true
 	case strings.HasPrefix(name, "."), strings.HasSuffix(name, ".lock"), strings.HasSuffix(name, ".tmp"):
 		return true
@@ -184,19 +184,23 @@ type facts struct {
 
 // gatherFacts asks the cluster. When it does not answer (k3s stopped), the
 // node keeps the name of the record before, or the machine's hostname,
-// which is k3s's node name unless it was set.
-func gatherFacts(ctx context.Context, dir string, cfg *config.Install) facts {
+// which is k3s's node name unless it was set. A cluster of more than one
+// machine is refused (cluster.ErrNotOneMachine).
+func gatherFacts(ctx context.Context, dir string, cfg *config.Install) (facts, error) {
 	node, version, vols, err := recordDeps.facts(ctx, cfg)
+	if errors.Is(err, cluster.ErrNotOneMachine) {
+		return facts{}, err
+	}
 	if err == nil && node != "" {
-		return facts{node: node, version: version, vols: vols}
+		return facts{node: node, version: version, vols: vols}, nil
 	}
 	if key, kerr := loadRecoveryKey(dir); kerr == nil {
 		if o, oerr := setuprecord.Open(recordDeps.layout().SetupRecord(), key, ""); oerr == nil && o.Manifest.NodeName != "" {
-			return facts{node: o.Manifest.NodeName, version: o.Manifest.K3sVersion, vols: volsOf(o.Manifest)}
+			return facts{node: o.Manifest.NodeName, version: o.Manifest.K3sVersion, vols: volsOf(o.Manifest)}, nil
 		}
 	}
 	h, _ := recordDeps.hostname()
-	return facts{node: strings.ToLower(h)}
+	return facts{node: strings.ToLower(h)}, nil
 }
 
 func volsOf(m setuprecord.Manifest) []cluster.VolumeFolder {
@@ -257,7 +261,10 @@ func writeSetupRecord(ctx context.Context, dir string, cfg *config.Install, park
 		return err
 	}
 	if f == nil {
-		got := gatherFacts(ctx, dir, cfg)
+		got, err := gatherFacts(ctx, dir, cfg)
+		if err != nil {
+			return err
+		}
 		f = &got
 	}
 	h := setuprecord.Header{WrittenBy: Version, WrittenAt: recordDeps.now().UTC(), Domain: cfg.Domain, IPMode: cfg.IPMode(), Parked: parked}

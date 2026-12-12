@@ -49,6 +49,8 @@ var restoreDeps = struct {
 	installAgent func(dir string, io IO) error
 	// folderExists says a volume's folder is on the disk.
 	folderExists func(folder string) bool
+	// running says k3s runs and the data disk is mounted and bound.
+	running func(ctx context.Context) bool
 }{
 	stdin:        os.Stdin,
 	terminal:     func() bool { return term.IsTerminal(int(os.Stdin.Fd())) },
@@ -89,6 +91,10 @@ var restoreDeps = struct {
 	folderExists: func(folder string) bool {
 		return fileExists(filepath.Join(datadisk.DefaultLayout().DiskStorage(), folder))
 	},
+	running: func(ctx context.Context) bool {
+		st, err := diskDeps.status()
+		return err == nil && st.Mounted && st.Bound && datadisk.New(nil).K3sActive(ctx)
+	},
 }
 
 // fromDisk is what up --data-disk was given.
@@ -96,6 +102,8 @@ type fromDisk struct {
 	spec, domain, ip, keyFile string
 	dir                       string
 	allowUntestedOS           bool
+	// key is the recovery key, when up has read it already.
+	key *setuprecord.Key
 }
 
 // upFromDisk is up --data-disk's part on a server Hatchyard knows, or
@@ -112,7 +120,14 @@ func upFromDisk(io IO, f fromDisk) (code int, handled bool) {
 		if f.domain != "" && f.domain != in.Domain {
 			return fail2(io, fmt.Sprintf("Hatchyard is already installed here for %s, so up does not change its domain. To move it to %s, run: sudo hatchyard move --domain %s", in.Domain, f.domain, f.domain)), true
 		}
-		return startFromDisk(io, f, in, nil), true
+		if restoreDeps.running(context.Background()) && !fileExists(filepath.Join(f.dir, parkedFile)) {
+			if f.domain != "" {
+				return 0, false // up says what it says to an installed server
+			}
+			fmt.Fprintf(io.Stdout, "The server of %s runs, with its data disk mounted; there is nothing to start. To change its settings, run: sudo hatchyard upgrade\n", in.Domain)
+			return 0, true
+		}
+		return startFromDisk(io, f, in, nil, nil), true
 	case err != nil && !errors.Is(err, config.ErrNotInstalled) && !restoring:
 		return fail(io, err), true
 	}
@@ -121,7 +136,11 @@ func upFromDisk(io IO, f fromDisk) (code int, handled bool) {
 		// on it (restoreOnto).
 		return 0, false
 	}
-	// A new server, or a restore that was cut off: the disk first.
+	// A new server, or a restore that was cut off: the disk first. A
+	// machine with a k3s of its own is refused before the disk is mounted.
+	if !restoring && hasOwnK3s(f.dir) {
+		return fail2(io, ownK3sRefusal+" Nothing was changed"), true
+	}
 	if err := checkDataDiskFlag(f.spec, true); err != nil {
 		return fail2(io, err.Error()), true
 	}
@@ -163,14 +182,15 @@ func upFromDisk(io IO, f fromDisk) (code int, handled bool) {
 // restoreOnto brings the server whose record h is on the mounted data disk
 // back on this machine: its files, then the start.
 func restoreOnto(ctx context.Context, io IO, f fromDisk, h setuprecord.Header, disk *config.DataDisk, log func(string)) int {
-	if err := restoreFiles(ctx, io, f, h, disk, log); err != nil {
+	m, err := restoreFiles(ctx, io, f, h, disk, log)
+	if err != nil {
 		return fail(io, err)
 	}
 	in, err := config.LoadInstall(f.dir)
 	if err != nil {
 		return fail(io, err)
 	}
-	return startFromDisk(io, f, in, &h)
+	return startFromDisk(io, f, in, &h, &m)
 }
 
 // recordOnDisk reads the header of the setup record on the mounted data
@@ -187,33 +207,46 @@ func recordOnDisk() (h setuprecord.Header, found bool, err error) {
 // anything is written.
 func recordRefusal(f fromDisk, h setuprecord.Header) error {
 	if err := h.Check(); err != nil {
-		return fmt.Errorf("%s Nothing was changed on this server", sentence(err))
+		return fmt.Errorf("%s Nothing on the data disk or of k3s was changed", sentence(err))
 	}
 	if newerRelease(h.WrittenBy, Version) {
-		return fmt.Errorf("The setup record on the data disk was written by Hatchyard %s, which is newer than this one (%s). Install Hatchyard %s or newer on this server, then run the same command again. Nothing was changed on this server", h.WrittenBy, Version, h.WrittenBy)
+		return fmt.Errorf("The setup record on the data disk was written by Hatchyard %s, which is newer than this one (%s). Install Hatchyard %s or newer on this server, then run the same command again. Nothing on the data disk or of k3s was changed", h.WrittenBy, Version, h.WrittenBy)
+	}
+	if f.ip != "" {
+		return fmt.Errorf("The data disk holds the server of %s, which comes back on its domain, not on an IP address: leave out --ip. Nothing on the data disk or of k3s was changed", h.Domain)
 	}
 	if h.IPMode {
-		return errors.New("The setup record on the data disk is of a server with no domain (IP mode), which Hatchyard cannot bring back yet. Nothing was changed on this server")
+		return errors.New("The setup record on the data disk is of a server with no domain (IP mode), which Hatchyard cannot bring back yet. Nothing on the data disk or of k3s was changed")
 	}
 	if f.domain != "" && f.domain != h.Domain {
-		return fmt.Errorf("The data disk holds the server of %s, not %s. Bring it back on its own domain first (leave out --domain, or use --domain %s), then move it with: sudo hatchyard move --domain %s. Nothing was changed on this server", h.Domain, f.domain, h.Domain, f.domain)
+		return fmt.Errorf("The data disk holds the server of %s, not %s. Bring it back on its own domain first (leave out --domain, or use --domain %s), then move it with: sudo hatchyard move --domain %s. Nothing on the data disk or of k3s was changed", h.Domain, f.domain, h.Domain, f.domain)
 	}
 	return nil
+}
+
+// ownK3sRefusal refuses a machine that has a k3s of its own.
+const ownK3sRefusal = "This server already has Kubernetes (k3s) with a datastore of its own, which bringing a server back from its disk would overwrite. Use a new server, with only the data disk attached."
+
+// hasOwnK3s says this machine has a k3s or a k3s datastore of its own.
+func hasOwnK3s(dir string) bool {
+	return restoreDeps.k3sInstalled() || recordDeps.paths(dir).HasDatastore()
 }
 
 // restoreFiles puts the record's files back on a new server: k3s's
 // datastore, token, certificates and settings, the node's password and
 // name, then Hatchyard's config folder with the install config last.
-func restoreFiles(ctx context.Context, io IO, f fromDisk, h setuprecord.Header, disk *config.DataDisk, log func(string)) error {
+// Every check runs before anything is written; from the restore marker
+// on, a run cut off is finished by the same command.
+func restoreFiles(ctx context.Context, io IO, f fromDisk, h setuprecord.Header, disk *config.DataDisk, log func(string)) (setuprecord.Manifest, error) {
+	var none setuprecord.Manifest
+	const unchanged = " Nothing on the data disk or of k3s was changed"
 	if err := recordRefusal(f, h); err != nil {
-		return err
+		return none, err
 	}
 	marker := filepath.Join(f.dir, restoreMarkerFile)
 	p := recordDeps.paths(f.dir)
-	// A machine with a k3s of its own is not a new server: its state
-	// would be overwritten. A restore cut off is (the marker).
-	if !fileExists(marker) && (restoreDeps.k3sInstalled() || p.HasDatastore()) {
-		return errors.New("This server already has Kubernetes (k3s) with a datastore of its own, which bringing a server back from its disk would overwrite. Use a new server, with only the data disk attached. Nothing was changed")
+	if !fileExists(marker) && hasOwnK3s(f.dir) {
+		return none, errors.New(ownK3sRefusal + unchanged)
 	}
 	when := h.WrittenAt.Local().Format("2006-01-02 15:04")
 	state := "while it ran (its last copy)"
@@ -221,60 +254,70 @@ func restoreFiles(ctx context.Context, io IO, f fromDisk, h setuprecord.Header, 
 		state = "when it was parked"
 	}
 	log(fmt.Sprintf("The data disk holds the server of %s, as it was %s on %s.", h.Domain, state, when))
-	key, err := recoveryKeyFor(io, f.keyFile)
+	key, err := recoveryKeyFor(io, f)
 	if err != nil {
-		return err
+		return none, err
 	}
 	if h.KeyID != key.ID() {
-		return errors.New("This is not the recovery key of this data disk: it opens another server's setup record. Nothing was changed")
+		return none, errors.New("This is not the recovery key of this data disk: it opens another server's setup record." + unchanged)
 	}
-	if err := prepareConfigDir(f.dir); err != nil {
-		return err
-	}
-	if err := writeFile0600(marker, []byte("A restore from the data disk is putting files back. Run the same hatchyard up command again to finish it.\n")); err != nil {
-		return err
-	}
-	if err := p.ClearDatastoreJournal(); err != nil {
-		return fmt.Errorf("could not clear k3s's old datastore journal: %v", err)
-	}
-	log("Opening the setup record and putting k3s's datastore back…")
-	o, err := setuprecord.Open(recordDeps.layout().SetupRecord(), key, p.Datastore())
+	// First a read with nothing written, to check what the record holds.
+	log("Opening the setup record…")
+	o, err := setuprecord.Open(recordDeps.layout().SetupRecord(), key, "")
 	switch {
 	case errors.Is(err, setuprecord.ErrWrongKey):
-		return errors.New("This is not the recovery key of this data disk. Nothing was changed")
+		return none, errors.New("This is not the recovery key of this data disk." + unchanged)
 	case errors.Is(err, setuprecord.ErrDamaged):
-		return fmt.Errorf("%s It cannot be used to bring the server back; restore it from a backup instead (hatchyard backup restore)", sentence(err))
+		return none, fmt.Errorf("%s It cannot be used to bring the server back; restore the apps from a backup instead (hatchyard backup restore).%s", sentence(err), unchanged)
 	case err != nil:
-		return err
+		return none, err
 	}
 	if !o.Datastore {
-		return errors.New("the setup record holds no k3s datastore, so the server cannot be brought back from it")
+		return none, errors.New("The setup record holds no k3s datastore, so the server cannot be brought back from it." + unchanged)
 	}
 	if newerK3s(o.Manifest.K3sVersion, cluster.K3sVersion) {
-		return fmt.Errorf("The server ran k3s %s, newer than the k3s %s this Hatchyard installs, and a datastore cannot go back to an older k3s. Install the Hatchyard that wrote the record (%s) or newer, then run again", o.Manifest.K3sVersion, cluster.K3sVersion, h.WrittenBy)
+		return none, fmt.Errorf("The server ran k3s %s, newer than the k3s %s this Hatchyard installs, and a datastore cannot go back to an older k3s. Install the Hatchyard that wrote the record (%s) or newer, then run again.%s", o.Manifest.K3sVersion, cluster.K3sVersion, h.WrittenBy, unchanged)
+	}
+	if err := checkNodeName(o.Manifest.NodeName); err != nil {
+		return none, fmt.Errorf("%s%s", sentence(err), unchanged)
 	}
 	cfgBytes, rest, err := splitInstallConfig(o.Config)
 	if err != nil {
-		return err
+		return none, fmt.Errorf("%s%s", sentence(err), unchanged)
 	}
 	var saved config.Install
 	if err := yaml.Unmarshal(cfgBytes, &saved); err != nil {
-		return fmt.Errorf("the setup record's install config is not valid: %v", err)
+		return none, fmt.Errorf("The setup record's install config is not valid: %v.%s", err, unchanged)
+	}
+
+	// Now the files: from here a run cut off is finished by running again.
+	if err := prepareConfigDir(f.dir); err != nil {
+		return none, err
+	}
+	if err := writeFile0600(marker, []byte("A restore from the data disk is putting files back. Run the same hatchyard up command again to finish it.\n")); err != nil {
+		return none, err
+	}
+	if err := p.ClearDatastoreJournal(); err != nil {
+		return none, fmt.Errorf("could not clear k3s's old datastore journal: %v", err)
+	}
+	log("Putting k3s's datastore back…")
+	if o, err = setuprecord.Open(recordDeps.layout().SetupRecord(), key, p.Datastore()); err != nil {
+		return none, err
 	}
 	extra := dnsTokenPaths(&saved)
 	log("Putting k3s's token, certificates and settings back…")
 	if err := p.PutHost(o, extra); err != nil {
-		return err
+		return none, err
 	}
 	if err := keepNodeName(p, o.Manifest.NodeName, log); err != nil {
-		return err
+		return none, err
 	}
 	if err := saveRecoveryKey(f.dir, key); err != nil {
-		return err
+		return none, err
 	}
 	log("Putting Hatchyard's settings and keys back in " + f.dir + "…")
 	if err := p.PutConfig(rest); err != nil {
-		return err
+		return none, err
 	}
 	// The install config last: from now on this server is installed.
 	if saved.Bundles == nil {
@@ -282,12 +325,12 @@ func restoreFiles(ctx context.Context, io IO, f fromDisk, h setuprecord.Header, 
 	}
 	saved.DataDisk = disk
 	if err := config.SaveInstall(f.dir, &saved); err != nil {
-		return err
+		return none, err
 	}
 	if err := os.Remove(marker); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return none, err
 	}
-	return nil
+	return o.Manifest, nil
 }
 
 // splitInstallConfig takes the install config out of the record's config
@@ -317,11 +360,8 @@ const installConfigFile = "hatchyard.yaml"
 // keepNodeName makes k3s on this machine keep the old node's name, which
 // its volumes are pinned to, when the hostname is another one.
 func keepNodeName(p setuprecord.Paths, node string, log func(string)) error {
-	if node == "" {
-		return errors.New("the setup record does not name the server's node, so its volumes could not be found again")
-	}
-	if !nodeNameRe.MatchString(node) {
-		return fmt.Errorf("the setup record names the node %q, which is not a name k3s takes", node)
+	if err := checkNodeName(node); err != nil {
+		return err
 	}
 	h, _ := recordDeps.hostname()
 	if strings.ToLower(h) == node {
@@ -331,10 +371,25 @@ func keepNodeName(p setuprecord.Paths, node string, log func(string)) error {
 	return p.PutNodeName(node)
 }
 
+// checkNodeName checks the record's node name, which k3s is given.
+func checkNodeName(node string) error {
+	if node == "" {
+		return errors.New("the setup record does not name the server's node, so its volumes could not be found again")
+	}
+	if !nodeNameRe.MatchString(node) {
+		return fmt.Errorf("the setup record names the node %q, which is not a name k3s takes", node)
+	}
+	return nil
+}
+
 // recoveryKeyFor reads the recovery key: from --recovery-key-file, or
 // asked for on the terminal without showing it. Never from the command
 // line.
-func recoveryKeyFor(io IO, keyFile string) (setuprecord.Key, error) {
+func recoveryKeyFor(io IO, f fromDisk) (setuprecord.Key, error) {
+	if f.key != nil {
+		return *f.key, nil
+	}
+	keyFile := f.keyFile
 	if keyFile != "" {
 		return readRecoveryKeyFile(keyFile)
 	}
@@ -353,8 +408,9 @@ func recoveryKeyFor(io IO, keyFile string) (setuprecord.Key, error) {
 // startFromDisk brings an installed server with a data disk up: the disk
 // mounted and bound, k3s started (installed on a restore), the apps let
 // run, the agent started, the gateway's answer waited for, and the setup
-// record written again. restored is the record's header after a restore.
-func startFromDisk(io IO, f fromDisk, in *config.Install, restored *setuprecord.Header) int {
+// record written again. restored and m are the record's header and
+// manifest after a restore.
+func startFromDisk(io IO, f fromDisk, in *config.Install, restored *setuprecord.Header, m *setuprecord.Manifest) int {
 	if err := checkDataDiskFlag(f.spec, in.Kubeconfig == cluster.K3sKubeconfig); err != nil {
 		return fail2(io, err.Error())
 	}
@@ -374,6 +430,9 @@ func startFromDisk(io IO, f fromDisk, in *config.Install, restored *setuprecord.
 	disk, err := diskDeps.ensure(ctx, spec, in.DataDisk.UUID, log)
 	if err != nil {
 		return fail(io, fmt.Errorf("The data disk is not right: %s", sentence(err)))
+	}
+	if err := os.Remove(filepath.Join(f.dir, parkedFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fail(io, err)
 	}
 	if *disk != *in.DataDisk {
 		if err := updateInstall(f.dir, func(c *config.Install) { c.DataDisk = disk }); err != nil {
@@ -395,10 +454,10 @@ func startFromDisk(io IO, f fromDisk, in *config.Install, restored *setuprecord.
 		}
 		log("Not every app runs yet: " + sentence(err) + " They keep starting on their own; check with: hatchyard status")
 	}
-	if restored != nil {
-		checkFolders(ctx, f.dir, log)
+	if m != nil {
+		checkFolders(*m, log)
 	}
-	if fileExists(agentDeps.unitPath) || (restored != nil && agentWasService(f.dir)) {
+	if fileExists(agentDeps.unitPath) || (m != nil && m.Agent) {
 		log("Starting the installer agent…")
 		if err := restoreDeps.installAgent(f.dir, io); err != nil {
 			log(sentence(err))
@@ -422,30 +481,11 @@ func startFromDisk(io IO, f fromDisk, in *config.Install, restored *setuprecord.
 	return 0
 }
 
-// agentWasService says the restored record had the installer agent run as
-// a service.
-func agentWasService(dir string) bool {
-	key, err := loadRecoveryKey(dir)
-	if err != nil {
-		return false
-	}
-	o, err := setuprecord.Open(recordDeps.layout().SetupRecord(), key, "")
-	return err == nil && o.Manifest.Agent
-}
-
 // checkFolders says which volumes in the record have no folder on the
 // disk. Nothing is made or deleted.
-func checkFolders(ctx context.Context, dir string, log func(string)) {
-	key, err := loadRecoveryKey(dir)
-	if err != nil {
-		return
-	}
-	o, err := setuprecord.Open(recordDeps.layout().SetupRecord(), key, "")
-	if err != nil || ctx.Err() != nil {
-		return
-	}
+func checkFolders(m setuprecord.Manifest, log func(string)) {
 	var missing []string
-	for _, v := range o.Manifest.Volumes {
+	for _, v := range m.Volumes {
 		if !restoreDeps.folderExists(v.Folder) {
 			missing = append(missing, v.Namespace+"/"+v.Name)
 		}

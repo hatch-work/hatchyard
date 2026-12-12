@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"sort"
@@ -17,6 +18,10 @@ import (
 
 // K3sStorageDir is k3s's local-path storage folder.
 const K3sStorageDir = "/var/lib/rancher/k3s/storage"
+
+// ErrNotOneMachine is SetupFacts's answer for a cluster of more than one
+// machine, whose volumes are not all on this server's data disk.
+var ErrNotOneMachine = errors.New("a setup record holds a server of one machine only, since the volumes on other machines are not on this server's data disk")
 
 // VolumeFolder is a claim and its volume's folder under K3sStorageDir.
 type VolumeFolder struct {
@@ -33,7 +38,7 @@ func (k *Kube) SetupFacts(ctx context.Context) (node, version string, vols []Vol
 		return "", "", nil, fmt.Errorf("could not list the cluster's nodes: %w", err)
 	}
 	if len(nodes.Items) != 1 {
-		return "", "", nil, fmt.Errorf("this cluster has %d machines; a setup record holds a server of one machine", len(nodes.Items))
+		return "", "", nil, fmt.Errorf("this cluster has %d machines: %w", len(nodes.Items), ErrNotOneMachine)
 	}
 	node, version = nodes.Items[0].Name, nodes.Items[0].Status.NodeInfo.KubeletVersion
 	pvs, err := k.typed.CoreV1().PersistentVolumes().List(ctx, metav1.ListOptions{})

@@ -906,13 +906,19 @@ It stops the installer agent, then every app gently (as a drain does) and
 k3s, writes the setup record with k3s stopped, flushes the disk and
 unmounts it. Nothing is deleted. When it says so, it is safe to delete the
 server at your provider and keep the disk. Running `park` again on a parked
-server says it is parked and does nothing.
+server says it is parked and does nothing. When the disk is unmounted for
+another reason (it did not mount at boot), `park` says not to delete the
+server, since nothing shows its setup record is up to date. A server of
+more than one machine cannot be parked. If an installer agent runs in a
+terminal rather than as the service, stop it before `park`.
 
 To start it again on the same server:
 
 ```sh
 sudo hatchyard up --data-disk auto
 ```
+
+On a server that already runs, it says there is nothing to start.
 
 ### When the server is replaced
 

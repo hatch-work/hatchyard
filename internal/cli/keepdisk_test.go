@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,7 @@ type keepDisk struct {
 	k3sUp       bool // k3s runs
 	diskState   datadisk.State
 	appsErr     error
+	nodes       int // machines in the cluster; 0 is 1
 }
 
 func (k *keepDisk) call(s string) { k.calls = append(k.calls, s) }
@@ -53,15 +55,23 @@ func installKeepDisk(t *testing.T) (*keepDisk, *fakeUpCluster, *fakeDisk) {
 		p.Root = k.root
 		return p
 	}
+	// The disk's files are seen only while it is mounted.
+	unmounted := t.TempDir()
 	recordDeps.layout = func() datadisk.Layout {
 		l := datadisk.DefaultLayout()
 		l.MountPoint = k.mount
+		if !k.diskState.Mounted {
+			l.MountPoint = unmounted
+		}
 		return l
 	}
 	recordDeps.diskStatus = func() (datadisk.State, error) { return k.diskState, nil }
 	recordDeps.facts = func(ctx context.Context, cfg *config.Install) (string, string, []cluster.VolumeFolder, error) {
 		if !k.k3sUp {
 			return "", "", nil, errors.New("k3s does not answer")
+		}
+		if k.nodes > 1 {
+			return "", "", nil, fmt.Errorf("this cluster has %d machines: %w", k.nodes, cluster.ErrNotOneMachine)
 		}
 		return "old-node", "v1.37.2+k3s1", []cluster.VolumeFolder{{Namespace: "app-blog", Name: "data", Folder: "pvc-1_app-blog_data", Size: "1Gi"}}, nil
 	}
@@ -76,6 +86,7 @@ func installKeepDisk(t *testing.T) (*keepDisk, *fakeUpCluster, *fakeDisk) {
 	restoreDeps.letAppsRun = func(context.Context, func(string)) error { k.call("letAppsRun"); return k.appsErr }
 	restoreDeps.installAgent = func(dir string, io IO) error { k.call("installAgent"); return nil }
 	restoreDeps.folderExists = func(string) bool { return true }
+	restoreDeps.running = func(context.Context) bool { return k.k3sUp && k.diskState.Mounted }
 	agentDeps.unitPath = filepath.Join(t.TempDir(), "hatchyard-agent.service")
 	agentDeps.systemctl = func(args ...string) error { k.call("systemctl " + strings.Join(args, " ")); return nil }
 	parkDeps.k3sActive = func(context.Context) bool { return k.k3sUp }
@@ -94,6 +105,15 @@ func installKeepDisk(t *testing.T) (*keepDisk, *fakeUpCluster, *fakeDisk) {
 	}
 	parkDeps.etcd = func(string) bool { return false }
 	disk.state = k.diskState
+	ensure := diskDeps.ensure
+	diskDeps.ensure = func(ctx context.Context, spec, uuid string, log func(string)) (*config.DataDisk, error) {
+		d, err := ensure(ctx, spec, uuid, log)
+		if err == nil {
+			k.diskState = datadisk.State{Mounted: true, Marker: true, Bound: true}
+			disk.state = k.diskState
+		}
+		return d, err
+	}
 	upDeps.ensureK3s = func(ctx context.Context, log func(string)) (string, error) {
 		k.call("ensureK3s")
 		k.k3s, k.k3sUp = true, true
@@ -101,6 +121,9 @@ func installKeepDisk(t *testing.T) (*keepDisk, *fakeUpCluster, *fakeDisk) {
 	}
 	return k, up, disk
 }
+
+// record is the setup record's path on the disk, mounted or not.
+func (k *keepDisk) record() string { return filepath.Join(k.mount, "setup", "record") }
 
 func (k *keepDisk) put(t *testing.T, name, data string) {
 	t.Helper()
@@ -197,11 +220,11 @@ func TestParkStopsAppsWritesTheRecordThenUnmounts(t *testing.T) {
 	if !strings.Contains(out, "safe to delete this server and keep the data disk") || !strings.Contains(out, "up --data-disk auto") {
 		t.Fatalf("out:\n%s", out)
 	}
-	h, err := setuprecord.ReadHeader(recordDeps.layout().SetupRecord())
+	h, err := setuprecord.ReadHeader(k.record())
 	if err != nil || !h.Parked || h.Domain != "example.com" {
 		t.Fatalf("header %+v %v", h, err)
 	}
-	o, err := setuprecord.Open(recordDeps.layout().SetupRecord(), key, "")
+	o, err := setuprecord.Open(k.record(), key, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,11 +350,11 @@ func TestUpBringsAParkedServerBackOnANewMachine(t *testing.T) {
 	if h, err := setuprecord.ReadHeader(recordDeps.layout().SetupRecord()); err != nil || h.Parked {
 		t.Fatalf("record after restore %+v %v", h, err)
 	}
-	// Running it again is the start of an installed server.
+	// Running it again on the running server starts nothing again.
 	k.calls = nil
-	code, _, errOut = run(t, "up", "--data-disk", "auto", "--config-dir", dir)
-	if code != 0 || !strings.Contains(errOut, "Mounting the data disk") {
-		t.Fatalf("again: %d %s", code, errOut)
+	code, out, errOut = run(t, "up", "--data-disk", "auto", "--config-dir", dir)
+	if code != 0 || !strings.Contains(out, "nothing to start") || len(k.calls) != 0 {
+		t.Fatalf("again: %d %s %s %v", code, out, errOut, k.calls)
 	}
 }
 
@@ -517,5 +540,124 @@ func TestReleaseCompare(t *testing.T) {
 		if got := newerRelease(c.a, c.b); got != c.want {
 			t.Errorf("newerRelease(%s, %s) = %v", c.a, c.b, got)
 		}
+	}
+}
+
+func TestParkDoesNotSaySafeWithoutItsNote(t *testing.T) {
+	k, _, disk := installKeepDisk(t)
+	dir := oldServer(t, k)
+	saveKey(t, dir)
+	// The disk did not mount at boot, so k3s is held stopped: not parked.
+	k.k3sUp = false
+	k.diskState = datadisk.State{}
+	disk.state = k.diskState
+	code, out, errOut := run(t, "park", "--config-dir", dir)
+	if code == 0 || strings.Contains(out, "safe to delete") || !strings.Contains(errOut, "do not delete this server") {
+		t.Fatalf("exit %d: %s %s", code, out, errOut)
+	}
+}
+
+func TestParkRefusesAClusterOfManyMachines(t *testing.T) {
+	k, _, _ := installKeepDisk(t)
+	dir := oldServer(t, k)
+	saveKey(t, dir)
+	k.nodes = 2
+	code, _, errOut := run(t, "park", "--config-dir", dir)
+	if code == 0 || !strings.Contains(errOut, "one machine") || len(k.calls) != 0 {
+		t.Fatalf("exit %d: %s %v", code, errOut, k.calls)
+	}
+	if fileExists(k.record()) {
+		t.Fatal("a record was written")
+	}
+}
+
+// parkedThenNew parks the old server and returns a new machine's config
+// folder and a file with the recovery key.
+func parkedThenNew(t *testing.T, k *keepDisk) (dir, keyPath string) {
+	t.Helper()
+	old := oldServer(t, k)
+	key := saveKey(t, old)
+	if code, _, errOut := run(t, "park", "--config-dir", old); code != 0 {
+		t.Fatal(errOut)
+	}
+	return k.newMachine(t), keyFile(t, key)
+}
+
+func (k *keepDisk) assertNothingWritten(t *testing.T, dir, what string) {
+	t.Helper()
+	if fileExists(filepath.Join(dir, restoreMarkerFile)) || fileExists(filepath.Join(dir, installConfigFile)) {
+		t.Errorf("%s: the config folder was written", what)
+	}
+	if fileExists(filepath.Join(k.root, "var", "lib", "rancher", "k3s", "server", "db", "state.db")) {
+		t.Errorf("%s: a datastore was put back", what)
+	}
+	if k.called("ensureK3s") {
+		t.Errorf("%s: k3s was installed", what)
+	}
+}
+
+func TestRestoreRefusesANewerK3sBeforeWritingAnything(t *testing.T) {
+	k, _, _ := installKeepDisk(t)
+	facts := recordDeps.facts
+	recordDeps.facts = func(ctx context.Context, cfg *config.Install) (string, string, []cluster.VolumeFolder, error) {
+		n, _, v, err := facts(ctx, cfg)
+		return n, "v1.99.0+k3s1", v, err
+	}
+	dir, kf := parkedThenNew(t, k)
+	code, _, errOut := run(t, "up", "--data-disk", "auto", "--config-dir", dir, "--recovery-key-file", kf)
+	if code == 0 || !strings.Contains(errOut, "newer than the k3s") {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	k.assertNothingWritten(t, dir, "newer k3s")
+}
+
+func TestRestoreRefusesADamagedRecordBeforeWritingAnything(t *testing.T) {
+	k, _, _ := installKeepDisk(t)
+	dir, kf := parkedThenNew(t, k)
+	b, err := os.ReadFile(k.record())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b[len(b)-20] ^= 0xff
+	if err := os.WriteFile(k.record(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := run(t, "up", "--data-disk", "auto", "--config-dir", dir, "--recovery-key-file", kf)
+	if code == 0 || !strings.Contains(errOut, "backup") {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	k.assertNothingWritten(t, dir, "damaged record")
+}
+
+func TestRestoreRefusesAMachineWithItsOwnK3sBeforeTheDisk(t *testing.T) {
+	k, _, disk := installKeepDisk(t)
+	dir, kf := parkedThenNew(t, k)
+	k.k3s = true
+	before := len(disk.ensured)
+	code, _, errOut := run(t, "up", "--data-disk", "auto", "--config-dir", dir, "--recovery-key-file", kf)
+	if code == 0 || !strings.Contains(errOut, "already has Kubernetes") || len(disk.ensured) != before {
+		t.Fatalf("exit %d: %s; ensured %v", code, errOut, disk.ensured)
+	}
+	k.assertNothingWritten(t, dir, "own k3s")
+}
+
+func TestRestoreCutOffIsFinishedByRunningAgain(t *testing.T) {
+	k, _, _ := installKeepDisk(t)
+	dir, kf := parkedThenNew(t, k)
+	// A run cut off after the marker: part of k3s's files are back.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, restoreMarkerFile), []byte("cut off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k.put(t, "/var/lib/rancher/k3s/server/db/state.db", "half written")
+	k.put(t, "/var/lib/rancher/k3s/server/token", "K10token\n")
+	code, out, errOut := run(t, "up", "--data-disk", "auto", "--config-dir", dir, "--recovery-key-file", kf)
+	if code != 0 || !strings.Contains(out, "is back on this machine") {
+		t.Fatalf("exit %d: %s %s", code, out, errOut)
+	}
+	if fileExists(filepath.Join(dir, restoreMarkerFile)) {
+		t.Fatal("the marker is left")
 	}
 }

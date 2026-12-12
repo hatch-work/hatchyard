@@ -20,6 +20,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 	"github.com/hatch-work/hatchyard/internal/ports"
+	"github.com/hatch-work/hatchyard/internal/setuprecord"
 )
 
 // acmeEmailCheck checks an email that up or move gives to Let's Encrypt.
@@ -140,6 +141,16 @@ func runUp(args []string, io IO) int {
 		if handled {
 			return code
 		}
+	}
+	// A given recovery key is read now, before anything is installed; a
+	// restore found below uses the same key.
+	var givenKey *setuprecord.Key
+	if *recoveryKeyF != "" {
+		k, err := readRecoveryKeyFile(*recoveryKeyF)
+		if err != nil {
+			return fail2(io, sentence(err)+" Nothing was installed.")
+		}
+		givenKey = &k
 	}
 
 	// 1. Check everything that needs no cluster first.
@@ -349,7 +360,7 @@ func runUp(args []string, io IO) int {
 			return fail(io, fmt.Errorf("%s Nothing else was installed.", sentence(err)))
 		}
 		if found {
-			return restoreOnto(ctx, io, fromDisk{spec: *dataDisk, domain: *domain, keyFile: *recoveryKeyF, dir: cfgDir, allowUntestedOS: *allowUntestedOS}, h, disk, log)
+			return restoreOnto(ctx, io, fromDisk{spec: *dataDisk, domain: *domain, ip: *ipFlag, key: givenKey, dir: cfgDir, allowUntestedOS: *allowUntestedOS}, h, disk, log)
 		}
 	}
 
@@ -500,12 +511,8 @@ func runUp(args []string, io IO) int {
 	// 7c. With a data disk: the recovery key that seals the setup record
 	// (given by the console, or made and shown once), and the record.
 	if disk != nil {
-		if *recoveryKeyF != "" {
-			k, err := readRecoveryKeyFile(*recoveryKeyF)
-			if err == nil {
-				err = saveRecoveryKey(cfgDir, k)
-			}
-			if err != nil {
+		if givenKey != nil {
+			if err := saveRecoveryKey(cfgDir, *givenKey); err != nil {
 				return fail(io, fmt.Errorf("%s Then run again: %s", sentence(err), rerun))
 			}
 		} else if _, err := ensureRecoveryKey(io, cfgDir); err != nil {
