@@ -584,6 +584,16 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 	if !upgradeStartedByAgent() {
 		migrateProgramLayout(io)
 		unitChanged = refreshAgentUnit(io)
+		// A server with a data disk set up before the setup record
+		// existed gets its recovery key now, shown once.
+		if env.cfg.DataDisk != nil {
+			if _, err := ensureRecoveryKey(io, env.dir); err != nil {
+				log("Could not make the recovery key: " + sentence(err))
+			}
+		}
+	}
+	if env.cfg.DataDisk != nil {
+		refreshSetupRecord(ctx, env.dir, log)
 	}
 	restartAgentAfterUpgrade(io, env.dir, log, unitChanged)
 	return 0

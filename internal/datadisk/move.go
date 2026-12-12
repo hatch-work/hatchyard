@@ -211,10 +211,7 @@ func (mv *Mover) Observe(ctx context.Context) (Observed, error) {
 	}, nil
 }
 
-func (mv *Mover) k3sActive(ctx context.Context) bool {
-	_, err := mv.Host.Run(ctx, "systemctl", "is-active", "--quiet", mv.Layout.K3sUnit)
-	return err == nil
-}
+func (mv *Mover) k3sActive(ctx context.Context) bool { return mv.K3sActive(ctx) }
 
 // loadState reads the move's record, and whether there is one.
 func (mv *Mover) loadState() (moveState, bool) {
@@ -375,12 +372,12 @@ func (mv *Mover) stop(ctx context.Context) error {
 // at the storage folder or the mount point. k3s-killall.sh may unmount a
 // mount there and then delete the folder under it: with two stacked, what
 // is under the first is the data disk's storage.
-func (mv *Mover) noStackedMounts() error {
-	ms, err := mv.mounts()
+func (m *Manager) noStackedMounts() error {
+	ms, err := m.mounts()
 	if err != nil {
 		return err
 	}
-	for _, p := range []string{mv.Layout.StorageDir, mv.Layout.MountPoint} {
+	for _, p := range []string{m.Layout.StorageDir, m.Layout.MountPoint} {
 		n := 0
 		for _, e := range ms {
 			if e.Point == p {

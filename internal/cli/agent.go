@@ -230,6 +230,11 @@ type agent struct {
 	// databases to retire, and retire how it does (agent_retire.go).
 	lastRetire time.Time
 	retire     *retireEnv
+	// lastRecord is when the agent last wrote the setup record,
+	// recordWarned when it last said it could not, and recordDue that a
+	// request ran since (agent_record.go).
+	lastRecord, recordWarned time.Time
+	recordDue                bool
 	// mu guards writing to out and errOut, and every capture.
 	mu     *sync.Mutex
 	out    io.Writer
@@ -385,6 +390,7 @@ func (a *agent) loop(ctx context.Context) {
 		obs.Safely(ctx, "the count of database connections", func() { a.maybeCountConnections(ctx) })
 		obs.Safely(ctx, "the look at the data disk", func() { a.maybeReportDataDisk(ctx) })
 		obs.Safely(ctx, "the retiring of unused shared databases", func() { a.maybeRetireShared(ctx) })
+		obs.Safely(ctx, "the setup record", func() { a.maybeWriteRecord(ctx) })
 		req, ok, err := a.q.NextInstall(ctx, agentWait)
 		if ctx.Err() != nil {
 			break
@@ -407,6 +413,7 @@ func (a *agent) loop(ctx context.Context) {
 			if obs.Safely(rctx, "the request "+req.ID, func() { a.handle(rctx, req) }) {
 				a.finish(rctx, req.ID, "failed", "The agent stopped this request unexpectedly; the agent's log on the box has the details. Queue it again.", true)
 			}
+			a.recordDue = true
 		}
 		if a.restartInto != "" {
 			// An upgrade put a new hatchyard in place and is reported: the

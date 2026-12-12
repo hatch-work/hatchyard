@@ -113,6 +113,7 @@ func runUp(args []string, io IO) int {
 	visible := fs.Int("visible-days", 0, "days of MCP tool call records the gateway shows, 1 to the days kept (default: all of them); saved as audit.visible_days in policy.yaml")
 	maxSize := fs.String("max-size", "", "the biggest size an app may be given on this server: small, medium or large (default large); saved as apps.max_size in policy.yaml")
 	dataDisk := fs.String("data-disk", "", dataDiskUsage)
+	recoveryKeyF := fs.String("recovery-key-file", "", "with --data-disk: the file holding the recovery key (- reads it from standard input). On a new install it becomes the server's key instead of a new one; to bring a server back from its disk it opens the disk's setup record (asked for on the terminal when left out)")
 	var dnsF dnsFlags
 	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
 	fs.StringVar(&dnsF.tokenFile, "dns-token-file", "", dnsTokenFileUsage)
@@ -122,6 +123,23 @@ func runUp(args []string, io IO) int {
 	}
 	if fs.NArg() > 0 {
 		return fail2(io, fmt.Sprintf("up does not take %q; use flags, for example: hatchyard up --domain example.com --email you@example.com", fs.Arg(0)))
+	}
+
+	if *recoveryKeyF != "" && *dataDisk == "" {
+		return fail2(io, "--recovery-key-file is for a server with a data disk; add --data-disk auto")
+	}
+	// 0. A data disk that holds a server: start it again, or bring it
+	// back on this machine (restore.go). Without --domain and --ip, that
+	// is what up --data-disk is for.
+	if *dataDisk != "" && *kubeconfig == "" && (*domain == "" || !config.IsIP(*domain)) {
+		cfgDir := *dir
+		if abs, err := filepath.Abs(cfgDir); err == nil {
+			cfgDir = abs
+		}
+		code, handled := upFromDisk(io, fromDisk{spec: *dataDisk, domain: *domain, ip: *ipFlag, keyFile: *recoveryKeyF, dir: cfgDir, allowUntestedOS: *allowUntestedOS})
+		if handled {
+			return code
+		}
 	}
 
 	// 1. Check everything that needs no cluster first.
@@ -324,6 +342,15 @@ func runUp(args []string, io IO) int {
 		if disk, err = diskDeps.ensure(ctx, *dataDisk, "", log); err != nil {
 			return fail(io, fmt.Errorf("%s Nothing else was installed; run again: %s", sentence(err), rerun))
 		}
+		// A disk that holds a server's setup record brings that server
+		// back, rather than starting a new one over its data.
+		h, found, err := recordOnDisk()
+		if err != nil {
+			return fail(io, fmt.Errorf("%s Nothing else was installed.", sentence(err)))
+		}
+		if found {
+			return restoreOnto(ctx, io, fromDisk{spec: *dataDisk, domain: *domain, keyFile: *recoveryKeyF, dir: cfgDir, allowUntestedOS: *allowUntestedOS}, h, disk, log)
+		}
 	}
 
 	// 3. The cluster: the one named by --kubeconfig, or k3s on this machine.
@@ -470,6 +497,22 @@ func runUp(args []string, io IO) int {
 	if err := makeAgentKey(*rotateAgent); err != nil {
 		return fail(io, err)
 	}
+	// 7c. With a data disk: the recovery key that seals the setup record
+	// (given by the console, or made and shown once), and the record.
+	if disk != nil {
+		if *recoveryKeyF != "" {
+			k, err := readRecoveryKeyFile(*recoveryKeyF)
+			if err == nil {
+				err = saveRecoveryKey(cfgDir, k)
+			}
+			if err != nil {
+				return fail(io, fmt.Errorf("%s Then run again: %s", sentence(err), rerun))
+			}
+		} else if _, err := ensureRecoveryKey(io, cfgDir); err != nil {
+			return fail(io, fmt.Errorf("%s Then run again: %s", sentence(err), rerun))
+		}
+		refreshSetupRecord(ctx, cfgDir, log)
+	}
 	if !keyPrinted {
 		fmt.Fprintf(io.Stdout, "Gateway: %s\nYour operator key was shown when it was made. It is saved at %s.\n", url, keyPath)
 	}
@@ -524,6 +567,9 @@ func runUp(args []string, io IO) int {
 		}
 	}
 	saveInstallID(ctx, io, cfgDir, url)
+	if disk != nil {
+		refreshSetupRecord(ctx, cfgDir, log)
+	}
 	if ipMode {
 		fmt.Fprintf(io.Stdout, "\nThe gateway is up at %s. %s\n", url, ipModeNotYet)
 		if saved.ListenPublicly() {

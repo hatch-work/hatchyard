@@ -18,8 +18,9 @@ func put(t *testing.T, root, name, data string) {
 }
 
 func TestGatherAndPutBack(t *testing.T) {
-	old := DefaultPaths("/etc/hatchyard")
+	old := DefaultPaths("")
 	old.Root = t.TempDir()
+	old.ConfigDir = filepath.Join(old.Root, "etc", "hatchyard")
 	put(t, old.Root, "/etc/hatchyard/hatchyard.yaml", "domain: example.com\n")
 	put(t, old.Root, "/etc/hatchyard/operator.key", "hy_op\n")
 	put(t, old.Root, "/etc/hatchyard/recovery.key", "hyrk_never\n")
@@ -74,8 +75,9 @@ func TestGatherAndPutBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nu := DefaultPaths("/etc/hatchyard")
+	nu := DefaultPaths("")
 	nu.Root = t.TempDir()
+	nu.ConfigDir = filepath.Join(nu.Root, "etc", "hatchyard")
 	if err := nu.PutHost(o, []string{"/etc/hatchyard-dns/token"}); err != nil {
 		t.Fatal(err)
 	}

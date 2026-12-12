@@ -829,7 +829,7 @@ the same disk copies over it.
 ### Remove k3s from a server with a data disk
 
 Hatchyard has no command that removes k3s. If you remove it yourself, unmount
-the data disk first: k3s's own uninstall script
+the data disk first (`sudo hatchyard park` stops everything and unmounts it): k3s's own uninstall script
 (`/usr/local/bin/k3s-uninstall.sh`) deletes every volume's folder under
 `/var/lib/rancher/k3s/storage`, and with a data disk that folder is the
 disk, so it would delete all the apps' data on it.
@@ -864,15 +864,97 @@ drop-in), and puts back what drifted. A server with a data disk can also take
 `hatchyard upgrade --data-disk <path>` to name the disk by another of its
 names; a server without one is pointed at `move-data`.
 
+### The setup record and the recovery key
+
+A server with a data disk keeps a setup record on it,
+`/var/lib/hatchyard/data/setup/record`: everything needed to bring the
+server back on another machine with only the disk. It holds k3s's datastore
+(every app, building block, setting and Kubernetes Secret, with each volume
+still tied to its folder on the disk), k3s's token, certificates and
+settings, the node's name and password, and Hatchyard's own config folder
+(`hatchyard.yaml`, `policy.yaml`, the operator and agent keys). The
+gateway's database is on the disk already, in its volume.
+
+The record is sealed (AES-256-GCM) with the server's recovery key, which is
+not on the disk: someone with only the disk cannot read the Secrets and keys
+in it. `up` makes the key when it sets the disk up, shows it once, and saves
+it, readable only by root, at `/etc/hatchyard/recovery.key`, so the record
+can be written again without asking. Keep a copy somewhere other than the
+server: without it, the record cannot be opened. (A server that had a data
+disk before the setup record existed gets its key, shown once, at its next
+`hatchyard upgrade`.) To use a key you already have instead of a new one,
+give it at install with `--recovery-key-file <file>`.
+
+The record is written again after `up` and `upgrade`, by the agent after
+each request it runs and every hour, and by `park`. A server lost without a
+park therefore comes back with its apps and settings as they were at most an
+hour before; the apps' data on the disk is as it was when the server went
+away.
+
+The apps' data itself, in the volumes' folders, is not encrypted by the
+record: anyone who can attach the disk can read it.
+
+### Park a server and keep its disk
+
+To stop paying for a server while keeping everything on it:
+
+```sh
+sudo hatchyard park
+```
+
+It stops the installer agent, then every app gently (as a drain does) and
+k3s, writes the setup record with k3s stopped, flushes the disk and
+unmounts it. Nothing is deleted. When it says so, it is safe to delete the
+server at your provider and keep the disk. Running `park` again on a parked
+server says it is parked and does nothing.
+
+To start it again on the same server:
+
+```sh
+sudo hatchyard up --data-disk auto
+```
+
 ### When the server is replaced
 
-The disk keeps every volume's folder (named `pvc-<id>_<namespace>_<name>`
-under `storage`), so the data is not lost with the server. A replacement
-server set up with `--data-disk auto` on the same disk mounts it without
-formatting it (it carries the `hatchyard-data` label). Its new k3s makes new
-volumes, though: putting the old folders back into them is not automatic
-yet. Restore the apps from backups (`hatchyard backup restore`), or copy a
-volume's folder into its new one by hand with the app stopped.
+Attach the disk to a new server (Ubuntu 24.04 or Debian 12, with nothing
+installed), install the same version of Hatchyard or a newer one, then:
+
+```sh
+sudo hatchyard up --data-disk auto
+```
+
+It finds the setup record on the disk and asks for the recovery key (it is
+not shown as you type). In a script, give it on standard input or in a file,
+never on the command line:
+
+```sh
+sudo hatchyard up --data-disk auto --recovery-key-file - < recovery.key
+```
+
+It then puts k3s's datastore and files back, keeps the old node name (the
+volumes are tied to it), installs k3s, lets every app start, starts the
+agent if the old server ran it, and waits for the gateway. Every volume uses
+its old folder on the disk, so the apps come back with their data, the same
+versions and the same settings; nothing is restored from a backup. The
+server keeps its domain: point the DNS names at the new server's address.
+If the record was written by an older Hatchyard, the server runs that
+version's setup until you run `sudo hatchyard upgrade`. If the run stops
+part way, run the same command again.
+
+It refuses, and changes nothing, when:
+
+- the key is not the disk's recovery key;
+- the record was written by a newer Hatchyard, or with a newer k3s, than the
+  one installed: install that version or a newer one;
+- the server already has a k3s of its own;
+- `--domain` names another domain: bring the server back on its own domain
+  first, then move it with `hatchyard move --domain`;
+- the record is of a server with no domain (IP mode), or the server kept
+  k3s's state in etcd: neither can be brought back from its disk yet.
+
+A disk with no setup record (a server set up before the record existed and
+never upgraded since) cannot be brought back this way: restore the apps from
+backups (`hatchyard backup restore`) on a new install.
 
 ## App sizes
 
@@ -1330,6 +1412,10 @@ run the same command again. It will not make a second operator key.
   (see [The call archive](connect-your-ai.md#the-call-archive)). Backups copy
   the database, not the archive.
 - `/etc/hatchyard/operator.key`: your operator key. Root only.
+- `/etc/hatchyard/recovery.key`: with a data disk, the key that seals the
+  setup record. Root only; keep a copy elsewhere.
+- `/var/lib/hatchyard/data/setup/record`: with a data disk, the sealed
+  [setup record](#the-setup-record-and-the-recovery-key).
 - Every app's data: k3s's storage, `/var/lib/rancher/k3s/storage`; with a
   [data disk](#a-data-disk), that folder is bound to
   `/var/lib/hatchyard/data/storage` on the disk.

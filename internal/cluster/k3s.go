@@ -245,6 +245,9 @@ func newK3sSetup() *k3sSetup {
 	}
 }
 
+// K3sInstalled reports whether k3s is installed on this machine.
+func K3sInstalled() bool { return k3sInstalled(k3sBinary, k3sUnitDir) }
+
 // k3sInstalled reports whether the k3s binary exists or systemd has a k3s
 // unit (k3s.service, k3s-agent.service, ...) in unitDir.
 func k3sInstalled(binary, unitDir string) bool {
