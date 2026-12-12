@@ -138,23 +138,27 @@ func (g *Gateway) doorRefresh(ctx context.Context, c *doorClient, s store.DoorSe
 		}
 	}
 	next := s
-	if tok.IDToken != "" {
-		claims, err := g.verifyDoorIDToken(ctx, c, tok.IDToken, "")
-		if err != nil || claims.Subject != s.Sub {
-			return s, refreshRevoked
-		}
-		d := doorClaimsOf(claims)
-		next.TeamID, next.Role = d.TeamID, d.Role
-		if claims.Email != "" {
-			next.Email = claims.Email
-		}
-	}
 	if tok.RefreshToken != "" {
 		sealed, err := g.secrets.SealInternal(doorRefreshPurpose, s.IDHash, []byte(tok.RefreshToken))
 		if err != nil {
 			return s, refreshUnreachable
 		}
 		next.Refresh = sealed
+	}
+	if tok.IDToken == "" {
+		// The console always sends one for openid: without it the team
+		// and role are not checked, so this counts as a failed check (the
+		// grace, then denied). The rotated refresh token is kept.
+		return next, refreshUnchecked
+	}
+	claims, err := g.verifyDoorIDToken(ctx, c, tok.IDToken, "")
+	if err != nil || claims.Subject != s.Sub {
+		return s, refreshRevoked
+	}
+	d := doorClaimsOf(claims)
+	next.TeamID, next.Role = d.TeamID, d.Role
+	if claims.Email != "" {
+		next.Email = claims.Email
 	}
 	next.CheckedAt = g.now().UTC()
 	return next, refreshOK

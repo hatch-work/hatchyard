@@ -88,8 +88,11 @@ const (
 	doorSessionTTL = 12 * time.Hour
 	// doorStateTTL is how long a started sign-in may take.
 	doorStateTTL = 10 * time.Minute
-	// doorMaxPending caps the sign-ins in progress.
-	doorMaxPending = 10000
+	// doorMaxPending caps the sign-ins in progress, and
+	// doorMaxPendingPerAddr those started from one client address, so one
+	// visitor cannot fill the table for everyone.
+	doorMaxPending        = 10000
+	doorMaxPendingPerAddr = 20
 	// doorTableTTL is the longest the host table is used before it is read
 	// again from the records. A change to who may open an app rebuilds it
 	// at once.
@@ -122,7 +125,7 @@ type doorTable struct {
 
 // doorPending is a sign-in in progress, by its state.
 type doorPending struct {
-	appID, host, to         string
+	appID, host, to, addr   string
 	verifier, nonce, cookie string
 	at                      time.Time
 }
@@ -135,6 +138,8 @@ type doorState struct {
 
 	mu      sync.Mutex
 	pending map[string]*doorPending
+	// pendingBy counts the pending sign-ins by client address.
+	pendingBy map[string]int
 	// sessions caches sessions read from the store, by id hash.
 	sessions map[string]store.DoorSession
 	// failedAt is when a session's refresh last failed for want of the
@@ -170,7 +175,7 @@ func (g *Gateway) endDoorSessions() {
 		slog.Default().Warn("door: the sessions could not be ended", "kind", "door", "err", err.Error())
 	}
 	g.door.mu.Lock()
-	g.door.sessions, g.door.failedAt, g.door.pending = nil, nil, nil
+	g.door.sessions, g.door.failedAt, g.door.pending, g.door.pendingBy = nil, nil, nil, nil
 	g.door.mu.Unlock()
 }
 
@@ -188,12 +193,26 @@ func (g *Gateway) doorEntryFor(host string) (doorEntry, bool) {
 	}
 	e, ok := t.hosts[host]
 	if !ok && g.now().Sub(t.at) > time.Second {
-		// A host just added: read the records again, at most once a second.
-		if t = g.buildDoorTableFresh(); t != nil {
+		// A host just added: read the records again, at most once a second
+		// however many ask (unknown hosts are anyone's to send).
+		if t = g.rereadDoorTable(); t != nil {
 			e, ok = t.hosts[host]
 		}
 	}
 	return e, ok
+}
+
+// rereadDoorTable reads the table again, unless it was read within the
+// last second: callers wait for one read and share it.
+func (g *Gateway) rereadDoorTable() *doorTable {
+	g.door.tblMu.Lock()
+	if t := g.door.table.Load(); t != nil && g.now().Sub(t.at) <= time.Second {
+		g.door.tblMu.Unlock()
+		return t
+	}
+	g.door.table.Store(nil)
+	g.door.tblMu.Unlock()
+	return g.buildDoorTable()
 }
 
 // buildDoorTable reads every app host from the records.
@@ -415,6 +434,10 @@ const (
 	refreshOK refreshOutcome = iota
 	refreshRevoked
 	refreshUnreachable
+	// refreshUnchecked: the console answered without an ID token. The
+	// session (with its rotated refresh token, not checked) is kept, and
+	// the caller sees refreshUnreachable.
+	refreshUnchecked
 )
 
 // refreshDoorSession checks a session with the console, one refresh at a
@@ -457,6 +480,12 @@ func (g *Gateway) refreshDoorSession(ctx context.Context, c *doorClient, s store
 		case refreshRevoked:
 			g.dropDoorSession(cur.IDHash)
 			return result{cur, refreshRevoked}, nil
+		case refreshUnchecked:
+			if err := g.store.PutDoorSession(next); err == nil {
+				g.cacheDoorSession(next)
+				cur = next
+			}
+			fallthrough
 		default:
 			g.door.mu.Lock()
 			if g.door.failedAt == nil {
@@ -624,21 +653,22 @@ func (g *Gateway) serveDoorStart(w http.ResponseWriter, r *http.Request, q doorR
 		g.writeDoorVerdict(w, q, doorVerdict{kind: doorNotSetUp})
 		return
 	}
-	p := &doorPending{appID: e.App.ID, host: q.host, to: model.SafeReturnPath(r.URL.Query().Get("to")),
+	p := &doorPending{appID: e.App.ID, host: q.host, to: model.SafeReturnPath(r.URL.Query().Get("to")), addr: clientAddr(r),
 		verifier: doorRandom(48), nonce: doorRandom(24), cookie: doorRandom(32), at: g.now()}
 	state := doorRandom(24)
 	g.door.mu.Lock()
 	g.prunePendingLocked()
-	if len(g.door.pending) >= doorMaxPending {
+	if len(g.door.pending) >= doorMaxPending || g.door.pendingBy[p.addr] >= doorMaxPendingPerAddr {
 		g.door.mu.Unlock()
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "Too many sign-ins at once. Try again in a minute.", http.StatusServiceUnavailable)
 		return
 	}
 	if g.door.pending == nil {
-		g.door.pending = map[string]*doorPending{}
+		g.door.pending, g.door.pendingBy = map[string]*doorPending{}, map[string]int{}
 	}
 	g.door.pending[state] = p
+	g.door.pendingBy[p.addr]++
 	g.door.mu.Unlock()
 	sum := sha256.Sum256([]byte(p.verifier))
 	v := url.Values{
@@ -661,12 +691,24 @@ func (g *Gateway) serveDoorStart(w http.ResponseWriter, r *http.Request, q doorR
 // the console.
 func doorRedirectURI(host string) string { return "https://" + host + model.DoorPrefix + "callback" }
 
+// dropPendingLocked forgets the sign-in of state. Holds mu.
+func (g *Gateway) dropPendingLocked(state string) {
+	p, ok := g.door.pending[state]
+	if !ok {
+		return
+	}
+	delete(g.door.pending, state)
+	if g.door.pendingBy[p.addr]--; g.door.pendingBy[p.addr] <= 0 {
+		delete(g.door.pendingBy, p.addr)
+	}
+}
+
 // prunePendingLocked drops sign-ins older than doorStateTTL. Holds mu.
 func (g *Gateway) prunePendingLocked() {
 	now := g.now()
 	for k, p := range g.door.pending {
 		if now.Sub(p.at) > doorStateTTL {
-			delete(g.door.pending, k)
+			g.dropPendingLocked(k)
 		}
 	}
 }
@@ -683,7 +725,7 @@ func (g *Gateway) serveDoorCallback(w http.ResponseWriter, r *http.Request, q do
 	g.door.mu.Lock()
 	p := g.door.pending[state]
 	if p != nil {
-		delete(g.door.pending, state) // one use only
+		g.dropPendingLocked(state) // one use only
 	}
 	g.door.mu.Unlock()
 	bound := p != nil && subtle.ConstantTimeCompare([]byte(doorCookieOf(r, DoorStateCookie)), []byte(p.cookie)) == 1

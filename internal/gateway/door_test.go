@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +41,7 @@ type fakeConsole struct {
 	used     map[string]bool      // refresh tokens rotated away
 	revoked  map[string]bool      // subs whose grants were revoked
 	down     bool
+	noIDTok  bool // refreshes answer without an ID token
 	refreshN atomic.Int32
 	reused   atomic.Int32
 	hosts    []string
@@ -180,6 +182,13 @@ func (f *fakeConsole) token(w http.ResponseWriter, r *http.Request) {
 		rt := doorRandom(16)
 		f.refresh[rt] = g
 		f.mu.Unlock()
+		f.mu.Lock()
+		noID := f.noIDTok
+		f.mu.Unlock()
+		if noID {
+			json.NewEncoder(w).Encode(map[string]any{"refresh_token": rt, "token_type": "Bearer"})
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{"id_token": f.idToken(g, "", nil), "refresh_token": rt, "token_type": "Bearer"})
 	default:
 		fail()
@@ -563,6 +572,36 @@ func TestDoorGraceThenCantCheck(t *testing.T) {
 	h.clock.add(doorRetryEvery)
 	if resp, _ := h.check(t, "chat.example.com", "/", cookie, "text/html"); resp.StatusCode != http.StatusOK {
 		t.Fatalf("console back: %d", resp.StatusCode)
+	}
+}
+
+// A refresh answered without an ID token does not check the team or the
+// role: it counts as a failed check (the grace, then 503), and the
+// rotated refresh token is kept, so the next good answer passes.
+func TestDoorRefreshWithoutIDTokenIsNotACheck(t *testing.T) {
+	h := newDoorHarness(t)
+	cookie := h.signIn(t, "chat.example.com", pat)
+	h.console.mu.Lock()
+	h.console.noIDTok = true
+	h.console.mu.Unlock()
+	h.clock.add(11 * time.Minute)
+	if resp, _ := h.check(t, "chat.example.com", "/", cookie, "text/html"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("within the grace: %d", resp.StatusCode)
+	}
+	s, err := h.g.store.GetDoorSession(doorHash(cookie))
+	if err != nil || h.clock.Now().Sub(s.CheckedAt) < 11*time.Minute {
+		t.Fatalf("an answer without an ID token counted as a check: %v %v", s.CheckedAt, err)
+	}
+	h.clock.add(20 * time.Minute)
+	if resp, _ := h.check(t, "chat.example.com", "/", cookie, "text/html"); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("past the grace: %d", resp.StatusCode)
+	}
+	h.console.mu.Lock()
+	h.console.noIDTok = false
+	h.console.mu.Unlock()
+	h.clock.add(doorRetryEvery)
+	if resp, _ := h.check(t, "chat.example.com", "/", cookie, "text/html"); resp.StatusCode != http.StatusOK || h.console.reused.Load() != 0 {
+		t.Fatalf("console answers again: %d, %d reused", resp.StatusCode, h.console.reused.Load())
 	}
 }
 
@@ -981,5 +1020,59 @@ func TestDoorSessionsEndWithTheApp(t *testing.T) {
 	h.report(t, h.id, "removed")
 	if _, err := h.g.store.GetDoorSession(doorHash(cookie)); err == nil {
 		t.Fatal("a session outlived the app's removal")
+	}
+}
+
+// One client address may hold only so many sign-ins in progress; others
+// still start theirs.
+func TestDoorPendingPerAddress(t *testing.T) {
+	h := newDoorHarness(t)
+	start := func(addr string) int {
+		resp, _ := h.get(t, "GET", "chat.example.com", "/.hatchyard/door/start?to=%2F", map[string]string{"Accept": "text/html", "X-Forwarded-For": addr})
+		return resp.StatusCode
+	}
+	for i := 0; i < doorMaxPendingPerAddr; i++ {
+		if code := start("203.0.113.9"); code != http.StatusFound {
+			t.Fatalf("start %d: %d", i, code)
+		}
+	}
+	if code := start("203.0.113.9"); code != http.StatusServiceUnavailable {
+		t.Fatalf("one address past its share: %d", code)
+	}
+	if code := start("198.51.100.4"); code != http.StatusFound {
+		t.Fatalf("another address: %d", code)
+	}
+	h.clock.add(doorStateTTL + time.Minute)
+	if code := start("203.0.113.9"); code != http.StatusFound {
+		t.Fatalf("after the old ones ended: %d", code)
+	}
+}
+
+// Requests for hosts no app has read the records again at most once a
+// second, however many there are.
+func TestDoorUnknownHostsRereadOncePerSecond(t *testing.T) {
+	h := newDoorHarness(t)
+	h.g.doorEntryFor("chat.example.com")
+	h.clock.add(2 * time.Second)
+	if _, ok := h.g.doorEntryFor("nobody-1.example.com"); ok {
+		t.Fatal("an unknown host was found")
+	}
+	first := h.g.door.table.Load()
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			h.g.doorEntryFor(fmt.Sprintf("nobody-%d.example.com", i+2))
+		}(i)
+	}
+	wg.Wait()
+	if h.g.door.table.Load() != first {
+		t.Fatal("unknown hosts read the records again within the second")
+	}
+	h.clock.add(2 * time.Second)
+	h.g.doorEntryFor("nobody-x.example.com")
+	if h.g.door.table.Load() == first {
+		t.Fatal("the records were not read again after a second")
 	}
 }
