@@ -287,6 +287,20 @@ func (r *Runtime) Deploy(ctx context.Context, p dockerrender.Plan) error {
 	return r.apply(ctx, t)
 }
 
+// PlaceNetwork makes app p's network when it is not there (with its
+// egress rules, through OnNetwork), so the app has a place on the box
+// before any of its containers is made. Deploy does it too.
+func (r *Runtime) PlaceNetwork(ctx context.Context, p dockerrender.Plan) error {
+	set, err := dockerrender.Render(p)
+	if err != nil {
+		return err
+	}
+	unlock := r.lock(p.AppID)
+	defer unlock()
+	t := newTarget(p.AppID, set, p.Nodes)
+	return r.ensureNetwork(ctx, set.Network, t.owner, t.internal)
+}
+
 func (r *Runtime) apply(ctx context.Context, t target) error {
 	set := t.set
 	probe := false

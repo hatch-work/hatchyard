@@ -30,6 +30,9 @@ type DockerRuntime interface {
 	// Deploy makes the app run as planned, waiting for each container to
 	// be healthy, and puts its routes; a failure puts back what ran.
 	Deploy(ctx context.Context, p dockerrender.Plan) error
+	// PlaceNetwork makes the app's network, with its egress rules, when it
+	// is not there.
+	PlaceNetwork(ctx context.Context, p dockerrender.Plan) error
 	Remove(ctx context.Context, appID string, purge bool) (dockerruntime.Removed, error)
 	// AppCall sends one request to the app's own port, from inside its
 	// container.
@@ -80,11 +83,15 @@ func (e *Engine) placeDocker(ctx context.Context, r *run, p placement) (Result, 
 	for _, n := range p.nodes {
 		plan.Nodes = append(plan.Nodes, n.resolved)
 	}
-	e.report(ctx, r, app.ID, gateway.AppStatus{State: "installing", Message: "placing the app", Placed: true})
-	// Its databases on the shared instances, before the app starts.
+	// Its databases on the shared instances, and its network, before the
+	// app counts as placed and before it starts.
 	if err := e.provisionSharedDocker(ctx, r, app, p.all); err != nil {
 		return Result{}, err
 	}
+	if err := e.Docker.PlaceNetwork(ctx, plan); err != nil {
+		return Result{}, err
+	}
+	e.report(ctx, r, app.ID, gateway.AppStatus{State: "installing", Message: "network ready", Placed: true})
 	r.logf("Starting %s (%s %s)…", app.Name, rec.Name, rec.Version)
 	if err := e.Docker.Deploy(ctx, plan); err != nil {
 		return Result{}, err

@@ -88,6 +88,16 @@ func TestOnNetwork(t *testing.T) {
 	if err := r.Deploy(ctx, plan); err != nil || calls != 1 {
 		t.Errorf("a network already there: %v, %d calls", err, calls)
 	}
+	// PlaceNetwork alone makes the network of a new app, with its rules,
+	// and no container.
+	plan2, _ := planFor(t, shipped(t), "uptime-kuma", "status2", appB, "example.com")
+	made := len(d.created)
+	if err := r.PlaceNetwork(ctx, plan2); err != nil || calls != 2 || len(d.created) != made {
+		t.Errorf("place network: %v, %d calls, %d containers made", err, calls, len(d.created)-made)
+	}
+	if _, ok := d.networks["hy-a-"+appB]; !ok {
+		t.Error("no network was made")
+	}
 	r2, _, _, _ := newRuntime(t)
 	r2.OnNetwork = func(context.Context) error { return errors.New("no iptables") }
 	if err := r2.Deploy(ctx, plan); err == nil || !strings.Contains(err.Error(), "egress rules are not in place") {

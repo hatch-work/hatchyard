@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -28,6 +29,19 @@ type fakeDocker struct {
 	sql     []string
 	removed []string
 	fail    error
+	netFail error
+	// onNet, when set, is called when the app's network is placed.
+	onNet func()
+}
+
+func (d *fakeDocker) PlaceNetwork(_ context.Context, p dockerrender.Plan) error {
+	if d.netFail != nil {
+		return d.netFail
+	}
+	if d.onNet != nil {
+		d.onNet()
+	}
+	return nil
 }
 
 func (d *fakeDocker) Deploy(_ context.Context, p dockerrender.Plan) error {
@@ -187,6 +201,45 @@ func TestDockerSharedAndRemove(t *testing.T) {
 	}
 	if strings.Join(d.removed, ";") != app.ID+" purge=false;"+app.ID+" purge=true" {
 		t.Errorf("removed %v", d.removed)
+	}
+}
+
+// TestDockerPlaced: the app counts as placed only once its shared
+// database and its network are there; when the network cannot be made, it
+// never does.
+func TestDockerPlaced(t *testing.T) {
+	app := testApp(t, "flows", "temporal")
+	app.Dependencies = []gateway.AppDependency{{As: "db", Recipe: "postgres", Shared: true, Instance: "postgres"}}
+	h, d := dockerHarness(t, app)
+	netAt, sqlAtNet := -1, -1
+	d.onNet = func() { netAt, sqlAtNet = len(h.g.reports), len(d.sql) }
+	if _, err := h.e.Run(context.Background(), request("add", app)); err != nil {
+		t.Fatalf("run: %v\nlogs:\n%s", err, h.logs)
+	}
+	if sqlAtNet != 1 {
+		t.Errorf("the network was placed before the shared database (%d statements)", sqlAtNet)
+	}
+	for i, rep := range h.g.reports {
+		if rep.Placed {
+			if i < netAt {
+				t.Errorf("placed reported (%d) before the network was there (%d)", i, netAt)
+			}
+			break
+		}
+	}
+
+	h2, d2 := dockerHarness(t, app)
+	d2.netFail = errors.New("the egress rules are not in place")
+	if _, err := h2.e.Run(context.Background(), request("add", app)); err == nil {
+		t.Fatal("deploy without a network")
+	}
+	for _, rep := range h2.g.reports {
+		if rep.Placed {
+			t.Errorf("placed reported with no network: %+v", rep)
+		}
+	}
+	if len(d2.plans) != 0 {
+		t.Errorf("containers were deployed with no network")
 	}
 }
 
