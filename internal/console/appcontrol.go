@@ -213,5 +213,5 @@ func controlNotice(done, name string) string {
 	case "restart-not-running":
 		return name + " isn't running, so it can't be restarted. Start it first."
 	}
-	return ""
+	return reachNotice(done, name)
 }

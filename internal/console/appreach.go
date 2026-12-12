@@ -1,0 +1,170 @@
+package console
+
+// Who can reach it: the app page's card where a team admin chooses whether
+// anyone can reach the app, or only the networks they list (a client's
+// office, for example). Everyone else sees it read-only. The workspace
+// does the work (PATCH /api/apps/{id}, client.SetAppAllow): it checks the
+// list, saves it, and deploys the app again so it applies. A workspace too
+// old to know the choice answers without it, and the card is hidden.
+//
+// Each button posts one change, worked out here from the list the
+// workspace has now: Save (the choice), Add (one network) or Remove (one
+// network). Choosing "Anyone" clears the list; choosing "Only these
+// networks" with nothing listed means nobody can reach the app until a
+// network is added.
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
+)
+
+// reachBox is the card.
+type reachBox struct {
+	// Restricted: only the listed networks can reach the app.
+	Restricted bool
+	Rows       []reachRow
+	// CanEdit: a team admin of the team that added the app.
+	CanEdit bool
+	// Action is where the card's forms post.
+	Action string
+}
+
+// reachRow is one network: its address or range and its name.
+type reachRow struct{ CIDR, Label string }
+
+// reachBoxOf draws the card for app a, or nil when it is hidden: the app
+// is removed, or the workspace is too old to answer the choice.
+func (s *Server) reachBoxOf(r *http.Request, in *Install, a gateway.App, ours bool) *reachBox {
+	if a.AllowMode == "" || appGone(a.State) || !isInstallID(a.ID) {
+		return nil
+	}
+	b := &reachBox{Restricted: a.AllowMode == gateway.AllowNetworks, CanEdit: ours && s.canAdmin(r),
+		Action: "/installs/" + in.ID + "/apps/" + a.ID + "/reach"}
+	for _, e := range a.AllowFrom {
+		b.Rows = append(b.Rows, reachRow{CIDR: e.CIDR, Label: e.Label})
+	}
+	return b
+}
+
+// appReach saves one change to who can reach the app. Only a team admin of
+// the team that added it may; the CSRF token was checked before this runs.
+func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canAdmin(r) {
+		s.message(w, http.StatusForbidden, "Only team admins can do this",
+			"Only a team admin can change who can reach an app. Ask one of them. Nothing was changed.")
+		return
+	}
+	c, a, ok := s.loadOurApp(w, r, in)
+	if !ok {
+		return
+	}
+	if appGone(a.State) {
+		s.appNotFound(w)
+		return
+	}
+	if a.AllowMode == "" {
+		s.renderApp(w, r, in, c, a, http.StatusConflict, oldGatewayText, "")
+		return
+	}
+	mode, list := a.AllowMode, slices.Clone(a.AllowFrom)
+	switch r.PostForm.Get("action") {
+	case "mode":
+		switch r.PostForm.Get("mode") {
+		case gateway.AllowAnyone:
+			mode, list = gateway.AllowAnyone, nil
+		case gateway.AllowNetworks:
+			mode = gateway.AllowNetworks
+		default:
+			s.renderApp(w, r, in, c, a, http.StatusBadRequest, "Choose Anyone or Only these networks. Nothing was changed.", "")
+			return
+		}
+	case "add":
+		cidr := strings.TrimSpace(r.PostForm.Get("cidr"))
+		if cidr == "" {
+			s.renderApp(w, r, in, c, a, http.StatusBadRequest, "Type a network address or range first, for example 203.0.113.0/24. Nothing was changed.", "")
+			return
+		}
+		mode = gateway.AllowNetworks
+		list = append(list, gateway.AllowEntry{CIDR: cidr, Label: strings.TrimSpace(r.PostForm.Get("label"))})
+	case "remove":
+		cidr := r.PostForm.Get("cidr")
+		list = slices.DeleteFunc(list, func(e gateway.AllowEntry) bool { return e.CIDR == cidr })
+	default:
+		s.renderApp(w, r, in, c, a, http.StatusBadRequest, "Nothing was changed.", "")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	_, note, err := c.SetAppAllow(ctx, a.ID, mode, list)
+	if err != nil {
+		status, msg := s.reachProblem(r, in, a, err)
+		s.renderApp(w, r, in, c, a, status, msg, "")
+		return
+	}
+	s.audit(stateOf(r).account.ID, "app_reach", "stack "+in.InstallID+" app "+a.ID+" "+mode+" "+reachCount(len(list)))
+	s.freshDrop(in.ID)
+	s.readsDrop(in.ID)
+	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"?done="+reachDone(note), http.StatusSeeOther)
+}
+
+// reachProblem is the status and sentence for a change the workspace
+// refused: its own words for a list it would not take (they name only the
+// address the member typed), else the page's usual sentences.
+func (s *Server) reachProblem(r *http.Request, in *Install, a gateway.App, err error) (int, string) {
+	if client.StatusCode(err) == http.StatusBadRequest {
+		if t := client.RefusalText(err); t != "" {
+			return http.StatusBadRequest, sentence(t) + " Nothing was changed."
+		}
+	}
+	if client.StatusCode(err) == http.StatusNotFound || client.StatusCode(err) == http.StatusMethodNotAllowed {
+		return http.StatusConflict, oldGatewayText
+	}
+	return s.appGatewayProblem(r, in, err)
+}
+
+// reachCount is "n networks" for the audit line.
+func reachCount(n int) string {
+	if n == 1 {
+		return "1 network"
+	}
+	return strconv.Itoa(n) + " networks"
+}
+
+// reachDone is the notice key for the workspace's note on when a change
+// applies.
+func reachDone(note string) string {
+	switch {
+	case note == "Nothing changed.":
+		return "reach-same"
+	case strings.Contains(note, "is stopped"):
+		return "reach-stopped"
+	case strings.Contains(note, "when the app is installed"):
+		return "reach-install"
+	case strings.Contains(note, "next time"):
+		return "reach-later"
+	}
+	return "reach-saved"
+}
+
+// reachNotice is the app page's notice after a change (controlNotice).
+func reachNotice(done, name string) string {
+	switch done {
+	case "reach-saved":
+		return "Saved. It applies to " + name + " in about a minute."
+	case "reach-same":
+		return "Nothing changed."
+	case "reach-stopped":
+		return appStoppedSavedText(name)
+	case "reach-install":
+		return "Saved. It applies when " + name + " is installed."
+	case "reach-later":
+		return "Saved. It applies the next time " + name + " is set up again."
+	}
+	return ""
+}

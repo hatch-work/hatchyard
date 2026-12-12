@@ -106,6 +106,11 @@ type fakeGateway struct {
 	appDeleteRefuse int
 	// hostSets are the lists PUT /api/apps/{id}/extra-hosts got.
 	hostSets [][]string
+	// allowSets are the changes PATCH /api/apps/{id} got to who can reach
+	// an app ("<mode> <cidr>,<cidr>"); allowRefuse, when set, refuses them
+	// with 400 and this sentence.
+	allowSets   []string
+	allowRefuse string
 	// reveals counts admin logins given out.
 	reveals int
 	// setupBy lists who setup sessions were made for; setupURL, when set,
@@ -754,6 +759,40 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		}
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(map[string]string{"error": "there is no app"})
+	}))
+	mux.HandleFunc("PATCH /api/apps/{id}", authed(func(w http.ResponseWriter, r *http.Request) {
+		var in gateway.AppPatch
+		json.NewDecoder(r.Body).Decode(&in)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.allowRefuse != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			writeJSON(w, map[string]string{"error": g.allowRefuse})
+			return
+		}
+		for i := range g.apps {
+			if g.apps[i].ID != r.PathValue("id") {
+				continue
+			}
+			note := ""
+			if in.AllowMode != nil {
+				var cidrs []string
+				from := []gateway.AllowEntry{}
+				if in.AllowFrom != nil {
+					from = *in.AllowFrom
+				}
+				for _, e := range from {
+					cidrs = append(cidrs, e.CIDR)
+				}
+				g.allowSets = append(g.allowSets, *in.AllowMode+" "+strings.Join(cidrs, ","))
+				g.apps[i].AllowMode, g.apps[i].AllowFrom = *in.AllowMode, from
+				note = "Saved. It applies in about a minute, once the app is deployed again."
+			}
+			writeJSON(w, gateway.AppPatched{App: g.apps[i], Note: note})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		writeJSON(w, map[string]string{"error": "there is no app"})
 	}))
 	mux.HandleFunc("POST /api/apps/{id}/setup-session", authed(func(w http.ResponseWriter, r *http.Request) {
 		var in gateway.SetupSessionInput

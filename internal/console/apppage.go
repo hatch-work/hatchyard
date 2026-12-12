@@ -110,6 +110,8 @@ type appView struct {
 	Requests *requestsBox
 	// Workspace is the workspace's name; Base its address.
 	Workspace, Base string
+	// Reach is Who can reach it (appreach.go); nil hides it.
+	Reach *reachBox
 }
 
 // worksRow is one linked app: its tile's name, page, state and word, the

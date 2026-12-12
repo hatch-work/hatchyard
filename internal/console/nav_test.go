@@ -339,6 +339,9 @@ var customerWordsExempt = []string{
 	"Everything here also runs on a server you install Hatchyard on yourself.",
 	// The backup command's flag, which a person types as it is.
 	"--from-stack",
+	// Who can reach it: an example of the reader's own network, from the
+	// range kept for documentation, never a server's address.
+	"Network address or range (for example 203.0.113.0/24)",
 }
 
 // tagAttrText are the attributes whose values a person reads or hears.

@@ -1,5 +1,5 @@
 {{/* The app page (v4, apppage.go): two columns from 1200px. Main: the head, Works with, Logs, Requests
-(appmonitor.go), MCP tools, Credentials, Remove. Rail: Address, State, Size (Enterprise teams only; site admins also see its Technical details), Backups, Facts, Changes. Sections are separated by rules
+(appmonitor.go), MCP tools, Credentials, Remove. Rail: Address, Who can reach it (appreach.go), State, Size (Enterprise teams only; site admins also see its Technical details), Backups, Facts, Changes. Sections are separated by rules
 and whitespace, not cards. The parts that change carry data-live regions the freshness poll swaps; forms
 a member types into are outside them. */}}
 {{define "content"}}{{$v := .AppV}}{{with .App}}<div class="ap">
@@ -184,6 +184,30 @@ a member types into are outside them. */}}
       <button type="submit" name="action" value="add" class="btn btn-secondary btn-sm">Use this domain</button>
     </form>{{end}}
   </section>
+  {{with $v.Reach}}<section aria-labelledby="h-reach">
+    <div class="rh"><h2 id="h-reach">Who can reach it</h2></div>
+    {{if .CanEdit}}<form method="post" action="{{.Action}}" class="field">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <label class="check"><input type="radio" name="mode" value="anyone"{{if not .Restricted}} checked{{end}}> Anyone</label>
+      <label class="check"><input type="radio" name="mode" value="networks"{{if .Restricted}} checked{{end}}> Only these networks</label>
+      <button type="submit" name="action" value="mode" class="btn btn-secondary btn-sm">Save</button>
+    </form>{{else}}<p class="l">{{if .Restricted}}Only these networks.{{else}}Anyone.{{end}}</p>{{end}}
+    {{if .Restricted}}{{$act := .Action}}{{$edit := .CanEdit}}{{range .Rows}}<div class="raddr"><span class="mono">{{.CIDR}}</span>{{with .Label}}<span>{{.}}</span>{{end}}{{if $edit}}<form method="post" action="{{$act}}">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="cidr" value="{{.CIDR}}">
+      <button type="submit" name="action" value="remove" class="btn btn-ghost btn-sm" aria-label="Remove {{.CIDR}}">Remove</button>
+    </form>{{end}}</div>
+    {{else}}<p class="l">Nobody can reach it yet. Add the networks that may.</p>{{end}}{{end}}
+    {{if .CanEdit}}<form method="post" action="{{.Action}}" class="field" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <label for="reach-cidr">Network address or range (for example 203.0.113.0/24)</label>
+      <input id="reach-cidr" name="cidr" type="text" maxlength="64" required spellcheck="false" autocapitalize="off">
+      <label for="reach-label">Name (for example Head office)</label>
+      <input id="reach-label" name="label" type="text" maxlength="60">
+      <button type="submit" name="action" value="add" class="btn btn-secondary btn-sm">Add network</button>
+    </form>
+    {{if not .Restricted}}<p class="l">Adding a network limits {{$.App.Name}} to the networks listed.</p>{{else}}<p class="l">Choosing Anyone clears the list.</p>{{end}}{{else}}<p class="l">Only team admins can change who can reach it.</p>{{end}}
+  </section>{{end}}
   <section aria-labelledby="h-state">
     <div class="rh"><h2 id="h-state">State</h2></div>
     <div data-live id="ap-state"><span class="st st-{{stClass $v.Tile.State}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><p class="l">{{$v.Tile.Line}}</p>{{with $v.Pending}}<p class="l">{{.}}</p>{{end}}</div>

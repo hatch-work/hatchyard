@@ -1206,6 +1206,7 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 		bst = &backups
 	}
 	p.AppV = s.appViewOf(r, in, a, listed, ar, bundle, toolCalls, errB == nil, bst)
+	p.AppV.Reach = s.reachBoxOf(r, in, a, ar.Ours)
 	if !gone && !appGone(a.State) {
 		base := "/installs/" + in.ID
 		if canLogs {

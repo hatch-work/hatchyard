@@ -1386,6 +1386,45 @@ the whole object as it was apart from the pod template's
 `hatchyard.dev/restartedAt` annotation. Only what the API server itself keeps
 (generation, managed fields, resource version, status) may differ.
 
+## Who can reach an app
+
+An app may be limited to the networks its users are on, for example a
+rewrite of a client's SOAP service that only that client's offices call. A
+team admin chooses it on the app's page (Who can reach it), or an AI with an
+admin key calls `apps.allow_from` (see [Connect your AI](connect-your-ai.md)).
+The operator key may set it too:
+
+```sh
+curl -X PATCH -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+  -d '{"allow_mode": "networks", "allow_from": [{"cidr": "203.0.113.0/24", "label": "Head office"}]}' \
+  https://hatchyard.example.com/api/apps/<app id>
+```
+
+`{"allow_mode": "anyone"}` opens it again. The answer is the app, with a
+`note` on when the change applies: the app is deployed again, which takes
+about a minute. The check is made on every address of the app, its own and
+its domains; a visitor from another network gets `403 Forbidden`. A sleeping
+app is not woken by a visitor it would refuse.
+
+The check needs the client's real address. The installer sets Traefik's
+service to `externalTrafficPolicy: Local`, so the address is not replaced on
+the way in; this is applied by `hatchyard up` and by an upgrade, and Traefik
+restarts once when it changes (a few seconds of refused connections). On a
+cluster of more than one machine, a machine without a Traefik pod then answers
+nothing on ports 80 and 443: point the domain only at machines that run one.
+Traefik ignores `X-Forwarded-For` for this check, so a client cannot claim
+another address.
+
+When the app replaces a SOAP service other systems already call:
+
+- Record real requests and answers from the old service and test the new one
+  against them before switching over.
+- Keep the same WSDL, namespaces and `SOAPAction` values, so callers change
+  nothing.
+- Mark the app as one that never sleeps if callers cannot wait about 13
+  seconds for it to wake.
+- Run two copies with rolling updates, and give it a health check path.
+
 ## Remove a tool
 
 ```sh
