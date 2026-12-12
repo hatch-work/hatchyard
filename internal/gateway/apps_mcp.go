@@ -143,8 +143,8 @@ func AppsBundle(g *Gateway) Bundle {
 			{Name: "apps.access", Description: "Read or set who can open an app: anyone with its address, or only your team's members after they sign in with Hatchyard, either everyone on the team (member_scope team) or only the people listed by email (member_scope listed). Team admins can always open it. With only name it reads the setting. member_scope and members change who on the team and apply at once; changing access deploys the app again, so a stopped app must be started first. The parts an app must keep open (webhooks, a tracking script, public forms) stay open. Only a team admin's key or token may change it, and every change is kept in the app's history.", InputSchema: accessSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
-						Name        string    `json:"name"`
-						Access      *string   `json:"access"`
+						Name          string    `json:"name"`
+						Access        *string   `json:"access"`
 						MemberScope   *string   `json:"member_scope"`
 						Members       *[]string `json:"members"`
 						MembersAdd    *[]string `json:"members_add"`

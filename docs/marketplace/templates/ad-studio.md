@@ -148,13 +148,16 @@ Example call:
 
 #### `apps.access`
 
-Read or set who can open an app: anyone with its address, or only your team's members after they sign in with Hatchyard, either everyone on the team or only the people listed (by email). Team admins can always open it. With only name it reads the setting. members alone changes the people and applies at once; changing access deploys the app again, so a stopped app must be started first. The parts an app must keep open (webhooks, a tracking script, public forms) stay open. Only a team admin's key or token may change it, and every change is kept in the app's history.
+Read or set who can open an app: anyone with its address, or only your team's members after they sign in with Hatchyard, either everyone on the team (member\_scope team) or only the people listed by email (member\_scope listed). Team admins can always open it. With only name it reads the setting. member\_scope and members change who on the team and apply at once; changing access deploys the app again, so a stopped app must be started first. The parts an app must keep open (webhooks, a tracking script, public forms) stay open. Only a team admin's key or token may change it, and every change is kept in the app's history.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
 | `name` | string | required | The app's name |
 | `access` | one of anyone, members | optional | Leave out to read who can open the app. anyone: anyone with its address. members: only your team's members, after they sign in with Hatchyard. |
-| `members` | array of string | optional | With members: the email addresses of the team members who may open it, replacing the list. An empty list means everyone on the team. Team admins can always open it. |
+| `member_scope` | one of team, listed | optional | With members access: team lets everyone on the team in; listed lets in only the people in members (with nobody listed, only team admins). Left out, it stays as it is; a private app starts with team. |
+| `members` | array of string | optional | The email addresses of the team members who may open it when member\_scope is listed, replacing the list. Team admins can always open it. Not with members\_add or members\_remove. |
+| `members_add` | array of string | optional | Email addresses to add to the list, as it is when saved. |
+| `members_remove` | array of string | optional | Email addresses to take off the list, as it is when saved. With member\_scope listed, taking off the last person leaves team admins only. |
 
 Example call:
 
@@ -166,7 +169,10 @@ Example call:
     "arguments": {
       "name": "<name>",
       "access": "anyone",
-      "members": ["<members>"]
+      "member_scope": "team",
+      "members": ["<members>"],
+      "members_add": ["<members_add>"],
+      "members_remove": ["<members_remove>"]
     }
   }
 }
