@@ -254,6 +254,11 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 			if err := g.RegisterBundle(ctx, q.Bundle()); err != nil {
 				return fail(io, fmt.Errorf("the built-in builds tools could not be registered: %v", err))
 			}
+			// sites.publish commits, builds and deploys a site in one
+			// call: only where the build queue is.
+			if err := g.RegisterBundle(ctx, gateway.SitesBundle(g)); err != nil {
+				return fail(io, fmt.Errorf("the built-in sites tools could not be registered: %v", err))
+			}
 			g.SetBuildHook(q.Handler())
 			g.SetToolDone(q.ToolDone)
 			go obs.KeepRunning(ctx, "the build queue", q.Run)

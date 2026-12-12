@@ -17,8 +17,8 @@ import (
 //
 //   - admin: every one;
 //   - developer: every one but an admin scope (such as apps:admin);
-//   - contributor: read and propose scopes only. Never templates:deploy
-//     or apps:admin, whatever the gateway lists.
+//   - contributor: read and propose scopes only. Never templates:deploy,
+//     apps:admin or sites:publish, whatever the gateway lists.
 //
 // operator, observer, agent and the machine grants (scans:report,
 // registry:push), and every grant-only scope, are never in a token.
@@ -36,7 +36,7 @@ var tokenNeverGrants = map[string]bool{
 
 // contributorNever are refused to contributors by name, as well as by the
 // scope rule, so no new building block's naming can give them out.
-var contributorNever = map[string]bool{"templates:deploy": true, "apps:admin": true}
+var contributorNever = map[string]bool{"templates:deploy": true, "apps:admin": true, "sites:publish": true}
 
 // roleAllowsGrant reports whether role may hold grant (bundle:scope) in a
 // token.

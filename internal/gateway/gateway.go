@@ -129,6 +129,9 @@ type Gateway struct {
 	installWake chan struct{} // closed and replaced when a request is queued
 	// hold is the workspace hold in force (hold.go): "", unpaid or ended.
 	hold atomic.Pointer[string]
+	// sitesTiming is how sites.publish waits (sites.go); zero is the
+	// defaults, tests set it shorter.
+	sitesTiming siteTiming
 	// issuer is the trusted issuer of access tokens (tokens.go), nil for
 	// none; jwks caches its signing keys, fetched with tokenHTTP (nil
 	// means newTokenHTTP; tests set their own).

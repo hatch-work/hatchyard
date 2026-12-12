@@ -224,6 +224,9 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
 - **Scans:** read the newest scan of a repository and its findings.
 - **Gateway:** `hatchyard.installed` lists the installed building blocks and your tools;
   `hatchyard.where` says where things live (see above).
+- **Sites** (`sites:publish`): `sites.publish` commits a change to a website,
+  builds it and waits until it runs, in one call (see
+  [Publishing a website](#publishing-a-website)).
 - **Templates** (`templates:read`, `templates:deploy`): `templates.find` helps the
   AI pick a stack template: describe the project ("plain portfolio site") and it
   returns the templates that fit, best first, with when to use each and which of
@@ -247,6 +250,76 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
 After `hatchyard upgrade` of a building block, its new tools appear without a new key.
 The cluster tools for URLs need the gateway's cluster role to be re-applied (run
 `hatchyard up` again) so it may read Ingresses.
+
+## Publishing a website
+
+`sites.publish` changes a website and puts the new version live in one call.
+It works for an install of the website template, and for any template whose
+parts are built from one repository. Without it the AI commits with
+`gitea.repo_change_files`, finds the build with `builds.list`, waits with
+`builds.wait` and checks ArgoCD; `sites.publish` does all four:
+
+1. It finds the install by name, with its repository and main branch. The AI
+   gets the name from `apps.list` or `hatchyard.where`.
+2. It commits every change as one commit on the main branch. The commit's
+   author is the AI's key, or the member a signed-in AI acts for.
+3. It finds the build the push started, or starts one if none shows within a
+   few seconds.
+4. It waits, up to about four minutes, for the build and scan to pass and for
+   ArgoCD to run the new commit, Healthy and Synced.
+
+```json
+{
+  "name": "acme",
+  "files": {
+    "index.html": "<h1>Acme Bakery</h1>",
+    "img/logo.png": {"base64": "iVBORw0KGgo..."}
+  },
+  "delete": ["old.html"],
+  "message": "New headline and logo"
+}
+```
+
+Text files are plain strings; an image or other binary file is
+`{"base64": "..."}`. `delete` and `message` may be left out; without a message
+the commit names the files it changes. One call takes at most 100 files and
+512 KiB. Paths are relative to the repository: no leading `/`, no `..`, and
+nothing under `.git`.
+
+The answer says whether the change is live:
+
+```json
+{
+  "app": "acme",
+  "repo": "yard/site",
+  "branch": "main",
+  "commit": "<40 hex characters>",
+  "build": {"id": 41, "state": "succeeded"},
+  "deploy": {"state": "running", "applications": ["yard-site"]},
+  "urls": ["https://www.example.com"],
+  "done": true,
+  "message": "Published: commit 1a2b3c4d is built, scanned and running at https://www.example.com."
+}
+```
+
+- If it is not done in four minutes, `done` is `false` and the answer has the
+  commit and the build's id: the AI follows with `builds.wait` and `apps.get`.
+- If the build fails, `build.state` is `failed` and `build.log_tail` holds the
+  end of its log, with tokens taken out as in `builds.log`. The site keeps
+  running the version before; the AI fixes the files and calls `sites.publish`
+  again.
+
+Hatchyard owns the site's public addresses. A file in `deploy/` that holds an
+Ingress is refused before anything is committed, and so is any kind ArgoCD
+would not deploy for the install (`deploy/` takes Deployments, Rollouts,
+Services, ConfigMaps, volume claims and its `kustomization.yaml`). To add a
+domain, use the Domains page of the console.
+
+The key needs `sites:publish`, and also `gitea:write` and `builds:build`,
+because the tool changes code and starts builds. A team admin's and a
+developer's sign-in get all three; a contributor's never gets
+`sites:publish`. Each publish is in the call log as the key's, with the
+commit and every Gitea, builds and ArgoCD call it made.
 
 ## If the AI should lose access
 

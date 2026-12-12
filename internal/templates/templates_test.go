@@ -419,6 +419,23 @@ func TestSecondWebsiteInstallTakesNeitherSiteNorWww(t *testing.T) {
 	}
 }
 
+// deploy/ takes what the install's AppProject lets ArgoCD create, and its
+// kustomization; never an Ingress or a cluster-wide kind.
+func TestDeployKindAllowed(t *testing.T) {
+	for _, k := range [][2]string{{"apps/v1", "Deployment"}, {"argoproj.io/v1alpha1", "Rollout"}, {"v1", "Service"},
+		{"v1", "ConfigMap"}, {"v1", "PersistentVolumeClaim"}, {"kustomize.config.k8s.io/v1beta1", "Kustomization"}} {
+		if !templates.DeployKindAllowed(k[0], k[1]) {
+			t.Errorf("%s %s refused", k[0], k[1])
+		}
+	}
+	for _, k := range [][2]string{{"networking.k8s.io/v1", "Ingress"}, {"extensions/v1beta1", "Ingress"}, {"v1", "Secret"},
+		{"rbac.authorization.k8s.io/v1", "ClusterRoleBinding"}, {"apps/v1", "Service"}, {"v1", "Deployment"}} {
+		if templates.DeployKindAllowed(k[0], k[1]) {
+			t.Errorf("%s %s allowed", k[0], k[1])
+		}
+	}
+}
+
 func TestPlanExtraHostsChecked(t *testing.T) {
 	tp := shipped(t)["website"]
 	in := templates.PlanInput{Name: "acme", Domain: "acme.example", Catalog: catalog(t), ExtraHosts: map[string][]string{"web": {"shop.acme.org"}}}

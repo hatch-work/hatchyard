@@ -23,6 +23,10 @@ type fakeForge struct {
 	argo    map[string]map[string]any    // name -> app
 	deleted []string
 	built   bool
+	// commits counts the commits repo_change_files made; lastChange is
+	// the last one's body.
+	commits    int
+	lastChange map[string]any
 	// listFails makes the list tools fail, as Gitea or ArgoCD down does.
 	listFails bool
 	// api is the fake ArgoCD REST API behind the http-kind tools.
@@ -89,8 +93,13 @@ func (f *fakeForge) argoAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if f.built {
-			// The pipeline deployed the build.
-			app["metadata"].(map[string]any)["annotations"].(map[string]any)["hatchyard.dev/deployed-sha"] = strings.Repeat("2", 40)
+			// The pipeline deployed the build of the repository's head.
+			notes := app["metadata"].(map[string]any)["annotations"].(map[string]any)
+			sha := strings.Repeat("2", 40)
+			if h, ok := f.head[str(notes, "hatchyard.dev/source-repo")]; ok && h[0] != strings.Repeat("1", 40) {
+				sha = h[0]
+			}
+			notes["hatchyard.dev/deployed-sha"] = sha
 			app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}}
 		}
 		_ = json.NewEncoder(w).Encode(app)
@@ -147,7 +156,7 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 			if !ok {
 				return nil, &UpstreamError{Status: 404, Body: "not found"}
 			}
-			return map[string]any{"description": d}, nil
+			return map[string]any{"description": d, "default_branch": "main"}, nil
 		}),
 		f.tool("gitea.repo_get_branch", func(a map[string]any) (any, error) {
 			h, ok := f.head[str(a, "owner")+"/"+str(a, "repo")]
@@ -157,7 +166,10 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 			return map[string]any{"commit": map[string]any{"id": h[0], "message": h[1]}}, nil
 		}),
 		f.tool("gitea.repo_get_contents", func(a map[string]any) (any, error) {
-			return map[string]any{"sha": strings.Repeat("c", 40)}, nil
+			if _, ok := f.files[str(a, "owner")+"/"+str(a, "repo")][str(a, "filepath")]; !ok {
+				return nil, &UpstreamError{Status: 404, Body: "not found"}
+			}
+			return map[string]any{"type": "file", "sha": strings.Repeat("c", 40)}, nil
 		}),
 		f.tool("gitea.repo_change_files", func(a map[string]any) (any, error) {
 			full := str(a, "owner") + "/" + str(a, "repo")
@@ -165,13 +177,19 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 			files, _ := body["files"].([]any)
 			for _, x := range files {
 				op, _ := x.(map[string]any)
+				if str(op, "operation") == "delete" {
+					delete(f.files[full], str(op, "path"))
+					continue
+				}
 				data, err := base64.StdEncoding.DecodeString(str(op, "content"))
 				if err != nil {
 					return nil, err
 				}
 				f.files[full][str(op, "path")] = data
 			}
-			sha := strings.Repeat("2", 40)
+			sha := strings.Repeat(string(rune('2'+f.commits%8)), 40)
+			f.commits++
+			f.lastChange = body
 			f.head[full] = [2]string{sha, str(body, "message")}
 			return map[string]any{"commit": map[string]any{"sha": sha}}, nil
 		}),
@@ -215,7 +233,7 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 		return out
 	}
 	return []Bundle{
-		{Name: "gitea", Tools: gitea, Scopes: map[string][]string{"read": names(gitea)}},
+		{Name: "gitea", Tools: gitea, Scopes: map[string][]string{"read": names(gitea), "write": names(gitea)}},
 		{Name: "argocd", Tools: argo, Scopes: map[string][]string{"read": names(argo)}},
 		{Name: "registry", Tools: []Tool{noop("registry.list")}, Scopes: map[string][]string{"read": {"registry.list"}}},
 		{Name: "rollouts", Tools: []Tool{noop("rollouts.list")}, Scopes: map[string][]string{"read": {"rollouts.list"}}},

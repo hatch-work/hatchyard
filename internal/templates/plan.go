@@ -655,6 +655,29 @@ var projectKinds = [][2]string{
 	{"", "ConfigMap"}, {"", "PersistentVolumeClaim"},
 }
 
+// DeployKindAllowed reports whether a document of apiVersion and kind may
+// be committed to an install's deploy/ folder: one of the kinds its
+// AppProject lets ArgoCD create (Project), or the folder's own
+// kustomization, which ArgoCD reads and never creates. Ingress is never
+// allowed: Hatchyard owns every public host. sites.publish checks a
+// change with it before the commit, so the refusal comes at once instead
+// of from ArgoCD's sync.
+func DeployKindAllowed(apiVersion, kind string) bool {
+	group, _, ok := strings.Cut(apiVersion, "/")
+	if !ok {
+		group = ""
+	}
+	if group == "kustomize.config.k8s.io" && kind == "Kustomization" {
+		return true
+	}
+	for _, k := range projectKinds {
+		if k[0] == group && k[1] == kind {
+			return true
+		}
+	}
+	return false
+}
+
 // namespaceStep sizes the namespace for the built components and writes
 // the install's AppProject.
 func (t *Template) namespaceStep(install, ns, repoURL string, built []Component) (*NamespaceStep, error) {

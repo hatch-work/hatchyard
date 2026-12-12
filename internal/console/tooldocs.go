@@ -90,12 +90,12 @@ type toolsView struct {
 // list them. Unknown scopes go after these, by name. propose and merge are
 // gitea's: propose changes a repository only away from its default branch,
 // merge lands changes on it.
-var scopeRank = []string{"read", "propose", "write", "merge", "build", "deploy", "admin"}
+var scopeRank = []string{"read", "propose", "write", "merge", "build", "publish", "deploy", "admin"}
 
 // scopePlaceRank is the order tools are placed in groups: each tool goes
 // under the narrowest scope that opens it. gitea's write holds every tool
 // of propose and merge, so both are placed before it.
-var scopePlaceRank = []string{"read", "propose", "merge", "write", "build", "deploy", "admin"}
+var scopePlaceRank = []string{"read", "propose", "merge", "write", "build", "publish", "deploy", "admin"}
 
 // scopeLabels says what a scope allows where its name alone does not.
 var scopeLabels = map[string]string{
