@@ -143,6 +143,9 @@ type Runtime struct {
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
+	// netguardMu keeps netguard runs one at a time: they share one
+	// container name, and a check must not read rules half applied.
+	netguardMu sync.Mutex
 }
 
 func (r *Runtime) logf(format string, args ...any) {
@@ -490,6 +493,8 @@ func (r *Runtime) Netguard(ctx context.Context, args ...string) (string, error) 
 		return "", errors.New("Hatchyard's own image is not set, so the egress rules cannot be applied")
 	}
 	c, err := dockerrender.NetguardContainer(r.OwnImage, args)
+	r.netguardMu.Lock()
+	defer r.netguardMu.Unlock()
 	if err != nil {
 		return "", err
 	}

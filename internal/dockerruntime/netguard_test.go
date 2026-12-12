@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hatch-work/hatchyard/internal/dockerguard"
@@ -37,6 +38,29 @@ func TestNetguard(t *testing.T) {
 	for _, bad := range [][]string{nil, {"apply", "--range", "10.0.0.0/8; rm -rf /"}, {"sh"}, {"apply", "--iptables", "x"}} {
 		if _, err := r.Netguard(ctx, bad...); err == nil {
 			t.Errorf("%q was run", bad)
+		}
+	}
+}
+
+// Netguard runs share one container name, so they run one at a time.
+func TestNetguardOneAtATime(t *testing.T) {
+	r, d, _, _ := newRuntime(t)
+	d.registry[ownImage] = d.images[ownImage]
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := r.Netguard(context.Background(), "check", "--range", "10.200.0.0/16")
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Error(err)
 		}
 	}
 }

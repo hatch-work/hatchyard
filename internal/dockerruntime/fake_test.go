@@ -397,7 +397,12 @@ func (f *fakeDocker) LogTail(_ context.Context, id string, _ int) (string, error
 		return "", notFound("container")
 	}
 	if c.spec.Labels[dockerguard.LabelRole] == dockerguard.RoleNetguard {
-		return "ran netguard " + strings.Join(c.spec.Cmd, " "), nil
+		out := "ran netguard " + strings.Join(c.spec.Cmd, " ")
+		// Hold a moment, as a real run does, so overlapping runs show.
+		f.mu.Unlock()
+		time.Sleep(2 * time.Millisecond)
+		f.mu.Lock()
+		return out, nil
 	}
 	// A log line that prints the app's environment, secrets and all.
 	return "starting with " + strings.Join(c.spec.Env, " ") + "\nlistening", nil
