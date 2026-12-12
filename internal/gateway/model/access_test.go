@@ -130,19 +130,19 @@ func TestCheckOpenPath(t *testing.T) {
 
 func TestSafeReturnPath(t *testing.T) {
 	for in, want := range map[string]string{
-		"/":                        "/",
-		"/admin?x=1":               "/admin?x=1",
-		"":                         "/",
-		"//evil.example":           "/",
-		"/\\evil.example":          "/",
-		"https://evil.example/":    "/",
-		"evil":                     "/",
-		"/a\nb":                    "/",
-		"/.hatchyard/door/start":   "/",
-		"/%2f/evil.example":        "/%2f/evil.example",
-		"/ok#frag":                 "/ok",
-		"\\\\evil.example":         "/",
-		"/\tx":                     "/",
+		"/":                      "/",
+		"/admin?x=1":             "/admin?x=1",
+		"":                       "/",
+		"//evil.example":         "/",
+		"/\\evil.example":        "/",
+		"https://evil.example/":  "/",
+		"evil":                   "/",
+		"/a\nb":                  "/",
+		"/.hatchyard/door/start": "/",
+		"/%2f/evil.example":      "/%2f/evil.example",
+		"/ok#frag":               "/ok",
+		"\\\\evil.example":       "/",
+		"/\tx":                   "/",
 	} {
 		if got := SafeReturnPath(in); got != want {
 			t.Errorf("SafeReturnPath(%q) = %q, want %q", in, got, want)

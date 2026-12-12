@@ -190,7 +190,7 @@ func (f *fakeConsole) token(w http.ResponseWriter, r *http.Request) {
 // client's, and the app "chat" (chat.example.com) private.
 type doorHarness struct {
 	*sleepHarness
-	console *fakeConsole
+	console  *fakeConsole
 	nofollow *http.Client
 }
 
@@ -617,18 +617,18 @@ func TestDoorOpenPaths(t *testing.T) {
 		t.Fatalf("status private: %d %s", code, raw)
 	}
 	for uri, want := range map[string]int{
-		"/api/push/abc?status=up":       http.StatusOK,
-		"/status/main":                  http.StatusOK,
-		"/":                             http.StatusFound,
-		"/dashboard":                    http.StatusFound,
-		"/api/push/../../dashboard":     http.StatusFound,
-		"/api/push/%2e%2e/dashboard":    http.StatusFound,
-		"/api/push/%2E%2E%2Fdashboard":  http.StatusFound,
-		"//api/push/x":                  http.StatusFound,
-		"/api//push/x":                  http.StatusFound,
-		"/api/push/x;/../../dashboard":  http.StatusFound,
-		"/api/pushx":                    http.StatusFound,
-		"/status/../settings":           http.StatusFound,
+		"/api/push/abc?status=up":      http.StatusOK,
+		"/status/main":                 http.StatusOK,
+		"/":                            http.StatusFound,
+		"/dashboard":                   http.StatusFound,
+		"/api/push/../../dashboard":    http.StatusFound,
+		"/api/push/%2e%2e/dashboard":   http.StatusFound,
+		"/api/push/%2E%2E%2Fdashboard": http.StatusFound,
+		"//api/push/x":                 http.StatusFound,
+		"/api//push/x":                 http.StatusFound,
+		"/api/push/x;/../../dashboard": http.StatusFound,
+		"/api/pushx":                   http.StatusFound,
+		"/status/../settings":          http.StatusFound,
 	} {
 		resp, _ := h.check(t, "status.example.com", uri, "", "text/html")
 		if resp.StatusCode != want {

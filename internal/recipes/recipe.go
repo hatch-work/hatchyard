@@ -47,12 +47,12 @@ type Recipe struct {
 	// script, public forms. Exact prefixes, no patterns
 	// (model.CheckOpenPath).
 	OpenPaths []string `yaml:"open_paths"`
-	Format   int    `yaml:"recipe"`
-	Name     string `yaml:"name"`
-	Version  string `yaml:"version"`
-	Revision int    `yaml:"revision"`
-	Title    string `yaml:"title"`
-	Summary  string `yaml:"summary"`
+	Format    int      `yaml:"recipe"`
+	Name      string   `yaml:"name"`
+	Version   string   `yaml:"version"`
+	Revision  int      `yaml:"revision"`
+	Title     string   `yaml:"title"`
+	Summary   string   `yaml:"summary"`
 	// Headline is a plain outcome phrase for the marketplace card, such as
 	// "Your own photo library"; required for a verified recipe.
 	Headline string `yaml:"headline"`
