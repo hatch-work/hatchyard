@@ -113,6 +113,46 @@ func TestRuntimeSocket(t *testing.T) {
 	}
 }
 
+// While the egress rules are not in place, no app is started or restarted;
+// stopping one still works.
+func TestRuntimeSocketBlocked(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "rt.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Skipf("no unix sockets here: %v", err)
+	}
+	rt := &fakeRT{}
+	var mu sync.Mutex
+	why := "the egress rules are not in place"
+	s := &Server{RT: rt, AllowPeer: func(net.Conn) bool { return true }, Blocked: func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return why
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = s.Serve(ctx, ln); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	c := New(sock)
+	for _, op := range []dockerruntime.ControlOp{dockerruntime.Start, dockerruntime.Restart} {
+		if err := c.Control(context.Background(), appA, op); err == nil || !strings.Contains(err.Error(), "egress rules") {
+			t.Errorf("%s while blocked: %v", op, err)
+		}
+	}
+	if err := c.Control(context.Background(), appA, dockerruntime.Stop); err != nil {
+		t.Errorf("stop while blocked: %v", err)
+	}
+	mu.Lock()
+	why = ""
+	mu.Unlock()
+	if err := c.Control(context.Background(), appA, dockerruntime.Start); err != nil {
+		t.Errorf("start once the rules are back: %v", err)
+	}
+	if strings.Join(rt.ops, ",") != "stop,start" {
+		t.Errorf("ops %v", rt.ops)
+	}
+}
+
 func TestRuntimeSocketRefusesPeers(t *testing.T) {
 	c, rt := serve(t, false)
 	if _, err := c.Status(context.Background(), appA); err == nil {

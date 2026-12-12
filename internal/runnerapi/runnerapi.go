@@ -54,6 +54,10 @@ type Server struct {
 	AllowPeer func(net.Conn) bool
 	// OnRefused, when set, is told of a refused connection.
 	OnRefused func(error)
+	// Blocked, when set and not "", is why no app may be started now (the
+	// egress rules are not in place): start and restart are refused with
+	// it. Stop is always allowed.
+	Blocked func() string
 }
 
 // Handler is the API.
@@ -105,6 +109,12 @@ func (s *Server) Handler() http.Handler {
 		default:
 			http.Error(w, "the operation is restart, stop or start", http.StatusNotFound)
 			return
+		}
+		if op != dockerruntime.Stop && s.Blocked != nil {
+			if why := s.Blocked(); why != "" {
+				http.Error(w, why, http.StatusConflict)
+				return
+			}
 		}
 		if err := s.RT.Control(r.Context(), id, op); err != nil {
 			fail(w, err)

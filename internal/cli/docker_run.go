@@ -286,7 +286,7 @@ func runnerLoop(ctx context.Context, o runnerOptions, io IO) error {
 	srv := &runnerapi.Server{RT: rt, AllowPeer: func(c net.Conn) bool {
 		uid, err := runnerapi.PeerUID(c)
 		return err == nil && uid == standaloneUID
-	}, OnRefused: func(err error) { logf("%v", err) }}
+	}, OnRefused: func(err error) { logf("%v", err) }, Blocked: eg.refusal}
 	go func() { _ = srv.Serve(ctx, ln) }()
 
 	opKey, err := waitFile(ctx, filepath.Join(o.run, dockerOpKeyFile))
