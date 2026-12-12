@@ -251,7 +251,7 @@ func TestNeedsSourceRefIsIdempotent(t *testing.T) {
 
 func TestNeedsTitleRefusesHiddenCharacters(t *testing.T) {
 	f := newNeedsTeam(t)
-	for _, title := range []string{"abc‮def", "a​b", "one two", "tab\there"} {
+	for _, title := range []string{"abc\u202edef", "a\u200bb", "one\u2028two", "tab\there"} {
 		b, _ := json.Marshal(map[string]string{"kind": "task", "title": title})
 		wantNeedsError(t, title, f.needsCall("POST", "/api/needs", f.admin, string(b)), http.StatusBadRequest, "bad_title")
 	}
