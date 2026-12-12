@@ -530,36 +530,46 @@ A cloud server reads its own settings from the cloud's metadata service at
 `169.254.169.254`, among them the script it ran at first boot (for a server
 ordered from the console, that script holds a registration token). The server
 reaches that address through its network, and so would every app. The same
-rules files keep the apps away from it: a second chain, `HATCHYARD-METADATA`,
-drops traffic from the pod network and the service network to
-`169.254.169.254` (and, on a cluster with IPv6 pod addresses, from their IPv6
-ranges to `fd00:ec2::254`, the IPv6 address some clouds use).
+rules files keep the apps away from it, with two more chains in the `mangle`
+table, each jumped to first:
+
+- `HATCHYARD-METADATA`, from `PREROUTING`, drops traffic from the pod network
+  and the service network to `169.254.169.254` as it comes in. It sees the
+  address a packet was sent to, before anything rewrites it or decides where
+  it goes, so it also covers a metadata service that answers on the server
+  itself.
+- `HATCHYARD-METADATA-FWD`, from `FORWARD`, drops everything the server
+  passes on to `169.254.169.254`, whatever address it comes from. It sees
+  the final address, after any rewrite, so a packet sent to another address
+  and rewritten to the metadata one is dropped too, and so is one from an app
+  that forges its source address.
+
+The IPv6 address some clouds use, `fd00:ec2::254`, gets the same rules (the
+first one only on a cluster with IPv6 pod addresses).
 
 The server itself still reaches the service: the `hatchyard` programs, the
-installer agent and cloud-init make their own traffic, which this chain never
+installer agent and cloud-init make their own traffic, which neither chain
 sees. Apps are not allowed on the host network, so they cannot take that way.
 
-The chain is in the `mangle` table, and `PREROUTING` jumps to it first. A
-pod's packet to the metadata address comes in from the pod network and is
-sent on out of the server; the `mangle` table looks at it as it comes in,
-with the pod's own address still on it, before anything else decides where
-it goes. Hatchyard does not use the `filter` table's `FORWARD` chain for this:
-the network policy rules k3s keeps at its top accept traffic a
-`NetworkPolicy` allows, and a drop placed after them would be skipped.
+Hatchyard does not use the `filter` table's `FORWARD` chain for this: the
+network policy rules k3s keeps at its top accept traffic a `NetworkPolicy`
+allows, and a drop placed after them would be skipped. The `mangle` table
+runs before it, whatever it accepts.
 
 To look at the rules:
 
 ```sh
 sudo iptables -L HATCHYARD-INPUT -n -v
 sudo iptables -t mangle -L HATCHYARD-METADATA -n -v
+sudo iptables -t mangle -L HATCHYARD-METADATA-FWD -n -v
 ```
 
 When an upgrade is run by the installer agent (an upgrade from the console),
-the agent may not write `/etc/systemd`: it loads both chains at once, and, on a
+the agent may not write `/etc/systemd`: it loads the rules at once, and, on a
 server that does not have the service yet (or has one from a release before
-the metadata chain), says to run `sudo hatchyard upgrade` once on the server
+the metadata chains), says to run `sudo hatchyard upgrade` once on the server
 so they stay in place after a restart. `hatchyard status` says so too, and
-says when either chain is missing.
+says when any of the chains is missing.
 
 ### Let a machine in
 

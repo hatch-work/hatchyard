@@ -195,10 +195,33 @@ spec:
 	if out, err := policy.CombinedOutput(); err != nil {
 		t.Fatalf("kubectl apply the NetworkPolicy: %v\n%s", err, out)
 	}
+	// dropped counts the packets the metadata chains have dropped, so the
+	// pod's failure is shown to be their work and not, say, a server with
+	// no metadata service.
+	dropped := func() int64 {
+		t.Helper()
+		var n int64
+		for _, chain := range []string{cluster.MetadataChain, cluster.MetadataForwardChain} {
+			for _, line := range strings.Split(sh("iptables", "-w", "-t", "mangle", "-L", chain, "-v", "-x", "-n"), "\n") {
+				f := strings.Fields(line)
+				if len(f) > 2 && f[2] == "DROP" {
+					var pkts int64
+					if _, err := fmt.Sscan(f[0], &pkts); err == nil {
+						n += pkts
+					}
+				}
+			}
+		}
+		return n
+	}
+	before := dropped()
 	got := kubectl("run", "fw-metadata", "-n", fwPodNS, "--image=curlimages/curl:8.11.1", "--restart=Never", "--rm", "-i", "--quiet",
 		`--overrides={"spec":{"automountServiceAccountToken":false}}`, "--command", "--",
 		"sh", "-c", "curl -s --max-time 5 -o /dev/null -w '%{http_code}' "+metadata+" || echo ' unreachable'")
 	if !strings.Contains(got, "unreachable") {
 		t.Errorf("a pod reached the cloud metadata service: %q", got)
+	}
+	if after := dropped(); after <= before {
+		t.Errorf("the metadata chains dropped nothing while the pod tried (%d packets before, %d after)", before, after)
 	}
 }

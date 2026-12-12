@@ -53,10 +53,13 @@ package cluster
 // The cloud metadata service. A cloud server reads its first-boot settings
 // (user data, which for a server ordered from the console holds a
 // registration token) from 169.254.169.254, and so could every pod: the
-// address is reached through the server's uplink. A second chain,
-// HATCHYARD-METADATA, drops packets from the pod and service ranges to that
-// address (and, on a dual-stack cluster, from their IPv6 ranges to
-// fd00:ec2::254, the IPv6 one some clouds use).
+// address is reached through the server's uplink. Two chains in the mangle
+// table keep the apps from it (the IPv6 address some clouds use,
+// fd00:ec2::254, likewise):
+//   - HATCHYARD-METADATA, jumped to first from mangle PREROUTING, drops
+//     packets from the pod and service ranges to the metadata address;
+//   - HATCHYARD-METADATA-FWD, jumped to first from mangle FORWARD, drops
+//     every packet routed through the server to it, whatever its source.
 //
 // The path a pod's packet takes, on a k3s server with flannel: it leaves the
 // pod's veth, comes in on the cni0 bridge (flannel.1 from a pod on another
@@ -69,27 +72,38 @@ package cluster
 // agent, and hostNetwork pods, which Hatchyard's pod security refuses to
 // apps), and those must keep reaching the service.
 //
-// The chain is in the mangle table, jumped to first from mangle PREROUTING,
-// and not in filter FORWARD:
+// Why the mangle table, and why both chains:
 //   - filter FORWARD is kube-router's: it keeps its KUBE-ROUTER-FORWARD jump
 //     at position 1 (it moves it back there when it is not), and that chain
 //     ACCEPTs the traffic a NetworkPolicy allows, an egress policy to
 //     0.0.0.0/0 included. flannel's FLANNEL-FWD further down ACCEPTs
 //     everything from the pod range. A DROP after either is skipped. No
-//     k3s component writes to mangle PREROUTING, and an ACCEPT in filter
-//     does not stop the mangle table's chains: the kernel runs each table.
-//   - PREROUTING comes before nat's DNAT and before the routing decision,
-//     so the drop holds whatever the packet's way on: forwarded out (the
-//     usual case), or delivered to the server itself, if a metadata proxy
-//     on the server ever answers that address.
-//   - The source is still the pod's: flannel's masquerade happens later,
-//     in POSTROUTING.
-//   - The server's own packets never pass PREROUTING on their way out, so
-//     the node, cloud-init and the agent still reach the service.
+//     k3s component writes to mangle PREROUTING or mangle FORWARD, and an
+//     ACCEPT in filter does not stop the mangle table's chains: the kernel
+//     runs each table. mangle FORWARD runs before filter FORWARD.
+//   - mangle FORWARD sees every packet routed through the server with its
+//     final destination, after nat PREROUTING's DNAT, so a packet sent to
+//     another address and rewritten to the metadata one is dropped too.
+//     It drops whatever the source: pods keep NET_RAW and can forge theirs,
+//     and the pod range the rules were written from can differ from k3s's.
+//     Only routed traffic passes FORWARD, so this holds nothing else back.
+//   - mangle PREROUTING sees a packet as it comes in, with the address it
+//     was sent to, before DNAT and before the routing decision, so it also
+//     covers a pod's packet to the metadata address that is delivered to
+//     the server itself, if a metadata proxy on the server ever answers
+//     there. It is kept to the pod and service ranges: a machine in
+//     firewallAllow may talk to such a proxy. One way it does not cover: a
+//     packet sent elsewhere and DNATed to a metadata address the server
+//     itself holds; no part of Hatchyard or k3s makes such a DNAT.
+//   - The source is still the pod's in both: flannel's masquerade happens
+//     later, in POSTROUTING.
+//   - The server's own packets take OUTPUT and never pass PREROUTING or
+//     FORWARD on their way out, so the node, cloud-init and the agent still
+//     reach the service.
 //
-// Like HATCHYARD-INPUT, the chain is in the same rules file, replaced as a
-// whole by iptables-restore --noflush, and its jump is added only when it
-// is missing.
+// Like HATCHYARD-INPUT, the chains are in the same rules file, replaced as a
+// whole by iptables-restore --noflush, and their jumps are added at the top
+// only when they are missing.
 
 import (
 	"context"
@@ -112,9 +126,13 @@ import (
 // FirewallChain is Hatchyard's chain in the filter table.
 const FirewallChain = "HATCHYARD-INPUT"
 
-// MetadataChain is Hatchyard's chain in the mangle table: it keeps the
-// apps from the cloud metadata service.
-const MetadataChain = "HATCHYARD-METADATA"
+// MetadataChain and MetadataForwardChain are Hatchyard's chains in the
+// mangle table, jumped to from PREROUTING and FORWARD: they keep the apps
+// from the cloud metadata service.
+const (
+	MetadataChain        = "HATCHYARD-METADATA"
+	MetadataForwardChain = "HATCHYARD-METADATA-FWD"
+)
 
 // The cloud metadata service's addresses: the IPv4 one every large cloud
 // uses, and the IPv6 one some offer.
@@ -130,10 +148,11 @@ var ErrMetadataOpen = errors.New("the rule that keeps apps from reaching the clo
 // firewallJump is a jump from a built-in chain to one of Hatchyard's.
 type firewallJump struct{ table, from, chain string }
 
-// firewallJumps are both chains' jumps, each added first in its chain.
+// firewallJumps are the chains' jumps, each added first in its chain.
 var firewallJumps = []firewallJump{
 	{"filter", "INPUT", FirewallChain},
 	{"mangle", "PREROUTING", MetadataChain},
+	{"mangle", "FORWARD", MetadataForwardChain},
 }
 
 // FirewallUnit and FirewallTimer are the systemd units that keep the chain
@@ -546,9 +565,9 @@ func (p *firewallPlan) rules(v6 bool) string {
 	var b strings.Builder
 	b.WriteString("# Written by hatchyard up and hatchyard upgrade, which rewrite it.\n")
 	b.WriteString("# Loaded by " + FirewallUnit + " with iptables-restore --noflush: it replaces\n")
-	b.WriteString("# the " + FirewallChain + " and " + MetadataChain + " chains and touches no\n")
-	b.WriteString("# other. To let a machine in, add it to firewallAllow in hatchyard.yaml\n")
-	b.WriteString("# and run: sudo hatchyard upgrade\n")
+	b.WriteString("# the " + FirewallChain + ", " + MetadataChain + " and\n")
+	b.WriteString("# " + MetadataForwardChain + " chains and touches no other. To let a machine\n")
+	b.WriteString("# in, add it to firewallAllow in hatchyard.yaml and run: sudo hatchyard upgrade\n")
 	b.WriteString("*filter\n")
 	b.WriteString(":" + FirewallChain + " - [0:0]\n")
 	b.WriteString("-A " + FirewallChain + ` -i lo -m comment --comment "hatchyard: this server itself" -j RETURN` + "\n")
@@ -565,12 +584,14 @@ func (p *firewallPlan) rules(v6 bool) string {
 	fmt.Fprintf(&b, "-A %s -p udp -m multiport --dports %s -m comment --comment \"hatchyard: Kubernetes overlay ports\" -j DROP\n", FirewallChain, joinPorts(p.udp))
 	b.WriteString("COMMIT\n")
 	// The apps never reach the cloud metadata service (see the top of
-	// this file for why mangle PREROUTING).
+	// this file for why the mangle table, and why two chains).
 	b.WriteString("*mangle\n")
 	b.WriteString(":" + MetadataChain + " - [0:0]\n")
+	b.WriteString(":" + MetadataForwardChain + " - [0:0]\n")
 	for _, pr := range own {
 		fmt.Fprintf(&b, "-A %s -s %s -d %s -m comment --comment \"hatchyard: %s to the cloud metadata service\" -j DROP\n", MetadataChain, pr, md, p.labels[pr])
 	}
+	fmt.Fprintf(&b, "-A %s -d %s -m comment --comment \"hatchyard: anything routed through this server to the cloud metadata service\" -j DROP\n", MetadataForwardChain, md)
 	b.WriteString("COMMIT\n")
 	return b.String()
 }
@@ -763,7 +784,8 @@ func (f *HostFirewall) ApplyNow(ctx context.Context, log func(string)) error {
 // loads it but adds no jump to it, so it does not count.
 func (f *HostFirewall) Persistent() bool {
 	unit, err := f.readFile(f.unitPath(FirewallUnit))
-	return err == nil && strings.Contains(string(unit), "-j "+MetadataChain) && f.exists(f.unitPath(FirewallTimer)) &&
+	return err == nil && strings.Contains(string(unit), "-j "+MetadataChain+" ") && strings.Contains(string(unit), "-j "+MetadataForwardChain+" ") &&
+		f.exists(f.unitPath(FirewallTimer)) &&
 		f.exists(f.unitPath("multi-user.target.wants/"+FirewallUnit)) &&
 		f.exists(f.unitPath("timers.target.wants/"+FirewallTimer))
 }
@@ -835,66 +857,93 @@ func (f *HostFirewall) checkLive(ctx context.Context, p *firewallPlan) error {
 	return nil
 }
 
+// passOn are the targets that only mark, log or count a packet and let it
+// go on to the next rule: before a Hatchyard jump they let nothing skip it.
+var passOn = map[string]bool{"MARK": true, "CONNMARK": true, "LOG": true, "NFLOG": true, "TOS": true, "DSCP": true, "TCPMSS": true, "TTL": true, "HL": true, "CLASSIFY": true, "CHECKSUM": true}
+
 // metadataGap reads one family's mangle table, as iptables-save writes it,
-// and says what is wrong with the metadata chain, or "" when it holds:
-//   - PREROUTING jumps to the chain with no condition, and no rule before
-//     the jump accepts anything (an ACCEPT there would skip the chain);
-//   - the chain holds only DROP rules, and every one of own is dropped on
-//     its way to md by a rule with no other condition.
+// and says what is wrong with the metadata chains, or "" when they hold:
+//   - PREROUTING jumps to HATCHYARD-METADATA and FORWARD to
+//     HATCHYARD-METADATA-FWD, each with no condition, and no rule before
+//     either jump can end the chain or leave it (ACCEPT, RETURN, DROP, a
+//     jump or goto to another chain): only rules that mark or log;
+//   - both chains hold only DROP rules;
+//   - every one of own is dropped on its way to md, in HATCHYARD-METADATA,
+//     by a rule with no other condition;
+//   - HATCHYARD-METADATA-FWD drops everything to md, with no other
+//     condition.
 func metadataGap(save string, own []netip.Prefix, md netip.Prefix) string {
 	chains := map[string][][]string{}
-	declared := false
+	declared := map[string]bool{}
 	for _, line := range strings.Split(save, "\n") {
 		f := ruleWords(line)
-		if len(f) >= 1 && f[0] == ":"+MetadataChain {
-			declared = true
+		if len(f) >= 1 && strings.HasPrefix(f[0], ":") {
+			declared[f[0][1:]] = true
 		}
 		if len(f) < 2 || f[0] != "-A" {
 			continue
 		}
 		chains[f[1]] = append(chains[f[1]], f[2:])
 	}
-	if !declared {
-		return "there is no " + MetadataChain + " chain"
-	}
-	jumped := false
-	for _, r := range chains["PREROUTING"] {
-		target, cond := after(r, "-j"), conditions(r)
-		if target == MetadataChain && len(cond) == 0 {
-			jumped = true
-			break
+	for _, j := range firewallJumps {
+		if j.table != "mangle" {
+			continue
 		}
-		if target == "ACCEPT" {
-			return "a rule in PREROUTING accepts traffic before the jump to " + MetadataChain
+		if !declared[j.chain] {
+			return "there is no " + j.chain + " chain"
+		}
+		jumped := false
+		for _, r := range chains[j.from] {
+			target, cond := after(r, "-j"), conditions(r)
+			if target == j.chain && len(cond) == 0 {
+				jumped = true
+				break
+			}
+			if g := after(r, "-g"); g != "" {
+				return "a rule in " + j.from + " comes before the jump to " + j.chain + " and can let traffic skip it (-g " + g + ")"
+			}
+			// A narrowed jump to the chain itself skips nothing.
+			if target != "" && target != j.chain && !passOn[target] {
+				return "a rule in " + j.from + " comes before the jump to " + j.chain + " and can let traffic skip it (-j " + target + ")"
+			}
+		}
+		if !jumped {
+			return j.from + " does not jump to " + j.chain
+		}
+		for _, r := range chains[j.chain] {
+			if target := after(r, "-j"); target != "DROP" {
+				return "a rule in " + j.chain + " does something Hatchyard did not put there (-j " + target + ")"
+			}
 		}
 	}
-	if !jumped {
-		return "PREROUTING does not jump to " + MetadataChain
-	}
-	dropped := map[netip.Prefix]bool{}
-	for _, r := range chains[MetadataChain] {
-		target, cond := after(r, "-j"), conditions(r)
-		if target != "DROP" {
-			return "a rule in " + MetadataChain + " does something Hatchyard did not put there (-j " + target + ")"
+	// srcDst reads a DROP rule that has only -s and -d, or only -d.
+	srcDst := func(cond []string) (src, dst string, ok bool) {
+		if len(cond) != 2 && len(cond) != 4 {
+			return "", "", false
 		}
-		var src, dst string
-		ok := len(cond) == 4
-		for i := 0; ok && i+1 < len(cond); i += 2 {
+		for i := 0; i+1 < len(cond); i += 2 {
 			switch cond[i] {
 			case "-s", "--source":
 				src = cond[i+1]
 			case "-d", "--destination":
 				dst = cond[i+1]
 			default:
-				ok = false
+				return "", "", false
 			}
 		}
-		if !ok {
+		return src, dst, dst != ""
+	}
+	toMD := func(dst string) bool {
+		d, err := parseSaveSource(dst)
+		return err == nil && d == md
+	}
+	dropped := map[netip.Prefix]bool{}
+	for _, r := range chains[MetadataChain] {
+		src, dst, ok := srcDst(conditions(r))
+		if !ok || src == "" || !toMD(dst) {
 			continue
 		}
-		s, serr := parseSaveSource(src)
-		d, derr := parseSaveSource(dst)
-		if serr == nil && derr == nil && d == md {
+		if s, err := parseSaveSource(src); err == nil {
 			dropped[s] = true
 		}
 	}
@@ -906,6 +955,15 @@ func metadataGap(save string, own []netip.Prefix, md netip.Prefix) string {
 	}
 	if len(open) > 0 {
 		return "these ranges still reach the cloud metadata service: " + strings.Join(open, ", ")
+	}
+	routed := false
+	for _, r := range chains[MetadataForwardChain] {
+		if src, dst, ok := srcDst(conditions(r)); ok && src == "" && toMD(dst) {
+			routed = true
+		}
+	}
+	if !routed {
+		return MetadataForwardChain + " does not drop everything routed to the cloud metadata service (" + md.String() + ")"
 	}
 	return ""
 }
