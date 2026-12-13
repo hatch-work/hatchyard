@@ -29,11 +29,11 @@ import (
 // --- the fake console ---
 
 type fakePerson struct {
-	password string
-	role     string // admin, developer, reader, or a test's own word
-	ended    bool   // access to the team has ended: the 403 page
-	denyCode bool   // continue sends error=access_denied to the app instead
-	noPlan   bool   // a team admin with no plan: sent to /billing/plans
+	password  string
+	role      string // admin, developer, reader, or a test's own word
+	page403   string // continue shows a 403 page with this heading
+	errorCode string // continue sends error=<code> to the app instead
+	noPlan    bool   // a team admin with no plan: sent to /billing/plans
 }
 
 type fakeConsole struct {
@@ -45,7 +45,11 @@ type fakeConsole struct {
 	requests map[string]url.Values
 	sessions map[string]string
 	codes    map[string]string
-	posts    int // sign-in form posts
+	// signinStatus, when set, is the status of GET /signin; breakCSRF
+	// makes POST /signin answer the console's stale-form 403.
+	signinStatus int
+	breakCSRF    bool
+	posts        int // sign-in form posts
 }
 
 var fakeSignInPage = template.Must(template.New("signin").Parse(`<!doctype html>
@@ -132,6 +136,9 @@ func (fc *fakeConsole) authorize(w http.ResponseWriter, r *http.Request) {
 func (fc *fakeConsole) signInPage(w http.ResponseWriter, r *http.Request) {
 	tok := fakeHex(16)
 	http.SetCookie(w, &http.Cookie{Name: "hy_csrf", Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	if fc.signinStatus != 0 {
+		w.WriteHeader(fc.signinStatus)
+	}
 	_ = fakeSignInPage.Execute(w, map[string]string{"CSRF": tok, "Next": r.URL.Query().Get("next")})
 }
 
@@ -148,8 +155,11 @@ func (fc *fakeConsole) signInSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, err := r.Cookie("hy_csrf")
-	if err != nil || c.Value != r.PostForm.Get("csrf") {
-		http.Error(w, "csrf", http.StatusForbidden)
+	if err != nil || c.Value != r.PostForm.Get("csrf") || fc.breakCSRF {
+		// internal/console's formRefusal page.
+		w.WriteHeader(http.StatusForbidden)
+		_ = fakeMessagePage.Execute(w, map[string]string{"Title": "Please try again",
+			"Message": "This page was out of date or came from another site, so nothing was changed."})
 		return
 	}
 	email := r.PostForm.Get("email")
@@ -202,13 +212,13 @@ func (fc *fakeConsole) continueSignIn(w http.ResponseWriter, r *http.Request) {
 		return q.Get("redirect_uri") + "?" + v.Encode()
 	}
 	switch {
-	case p.ended:
+	case p.page403 != "":
 		w.WriteHeader(http.StatusForbidden)
-		_ = fakeMessagePage.Execute(w, map[string]string{"Title": "Your access has ended",
-			"Message": "Your access to this team has ended. Ask a team admin to invite you again.",
+		_ = fakeMessagePage.Execute(w, map[string]string{"Title": p.page403,
+			"Message": "Ask a team admin of " + email + ".",
 			"Back":    back(url.Values{"error": {"access_denied"}})})
-	case p.denyCode:
-		w.Header().Set("Location", back(url.Values{"error": {"access_denied"}}))
+	case p.errorCode != "":
+		w.Header().Set("Location", back(url.Values{"error": {p.errorCode}}))
 		w.WriteHeader(http.StatusSeeOther)
 	case p.noPlan:
 		http.Redirect(w, r, "/billing/plans", http.StatusSeeOther)
@@ -241,14 +251,26 @@ type fakeApp struct {
 	console    *fakeConsole
 	cookieName string // the app's session cookie
 	forbidRole string // a role the app itself refuses at its callback (403)
-	mu         sync.Mutex
-	sessions   map[string]string // cookie value -> role
-	tokens     map[string]string // Gitea access token -> role
-	tokenIDs   map[string]string // Gitea token id -> token
-	tokenNames map[string]string // Gitea token id -> name
-	nextID     int
-	deleted    []string // Gitea token ids deleted
-	posts      int      // any POST to the app
+	// failExchange makes the callback fail its token exchange (500).
+	failExchange bool
+	// Jenkins: jenkinsPlainJob makes the job have no parameters;
+	// jenkinsGroup, when set, is the group whoAmI shows whatever the
+	// role; builds counts builds queued.
+	jenkinsPlainJob bool
+	jenkinsGroup    string
+	builds          int
+	// Gitea: giteaNoFlash hides the new token's message; giteaDeleteBroken
+	// answers the delete without deleting.
+	giteaNoFlash      bool
+	giteaDeleteBroken bool
+	mu                sync.Mutex
+	sessions          map[string]string // cookie value -> role
+	tokens            map[string]string // Gitea access token -> role
+	tokenIDs          map[string]string // Gitea token id -> token
+	tokenNames        map[string]string // Gitea token id -> name
+	nextID            int
+	deleted           []string // Gitea token ids deleted
+	posts             int      // any POST to the app
 }
 
 func newFakeApp(t *testing.T, fc *fakeConsole) *fakeApp {
@@ -278,8 +300,48 @@ func newFakeApp(t *testing.T, fc *fakeConsole) *fakeApp {
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "anonymous", "authenticated": true, "anonymous": true, "authorities": []string{"anonymous"}})
 			return
 		}
+		group := role
+		if a.jenkinsGroup != "" {
+			group = a.jenkinsGroup
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"name": "pat", "authenticated": true, "anonymous": false,
-			"authorities": []string{"authenticated", role}})
+			"authorities": []string{"authenticated", group}})
+	})
+	// Jenkins: /manage for admins only, a job, the crumb, and the build
+	// address: Job/Build is checked first, then the missing form fails.
+	mux.HandleFunc("GET /manage", func(w http.ResponseWriter, r *http.Request) {
+		if role, _ := a.role(r); role != "admin" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `<title>Manage Jenkins</title>`)
+	})
+	mux.HandleFunc("GET /job/deploy/api/json", func(w http.ResponseWriter, r *http.Request) {
+		if a.jenkinsPlainJob {
+			fmt.Fprint(w, `{"buildable":true,"property":[]}`)
+			return
+		}
+		fmt.Fprint(w, `{"buildable":true,"property":[{"_class":"hudson.model.ParametersDefinitionProperty","parameterDefinitions":[{"name":"REF"}]}]}`)
+	})
+	mux.HandleFunc("GET /crumbIssuer/api/json", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"crumbRequestField":"Jenkins-Crumb","crumb":"crumb-value-9"}`)
+	})
+	mux.HandleFunc("POST /job/deploy/build", func(w http.ResponseWriter, r *http.Request) {
+		role, _ := a.role(r)
+		switch {
+		case r.Header.Get("Jenkins-Crumb") != "crumb-value-9":
+			http.Error(w, "No valid crumb was included in the request", http.StatusForbidden)
+		case role == "reader":
+			w.Header().Set("X-Required-Permission", "hudson.model.Item.Build")
+			http.Error(w, "Access Denied", http.StatusForbidden)
+		case a.jenkinsPlainJob:
+			a.mu.Lock()
+			a.builds++
+			a.mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+		default:
+			http.Error(w, "This page expects a form submission", http.StatusInternalServerError)
+		}
 	})
 	// Open WebUI: GET /api/v1/auths/ answers the user with the session
 	// token in it.
@@ -362,7 +424,7 @@ func (a *fakeApp) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, ok := a.console.exchange(q.Get("code"))
-	if !ok {
+	if !ok || a.failExchange {
 		http.Error(w, "bad code", http.StatusBadRequest)
 		return
 	}
@@ -388,7 +450,7 @@ func (a *fakeApp) giteaApps(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: "_csrf", Value: csrf, Path: "/"})
 	var b strings.Builder
 	b.WriteString(`<!doctype html><html><head><title>Applications - Gitea</title></head><body>`)
-	if tok := r.URL.Query().Get("shown"); tok != "" {
+	if tok := r.URL.Query().Get("shown"); tok != "" && !a.giteaNoFlash {
 		fmt.Fprintf(&b, "<div class=\"ui info message flash-message flash-info\">\n\t\t<p>%s</p>\n\t</div>", tok)
 	}
 	a.mu.Lock()
@@ -432,7 +494,7 @@ func (a *fakeApp) giteaDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	id := r.FormValue("id")
-	if tok, ok := a.tokenIDs[id]; ok {
+	if tok, ok := a.tokenIDs[id]; ok && !a.giteaDeleteBroken {
 		delete(a.tokens, tok)
 		delete(a.tokenIDs, id)
 		delete(a.tokenNames, id)
@@ -470,8 +532,11 @@ func newSignInFixture(t *testing.T) signInFixture {
 	fc.people["admin@example.test"] = fakePerson{password: "admin password long", role: "admin"}
 	fc.people["dev@example.test"] = fakePerson{password: "dev password long", role: "developer"}
 	fc.people["reader@example.test"] = fakePerson{password: "reader password long", role: "reader"}
-	fc.people["ended@example.test"] = fakePerson{password: "ended password long", role: "reader", ended: true}
-	fc.people["denied@example.test"] = fakePerson{password: "denied password long", role: "reader", denyCode: true}
+	fc.people["ended@example.test"] = fakePerson{password: "ended password long", role: "reader", page403: "Your access has ended"}
+	fc.people["unlisted@example.test"] = fakePerson{password: "unlisted password long", role: "reader", page403: "Not on this app's list"}
+	fc.people["listdown@example.test"] = fakePerson{password: "listdown password long", role: "reader", page403: "Try again in a minute"}
+	fc.people["denied@example.test"] = fakePerson{password: "denied password long", role: "reader", errorCode: "access_denied"}
+	fc.people["badreq@example.test"] = fakePerson{password: "badreq password long", role: "reader", errorCode: "invalid_request"}
 	fc.people["noplan@example.test"] = fakePerson{password: "noplan password long", role: "admin", noPlan: true}
 	fc.people["blocked@example.test"] = fakePerson{password: "blocked password long", role: "blocked"}
 	app := newFakeApp(t, fc)
@@ -502,6 +567,9 @@ func checkNoSecrets(t *testing.T, f signInFixture, p Person, res SignInResult) {
 	all := strings.Join(append(append([]string{}, res.Hops...), res.Reason, res.Role), "\n")
 	if p.Password != "" && strings.Contains(all, p.Password) {
 		t.Errorf("the result shows the password")
+	}
+	if strings.Contains(res.Reason, "@") {
+		t.Errorf("the reason shows an email address: %q", res.Reason)
 	}
 	f.console.mu.Lock()
 	var secrets []string
@@ -553,6 +621,16 @@ func hopsHave(hops []string, prefix, contains string) bool {
 
 // --- the tests ---
 
+// expect fails unless res has the outcome and stage, and its reason holds
+// want.
+func expect(t *testing.T, res SignInResult, outcome, stage, want string) {
+	t.Helper()
+	if res.Outcome != outcome || res.Stage != stage || !strings.Contains(res.Reason, want) {
+		t.Fatalf("got %s at %s: %q; want %s at %s containing %q\nhops:\n%s",
+			res.Outcome, res.Stage, res.Reason, outcome, stage, want, strings.Join(res.Hops, "\n"))
+	}
+}
+
 func TestSignInToAppReadsEachRole(t *testing.T) {
 	f := newSignInFixture(t)
 	for email, want := range map[string]string{"admin@example.test": "admin", "dev@example.test": "developer", "reader@example.test": "reader"} {
@@ -560,8 +638,9 @@ func TestSignInToAppReadsEachRole(t *testing.T) {
 		var logged []string
 		res := SignInToApp(context.Background(), f.console.url(), p, f.probe(),
 			WithLogf(func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }))
-		if res.Outcome != OutcomeSignedIn || res.Role != want {
-			t.Fatalf("%s: got %s %q (%s), want signed-in %q; hops:\n%s", email, res.Outcome, res.Role, res.Reason, want, strings.Join(res.Hops, "\n"))
+		expect(t, res, OutcomeSignedIn, StageLanding, "signed in")
+		if res.Role != want {
+			t.Fatalf("%s: role %q, want %q", email, res.Role, want)
 		}
 		if !hopsHave(res.Hops, "POST "+f.console.srv.URL+"/signin", "-> 303") {
 			t.Errorf("%s: no sign-in post in the hops:\n%s", email, strings.Join(res.Hops, "\n"))
@@ -580,72 +659,105 @@ func TestSignInToAppReadsEachRole(t *testing.T) {
 	}
 }
 
-func TestSignInToAppWrongPasswordIsRefused(t *testing.T) {
+// A wrong test password is the test's fault, not a refusal.
+func TestSignInToAppWrongPasswordIsAnError(t *testing.T) {
 	f := newSignInFixture(t)
 	p := Person{Email: "dev@example.test", Password: "not the password"}
 	res := SignInToApp(context.Background(), f.console.url(), p, f.probe())
-	if res.Outcome != OutcomeRefused || !strings.Contains(res.Reason, "That email or password is wrong.") {
-		t.Fatalf("got %s: %s", res.Outcome, res.Reason)
-	}
+	expect(t, res, OutcomeError, StageConsoleSignIn, "That email or password is wrong.")
 	if f.console.posts != 1 {
 		t.Errorf("the form was posted %d times, want once", f.console.posts)
 	}
 	checkNoSecrets(t, f, p, res)
 }
 
-func TestSignInToAppConsoleRefusalPage(t *testing.T) {
+func TestSignInToAppConsoleCSRFRefusalIsAnError(t *testing.T) {
 	f := newSignInFixture(t)
-	p := f.person("ended@example.test")
-	res := SignInToApp(context.Background(), f.console.url(), p, f.probe())
-	if res.Outcome != OutcomeRefused || !strings.Contains(res.Reason, "Your access has ended") {
-		t.Fatalf("got %s: %s", res.Outcome, res.Reason)
+	f.console.breakCSRF = true
+	res := SignInToApp(context.Background(), f.console.url(), f.person("dev@example.test"), f.probe())
+	expect(t, res, OutcomeError, StageConsoleSignIn, "Please try again")
+}
+
+func TestSignInToApp401BeforeSubmitIsAnError(t *testing.T) {
+	f := newSignInFixture(t)
+	f.console.signinStatus = http.StatusUnauthorized
+	res := SignInToApp(context.Background(), f.console.url(), f.person("dev@example.test"), f.probe())
+	expect(t, res, OutcomeError, StageConsoleSignIn, "before the form was sent")
+	if f.console.posts != 0 {
+		t.Errorf("the form was posted %d times", f.console.posts)
 	}
-	// The page's Back link carries error=access_denied; it is not followed.
-	if hopsHave(res.Hops, "GET "+f.app.srv.URL+"/callback", "") {
-		t.Errorf("the Back link was followed:\n%s", strings.Join(res.Hops, "\n"))
+}
+
+func TestSignInToAppConsoleRefusalPages(t *testing.T) {
+	f := newSignInFixture(t)
+	for email, heading := range map[string]string{"ended@example.test": "Your access has ended", "unlisted@example.test": "Not on this app's list"} {
+		p := f.person(email)
+		res := SignInToApp(context.Background(), f.console.url(), p, f.probe())
+		expect(t, res, OutcomeRefused, StageConsoleAuthorize, "the console refused: "+heading)
+		// The page's Back link carries error=access_denied; it is not followed.
+		if hopsHave(res.Hops, "GET "+f.app.srv.URL+"/callback", "") {
+			t.Errorf("the Back link was followed:\n%s", strings.Join(res.Hops, "\n"))
+		}
+		checkNoSecrets(t, f, p, res)
 	}
-	checkNoSecrets(t, f, p, res)
+	// A 403 page that is not a refusal (the app list could not be read).
+	res := SignInToApp(context.Background(), f.console.url(), f.person("listdown@example.test"), f.probe())
+	expect(t, res, OutcomeError, StageConsoleAuthorize, "Try again in a minute")
 }
 
 func TestSignInToAppAccessDeniedAtCallback(t *testing.T) {
 	f := newSignInFixture(t)
 	p := f.person("denied@example.test")
 	res := SignInToApp(context.Background(), f.console.url(), p, f.probe())
-	if res.Outcome != OutcomeRefused || !strings.Contains(res.Reason, "error=access_denied") ||
-		!strings.Contains(res.Reason, "the console sent the sign-in back") {
-		t.Fatalf("got %s: %s", res.Outcome, res.Reason)
-	}
+	expect(t, res, OutcomeRefused, StageAppCallback, "the console refused: it sent error=access_denied to Fake app's callback /callback")
 	checkNoSecrets(t, f, p, res)
 }
 
-func TestSignInToAppAppRefuses(t *testing.T) {
+func TestSignInToAppInvalidRequestAtCallbackIsAnError(t *testing.T) {
+	f := newSignInFixture(t)
+	res := SignInToApp(context.Background(), f.console.url(), f.person("badreq@example.test"), f.probe())
+	expect(t, res, OutcomeError, StageAppCallback, "error=invalid_request")
+}
+
+func TestSignInToAppTokenExchangeFailureIsAnError(t *testing.T) {
+	f := newSignInFixture(t)
+	f.app.failExchange = true
+	res := SignInToApp(context.Background(), f.console.url(), f.person("dev@example.test"), f.probe())
+	expect(t, res, OutcomeError, StageAppCallback, "answered 400 at /callback")
+}
+
+// An app's 403 is an error unless the probe's Refused knows the page.
+func TestSignInToAppAppRefusalNeedsItsPage(t *testing.T) {
 	f := newSignInFixture(t)
 	p := f.person("blocked@example.test")
 	res := SignInToApp(context.Background(), f.console.url(), p, f.probe())
-	if res.Outcome != OutcomeRefused || !strings.Contains(res.Reason, "answered 403 at /callback") {
-		t.Fatalf("got %s: %s", res.Outcome, res.Reason)
+	expect(t, res, OutcomeError, StageAppCallback, "answered 403 at /callback")
+	probe := f.probe()
+	probe.Refused = func(final *url.URL, status int, title string) string {
+		if status == http.StatusForbidden && title == "Access denied" {
+			return "Fake app refused: its Access denied page"
+		}
+		return ""
 	}
+	res = SignInToApp(context.Background(), f.console.url(), p, probe)
+	expect(t, res, OutcomeRefused, StageAppCallback, "Access denied page")
 	checkNoSecrets(t, f, p, res)
 }
 
 func TestSignInToAppPlanGateIsAnError(t *testing.T) {
 	f := newSignInFixture(t)
 	res := SignInToApp(context.Background(), f.console.url(), f.person("noplan@example.test"), f.probe())
-	if res.Outcome != OutcomeError || !strings.Contains(res.Reason, "Choose a plan") {
-		t.Fatalf("got %s: %s", res.Outcome, res.Reason)
-	}
+	expect(t, res, OutcomeError, StageConsoleAuthorize, "Choose a plan")
 }
 
 func TestSignInToAppLandingFailure(t *testing.T) {
 	f := newSignInFixture(t)
 	probe := f.probe()
 	probe.Landing = func(ctx context.Context, c *http.Client, base *url.URL) (string, error) {
-		return "", errors.New("no role here")
+		return "", errors.New("no role here for pat@example.test")
 	}
 	res := SignInToApp(context.Background(), f.console.url(), f.person("dev@example.test"), probe)
-	if res.Outcome != OutcomeError || !strings.Contains(res.Reason, "no role here") {
-		t.Fatalf("got %s: %s", res.Outcome, res.Reason)
-	}
+	expect(t, res, OutcomeError, StageLanding, "no role here for [email]")
 }
 
 // An app that shows its own password form instead of going to the console
@@ -673,17 +785,13 @@ func TestSignInToAppPasswordOnlyToTheConsole(t *testing.T) {
 
 	res := SignInToApp(context.Background(), fc.url(), Person{Email: "a@example.test", Password: "secret password"},
 		AppProbe{Name: "Odd app", LoginURL: app.URL + "/login"})
-	if res.Outcome != OutcomeError || !strings.Contains(res.Reason, "never sent the browser to the console") {
-		t.Fatalf("got %s: %s", res.Outcome, res.Reason)
-	}
+	expect(t, res, OutcomeError, StageAppLogin, "never sent the browser to the console")
 	evilURL, _ := url.Parse(evil.URL)
 	toEvil := httptest.NewServer(http.RedirectHandler(evil.URL+"/signin", http.StatusFound))
 	defer toEvil.Close()
 	res = SignInToApp(context.Background(), evilURL, Person{Email: "a@example.test", Password: "secret password"},
 		AppProbe{Name: "Odd app", LoginURL: toEvil.URL + "/login"})
-	if res.Outcome != OutcomeError || !strings.Contains(res.Reason, "posts to another site") {
-		t.Fatalf("got %s: %s", res.Outcome, res.Reason)
-	}
+	expect(t, res, OutcomeError, StageConsoleSignIn, "posts to another site")
 	if posts != 0 {
 		t.Fatalf("the app got %d posts; the password went to it", posts)
 	}
@@ -698,8 +806,9 @@ func TestSignInToAppRedirectLoop(t *testing.T) {
 	fc := newFakeConsole(t)
 	res := SignInToApp(context.Background(), fc.url(), Person{Email: "a@example.test", Password: "pw"},
 		AppProbe{Name: "Loop", LoginURL: loop.URL + "/login"}, WithMaxHops(5))
-	if res.Outcome != OutcomeError || !strings.Contains(res.Reason, "more than 5 requests") || len(res.Hops) != 5 {
-		t.Fatalf("got %s (%d hops): %s", res.Outcome, len(res.Hops), res.Reason)
+	expect(t, res, OutcomeError, StageAppLogin, "more than 5 requests")
+	if len(res.Hops) != 5 {
+		t.Fatalf("%d hops, want 5", len(res.Hops))
 	}
 	if strings.Contains(strings.Join(res.Hops, " "), "s3cr3tstate") {
 		t.Fatalf("a hop shows the state")
@@ -711,17 +820,38 @@ func TestSignInToAppRedirectLoop(t *testing.T) {
 
 func TestSignInLandingJenkins(t *testing.T) {
 	f := newSignInFixture(t)
-	for email, want := range map[string]string{"admin@example.test": "admin", "dev@example.test": "developer", "reader@example.test": "reader"} {
+	jenkins := func(job string) AppProbe {
 		probe := f.probe()
-		probe.Landing = JenkinsLanding
-		res := SignInToApp(context.Background(), f.console.url(), f.person(email), probe)
-		if res.Outcome != OutcomeSignedIn || res.Role != want {
-			t.Fatalf("%s: got %s %q: %s", email, res.Outcome, res.Role, res.Reason)
+		probe.Landing = JenkinsLanding(job)
+		return probe
+	}
+	for email, want := range map[string]string{"admin@example.test": "admin", "dev@example.test": "developer", "reader@example.test": "reader"} {
+		res := SignInToApp(context.Background(), f.console.url(), f.person(email), jenkins("deploy"))
+		expect(t, res, OutcomeSignedIn, StageLanding, "signed in")
+		if res.Role != want {
+			t.Fatalf("%s: role %q, want %q", email, res.Role, want)
 		}
 	}
+	// No job: an admin is still told by /manage; the others cannot be.
+	expect(t, SignInToApp(context.Background(), f.console.url(), f.person("admin@example.test"), jenkins("")), OutcomeSignedIn, StageLanding, "admin")
+	expect(t, SignInToApp(context.Background(), f.console.url(), f.person("dev@example.test"), jenkins("")), OutcomeError, StageLanding, "no job was given")
+	// Groups that do not match the permissions.
+	f.app.jenkinsGroup = "developer"
+	expect(t, SignInToApp(context.Background(), f.console.url(), f.person("reader@example.test"), jenkins("deploy")),
+		OutcomeError, StageLanding, `groups say "developer" but its permissions show "reader"`)
+	f.app.jenkinsGroup = "admin"
+	expect(t, SignInToApp(context.Background(), f.console.url(), f.person("dev@example.test"), jenkins("deploy")),
+		OutcomeError, StageLanding, `groups say "admin" but its permissions show "developer"`)
+	f.app.jenkinsGroup = ""
+	// A job with no parameters is never posted to.
+	f.app.jenkinsPlainJob = true
+	expect(t, SignInToApp(context.Background(), f.console.url(), f.person("dev@example.test"), jenkins("deploy")),
+		OutcomeError, StageLanding, "has no parameters")
+	if f.app.builds != 0 {
+		t.Fatalf("%d builds were queued", f.app.builds)
+	}
 	// With no session Jenkins says anonymous.
-	jar := &http.Client{}
-	if _, err := JenkinsLanding(context.Background(), jar, f.app.url()); err == nil || !strings.Contains(err.Error(), "anonymous") {
+	if _, err := JenkinsLanding("deploy")(context.Background(), &http.Client{}, f.app.url()); err == nil || !strings.Contains(err.Error(), "anonymous") {
 		t.Fatalf("anonymous: %v", err)
 	}
 }
@@ -734,8 +864,9 @@ func TestSignInLandingOpenWebUI(t *testing.T) {
 		probe.Landing = OpenWebUILanding
 		p := f.person(email)
 		res := SignInToApp(context.Background(), f.console.url(), p, probe)
-		if res.Outcome != OutcomeSignedIn || res.Role != want {
-			t.Fatalf("%s: got %s %q: %s", email, res.Outcome, res.Role, res.Reason)
+		expect(t, res, OutcomeSignedIn, StageLanding, "signed in")
+		if res.Role != want {
+			t.Fatalf("%s: role %q, want %q", email, res.Role, want)
 		}
 		checkNoSecrets(t, f, p, res)
 	}
@@ -743,32 +874,59 @@ func TestSignInLandingOpenWebUI(t *testing.T) {
 	probe := f.probe()
 	probe.Landing = OpenWebUILanding
 	res := SignInToApp(context.Background(), f.console.url(), f.person("dev@example.test"), probe)
-	if res.Outcome != OutcomeError || !strings.Contains(res.Reason, "no token cookie") {
-		t.Fatalf("no token cookie: got %s: %s", res.Outcome, res.Reason)
-	}
+	expect(t, res, OutcomeError, StageLanding, "no token cookie")
 	if why := openWebUIRefused(&url.URL{Path: "/auth", RawQuery: "pending=1"}, 200, ""); !strings.Contains(why, "pending") {
 		t.Fatalf("pending: %q", why)
+	}
+	if why := openWebUIRefused(&url.URL{Path: "/auth", RawQuery: "error=You+do+not+have+permission"}, 200, ""); why != "" {
+		t.Fatalf("Open WebUI's error= counted as a refusal: %q", why)
 	}
 }
 
 func TestSignInLandingGitea(t *testing.T) {
 	f := newSignInFixture(t)
-	for email, want := range map[string]string{"admin@example.test": "admin", "dev@example.test": "developer", "reader@example.test": "reader"} {
+	gitea := func() AppProbe {
 		probe := f.probe()
 		probe.Landing = GiteaLanding("")
+		return probe
+	}
+	tokensLeft := func() int {
+		f.app.mu.Lock()
+		defer f.app.mu.Unlock()
+		return len(f.app.tokens)
+	}
+	for email, want := range map[string]string{"admin@example.test": "admin", "dev@example.test": "developer", "reader@example.test": "reader"} {
 		p := f.person(email)
-		res := SignInToApp(context.Background(), f.console.url(), p, probe)
-		if res.Outcome != OutcomeSignedIn || res.Role != want {
-			t.Fatalf("%s: got %s %q: %s", email, res.Outcome, res.Role, res.Reason)
+		res := SignInToApp(context.Background(), f.console.url(), p, gitea())
+		expect(t, res, OutcomeSignedIn, StageLanding, "signed in")
+		if res.Role != want {
+			t.Fatalf("%s: role %q, want %q", email, res.Role, want)
 		}
 		checkNoSecrets(t, f, p, res)
 	}
-	f.app.mu.Lock()
-	left, deleted := len(f.app.tokens), len(f.app.deleted)
-	f.app.mu.Unlock()
-	if left != 0 || deleted != 3 {
-		t.Fatalf("tokens left %d, deleted %d; want 0 and 3", left, deleted)
+	if n := tokensLeft(); n != 0 || len(f.app.deleted) != 3 {
+		t.Fatalf("tokens left %d, deleted %d; want 0 and 3", n, len(f.app.deleted))
 	}
+
+	// The new token's message cannot be read: the check fails, and the
+	// token is still found by its name and deleted.
+	f.app.giteaNoFlash = true
+	expect(t, SignInToApp(context.Background(), f.console.url(), f.person("dev@example.test"), gitea()),
+		OutcomeError, StageLanding, "message with the new access token could not be read")
+	if n := tokensLeft(); n != 0 {
+		t.Fatalf("%d tokens left after an unreadable message", n)
+	}
+	f.app.giteaNoFlash = false
+
+	// The delete does not delete: the check fails and names the token.
+	f.app.giteaDeleteBroken = true
+	res := SignInToApp(context.Background(), f.console.url(), f.person("dev@example.test"), gitea())
+	expect(t, res, OutcomeError, StageLanding, "is still on Gitea's list after its delete")
+	if !strings.Contains(res.Reason, "hy-livetest-") || res.Role != "" {
+		t.Fatalf("the reason does not name the token, or a role was given: %q %q", res.Reason, res.Role)
+	}
+	f.app.giteaDeleteBroken = false
+
 	// Without a session Gitea sends the settings page to its sign-in.
 	if _, err := GiteaLanding("yard")(context.Background(), &http.Client{}, f.app.url()); err == nil || !strings.Contains(err.Error(), "left no session") {
 		t.Fatalf("no session: %v", err)
@@ -782,7 +940,7 @@ func TestSignInProbesStartWhereTheAppsDo(t *testing.T) {
 	base, _ := url.Parse("https://app.example.test")
 	for _, c := range []struct{ got, want string }{
 		{GiteaApp(base, "hatchyard").LoginURL, "https://app.example.test/user/oauth2/hatchyard"},
-		{JenkinsApp(base).LoginURL, "https://app.example.test/securityRealm/commenceLogin?from=%2F"},
+		{JenkinsApp(base, "deploy").LoginURL, "https://app.example.test/securityRealm/commenceLogin?from=%2F"},
 		{OpenWebUIApp(base).LoginURL, "https://app.example.test/oauth/oidc/login"},
 	} {
 		if c.got != c.want {

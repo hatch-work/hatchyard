@@ -36,6 +36,8 @@ func TestRedactURL(t *testing.T) {
 		{"https://app.example.test/login?next=%2Fcb%3Fcode%3Dsecretcode%26page%3D2",
 			"https://app.example.test/login?next=%2Fcb%3Fcode%3D%5Bredacted%5D%26page%3D2"},
 		{"https://app.example.test/plain?flag", "https://app.example.test/plain?flag"},
+		{"https://yard.example.test/oauth/authorize?redirect_uri=https%3A%2F%2Fu%3Apw%40git.example.test%2Fcb&login_hint=pat%40example.test",
+			"https://yard.example.test/oauth/authorize?redirect_uri=https%3A%2F%2F%5Bredacted%5D%40git.example.test%2Fcb&login_hint=[redacted]"},
 	} {
 		if got := redactURL(mustURL(t, c.in)); got != c.want {
 			t.Errorf("redactURL(%s)\n got %s\nwant %s", c.in, got, c.want)
@@ -124,66 +126,99 @@ func TestClassifyEnd(t *testing.T) {
 	console := mustURL(t, "https://yard.example.test")
 	app := mustURL(t, "https://git.example.test/user/oauth2/hatchyard")
 	authorize := mustURL(t, "https://yard.example.test/oauth/authorize?state=s")
+	authorizeNone := mustURL(t, "https://yard.example.test/oauth/authorize?state=s&prompt=none")
 	signin := mustURL(t, "https://yard.example.test/signin?next=%2Foauth%2Fcontinue")
 	cont := mustURL(t, "https://yard.example.test/oauth/continue")
 	cb := mustURL(t, "https://git.example.test/user/oauth2/hatchyard/callback?code=c&state=s")
+	cbDenied := mustURL(t, "https://git.example.test/user/oauth2/hatchyard/callback?error=access_denied&state=s")
+	cbBad := mustURL(t, "https://git.example.test/user/oauth2/hatchyard/callback?error=invalid_request&state=s")
+	gLogin := mustURL(t, "https://git.example.test/user/login")
 	home := mustURL(t, "https://git.example.test/")
 	page := func(html string, at *url.URL) pageInfo { return parsePage([]byte(html), at) }
 	signInAgain := page(consoleSignInHTML, signin)
+	full := []*url.URL{app, authorize, signin, signin, cont}
+	with := func(us ...*url.URL) []*url.URL { return append(append([]*url.URL{}, full...), us...) }
+	consolePage := func(h string) pageInfo {
+		return page(`<title>`+h+` · Hatchyard</title><main><h1>`+h+`</h1><p>Ask a team admin.</p></main>`, cont)
+	}
 	for _, c := range []struct {
 		name    string
 		e       endState
 		refused func(*url.URL, int, string) string
 		outcome string
+		stage   string
 		reason  string
 	}{
-		{name: "back at the app", e: endState{Final: home, Status: 200, Submitted: true, Visited: []*url.URL{app, authorize, signin, signin, cont, cb, home}}},
-		{name: "wrong password", outcome: OutcomeRefused, reason: "the console refused the sign-in: That email or password is wrong.",
+		{name: "back at the app", e: endState{Final: home, Status: 200, Submitted: true, Visited: with(cb, home)}},
+		{name: "wrong password", outcome: OutcomeError, stage: StageConsoleSignIn, reason: "did not take the test person's email and password: That email or password is wrong.",
 			e: endState{Final: signin, Status: 401, Page: signInAgain, Submitted: true, Visited: []*url.URL{app, authorize, signin, signin}}},
-		{name: "sign-in limit", outcome: OutcomeError, reason: "could not check the password (429)",
+		{name: "401 before submit", outcome: OutcomeError, stage: StageConsoleSignIn, reason: "with 401 before the form was sent",
+			e: endState{Final: signin, Status: 401, Page: signInAgain, Visited: []*url.URL{app, authorize, signin}}},
+		{name: "sign-in limit", outcome: OutcomeError, stage: StageConsoleSignIn, reason: "could not check the password (429)",
 			e: endState{Final: signin, Status: 429, Page: signInAgain, Submitted: true, Visited: []*url.URL{app, authorize, signin, signin}}},
-		{name: "access ended", outcome: OutcomeRefused, reason: "the console refused: Your access has ended. Your access to this team has ended.",
-			e: endState{Final: cont, Status: 403, Submitted: true, Visited: []*url.URL{app, authorize, signin, signin, cont},
-				Page: page(`<title>Your access has ended · Hatchyard</title><main><h1>Your access has ended</h1><p>Your access to this team has ended.</p></main>`, cont)}},
-		{name: "link not right", outcome: OutcomeError, reason: "the sign-in stopped at the console's /oauth/authorize with 400: Sign-in link not right",
+		{name: "csrf refusal of the form", outcome: OutcomeError, stage: StageConsoleSignIn, reason: "Please try again",
+			e: endState{Final: signin, Status: 403, Page: page(`<main><h1>Please try again</h1><p>This page was out of date.</p></main>`, signin), Submitted: true, Visited: []*url.URL{app, authorize, signin, signin}}},
+		{name: "access ended", outcome: OutcomeRefused, stage: StageConsoleAuthorize, reason: "the console refused: Your access has ended. Ask a team admin.",
+			e: endState{Final: cont, Status: 403, Submitted: true, Visited: full, Page: consolePage("Your access has ended")}},
+		{name: "not your team's app", outcome: OutcomeRefused, stage: StageConsoleAuthorize, reason: "Not your team's app",
+			e: endState{Final: cont, Status: 403, Submitted: true, Visited: full, Page: consolePage("Not your team's app")}},
+		{name: "not on the list", outcome: OutcomeRefused, stage: StageConsoleAuthorize, reason: "Not on this app's list",
+			e: endState{Final: cont, Status: 403, Submitted: true, Visited: full, Page: consolePage("Not on this app's list")}},
+		{name: "a 403 that is not a refusal", outcome: OutcomeError, stage: StageConsoleAuthorize, reason: "Try again in a minute",
+			e: endState{Final: cont, Status: 403, Submitted: true, Visited: full, Page: consolePage("Try again in a minute")}},
+		{name: "refusal heading without 403", outcome: OutcomeError, stage: StageConsoleAuthorize, reason: "with 200",
+			e: endState{Final: cont, Status: 200, Submitted: true, Visited: full, Page: consolePage("Your access has ended")}},
+		{name: "link not right", outcome: OutcomeError, stage: StageConsoleAuthorize, reason: "the sign-in stopped at the console's /oauth/authorize with 400: Sign-in link not right",
 			e: endState{Final: authorize, Status: 400, Visited: []*url.URL{app, authorize},
 				Page: page(`<main><h1>Sign-in link not right</h1><p>This sign-in link is not right.</p></main>`, authorize)}},
-		{name: "plan gate", outcome: OutcomeError, reason: "Choose a plan",
-			e: endState{Final: mustURL(t, "https://yard.example.test/billing/plans"), Status: 200, Submitted: true, Visited: []*url.URL{app, authorize, signin, signin, cont}}},
-		{name: "console error at callback", outcome: OutcomeRefused, reason: "the console sent the sign-in back to Gitea with error=access_denied, at /user/oauth2/hatchyard/callback",
-			e: endState{Final: mustURL(t, "https://git.example.test/user/login"), Status: 200, Submitted: true,
-				Visited: []*url.URL{app, authorize, signin, signin, cont, mustURL(t, "https://git.example.test/user/oauth2/hatchyard/callback?error=access_denied&state=s"), mustURL(t, "https://git.example.test/user/login")}}},
-		{name: "app error after callback", outcome: OutcomeRefused, reason: "Gitea ended the sign-in with error=You do not have permission, at /auth",
+		{name: "plan gate", outcome: OutcomeError, stage: StageConsoleAuthorize, reason: "Choose a plan",
+			e: endState{Final: mustURL(t, "https://yard.example.test/billing/plans"), Status: 200, Submitted: true, Visited: full}},
+		{name: "access_denied at the callback", outcome: OutcomeRefused, stage: StageAppCallback, reason: "the console refused: it sent error=access_denied to Gitea's callback /user/oauth2/hatchyard/callback",
+			e: endState{Final: gLogin, Status: 200, Submitted: true, Visited: with(cbDenied, gLogin)}},
+		{name: "access_denied at prompt=none", outcome: OutcomeRefused, stage: StageAppCallback, reason: "error=access_denied",
+			e: endState{Final: gLogin, Status: 200, Visited: []*url.URL{app, authorizeNone, cbDenied, gLogin}}},
+		{name: "access_denied with nobody signed in", outcome: OutcomeError, stage: StageAppCallback, reason: "before anyone signed in",
+			e: endState{Final: gLogin, Status: 200, Visited: []*url.URL{app, authorize, cbDenied, gLogin}}},
+		{name: "invalid_request at the callback", outcome: OutcomeError, stage: StageAppCallback, reason: "error=invalid_request",
+			e: endState{Final: gLogin, Status: 200, Submitted: true, Visited: with(cbBad, gLogin)}},
+		{name: "app's own error=", outcome: OutcomeError, stage: StageAppCallback, reason: "Gitea ended its sign-in with error=You do not have permission at /auth",
 			e: endState{Final: mustURL(t, "https://git.example.test/auth?error=You+do+not+have+permission"), Status: 200, Submitted: true,
-				Visited: []*url.URL{app, authorize, signin, signin, cont, cb, mustURL(t, "https://git.example.test/auth?error=You+do+not+have+permission")}}},
-		{name: "error on the app before the console is not a refusal", outcome: OutcomeError, reason: "never sent the browser to the console",
+				Visited: with(cb, mustURL(t, "https://git.example.test/auth?error=You+do+not+have+permission"))}},
+		{name: "error on the app before the console", outcome: OutcomeError, stage: StageAppLogin, reason: "never sent the browser to the console",
 			e: endState{Final: mustURL(t, "https://git.example.test/login?error=x"), Status: 200, Visited: []*url.URL{mustURL(t, "https://git.example.test/login?error=x")}}},
-		{name: "app 403", outcome: OutcomeRefused, reason: "Gitea answered 403 at /user/oauth2/hatchyard/callback (page \"Forbidden\")",
-			e: endState{Final: cb, Status: 403, Page: page(`<title>Forbidden</title>`, cb), Submitted: true, Visited: []*url.URL{app, authorize, signin, signin, cont, cb}}},
-		{name: "app 500", outcome: OutcomeError, reason: "Gitea answered 500",
-			e: endState{Final: cb, Status: 500, Submitted: true, Visited: []*url.URL{app, authorize, signin, signin, cont, cb}}},
-		{name: "app's own refusal page", outcome: OutcomeRefused, reason: "prohibited",
+		{name: "app 403", outcome: OutcomeError, stage: StageAppCallback, reason: "Gitea answered 403 at /user/oauth2/hatchyard/callback (page \"Forbidden\")",
+			e: endState{Final: cb, Status: 403, Page: page(`<title>Forbidden</title>`, cb), Submitted: true, Visited: with(cb)}},
+		{name: "app token exchange fails", outcome: OutcomeError, stage: StageAppCallback, reason: "Gitea answered 500",
+			e: endState{Final: cb, Status: 500, Submitted: true, Visited: with(cb)}},
+		{name: "app's own refusal page", outcome: OutcomeRefused, stage: StageAppCallback, reason: "prohibited",
 			refused: func(_ *url.URL, _ int, title string) string {
 				if title == "Sign In Prohibited" {
 					return "prohibited"
 				}
 				return ""
 			},
-			e: endState{Final: cb, Status: 200, Page: page(`<title>Sign In Prohibited</title>`, cb), Submitted: true, Visited: []*url.URL{app, authorize, signin, signin, cont, cb}}},
-		{name: "another site", outcome: OutcomeError, reason: "ended at another site, https://elsewhere.example.test/",
-			e: endState{Final: mustURL(t, "https://elsewhere.example.test/"), Status: 200, Submitted: true, Visited: []*url.URL{app, authorize, signin, signin, cont, mustURL(t, "https://elsewhere.example.test/")}}},
+			e: endState{Final: cb, Status: 200, Page: page(`<title>Sign In Prohibited</title>`, cb), Submitted: true, Visited: with(cb)}},
+		{name: "another site", outcome: OutcomeError, stage: StageAppCallback, reason: "ended at another site, https://elsewhere.example.test/",
+			e: endState{Final: mustURL(t, "https://elsewhere.example.test/"), Status: 200, Submitted: true, Visited: with(mustURL(t, "https://elsewhere.example.test/"))}},
 	} {
 		c.e.Console, c.e.App, c.e.AppName = console, app, "Gitea"
-		outcome, reason, landing := classifyEnd(c.e, c.refused)
+		got := classifyEnd(c.e, c.refused)
 		if c.outcome == "" {
-			if !landing {
-				t.Errorf("%s: got %s %q, want the landing check", c.name, outcome, reason)
+			if !got.landing {
+				t.Errorf("%s: got %s at %s %q, want the landing check", c.name, got.outcome, got.stage, got.reason)
 			}
 			continue
 		}
-		if landing || outcome != c.outcome || !strings.Contains(reason, c.reason) {
-			t.Errorf("%s: got %s %q (landing %v), want %s containing %q", c.name, outcome, reason, landing, c.outcome, c.reason)
+		if got.landing || got.outcome != c.outcome || got.stage != c.stage || !strings.Contains(got.reason, c.reason) {
+			t.Errorf("%s: got %s at %s %q (landing %v), want %s at %s containing %q", c.name, got.outcome, got.stage, got.reason, got.landing, c.outcome, c.stage, c.reason)
 		}
+	}
+}
+
+func TestNoEmails(t *testing.T) {
+	got := noEmails("Ask a team admin of pat.lee+x@example.test (or ops@sub.example.test).")
+	if strings.Contains(got, "@") || strings.Count(got, "[email]") != 2 {
+		t.Fatalf("noEmails: %q", got)
 	}
 }
 

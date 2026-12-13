@@ -22,6 +22,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,10 +50,11 @@ type AppProbe struct {
 	// signed-in with no role.
 	Landing func(ctx context.Context, c *http.Client, base *url.URL) (role string, err error)
 	// Refused, when set, looks at the page the sign-in ended on in the app
-	// (its address, status and <title>) and returns why the app refused
-	// the person, or "" when the page is not a refusal. The common
-	// refusals (an error= on the app's address, a 401 or 403) are
-	// recognised without it.
+	// (its address, status and <title>) and returns why the app decided
+	// against the person, or "" when the page is not such a decision. It
+	// is the only way an app's own page counts as refused: a 401, a 403 or
+	// an error= on the app's address is an error otherwise, since those
+	// also come from things that broke.
 	Refused func(final *url.URL, status int, title string) string
 }
 
@@ -63,13 +65,36 @@ const (
 	OutcomeError    = "error"
 )
 
+// The stages of SignInResult: where the sign-in ended.
+const (
+	// StageSetup: the addresses given to SignInToApp are not usable.
+	StageSetup = "setup"
+	// StageAppLogin: the app's login address, before the console.
+	StageAppLogin = "app-login"
+	// StageConsoleSignIn: the console's sign-in page and its form post.
+	StageConsoleSignIn = "console-signin"
+	// StageConsoleAuthorize: the console's /oauth/authorize, /oauth/continue
+	// and the pages they show (the refusal pages, Choose a plan).
+	StageConsoleAuthorize = "console-authorize"
+	// StageAppCallback: back at the app, from its callback to its page.
+	StageAppCallback = "app-callback"
+	// StageLanding: the app's Landing check, once signed in.
+	StageLanding = "landing"
+)
+
 // SignInResult is how one sign-in ended.
 type SignInResult struct {
 	// Outcome is "signed-in", "refused" or "error". refused means the
-	// console or the app ended the sign-in with a refusal; error means it
-	// could not be finished for another reason (a wrong setup, an address
-	// that does not answer, a role check that failed).
+	// console or the app decided against this person, and only that: the
+	// console sent error=access_denied to the app's callback after the
+	// person signed in, the console showed one of its refusal pages
+	// (consoleRefusals), or the app's own refusal page was seen
+	// (AppProbe.Refused). Everything else that stops a sign-in is error,
+	// a wrong test password included: a false "refused" would let a test
+	// that expects a refusal pass when something broke.
 	Outcome string
+	// Stage is where the sign-in ended: one of the Stage constants.
+	Stage string
 	// Role is what the app's Landing check saw, when signed in.
 	Role string
 	// Hops are the requests made, in order, as "METHOD URL -> STATUS" (the
@@ -77,8 +102,22 @@ type SignInResult struct {
 	// secret (code, state, nonce, tokens, csrf and the like), any user
 	// information and any fragment are replaced by [redacted].
 	Hops []string
-	// Reason says, in plain words, why the sign-in ended this way.
+	// Reason says, in plain words, why the sign-in ended this way. Email
+	// addresses are replaced by [email].
 	Reason string
+}
+
+// consoleRefusals are the headings of the console's pages that refuse a
+// signed-in person an app (internal/console oauth_authorize.go
+// finishSignIn, and appSignInRefusal for an app's list of people). Each is
+// rendered with 403. The console also renders other headings with 403
+// ("Please try again" for a stale or cross-site form, "Sign-in link not
+// right" and "Try again in a minute" from the app list check); those are
+// errors.
+var consoleRefusals = []string{
+	"Your access has ended",
+	"Not your team's app",
+	"Not on this app's list",
 }
 
 // flowConfig is SignInToApp's options.
@@ -116,8 +155,9 @@ func secretParam(name string) bool {
 
 // redactURL is u for a log: the values of secret query parameters, any user
 // information and any fragment replaced by [redacted]. The value of another
-// parameter that is itself an address with a query (redirect_uri, next) is
-// redacted the same way.
+// parameter that is itself an address (redirect_uri, next) is redacted the
+// same way, its user information included; any other value with an @ in
+// it is replaced.
 func redactURL(u *url.URL) string {
 	if u == nil {
 		return ""
@@ -157,12 +197,25 @@ func redactQuery(raw string) string {
 			parts[i] = k + "=" + redacted
 		default:
 			val, err := url.QueryUnescape(v)
-			if err != nil || !strings.Contains(val, "?") && !strings.Contains(val, "#") {
+			if err != nil {
+				parts[i] = k + "=" + redacted
 				continue
 			}
-			if nested, err := url.Parse(val); err == nil {
+			if !strings.ContainsAny(val, "?#@") {
+				continue
+			}
+			// An address (redirect_uri, next) is redacted the same way; any
+			// other value with an @ (login_hint, say) is an email or a
+			// user name and is not shown.
+			nested, err := url.Parse(val)
+			switch {
+			case err == nil && (nested.Host != "" || strings.HasPrefix(val, "/")):
 				parts[i] = k + "=" + url.QueryEscape(redactURL(nested))
-			} else {
+			case strings.Contains(val, "@"):
+				parts[i] = k + "=" + redacted
+			case err == nil:
+				parts[i] = k + "=" + url.QueryEscape(redactURL(nested))
+			default:
 				parts[i] = k + "=" + redacted
 			}
 		}
@@ -522,30 +575,39 @@ func (w *walker) follow(ctx context.Context, r *response) (*response, error) {
 func runSignIn(ctx context.Context, cfg flowConfig, console *url.URL, p Person, app AppProbe) SignInResult {
 	w, err := newWalker(cfg)
 	if err != nil {
-		return SignInResult{Outcome: OutcomeError, Reason: "could not make a cookie jar: " + err.Error()}
+		return SignInResult{Outcome: OutcomeError, Stage: StageSetup, Reason: "could not make a cookie jar: " + err.Error()}
 	}
-	res := func(outcome, reason string) SignInResult {
-		return SignInResult{Outcome: outcome, Hops: w.hops, Reason: reason}
+	res := func(outcome, stage, reason string) SignInResult {
+		return SignInResult{Outcome: outcome, Stage: stage, Hops: w.hops, Reason: noEmails(reason)}
 	}
 	name := app.Name
 	if name == "" {
 		name = "the app"
 	}
 	if console == nil || console.Scheme == "" || console.Host == "" {
-		return res(OutcomeError, "the console's address is missing or not absolute")
+		return res(OutcomeError, StageSetup, "the console's address is missing or not absolute")
 	}
 	login, err := url.Parse(app.LoginURL)
 	if err != nil || login.Scheme == "" || login.Host == "" {
-		return res(OutcomeError, name+"'s login address is not an absolute address")
+		return res(OutcomeError, StageSetup, name+"'s login address is not an absolute address")
 	}
 	if origin(login) == origin(console) {
-		return res(OutcomeError, name+"'s login address is on the console's own origin")
+		return res(OutcomeError, StageSetup, name+"'s login address is on the console's own origin")
+	}
+	// stageOf is the stage of a request that failed: where the last
+	// address asked was.
+	stageOf := func() string {
+		v := w.visited()
+		if len(v) == 0 {
+			return StageAppLogin
+		}
+		return stageAt(v[len(v)-1], console, v)
 	}
 	stepErr := func(err error) SignInResult {
 		if errors.Is(err, errTooManyHops) {
-			return res(OutcomeError, fmt.Sprintf("the sign-in took more than %d requests; it is probably going round in a loop", w.maxHops))
+			return res(OutcomeError, stageOf(), fmt.Sprintf("the sign-in took more than %d requests; it is probably going round in a loop", w.maxHops))
 		}
-		return res(OutcomeError, "a request failed: "+redactErr(err))
+		return res(OutcomeError, stageOf(), "a request failed: "+redactErr(err))
 	}
 
 	r, err := w.do(ctx, http.MethodGet, login, nil, nil)
@@ -562,14 +624,14 @@ func runSignIn(ctx context.Context, cfg flowConfig, console *url.URL, p Person, 
 	if origin(r.URL) == origin(console) && r.Status == http.StatusOK {
 		if f, ok := parsePage(r.Body, r.URL).signInForm(); ok {
 			if f.Method != http.MethodPost {
-				return res(OutcomeError, "the console's sign-in form does not post; the helper will not put a password in an address")
+				return res(OutcomeError, StageConsoleSignIn, "the console's sign-in form does not post; the helper will not put a password in an address")
 			}
 			if f.Action == nil || origin(f.Action) != origin(console) {
-				return res(OutcomeError, "the console's sign-in form posts to another site; the password was not sent")
+				return res(OutcomeError, StageConsoleSignIn, "the console's sign-in form posts to another site; the password was not sent")
 			}
 			vals, err := f.fill(p)
 			if err != nil {
-				return res(OutcomeError, "the console's sign-in page could not be filled in: "+err.Error())
+				return res(OutcomeError, StageConsoleSignIn, "the console's sign-in page could not be filled in: "+err.Error())
 			}
 			submitted = true
 			if r, err = w.do(ctx, http.MethodPost, f.Action, vals, r.URL); err != nil {
@@ -581,22 +643,22 @@ func runSignIn(ctx context.Context, cfg flowConfig, console *url.URL, p Person, 
 		}
 	}
 
-	outcome, reason, landing := classifyEnd(endState{
+	end := classifyEnd(endState{
 		Console: console, App: login, AppName: name, Final: r.URL, Status: r.Status,
 		Page: parsePage(r.Body, r.URL), Submitted: submitted, Visited: w.visited(),
 	}, app.Refused)
-	if !landing {
-		return res(outcome, reason)
+	if !end.landing {
+		return res(end.outcome, end.stage, end.reason)
 	}
 	if app.Landing == nil {
-		return res(OutcomeSignedIn, "signed in; no role check was given")
+		return res(OutcomeSignedIn, StageLanding, "signed in; no role check was given")
 	}
 	base := &url.URL{Scheme: login.Scheme, Host: login.Host, Path: "/"}
 	role, err := app.Landing(ctx, w.followingClient(), base)
 	if err != nil {
-		return res(OutcomeError, "the sign-in came back to "+name+", but its role check failed: "+redactErr(err))
+		return res(OutcomeError, StageLanding, "the sign-in came back to "+name+", but its role check failed: "+redactErr(err))
 	}
-	out := res(OutcomeSignedIn, "signed in to "+name+" as "+roleWords(role))
+	out := res(OutcomeSignedIn, StageLanding, "signed in to "+name+" as "+roleWords(role))
 	out.Role = role
 	return out
 }
@@ -606,6 +668,36 @@ func roleWords(role string) string {
 		return "no role (the app shows none)"
 	}
 	return role
+}
+
+// emailLike is anything that looks like an email address.
+var emailLike = regexp.MustCompile(`[^\s@<>"'(),;:]+@[^\s@<>"'(),;:]+\.[A-Za-z]{2,}`)
+
+// noEmails is s with anything that looks like an email address replaced
+// by [email]: a reason names stages and pages, never people.
+func noEmails(s string) string {
+	return emailLike.ReplaceAllString(s, "[email]")
+}
+
+// stageAt is the stage of address u, asked after the addresses before it
+// in visited: the console's sign-in page, its other pages, or the app
+// before or after the console.
+func stageAt(u, console *url.URL, visited []*url.URL) string {
+	if origin(u) == origin(console) {
+		if u.Path == "/signin" {
+			return StageConsoleSignIn
+		}
+		return StageConsoleAuthorize
+	}
+	for _, v := range visited {
+		if v == u {
+			break
+		}
+		if origin(v) == origin(console) {
+			return StageAppCallback
+		}
+	}
+	return StageAppLogin
 }
 
 // redactErr is err's text with the address of any url.Error in it
@@ -637,6 +729,13 @@ type endState struct {
 	Visited      []*url.URL
 }
 
+// endResult is classifyEnd's answer: landing true when the app's Landing
+// check decides, else the outcome, its stage and reason.
+type endResult struct {
+	outcome, stage, reason string
+	landing                bool
+}
+
 // oauthWord is an OAuth error code or other short value, safe to show.
 var oauthWord = regexp.MustCompile(`^[A-Za-z0-9_.:\- ]{1,200}$`)
 
@@ -647,89 +746,110 @@ func shownValue(v string) string {
 	return clip(strings.Join(strings.Fields(v), " "))
 }
 
-// classifyEnd reads where a sign-in stopped. It returns landing true when
-// the sign-in came back to the app's own page with no sign of refusal, so
-// the app's Landing check decides; otherwise the outcome and its reason.
-// refused is the app's own refusal check (AppProbe.Refused), or nil.
-func classifyEnd(e endState, refused func(final *url.URL, status int, title string) string) (outcome, reason string, landing bool) {
+// classifyEnd reads where a sign-in stopped. refused is the app's own
+// refusal check (AppProbe.Refused), or nil. Only three things are
+// refused: error=access_denied sent by the console to the app's callback
+// after the person signed in (or at prompt=none), one of the console's
+// refusal pages (consoleRefusals), and the app's own refusal page through
+// refused. Everything else is an error with its stage.
+func classifyEnd(e endState, refused func(final *url.URL, status int, title string) string) endResult {
 	consoleO, appO := origin(e.Console), origin(e.App)
-	// An error= on the app's address after the browser was at the console:
-	// the console sent an OAuth error to the app's callback (access_denied
-	// at prompt=none, say), or the app ended its own sign-in with one.
-	sawConsole := false
-	for i, u := range e.Visited {
-		o := origin(u)
-		if o == consoleO {
+	fail := func(stage, reason string) endResult {
+		return endResult{outcome: OutcomeError, stage: stage, reason: reason}
+	}
+	sawConsole, promptNone := false, false
+	for _, u := range e.Visited {
+		if origin(u) == consoleO {
 			sawConsole = true
+			if u.Path == "/oauth/authorize" && u.Query().Get("prompt") == "none" {
+				promptNone = true
+			}
+		}
+	}
+	if !sawConsole {
+		return fail(StageAppLogin, fmt.Sprintf("%s never sent the browser to the console; it stopped at %s with %d%s",
+			e.AppName, redactURL(e.Final), e.Status, titled(e.Page.Title)))
+	}
+	// The app's own refusal page comes first: an app may show its refusal
+	// on an address with error= in it.
+	finalAtApp := origin(e.Final) == appO
+	if finalAtApp && refused != nil {
+		if why := refused(e.Final, e.Status, e.Page.Title); why != "" {
+			return endResult{outcome: OutcomeRefused, stage: StageAppCallback, reason: why}
+		}
+	}
+	// An error= on the app's address after the console.
+	seen := false
+	for i, u := range e.Visited {
+		if origin(u) == consoleO {
+			seen = true
 			continue
 		}
-		if !sawConsole || o != appO {
+		if !seen || origin(u) != appO || !u.Query().Has("error") {
 			continue
 		}
 		q := u.Query()
-		if !q.Has("error") {
-			continue
-		}
-		what := "error=" + shownValue(q.Get("error"))
+		code := q.Get("error")
+		what := "error=" + shownValue(code)
 		if d := q.Get("error_description"); d != "" {
 			what += " (" + shownValue(d) + ")"
 		}
-		if i > 0 && origin(e.Visited[i-1]) == consoleO {
-			return OutcomeRefused, fmt.Sprintf("the console sent the sign-in back to %s with %s, at %s", e.AppName, what, u.EscapedPath()), false
+		fromConsole := i > 0 && origin(e.Visited[i-1]) == consoleO
+		switch {
+		case fromConsole && code == "access_denied" && (e.Submitted || promptNone):
+			return endResult{outcome: OutcomeRefused, stage: StageAppCallback,
+				reason: fmt.Sprintf("the console refused: it sent %s to %s's callback %s", what, e.AppName, u.EscapedPath())}
+		case fromConsole && code == "access_denied":
+			return fail(StageAppCallback, fmt.Sprintf("the console sent %s to %s's callback %s before anyone signed in", what, e.AppName, u.EscapedPath()))
+		case fromConsole:
+			return fail(StageAppCallback, fmt.Sprintf("the console sent %s to %s's callback %s: the app's sign-in request or its setup is wrong", what, e.AppName, u.EscapedPath()))
 		}
-		return OutcomeRefused, fmt.Sprintf("%s ended the sign-in with %s, at %s", e.AppName, what, u.EscapedPath()), false
-	}
-	if !sawConsole {
-		return OutcomeError, fmt.Sprintf("%s never sent the browser to the console; it stopped at %s with %d%s",
-			e.AppName, redactURL(e.Final), e.Status, titled(e.Page.Title)), false
-	}
-	switch origin(e.Final) {
-	case consoleO:
-		return classifyConsoleEnd(e)
-	case appO:
-	default:
-		return OutcomeError, fmt.Sprintf("the sign-in ended at another site, %s, with %d", redactURL(e.Final), e.Status), false
-	}
-	if refused != nil {
-		if why := refused(e.Final, e.Status, e.Page.Title); why != "" {
-			return OutcomeRefused, why, false
-		}
+		return fail(StageAppCallback, fmt.Sprintf("%s ended its sign-in with %s at %s", e.AppName, what, u.EscapedPath()))
 	}
 	switch {
-	case e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden:
-		return OutcomeRefused, fmt.Sprintf("%s answered %d at %s%s", e.AppName, e.Status, e.Final.EscapedPath(), titled(e.Page.Title)), false
+	case origin(e.Final) == consoleO:
+		return classifyConsoleEnd(e)
+	case !finalAtApp:
+		return fail(stageAt(e.Final, e.Console, e.Visited), fmt.Sprintf("the sign-in ended at another site, %s, with %d", redactURL(e.Final), e.Status))
 	case e.Status >= 400:
-		return OutcomeError, fmt.Sprintf("%s answered %d at %s%s", e.AppName, e.Status, e.Final.EscapedPath(), titled(e.Page.Title)), false
+		return fail(StageAppCallback, fmt.Sprintf("%s answered %d at %s%s", e.AppName, e.Status, e.Final.EscapedPath(), titled(e.Page.Title)))
 	}
-	return "", "", true
+	return endResult{landing: true}
 }
 
 // classifyConsoleEnd reads a sign-in that stopped on a console page.
-func classifyConsoleEnd(e endState) (string, string, bool) {
+func classifyConsoleEnd(e endState) endResult {
 	pg := e.Page
+	fail := func(stage, reason string) endResult {
+		return endResult{outcome: OutcomeError, stage: stage, reason: reason}
+	}
 	if _, ok := pg.signInForm(); ok {
 		alert := pg.Alert
 		if alert == "" {
 			alert = "no message"
 		}
 		switch {
-		case e.Status == http.StatusUnauthorized:
-			return OutcomeRefused, "the console refused the sign-in: " + alert, false
-		case e.Status == http.StatusTooManyRequests || e.Status == http.StatusServiceUnavailable:
-			return OutcomeError, fmt.Sprintf("the console could not check the password (%d): %s", e.Status, alert), false
 		case !e.Submitted:
-			return OutcomeError, fmt.Sprintf("the console showed its sign-in page with %d; it was not filled in", e.Status), false
+			return fail(StageConsoleSignIn, fmt.Sprintf("the console showed its sign-in page with %d before the form was sent: %s", e.Status, alert))
+		case e.Status == http.StatusUnauthorized:
+			return fail(StageConsoleSignIn, "the console did not take the test person's email and password: "+alert)
+		case e.Status == http.StatusTooManyRequests || e.Status == http.StatusServiceUnavailable:
+			return fail(StageConsoleSignIn, fmt.Sprintf("the console could not check the password (%d): %s", e.Status, alert))
 		}
-		return OutcomeError, fmt.Sprintf("the console showed its sign-in page again (%d): %s", e.Status, alert), false
+		return fail(StageConsoleSignIn, fmt.Sprintf("the console showed its sign-in page again (%d): %s", e.Status, alert))
+	}
+	stage := StageConsoleAuthorize
+	if e.Final.Path == "/signin" {
+		stage = StageConsoleSignIn
 	}
 	if e.Final.Path == "/billing/plans" {
-		return OutcomeError, "the console sent the person to Choose a plan: their team has no plan yet, and a team admin goes there before any app", false
+		return fail(stage, "the console sent the person to Choose a plan: their team has no plan yet, and a team admin goes there before any app")
 	}
 	msg := consoleMessage(pg)
-	if e.Status == http.StatusForbidden {
-		return OutcomeRefused, "the console refused: " + msg, false
+	if e.Status == http.StatusForbidden && e.Submitted && slices.Contains(consoleRefusals, pg.H1) {
+		return endResult{outcome: OutcomeRefused, stage: stage, reason: "the console refused: " + msg}
 	}
-	return OutcomeError, fmt.Sprintf("the sign-in stopped at the console's %s with %d: %s", e.Final.EscapedPath(), e.Status, msg), false
+	return fail(stage, fmt.Sprintf("the sign-in stopped at the console's %s with %d: %s", e.Final.EscapedPath(), e.Status, msg))
 }
 
 // consoleMessage is a console page's heading and message, for a reason.
