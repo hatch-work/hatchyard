@@ -927,6 +927,10 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// client, with HTTP Basic, reads its team and registers its hosts.
 	handle("GET /api/door/members", s.doorMembersAPI)
 	handle("PUT /api/door/hosts", s.doorHostsAPI)
+	// Per-member app accounts (appaccounts_api.go): the same door client
+	// asks for its apps' sign-in clients and sends their lists of people.
+	handle("PUT /api/door/app-client", s.appClientPutAPI)
+	handle("DELETE /api/door/app-client", s.appClientDeleteAPI)
 	// Asking to open a private app, and deciding (access_requests.go).
 	handle("GET "+accessRequestPath, s.withBrowserSession(s.requireSignedIn(s.accessRequestPage)))
 	handle("POST "+accessRequestPath, s.requireSignedIn(s.accessRequestSubmit))

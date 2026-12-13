@@ -206,6 +206,7 @@ func (s *Server) doorHostOK(in *Install, host string) (bool, error) {
 // team teamID's servers, and of every server row of stack stackID (a move
 // changes them all), is checked. The door registers its hosts again
 // within ten minutes; until then an address dropped here cannot sign in.
+// The servers' app clients are checked the same way (recheckAppRedirects).
 // A failure is logged.
 func (s *Server) recheckDoorRedirects(ctx context.Context, teamID int64, stackID string) {
 	rows, err := s.store.db.Query(`SELECT d.client_id, i.id, i.team_id FROM door_clients d
@@ -235,6 +236,7 @@ func (s *Server) recheckDoorRedirects(ctx context.Context, teamID int64, stackID
 			s.logFrom(ctx).Error("a door's sign-in addresses could not be checked again", "err", err)
 		}
 	}
+	s.recheckAppRedirects(ctx, teamID, stackID)
 }
 
 // recheckDoor keeps those of door client clientID's redirect addresses

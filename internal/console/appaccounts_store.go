@@ -178,3 +178,31 @@ func (s *Store) putAppClient(gatewayID int64, app, secretHash string, uris []str
 	}
 	return id, true, tx.Commit()
 }
+
+// endAppClient turns app's client on gateway gatewayID off, revoking every
+// grant it holds with their tokens, and drops the app's people list, in
+// one transaction. It reports the client id, "" when there was none.
+func (s *Store) endAppClient(gatewayID int64, app string, at time.Time) (string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM app_people WHERE gateway_id = ? AND app = ?`, gatewayID, app); err != nil {
+		return "", err
+	}
+	var id string
+	err = tx.QueryRow(`SELECT client_id FROM app_clients WHERE gateway_id = ? AND app = ?`, gatewayID, app).Scan(&id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if id != "" {
+		if _, err := tx.Exec(`UPDATE oauth_clients SET disabled = 1 WHERE id = ?`, id); err != nil {
+			return "", err
+		}
+		if err := revokeClientGrants(tx, id, at); err != nil {
+			return "", err
+		}
+	}
+	return id, tx.Commit()
+}

@@ -59,7 +59,9 @@ import (
 //     hashes, so a token is caught even if no test ever posts it
 //   - sign-in client secrets the same way, by every secret_hash and
 //     old_secret_hash in oauth_clients: a secret is shown only by the
-//     command line, never in any response
+//     command line, never in any response; but an app's sign-in client
+//     secret (app_clients) is allowed in exactly one response, the PUT
+//     /api/door/app-client answer that made it or gave it
 //   - password reset tokens the same way, by every token_hash in
 //     password_resets, and the __Host-hy_reset cookie's value: the token
 //     travels only in the mailed link and that cookie, never in any body
@@ -111,6 +113,8 @@ type scanner struct {
 	tokenHashes map[string]string // hash -> what it is (setup token, session id)
 	inviteHash  map[string]bool
 	inviteSeen  map[string]int  // invite hash -> responses showing the token
+	appSecret   map[string]bool // hashes of app sign-in client secrets
+	appSecSeen  map[string]int  // app secret hash -> responses showing it
 	inviteCodes map[string]bool // invite codes posted to sign-up
 	idHints     map[string]bool // ID tokens sent as id_token_hint
 	clientSeen  map[string]int  // client key -> responses showing it
@@ -147,6 +151,8 @@ func newScanner() *scanner {
 		sealed:      map[string]bool{},
 		tokenHashes: map[string]string{},
 		inviteHash:  map[string]bool{},
+		appSecret:   map[string]bool{},
+		appSecSeen:  map[string]int{},
 		inviteSeen:  map[string]int{},
 		inviteCodes: map[string]bool{},
 		idHints:     map[string]bool{},
@@ -355,7 +361,7 @@ func (sc *scanner) noteSSO(v string) {
 func (sc *scanner) noteStore(s *Server) {
 	db := s.store.db
 	var hashes []struct{ h, kind string }
-	var invites []string
+	var invites, appSecrets []string
 	var blobs [][]byte
 	if rows, err := db.Query(`SELECT hash FROM setup_token`); err == nil {
 		for rows.Next() {
@@ -443,6 +449,16 @@ func (sc *scanner) noteStore(s *Server) {
 			var h string
 			if rows.Scan(&h) == nil {
 				hashes = append(hashes, struct{ h, kind string }{h, "a sign-in client secret"})
+			}
+		}
+		rows.Close()
+	}
+	if rows, err := db.Query(`SELECT o.secret_hash FROM oauth_clients o JOIN app_clients a ON a.client_id = o.id
+		UNION SELECT o.old_secret_hash FROM oauth_clients o JOIN app_clients a ON a.client_id = o.id WHERE o.old_secret_hash IS NOT NULL`); err == nil {
+		for rows.Next() {
+			var h string
+			if rows.Scan(&h) == nil {
+				appSecrets = append(appSecrets, h)
 			}
 		}
 		rows.Close()
@@ -552,6 +568,9 @@ func (sc *scanner) noteStore(s *Server) {
 	}
 	for _, h := range invites {
 		sc.inviteHash[h] = true
+	}
+	for _, h := range appSecrets {
+		sc.appSecret[h] = true
 	}
 	for _, h := range codes {
 		sc.codeHashes[h] = true
@@ -746,8 +765,12 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 			}
 		}
 	}
-	invitesHere := map[string]bool{}
+	invitesHere, appSecretsHere := map[string]bool{}, map[string]bool{}
 	for _, wh := range windowHashes {
+		if sc.appSecret[wh] {
+			appSecretsHere[wh] = true
+			continue
+		}
 		if kind, ok := sc.tokenHashes[wh]; ok {
 			add(kind)
 		}
@@ -759,6 +782,12 @@ func (sc *scanner) check(method, path string, status int, h http.Header, body []
 		sc.inviteSeen[ih]++
 		if method != http.MethodPost || (path != "/admin/invites" && path != "/team/invites") || sc.inviteSeen[ih] > 1 {
 			add("an invite token outside the one page that made it")
+		}
+	}
+	for h := range appSecretsHere {
+		sc.appSecSeen[h]++
+		if method != http.MethodPut || path != "/api/door/app-client" || sc.appSecSeen[h] > 1 {
+			add("an app's sign-in client secret outside the one answer that made it")
 		}
 	}
 	for _, k := range uniq(clientKeyInPage.FindAllString(text, -1)) {
@@ -816,6 +845,9 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 	sc.tokenHashes[hashToken(setupTok)] = "the setup token"
 	clientSecret, _ := randomToken()
 	sc.tokenHashes[hashToken(clientSecret)] = "a sign-in client secret"
+	appSecret, _ := randomToken()
+	sc.tokenHashes[hashToken(appSecret)] = "a sign-in client secret"
+	sc.appSecret[hashToken(appSecret)] = true
 	resetTok, _ := randomToken()
 	sc.tokenHashes[hashToken(resetTok)] = "a password reset token"
 	sc.inviteHash[hashToken(inviteTok)] = true
@@ -848,6 +880,9 @@ func TestResponseScannerCatchesEachSecret(t *testing.T) {
 		{"registration token", "GET", "/servers/0123456789abcdef0123456789abcdef", "TOKEN='" + regTok + "'", 1},
 		{"clean", "GET", "/", "<p>nothing to see</p>", 0},
 		{"client secret", "POST", "/api/oauth/token", `{"secret":"` + clientSecret + `"}`, 1},
+		{"app client secret in its answer", "PUT", "/api/door/app-client", `{"client_secret":"` + appSecret + `"}`, 0},
+		{"app client secret again", "PUT", "/api/door/app-client", `{"client_secret":"` + appSecret + `"}`, 1},
+		{"app client secret elsewhere", "GET", "/api/door/members", `{"x":"` + appSecret + `"}`, 1},
 		{"password reset token on its form", "GET", "/password/reset", `<form action="/password/reset/` + resetTok + `">`, 1},
 		{"password reset token after the request", "POST", "/password/forgot", "<p>" + resetTok + "</p>", 1},
 		{"private JWK", "GET", "/api/oauth/jwks", `{"keys":[{"kty":"EC","d": "` + strings.Repeat("A", 43) + `"}]}`, 1},
