@@ -20,23 +20,30 @@ words the script checks with come from the gateway model as data attributes. */}
   </div>
   {{if $v.CanEdit}}<form method="post" action="{{$v.Action}}" class="form env-form" autocomplete="off"
     data-env-words="{{$v.Words}}" data-env-prefixes="{{$v.Prefixes}}" data-env-reserved="{{.Reserved}}" data-env-pattern="{{$v.NamePattern}}"
-    data-env-max-vars="{{$v.MaxVars}}" data-env-max-value="{{$v.MaxValue}}" data-env-max-name="{{$v.MaxName}}"{{if $v.StepUp}} data-env-stepup{{end}}>
+    data-env-max-vars="{{$v.MaxVars}}" data-env-max-name="{{$v.MaxName}}" data-env-name-texts="{{$v.NameTexts}}" data-env-shown-len="{{$v.ShownLen}}"{{with $v.StepUp}} data-env-stepup="{{.}}"{{end}}>
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="component" value="{{.Component}}">
     <input type="hidden" name="base" value="{{.Base}}">
     <input type="hidden" name="rows" value="{{len .Rows}}" data-env-rows>
     {{with $v.StepUp}}<p class="hint">{{.}} <a href="{{$v.StepUpHref}}">Sign in again</a></p>{{end}}
+    {{with .Retype}}<p class="hint">{{.}}</p>{{end}}
     <div class="table-wrap"><table class="env-table">
       <tr><th>Name</th><th>Value</th><th>Secret</th><th>Remove</th></tr>
       {{range .Rows}}<tr{{if .New}} data-env-new{{end}}>
         <td>{{if .New}}<label class="sr-only" for="env-{{$c.Component}}-n{{.Index}}">Name</label><input id="env-{{$c.Component}}-n{{.Index}}" name="name.{{.Index}}" type="text" maxlength="{{$v.MaxName}}" spellcheck="false" autocapitalize="characters" placeholder="NEW_NAME"{{with .Name}} value="{{.}}"{{end}}>{{else}}<code>{{.Name}}</code><input type="hidden" name="was.{{.Index}}" value="{{.Name}}">{{end}}</td>
-        <td>{{if .Secret}}{{with .Status}}<p class="l">{{.}}</p>{{end}}<input name="value.{{.Index}}" type="password" autocomplete="off" aria-label="New value for {{.Name}}" placeholder="Leave empty to keep it"{{if $v.StepUp}} disabled{{end}}>{{else if .New}}<input name="value.{{.Index}}" type="text" aria-label="Value" spellcheck="false">{{else}}<input type="hidden" name="orig.{{.Index}}" value="{{.Value}}"><input name="value.{{.Index}}" type="text" value="{{.Value}}" aria-label="Value of {{.Name}}" spellcheck="false">{{end}}</td>
-        <td>{{if and $v.StepUp .Secret (not .New)}}<input type="hidden" name="secret.{{.Index}}" value="on"><label class="check"><input type="checkbox" checked disabled> <span class="sr-only">Secret</span></label>{{else}}<label class="check"><input type="checkbox" name="secret.{{.Index}}" value="on"{{if .Secret}} checked{{end}} data-env-secret> <span class="sr-only">Secret</span></label>{{end}}</td>
-        <td>{{if not .New}}<label class="check"><input type="checkbox" name="remove.{{.Index}}" value="on"> <span class="sr-only">Remove {{.Name}}</span></label>{{end}}</td>
+        <td>{{if .Secret}}{{with .Status}}<p class="l">{{.}}</p>{{end}}<input name="value.{{.Index}}" type="password" autocomplete="new-password"{{if .New}} aria-label="Secret value"{{else}} aria-label="New value for {{.Name}}" placeholder="Leave empty to keep it"{{end}}{{if $v.StepUp}} disabled{{end}}>{{else if .New}}<input name="value.{{.Index}}" type="text" value="{{.Value}}" aria-label="Value" spellcheck="false">{{else}}<input name="value.{{.Index}}" type="text" value="{{.Value}}" aria-label="Value of {{.Name}}" spellcheck="false">{{end}}</td>
+        <td>{{if $v.StepUp}}{{if .Secret}}<input type="hidden" name="secret.{{.Index}}" value="on">{{end}}<label class="check"><input type="checkbox"{{if .Secret}} checked{{end}} disabled> <span class="sr-only">Secret</span></label>{{else}}<label class="check"><input type="checkbox" name="secret.{{.Index}}" value="on"{{if .Secret}} checked{{end}} data-env-secret> <span class="sr-only">Secret</span></label>{{end}}</td>
+        <td>{{if not .New}}<label class="check"><input type="checkbox" name="remove.{{.Index}}" value="on"{{if .Remove}} checked{{end}}{{if and $v.StepUp .Secret}} disabled{{end}}> <span class="sr-only">Remove {{.Name}}</span></label>{{end}}</td>
       </tr>
       {{end}}
     </table></div>
     {{with .Dropped}}<p class="hint">{{.}}</p>{{end}}
+    {{if .Now}}<h3>{{$v.NowText}}</h3>
+    <div class="table-wrap"><table class="env-table env-now">
+      <tr><th>Name</th><th>Value</th></tr>
+      {{range .Now}}<tr><td><code>{{.Name}}</code></td><td>{{if .Secret}}{{.Status}}{{else}}<span class="mono">{{.Value}}</span>{{end}}</td></tr>
+      {{end}}
+    </table></div>{{end}}
     <p class="help">{{$v.Note}}</p>
     <div class="btn-row"><button type="submit" class="btn">Save</button><button type="button" class="btn btn-ghost btn-sm" data-env-add hidden>Add a row</button></div>
     <details class="env-paste" data-env-paste hidden>
@@ -50,7 +57,7 @@ words the script checks with come from the gateway model as data attributes. */}
   </form>{{else}}
   {{if .Rows}}<div class="table-wrap"><table class="env-table">
     <tr><th>Name</th><th>Value</th></tr>
-    {{range .Rows}}<tr><td><code>{{.Name}}</code></td><td>{{if .Secret}}{{.Status}}{{else}}<span class="mono">{{.Value}}</span>{{end}}</td></tr>
+    {{range .Rows}}<tr><td><code>{{.Name}}</code></td><td>{{if or .Secret .Status}}{{.Status}}{{else}}<span class="mono">{{.Value}}</span>{{end}}</td></tr>
     {{end}}
   </table></div>{{else}}<p class="calm">No variables yet.</p>{{end}}
   <p class="help">{{$v.Note}}</p>
@@ -64,7 +71,7 @@ words the script checks with come from the gateway model as data attributes. */}
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="component" value="{{$c.Component}}">
       <input type="hidden" name="version" value="{{.Version}}">
-      <button type="submit" class="btn btn-ghost btn-sm">Use this version</button>
+      <button type="submit" class="btn btn-ghost btn-sm"{{if $v.StepUp}} disabled{{end}}>Use this version</button>
     </form>{{end}}
   </li>{{end}}</ol>{{else if .VersionsRead}}<p class="calm">No versions yet.</p>{{else}}<p class="calm">Not known right now.</p>{{end}}
   {{end}}

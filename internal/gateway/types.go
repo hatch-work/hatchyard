@@ -166,6 +166,7 @@ const (
 	EnvStateWriting           = model.EnvStateWriting
 	EnvStateNotRead           = model.EnvStateNotRead
 	EnvStateProblem           = model.EnvStateProblem
+	EnvShownNameLen           = model.EnvShownNameLen
 )
 
 var (
@@ -173,6 +174,7 @@ var (
 	EnvReservedPrefixes = model.EnvReservedPrefixes
 	SecretKeyWords      = model.SecretKeyWords
 	TeamSettingDefaults = model.TeamSettingDefaults
+	EnvNameTexts        = model.EnvNameTexts
 )
 
 // IsSecretName is model.IsSecretName.

@@ -188,3 +188,24 @@ func installOf(t *testing.T, f *appTeam) *Install {
 	}
 	return &ins[0]
 }
+
+// A server that can't be reached when a setting is saved: the setting is
+// kept, and the admin is told when that server gets it.
+func TestTeamSettingSavedWhileAServerIsDown(t *testing.T) {
+	f := newAppTeam(t)
+	f.g.mu.Lock()
+	f.g.down = http.StatusBadGateway
+	f.g.mu.Unlock()
+	r := saveTeamSettings(f.admin, gateway.TeamSettingAISecretValues)
+	f.g.mu.Lock()
+	f.g.down = 0
+	f.g.mu.Unlock()
+	want := "Saved. A server that couldn&#39;t be reached right now gets it within " + plainMinutes(issuerSweepEvery.Minutes()) + "."
+	if r.code != http.StatusOK || !strings.Contains(r.body, want) {
+		t.Fatalf("save: %d %s", r.code, between(r.body, "<main", "</main>"))
+	}
+	ts, err := f.e.store.TeamSettings(settingsTeam(t, f))
+	if err != nil || !ts.Values[gateway.TeamSettingAISecretValues] {
+		t.Fatalf("not kept: %+v %v", ts, err)
+	}
+}

@@ -157,7 +157,7 @@ func installRoutes(s *Server) []installRoute {
 		{"POST /installs/{id}/apps/{app}/stop", s.appStop},
 		{"POST /installs/{id}/apps/{app}/start", s.appStart},
 		{"GET /installs/{id}/apps/{app}/env", s.appEnvPage},
-		{"POST /installs/{id}/apps/{app}/env", s.appEnvSave},
+		{"POST " + envSavePath, s.appEnvSave},
 		{"POST /installs/{id}/apps/{app}/env/wire", s.appEnvWire},
 		{"POST /installs/{id}/apps/{app}/env/use", s.appEnvUse},
 		{"GET /installs/{id}/apps/cleanup", s.appsCleanupPage},

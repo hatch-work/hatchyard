@@ -125,8 +125,55 @@ func cspWith(formOrigins ...string) string {
 	}, "; ")
 }
 
-// maxFormBytes bounds every request body the console reads.
+// maxFormBytes bounds every request body the console reads, but for the
+// routes bodyCaps names.
 const maxFormBytes = 64 << 10
+
+// bodyCaps are the routes whose body may be larger than maxFormBytes, by
+// path pattern ({x} is any one segment).
+var bodyCaps = []struct {
+	pattern string
+	limit   int64
+}{
+	// Stripe's events are larger than a form; the webhook reads only after
+	// this cap.
+	{StripeWebhookPath, stripe.MaxWebhookBody},
+	// A server's people list for up to 200 apps.
+	{peoplePath, maxPeopleBody},
+	// The avatar photo upload, the one form that takes a file.
+	{avatarPhotoPath, maxAvatarUploadBytes},
+	// An app's Environment: every row of a component (appenv.go).
+	{envSavePath, envFormBytes},
+}
+
+// bodyLimit is the most a request to path may send.
+func bodyLimit(path string) int64 {
+	for _, c := range bodyCaps {
+		if pathMatches(c.pattern, path) {
+			return c.limit
+		}
+	}
+	return maxFormBytes
+}
+
+// pathMatches says path is pattern, where a {x} segment of pattern stands
+// for any one non-empty segment.
+func pathMatches(pattern, path string) bool {
+	want, got := strings.Split(pattern, "/"), strings.Split(path, "/")
+	if len(want) != len(got) {
+		return false
+	}
+	for i, w := range want {
+		if strings.HasPrefix(w, "{") && strings.HasSuffix(w, "}") {
+			if got[i] == "" {
+				return false
+			}
+		} else if w != got[i] {
+			return false
+		}
+	}
+	return true
+}
 
 // Config is what the console needs to run.
 type Config struct {
@@ -1289,16 +1336,7 @@ func (s *Server) sessionAndCSRF(next http.Handler) http.Handler {
 		// and carry their own token, so they skip the form CSRF check; they
 		// must be JSON, which a cross-site form cannot send.
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			limit := int64(maxFormBytes)
-			if r.URL.Path == StripeWebhookPath {
-				// Stripe's events are larger than a form; the webhook
-				// reads only after this cap.
-				limit = stripe.MaxWebhookBody
-			} else if r.URL.Path == peoplePath {
-				// A server's people list for up to 200 apps.
-				limit = maxPeopleBody
-			}
-			r.Body = http.MaxBytesReader(w, r.Body, limit)
+			r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r.URL.Path))
 			next.ServeHTTP(w, withState(r, &reqState{}))
 			return
 		}
@@ -1350,14 +1388,10 @@ func (s *Server) sessionAndCSRF(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// One form takes a file: the avatar photo upload, with its own cap.
-		// Every other path reads only urlencoded forms (ParseForm ignores a
-		// multipart body, so its CSRF field is missing and it is refused).
-		if r.URL.Path == avatarPhotoPath {
-			r.Body = http.MaxBytesReader(w, r.Body, maxAvatarUploadBytes)
-		} else {
-			r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
-		}
+		// One form takes a file: the avatar photo upload. Every other path
+		// reads only urlencoded forms (ParseForm ignores a multipart body,
+		// so its CSRF field is missing and it is refused).
+		r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r.URL.Path))
 		if reason, args := s.formRefusal(r, st); reason != "" {
 			// Say why: a console whose public address is out of date
 			// refuses every form, and only this line shows it.
@@ -1831,7 +1865,7 @@ func (s *Server) signInSubmit(w http.ResponseWriter, r *http.Request) {
 		if auditIt {
 			s.audit(0, "signin_limited", "")
 		}
-		again(http.StatusTooManyRequests, "Too many failed sign-ins. Please wait and try again later; the limit lifts within 15 minutes.")
+		again(http.StatusTooManyRequests, "Too many failed sign-ins. "+limitLiftsText)
 		return
 	}
 	acct, err := s.store.AccountByEmail(email)

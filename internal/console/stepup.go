@@ -54,18 +54,21 @@ func stepUpHref(next string) string {
 	return stepUpPath + "?next=" + url.QueryEscape(next)
 }
 
-// patchSetsSecret says p adds or changes a secret value: a value for a
-// name that is or becomes secret.
-func patchSetsSecret(p gateway.EnvPatch, cur gateway.AppEnv) bool {
+// needsStepUp says p touches a secret, so it needs a recent sign-in: it
+// sets or removes a name that is secret now or that p makes secret, which
+// covers every value on a secret and every Secret box ticked or unticked.
+func needsStepUp(cur gateway.AppEnv, p gateway.EnvPatch) bool {
 	secret := map[string]bool{}
 	for _, v := range cur.Vars {
 		secret[v.Name] = v.Secret
 	}
-	for name, ch := range p.Set {
-		if ch.Value == nil {
-			continue
+	for _, name := range p.Remove {
+		if secret[name] {
+			return true
 		}
-		if (ch.Secret != nil && *ch.Secret) || secret[name] {
+	}
+	for name, ch := range p.Set {
+		if secret[name] || (ch.Secret != nil && *ch.Secret) {
 			return true
 		}
 	}
@@ -99,7 +102,7 @@ func (s *Server) confirmSubmit(w http.ResponseWriter, r *http.Request) {
 		if auditIt {
 			s.audit(acct.ID, "session_confirm_limited", "")
 		}
-		s.renderConfirm(w, r, http.StatusTooManyRequests, next, "Too many tries. Please wait and try again later; the limit lifts within 15 minutes.")
+		s.renderConfirm(w, r, http.StatusTooManyRequests, next, "Too many tries. "+limitLiftsText)
 		return
 	}
 	password := r.PostForm.Get("password")

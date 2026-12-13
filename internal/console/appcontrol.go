@@ -115,7 +115,8 @@ func (s *Server) appControlDo(w http.ResponseWriter, r *http.Request, in *Instal
 	defer cancel()
 	err := ctl.call(c, ctx, a.ID)
 	page := "/installs/" + in.ID + "/apps/" + a.ID
-	if r.PostForm.Get("from") == "env" && s.envHref(in, a) != "" {
+	fromEnv := r.PostForm.Get("from") == "env" && s.envHref(in, a) != ""
+	if fromEnv {
 		// Restart now on the Environment page comes back to it.
 		page = s.envHref(in, a)
 	}
@@ -148,6 +149,10 @@ func (s *Server) appControlDo(w http.ResponseWriter, r *http.Request, in *Instal
 		http.Redirect(w, r, page+"?done=start-not-stopped", http.StatusSeeOther)
 	default:
 		status, msg := s.controlRefusal(r, in, err, a)
+		if fromEnv {
+			s.renderEnv(w, r, in, c, a, status, msg, "", nil)
+			return
+		}
 		s.renderApp(w, r, in, c, a, status, msg, "")
 	}
 }

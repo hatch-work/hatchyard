@@ -53,6 +53,10 @@ func shownState(s string) string {
 	return shownSettingUp
 }
 
+// appAtRest says an app is not running its code now, by its choice or
+// while it sleeps: what it reads at start waits until it starts.
+func appAtRest(state string) bool { return state == "stopped" || state == "sleeping" }
+
 // appGone says an app is removed or being removed: it is gone from every
 // customer view, the apps lists, counts, the map and the overview.
 func appGone(state string) bool { return state == "removed" || state == "removing" }

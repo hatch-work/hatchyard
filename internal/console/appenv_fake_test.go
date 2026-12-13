@@ -38,6 +38,8 @@ type fakeEnvRoutes struct {
 	// front of a gateway that is not up.
 	noEnv   bool
 	envDown int
+	// refuseSave, when set, is the sentence a PATCH is refused with (400).
+	refuseSave string
 }
 
 // fakeEnvPatch is one PATCH the fake got.
@@ -147,6 +149,10 @@ func (g *fakeGateway) envRoutes(mux *http.ServeMux, authed func(http.HandlerFunc
 			return
 		}
 		g.env.patches = append(g.env.patches, fakeEnvPatch{App: e.App, Component: e.Component, Patch: p})
+		if g.env.refuseSave != "" {
+			refuse(w, http.StatusBadRequest, g.env.refuseSave)
+			return
+		}
 		if p.BaseVersion != e.SavedVersion {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "stale", "have": e.SavedVersion})
 			return

@@ -193,7 +193,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		if auditIt {
 			s.audit(acct.ID, "password_change_limited", "")
 		}
-		s.renderAccount(w, r, http.StatusTooManyRequests, "Too many wrong passwords. Please wait and try again later; the limit lifts within 15 minutes.", "")
+		s.renderAccount(w, r, http.StatusTooManyRequests, "Too many wrong passwords. "+limitLiftsText, "")
 		return
 	}
 	good := false

@@ -60,7 +60,7 @@ func (g *fakeGateway) envPatches() []fakeEnvPatch {
 // changed by change, plus the new rows in it.
 func envPost(b *browser, path string, change url.Values) *httpResult {
 	form := url.Values{"csrf": {b.csrf(path)}, "component": {"web"}, "base": {"3"}, "rows": {"6"},
-		"was.0": {"SITE_TITLE"}, "orig.0": {"<b>Hi</b>"}, "value.0": {"<b>Hi</b>"},
+		"was.0": {"SITE_TITLE"}, "value.0": {"<b>Hi</b>"},
 		"was.1": {"STRIPE_SECRET_KEY"}, "secret.1": {"on"},
 		"was.2": {"SENTRY_DSN"}, "secret.2": {"on"}}
 	for k, v := range change {
@@ -91,11 +91,20 @@ func TestEnvPageShowsNoSecret(t *testing.T) {
 		t.Fatal("the page shows a secret or an unescaped value")
 	}
 	for _, want := range []string{`value="&lt;b&gt;Hi&lt;/b&gt;"`, `data-env-words="` + strings.Join(gateway.SecretKeyWords, " ") + `"`, `data-env-max-vars="200"`,
-		`data-env-max-value="32768"`, `data-env-max-name="128"`, `data-env-prefixes="KUBERNETES_ HATCHYARD_"`, `data-env-reserved="PATH HOME HOSTNAME DATABASE_URL"`,
+		`data-env-max-name="128"`, `data-env-prefixes="KUBERNETES_ HATCHYARD_"`, `data-env-shown-len="40"`,
+		`data-env-reserved="` + strings.Join(gateway.EnvReservedNames, " "), ` DATABASE_URL"`,
+		`data-env-name-texts="{&#34;bad&#34;:`,
 		`action="/installs/` + f.adminIn + `/apps/` + id + `/restart"`, `name="from" value="env"`, `name="base" value="3"`, `name="rows" value="6"`,
-		`type="password" autocomplete="off"`, `src="/static/env.js?v=`} {
+		`type="password" autocomplete="new-password"`, `src="/static/env.js?v=`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
+		}
+	}
+	// A browser fills a saved console password into a password field
+	// unless it is marked new-password; nothing sends a value twice.
+	for _, bad := range []string{`type="password" autocomplete="off"`, `name="orig.`} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the page has %s", bad)
 		}
 	}
 	for _, pw := range regexp.MustCompile(`<input[^>]*type="password"[^>]*>`).FindAllString(body, -1) {
@@ -166,7 +175,7 @@ func TestEnvSaveSendsOnlyChanges(t *testing.T) {
 		t.Fatalf("audit: %q", detail)
 	}
 	// A new value for a secret, a removal, and nothing else.
-	res = envPost(f.admin, path, url.Values{"base": {"4"}, "rows": {"3"}, "value.1": {"sk_new"}, "remove.2": {"on"}})
+	res = envPost(f.admin, path, url.Values{"base": {"4"}, "rows": {"3"}, "value.0": {"Shop"}, "value.1": {"sk_new"}, "remove.2": {"on"}})
 	if res.code != http.StatusSeeOther {
 		t.Fatalf("second save: %d %s", res.code, res.body)
 	}
@@ -175,7 +184,7 @@ func TestEnvSaveSendsOnlyChanges(t *testing.T) {
 		t.Fatalf("second patch: %+v", p)
 	}
 	// Nothing changed: nothing sent.
-	if res := envPost(f.admin, path, url.Values{"base": {"5"}, "rows": {"2"}}); res.code != http.StatusSeeOther || len(f.g.envPatches()) != 2 {
+	if res := envPost(f.admin, path, url.Values{"base": {"5"}, "rows": {"2"}, "value.0": {"Shop"}}); res.code != http.StatusSeeOther || len(f.g.envPatches()) != 2 {
 		t.Fatalf("no change: %d %d", res.code, len(f.g.envPatches()))
 	}
 }
@@ -209,7 +218,9 @@ func TestEnvSaveRefusedEarly(t *testing.T) {
 }
 
 // Two people save from the same version: the second is refused as stale
-// and sees the current list with the sentence.
+// and sees its own rows kept (never a secret's value) beside the list as
+// saved now, with the sentence; the kept form saves against the new
+// version.
 func TestEnvSaveStale(t *testing.T) {
 	f := newAppTeam(t)
 	_, path := envApp(t, f)
@@ -220,12 +231,15 @@ func TestEnvSaveStale(t *testing.T) {
 	if res.code != http.StatusConflict {
 		t.Fatalf("second: %d", res.code)
 	}
-	assertCustomerPage(t, "stale", res.body, envStaleText, "Saved version 4")
-	if !strings.Contains(res.body, `value="First"`) || !strings.Contains(res.body, `name="base" value="4"`) {
-		t.Fatal("the refused page does not show the current list")
+	assertCustomerPage(t, "stale", res.body, envStaleText, "Saved version 4", envNowText, "First", envRetypeText)
+	if !strings.Contains(res.body, `value="Second"`) || !strings.Contains(res.body, `name="base" value="4"`) {
+		t.Fatal("the refused page does not keep the typed value against the current version")
 	}
-	if strings.Contains(res.body, "sk_typed") || strings.Contains(res.body, "Second") {
-		t.Fatal("the refused page echoes what was typed")
+	if strings.Contains(res.body, "sk_typed") {
+		t.Fatal("the refused page echoes a secret value")
+	}
+	if res := envPost(f.admin, path, url.Values{"base": {"4"}, "value.0": {"Second"}}); res.code != http.StatusSeeOther {
+		t.Fatalf("saving the kept rows: %d", res.code)
 	}
 }
 

@@ -34,6 +34,9 @@ const (
 	limitedAuditEvery = time.Minute
 )
 
+// limitLiftsText is what a person refused by the sign-in limits is told.
+var limitLiftsText = "Please wait and try again later; the limit lifts within " + plainMinutes(signInWindow.Minutes()) + "."
+
 // window is a sliding-window counter per key. Its caller holds the lock.
 type window struct {
 	limit  int

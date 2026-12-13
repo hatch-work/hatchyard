@@ -3,9 +3,12 @@ package console
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
 // A session signed in just now may set a secret value.
@@ -23,31 +26,40 @@ func TestStepUpFreshSessionSetsSecret(t *testing.T) {
 	}
 }
 
-// Two hours after sign-in, plain values still save, but a secret value
-// is refused by the console whatever the page sent, and the page disables
-// the secret inputs with a way to confirm.
-func TestStepUpStaleSessionRefusesSecretValues(t *testing.T) {
+// Two hours after sign-in, plain values still save, but any change that
+// touches a secret is refused by the console whatever the page sent, and
+// the page disables the secret controls with a way to confirm.
+func TestStepUpStaleSessionRefusesSecretChanges(t *testing.T) {
 	f := newAppTeam(t)
 	_, path := envApp(t, f)
 	f.e.clock.Advance(2 * time.Hour)
 	page := f.admin.do("GET", path, nil).Body.String()
 	assertCustomerPage(t, "stale", page, stepUpText, "Sign in again")
-	for _, want := range []string{`href="` + stepUpHref(path) + `"`, "data-env-stepup", `placeholder="Leave empty to keep it" disabled`,
-		`<input type="hidden" name="secret.1" value="on">`} {
+	for _, want := range []string{`href="` + stepUpHref(path) + `"`, `data-env-stepup="Confirm it&#39;s you to change secret values."`,
+		`placeholder="Leave empty to keep it" disabled`, `<input type="hidden" name="secret.1" value="on">`,
+		`name="remove.1" value="on" disabled`, `<input type="checkbox" disabled>`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %s", want)
 		}
+	}
+	if strings.Contains(page, `data-env-secret`) {
+		t.Error("a Secret box can be changed before confirming")
 	}
 	if r := envPost(f.admin, path, url.Values{"value.0": {"New title"}}); r.code != http.StatusSeeOther {
 		t.Fatalf("plain save: %d %s", r.code, r.body)
 	}
 	for name, change := range map[string]url.Values{
-		"change a secret":      {"value.1": {"sk_new"}},
-		"add a secret":         {"name.3": {"NEW_TOKEN"}, "value.3": {"v"}, "secret.3": {"on"}},
-		"make plain secret":    {"value.0": {"other"}, "secret.0": {"on"}},
-		"overwrite as plain":   {"value.1": {"plain now"}, "secret.1": nil},
-		"fill a needed secret": {"value.2": {"https://key@example.test/1"}},
+		"change a secret":       {"value.1": {"sk_new"}},
+		"add a secret":          {"name.3": {"NEW_TOKEN"}, "value.3": {"v"}, "secret.3": {"on"}},
+		"add a needed secret":   {"name.3": {"LATER_KEY"}, "secret.3": {"on"}},
+		"make plain secret":     {"secret.0": {"on"}},
+		"overwrite as plain":    {"value.1": {"plain now"}, "secret.1": nil},
+		"fill a needed secret":  {"value.2": {"https://key@example.test/1"}},
+		"remove a secret":       {"remove.1": {"on"}},
+		"remove a needed value": {"remove.2": {"on"}},
 	} {
+		change.Set("base", "4")
+		change.Set("value.0", "New title")
 		r := envPost(f.admin, path, change)
 		if r.code != http.StatusForbidden || !strings.Contains(r.body, "Confirm it&#39;s you to change secret values.") {
 			t.Errorf("%s: %d", name, r.code)
@@ -56,10 +68,62 @@ func TestStepUpStaleSessionRefusesSecretValues(t *testing.T) {
 	if n := len(f.g.envPatches()); n != 1 {
 		t.Fatalf("%d patches sent", n)
 	}
-	// Adding a secret with no value yet, or making a plain value secret
-	// without changing it, carries no secret value.
-	if r := envPost(f.admin, path, url.Values{"base": {"4"}, "name.3": {"LATER_KEY"}, "secret.3": {"on"}}); r.code != http.StatusSeeOther {
-		t.Fatalf("a secret with no value: %d %s", r.code, r.body)
+}
+
+// The way round a recent sign-in is closed one step at a time: remove a
+// secret, add the name back as plain with a new value, then tick Secret.
+// The first and last steps touch a secret, so both are refused.
+func TestStepUpRemoveReaddTick(t *testing.T) {
+	f := newAppTeam(t)
+	_, path := envApp(t, f)
+	f.e.clock.Advance(2 * time.Hour)
+	if r := envPost(f.admin, path, url.Values{"remove.1": {"on"}}); r.code != http.StatusForbidden {
+		t.Fatalf("remove: %d", r.code)
+	}
+	// Were it removed (by a confirmed person), adding it back plain is a
+	// plain change; ticking Secret afterwards is not.
+	f.g.mu.Lock()
+	env := f.g.env.envs[hex32("e")+" web"]
+	env.Vars = slices.DeleteFunc(env.Vars, func(v gateway.EnvVar) bool { return v.Name == "STRIPE_SECRET_KEY" })
+	f.g.mu.Unlock()
+	form := url.Values{"rows": {"5"}, "was.1": {"SENTRY_DSN"}, "secret.1": {"on"}, "was.2": nil, "secret.2": nil,
+		"name.2": {"STRIPE_SECRET_KEY"}, "value.2": {"attacker"}}
+	if r := envPost(f.admin, path, form); r.code != http.StatusSeeOther {
+		t.Fatalf("add back plain: %d %s", r.code, r.body)
+	}
+	tick := url.Values{"base": {"4"}, "rows": {"3"}, "was.1": {"SENTRY_DSN"}, "secret.1": {"on"},
+		"was.2": {"STRIPE_SECRET_KEY"}, "value.2": {"attacker"}, "secret.2": {"on"}}
+	if r := envPost(f.admin, path, tick); r.code != http.StatusForbidden {
+		t.Fatalf("tick Secret: %d", r.code)
+	}
+	if n := len(f.g.envPatches()); n != 1 {
+		t.Fatalf("%d patches sent", n)
+	}
+}
+
+// Use this version can bring back secret values, so it always needs a
+// recent sign-in; the page disables it until then.
+func TestStepUpUseVersion(t *testing.T) {
+	f := newAppTeam(t)
+	id, path := envApp(t, f)
+	f.g.setEnvVersions(id, "web", []gateway.EnvVersion{{Version: 3}, {Version: 2}})
+	f.e.clock.Advance(2 * time.Hour)
+	if page := f.admin.do("GET", path, nil).Body.String(); !strings.Contains(page, `class="btn btn-ghost btn-sm" disabled>Use this version`) {
+		t.Error("Use this version is offered before confirming")
+	}
+	use := url.Values{"csrf": {f.admin.csrf(path)}, "component": {"web"}, "version": {"2"}}
+	if r := f.admin.do("POST", path+"/use", use); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "Confirm it&#39;s you") {
+		t.Fatalf("use, stale: %d", r.Code)
+	}
+	f.g.mu.Lock()
+	n := len(f.g.env.uses)
+	f.g.mu.Unlock()
+	if n != 0 {
+		t.Fatal("a version was used before confirming")
+	}
+	f.admin.do("POST", stepUpPath, url.Values{"csrf": {f.admin.csrf(stepUpPath)}, "password": {"a long test password"}})
+	if r := f.admin.do("POST", path+"/use", use); r.Code != http.StatusSeeOther {
+		t.Fatalf("use, confirmed: %d", r.Code)
 	}
 }
 
@@ -101,7 +165,7 @@ func TestStepUpConfirmRoundTrip(t *testing.T) {
 	}
 	// The window runs out again.
 	f.e.clock.Advance(SecretStepUpWindow + time.Minute)
-	if r := envPost(f.admin, path, url.Values{"value.1": {"sk_newer"}}); r.code != http.StatusForbidden {
+	if r := envPost(f.admin, path, url.Values{"base": {"4"}, "value.1": {"sk_newer"}}); r.code != http.StatusForbidden {
 		t.Fatalf("after the window: %d", r.code)
 	}
 }

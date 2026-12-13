@@ -276,22 +276,31 @@ func (s *Server) pushTeamSettings(ctx context.Context, in *Install) error {
 
 // pushTeamSettingsAll sends every install of team teamID its settings.
 // A failure is logged: the issuer sweep sends them again.
-func (s *Server) pushTeamSettingsAll(ctx context.Context, teamID int64) {
+//
+// missed says some server did not get them now; the issuer sweep sends
+// them again.
+func (s *Server) pushTeamSettingsAll(ctx context.Context, teamID int64) (missed bool) {
 	ins, err := s.store.ListInstalls(teamID)
 	if err != nil {
 		s.log.ErrorContext(ctx, "the team's servers could not be listed to send its settings", "err", err)
-		return
+		return true
 	}
 	for i := range ins {
-		s.pushTeamSettingsLogged(ctx, &ins[i])
+		if !s.pushTeamSettingsLogged(ctx, &ins[i]) {
+			missed = true
+		}
 	}
+	return missed
 }
 
-// pushTeamSettingsLogged is pushTeamSettings with a failure logged.
-func (s *Server) pushTeamSettingsLogged(ctx context.Context, in *Install) {
+// pushTeamSettingsLogged is pushTeamSettings with a failure logged; it
+// says the server got them.
+func (s *Server) pushTeamSettingsLogged(ctx context.Context, in *Install) bool {
 	if err := s.pushTeamSettings(ctx, in); err != nil {
 		s.log.WarnContext(ctx, "a server could not be sent its team's settings; the issuer sweep tries again", "install", in.ID, "err", err)
+		return false
 	}
+	return true
 }
 
 // syncTeamSettings sends every server its team's settings: the periodic
@@ -347,8 +356,10 @@ func (s *Server) teamSettingsSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	notice := "Nothing changed."
 	if changed {
-		s.pushTeamSettingsAll(r.Context(), me.TeamID)
 		notice = "Saved. Your team's servers use it from now on."
+		if s.pushTeamSettingsAll(r.Context(), me.TeamID) {
+			notice = "Saved. A server that couldn't be reached right now gets it within " + plainMinutes(issuerSweepEvery.Minutes()) + "."
+		}
 	}
 	s.renderTeam(w, r, http.StatusOK, "", notice, "")
 }
