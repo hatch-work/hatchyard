@@ -229,8 +229,8 @@ func TestUploadInstallStreams(t *testing.T) {
 	if len(calls) != 1 || calls[0].path != "/api/templates/install-files" || calls[0].query.Encode() != "name=acme&template=website" {
 		t.Fatalf("calls %+v", calls)
 	}
-	want := [][2]string{{"requested_by", "boss@example.test"}, {"path", "site/index.html"}, {"file:site/index.html", "<h1>hi</h1>"},
-		{"path", "site/assets/big.bin"}, {"file:site/assets/big.bin", string(big)}}
+	want := [][2]string{{"requested_by", "boss@example.test"}, {"path", "site/index.html"}, {"file:index.html", "<h1>hi</h1>"},
+		{"path", "site/assets/big.bin"}, {"file:big.bin", string(big)}}
 	if got := calls[0].parts; len(got) != len(want) {
 		t.Fatalf("%d parts", len(got))
 	} else {
