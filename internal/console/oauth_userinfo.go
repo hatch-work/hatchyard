@@ -224,7 +224,9 @@ func (s *Server) userinfo(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusForbidden, "insufficient_scope")
 		return
 	}
-	writeAPIJSON(w, s.userinfoClaims(v.Account, v.Member, v.Scope))
+	c := s.userinfoClaims(v.Account, v.Member, v.Scope)
+	c.AppClaims = appClaims(v.Scope, v.AppRole)
+	writeAPIJSON(w, c)
 }
 
 // writeAPIJSON answers v as JSON, never cached.

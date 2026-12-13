@@ -10,13 +10,34 @@ import (
 // UserClaims are the claims about the person, in the ID token and from
 // userinfo. Subject is set only in a userinfo answer; in an ID token sub is
 // IDClaims.Subject. Team is set exactly when the hatchyard:team scope was
-// granted; without that scope its keys are absent.
+// granted; without that scope its keys are absent. App is set exactly when
+// an app's own sign-in client was granted the hatchyard:app scope.
 type UserClaims struct {
 	Subject       string `json:"sub,omitempty"`
 	Email         string `json:"email,omitempty"`
 	EmailVerified *bool  `json:"email_verified,omitempty"`
 	Name          string `json:"name,omitempty"`
 	*TeamClaims
+	*AppClaims
+}
+
+// AppClaims are the hatchyard:app scope's claims: the person's role on the
+// app, admin, developer or reader, as a one-item groups list and as a
+// plain value, and immich_role, admin for an admin and user for anyone
+// else, for apps that take a fixed claim name and values.
+type AppClaims struct {
+	Groups     []string `json:"groups"`
+	AppRole    string   `json:"hatchyard_app_role"`
+	ImmichRole string   `json:"immich_role"`
+}
+
+// NewAppClaims are the hatchyard:app claims for role.
+func NewAppClaims(role string) *AppClaims {
+	immich := "user"
+	if role == "admin" {
+		immich = "admin"
+	}
+	return &AppClaims{Groups: []string{role}, AppRole: role, ImmichRole: immich}
 }
 
 // TeamClaims are the hatchyard:team scope's claims. Every key is always

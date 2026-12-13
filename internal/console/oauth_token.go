@@ -132,7 +132,7 @@ func (s *Server) codeGrant(w http.ResponseWriter, r *http.Request, client OAuthC
 			func(challenge string) bool { return pkceMatches(client.ID, verifier, challenge) },
 			issued{AccessHash: hashToken(access), RefreshHash: hashToken(refresh)},
 			func(v grantView) (string, error) {
-				return s.idToken(v.Grant, v.Account, v.Member, client.ID, v.Nonce, now)
+				return s.idToken(v.Grant, v.Account, v.Member, v.AppRole, client.ID, v.Nonce, now)
 			}, now)
 	})
 	var denied grantDenied
@@ -214,7 +214,7 @@ func (s *Server) refreshGrant(w http.ResponseWriter, r *http.Request, client OAu
 	res, err := withKeyOps(s, func() (refreshResult, error) {
 		return s.store.RefreshGrant(oldHash, client.ID, asked, issued{AccessHash: hashToken(pair.Access), RefreshHash: hashToken(pair.Refresh)}, sealed,
 			func(v grantView) (string, error) {
-				return s.idToken(v.Grant, v.Account, v.Member, client.ID, "", now)
+				return s.idToken(v.Grant, v.Account, v.Member, v.AppRole, client.ID, "", now)
 			}, now)
 	})
 	var denied grantDenied

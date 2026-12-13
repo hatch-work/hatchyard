@@ -56,10 +56,11 @@ func DiscoveryDoc(issuer string) ([]byte, error) {
 		RevocationAuthMethods:             []string{"client_secret_basic"},
 		IDTokenAlgs:                       []string{"ES256"},
 		SubjectTypes:                      []string{"public"},
-		Scopes:                            []string{"openid", "email", "profile", "hatchyard:team", "hatchyard:needs"},
+		Scopes:                            []string{"openid", "email", "profile", "hatchyard:team", "hatchyard:needs", "hatchyard:app"},
 		Prompts:                           []string{"none", "login"},
 		AuthorizationResponseISSParameter: true,
 		Claims: []string{"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "azp",
-			"email", "email_verified", "name", "team_id", "team_name", "team_short_name", "role", "site_admin"},
+			"email", "email_verified", "name", "team_id", "team_name", "team_short_name", "role", "site_admin",
+			"groups", "hatchyard_app_role", "immich_role"},
 	})
 }

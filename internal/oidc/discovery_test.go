@@ -32,10 +32,10 @@ func TestDiscoveryAdvertisesOnlyWhatWeDo(t *testing.T) {
 		"revocation_endpoint_auth_methods_supported":     []any{"client_secret_basic"},
 		"id_token_signing_alg_values_supported":          []any{"ES256"},
 		"subject_types_supported":                        []any{"public"},
-		"scopes_supported":                               []any{"openid", "email", "profile", "hatchyard:team", "hatchyard:needs"},
+		"scopes_supported":                               []any{"openid", "email", "profile", "hatchyard:team", "hatchyard:needs", "hatchyard:app"},
 		"prompt_values_supported":                        []any{"none", "login"},
 		"authorization_response_iss_parameter_supported": true,
-		"claims_supported":                               []any{"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "azp", "email", "email_verified", "name", "team_id", "team_name", "team_short_name", "role", "site_admin"},
+		"claims_supported":                               []any{"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "azp", "email", "email_verified", "name", "team_id", "team_name", "team_short_name", "role", "site_admin", "groups", "hatchyard_app_role", "immich_role"},
 	}
 	if !reflect.DeepEqual(d, want) {
 		t.Fatalf("discovery:\n got %v\nwant %v", d, want)

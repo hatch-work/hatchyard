@@ -1,6 +1,7 @@
 package console
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -296,4 +297,61 @@ func TestAppCodeExchangeRechecksTheList(t *testing.T) {
 	code, _ := f.code(t, f.dev, nil)
 	f.people(t, 2, listedApp(""))
 	wantOAuthError(t, "exchange off the list", f.exchange(code, testVerifier), http.StatusBadRequest, "invalid_grant")
+}
+
+// wantAppRole checks the app claims of an ID token and of userinfo.
+func (f *appFix) wantAppRole(t *testing.T, name string, tk tokenBody, role string) {
+	t.Helper()
+	immich := "user"
+	if role == "admin" {
+		immich = "admin"
+	}
+	c := f.e.idClaims(tk.IDToken)
+	if g, ok := c["groups"].([]any); !ok || len(g) != 1 || g[0] != role || c["hatchyard_app_role"] != role || c["immich_role"] != immich {
+		t.Errorf("%s: ID token claims %v, want role %s", name, c, role)
+	}
+	if v, ok := c["email_verified"]; !ok || v != false {
+		t.Errorf("%s: email_verified %v", name, v)
+	}
+	rec := f.e.bearerGet("/api/oauth/userinfo", tk.AccessToken)
+	var u map[string]any
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &u) != nil {
+		t.Fatalf("%s: userinfo %d", name, rec.Code)
+	}
+	if g, ok := u["groups"].([]any); !ok || len(g) != 1 || g[0] != role || u["hatchyard_app_role"] != role || u["immich_role"] != immich {
+		t.Errorf("%s: userinfo %v, want role %s", name, u, role)
+	}
+}
+
+// The role on an app is the person's override from the list, else their
+// team role: admin, developer, and reader for a contributor. A refresh
+// after the role changes carries the new role.
+func TestAppRoleClaims(t *testing.T) {
+	f := newAppFix(t)
+	contrib, contribID := joinTeam(t, f.admin, "helper@example.test", "contributor", "", "192.0.2.152")
+	f.people(t, 1, teamApp(""))
+	f.wantAppRole(t, "admin", f.tokens(t, f.admin), "admin")
+	devTk := f.tokens(t, f.dev)
+	f.wantAppRole(t, "developer", devTk, "developer")
+	f.wantAppRole(t, "contributor", f.tokens(t, contrib), "reader")
+
+	// Overrides: raise the contributor, lower the admin and the developer.
+	f.people(t, 2, teamApp(`"`+subjectOf(contribID)+`": "admin", "`+subjectOf(f.adminID)+`": "reader", "`+subjectOf(f.devID)+`": "reader"`))
+	f.wantAppRole(t, "contributor raised", f.tokens(t, contrib), "admin")
+	f.wantAppRole(t, "admin lowered", f.tokens(t, f.admin), "reader")
+	// The developer's existing sign-in: the refresh carries the new role.
+	rec := f.e.postToken(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {devTk.RefreshToken}}, f.appID, f.appSecret)
+	f.wantAppRole(t, "developer after a refresh", mustTokens(t, rec), "reader")
+
+	// Without hatchyard:app, no app claims.
+	code, _ := f.code(t, f.dev, func(q url.Values) { q.Set("scope", "openid email") })
+	tk := mustTokens(t, f.exchange(code, testVerifier))
+	if c := f.e.idClaims(tk.IDToken); c["groups"] != nil || c["hatchyard_app_role"] != nil || c["immich_role"] != nil {
+		t.Fatalf("claims without the scope: %v", c)
+	}
+	// A refresh that narrows the scope drops them too.
+	rec = f.e.postToken(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {f.tokens(t, f.dev).RefreshToken}, "scope": {"openid"}}, f.appID, f.appSecret)
+	if c := f.e.idClaims(mustTokens(t, rec).IDToken); c["groups"] != nil {
+		t.Fatalf("claims after narrowing: %v", c)
+	}
 }

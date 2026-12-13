@@ -226,3 +226,27 @@ func TestIDTokenUnknownKidRefused(t *testing.T) {
 		t.Fatal("a broken JWKS verified a token")
 	}
 }
+
+// The app claims: groups and hatchyard_app_role carry the role, and
+// immich_role is admin only for an admin. Without them, no key at all.
+func TestAppClaims(t *testing.T) {
+	for role, immich := range map[string]string{"admin": "admin", "developer": "user", "reader": "user"} {
+		b, err := json.Marshal(UserClaims{Email: "a@example.test", AppClaims: NewAppClaims(role)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(m["groups"], []any{role}) || m["hatchyard_app_role"] != role || m["immich_role"] != immich {
+			t.Errorf("%s: %s", role, b)
+		}
+	}
+	b, _ := json.Marshal(UserClaims{Email: "a@example.test"})
+	for _, k := range []string{"groups", "hatchyard_app_role", "immich_role"} {
+		if strings.Contains(string(b), k) {
+			t.Errorf("%s without the app claims: %s", k, b)
+		}
+	}
+}

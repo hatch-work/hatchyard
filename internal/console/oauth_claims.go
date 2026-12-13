@@ -52,6 +52,16 @@ func (s *Server) userClaims(a Account, m Membership, scope string) oidc.UserClai
 	return u
 }
 
+// appClaims are the hatchyard:app claims for role when scope grants
+// hatchyard:app and there is a role (only an app's client has one), else
+// nil.
+func appClaims(scope, role string) *oidc.AppClaims {
+	if role == "" || !slices.Contains(strings.Fields(scope), scopeApp) {
+		return nil
+	}
+	return oidc.NewAppClaims(role)
+}
+
 // subjectOf is the sub claim for an account: its id in decimal. The ID
 // token, userinfo and hatchyard console import's answer all use it.
 func subjectOf(accountID int64) string { return strconv.FormatInt(accountID, 10) }
@@ -61,9 +71,11 @@ func subjectOf(accountID int64) string { return strconv.FormatInt(accountID, 10)
 // (grantMax after it was made): sub is
 // the account id, auth_time when the person signed in to the console, the
 // nonce echoed when the request had one, and a's claims for g's scope.
-// It fails with oidckeys.ErrCompromised while the signing key is being
-// replaced.
-func (s *Server) idToken(g grant, a Account, m Membership, clientID, nonce string, now time.Time) (string, error) {
+// appRole is the person's role on the app of an app's client (appAccess),
+// "" for any other client; with the hatchyard:app scope it gives the app
+// claims. It fails with oidckeys.ErrCompromised while the signing key is
+// being replaced.
+func (s *Server) idToken(g grant, a Account, m Membership, appRole, clientID, nonce string, now time.Time) (string, error) {
 	exp := now.Add(idTokenLife)
 	if !m.Expires.IsZero() && m.Expires.Before(exp) {
 		exp = m.Expires
@@ -82,6 +94,7 @@ func (s *Server) idToken(g grant, a Account, m Membership, clientID, nonce strin
 		Nonce:           nonce,
 		UserClaims:      s.userClaims(a, m, g.Scope),
 	}
+	c.AppClaims = appClaims(g.Scope, appRole)
 	if s.signIDFails != nil {
 		if err := s.signIDFails(); err != nil {
 			return "", err
