@@ -1,9 +1,17 @@
 {{define "content"}}
 <section class="card">
-  <div class="card-head"><div><h2>Repositories</h2><p class="card-sub">The latest security scan of each repository on {{.Install.Name}}. A blocking result stops the deploy.</p></div></div>
+  <div class="card-head"><div><h2>Repositories</h2><p class="card-sub">The latest security scan of each repository on {{.Install.Name}}.</p></div></div>
+  <p class="hint">Scans report what they find. You decide what to act on.</p>
   {{if .Scans}}<div class="table-wrap"><table>
-    <tr><th>Repository</th><th>Commit</th><th>Result</th><th class="num">Secrets</th><th class="num">Critical fixed</th><th class="num">High</th><th class="num">Misconfig</th><th class="num">Code errors</th><th class="num">Code warnings</th><th>Reported</th></tr>
-    {{range .Scans}}<tr data-repo="{{.Repo}}" data-high="{{.Sum.High}}"><td><strong>{{.Repo}}</strong></td><td><code>{{.Commit}}</code></td><td><span class="pill pill-{{tone .Verdict}}">{{.Verdict}}</span>{{if .Blocking}}<span class="sub">stopped the deploy</span>{{end}}</td><td class="num">{{.Sum.Secrets}}</td><td class="num">{{.Sum.CriticalFixed}}</td><td class="num">{{.Sum.High}}</td><td class="num">{{.Sum.Misconfig}}</td><td class="num">{{.Sum.CodeErrors}}</td><td class="num">{{.Sum.CodeWarnings}}</td><td>{{.Received}}{{if .By}}<span class="sub">by {{.By}}</span>{{end}}</td></tr>
+    <tr><th>Repository</th><th>Commit</th><th>Result</th><th>Vulnerabilities</th><th class="num">Secrets</th><th class="num">Critical fixed</th><th class="num">High</th><th class="num">Misconfig</th><th class="num">Code errors</th><th class="num">Code warnings</th><th>Reported</th></tr>
+    {{range .Scans}}<tr data-repo="{{.Repo}}" data-high="{{.Sum.High}}"><td><strong>{{.Repo}}</strong></td><td><code>{{.Commit}}</code></td><td><span class="pill pill-{{.Tone}}">{{.Verdict}}</span>{{if .Blocking}}<span class="sub">stopped the deploy</span>{{end}}</td>
+      <td class="vulns" data-vulns="{{.Vulns.TotalText}}">{{if not .Vulns.Known}}<span title="This scan has no vulnerability list.">—</span>{{else if eq .Vulns.Total 0}}0<span class="sub">None found</span>{{else}}<details class="vuln-list"><summary><strong>{{.Vulns.TotalText}}</strong><span class="sub">{{.Vulns.Breakdown}}</span></summary>
+        {{if not .Vulns.Exact}}<p class="hint">The scan listed more than {{.Vulns.Total}}; these are the first {{.Vulns.Total}}.</p>{{end}}<div class="table-wrap"><table>
+          <tr><th>ID</th><th>Package</th><th>Installed</th><th>Fixed in</th><th>Severity</th></tr>
+          {{range .VulnRows}}<tr><td>{{if .URL}}<a href="{{.URL}}" rel="noopener noreferrer" target="_blank">{{.ID}}</a>{{else}}{{.ID}}{{end}}</td><td>{{.Package}}{{if .Target}}<span class="sub">{{.Target}}</span>{{end}}</td><td><code>{{.Installed}}</code></td><td>{{if .Fixed}}<code>{{.Fixed}}</code>{{else}}No fix yet{{end}}</td><td>{{.Severity}}</td></tr>
+          {{end}}
+        </table></div></details>{{end}}</td>
+      <td class="num">{{.Sum.Secrets}}</td><td class="num">{{.Sum.CriticalFixed}}</td><td class="num">{{.Sum.High}}</td><td class="num">{{.Sum.Misconfig}}</td><td class="num">{{.Sum.CodeErrors}}</td><td class="num">{{.Sum.CodeWarnings}}</td><td>{{.Received}}{{if .By}}<span class="sub">by {{.By}}</span>{{end}}</td></tr>
     {{end}}
   </table></div>{{else if .ScansRead}}<div class="empty">
     <p>No scans yet. A pipeline with a key that may report scans posts them here.</p>

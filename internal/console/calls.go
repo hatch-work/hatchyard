@@ -24,11 +24,14 @@ type callRow struct {
 type scanRow struct {
 	Repo     string
 	Commit   string
-	Verdict  string
+	Verdict  string // in words
+	Tone     string // of the verdict's pill
 	Blocking bool
 	Received string
 	By       string
 	Sum      gateway.ScanSummary
+	Vulns    vulnTally
+	VulnRows []vulnRow
 }
 
 func (s *Server) callsPage(w http.ResponseWriter, r *http.Request, in *Install) {
@@ -85,8 +88,9 @@ func (s *Server) scansPage(w http.ResponseWriter, r *http.Request, in *Install) 
 		if len(commit) > 12 {
 			commit = commit[:12]
 		}
-		p.Scans = append(p.Scans, scanRow{Repo: shorten(sc.Repo), Commit: shorten(commit), Verdict: shorten(sc.Verdict), Blocking: sc.Blocking,
-			Received: day(sc.ReceivedAt), By: shorten(sc.KeyName), Sum: sc.Summary})
+		word, tone := scanVerdict(sc.Verdict)
+		p.Scans = append(p.Scans, scanRow{Repo: shorten(sc.Repo), Commit: shorten(commit), Verdict: word, Tone: tone, Blocking: sc.Blocking,
+			Received: day(sc.ReceivedAt), By: shorten(sc.KeyName), Sum: sc.Summary, Vulns: vulnCounts(sc), VulnRows: vulnRows(sc.Vulns)})
 	}
 	s.render(w, http.StatusOK, "scans", p)
 }

@@ -70,6 +70,19 @@ type stackSnap struct {
 	// Daily counts the finished builds of each repository on each of the
 	// last buildDays days, for the overview's build chart.
 	Daily []snapDay `json:"daily,omitempty"`
+	// Scans are the newest scan of each repository, for the overview's
+	// Latest scan card. Reads stored before it existed have none.
+	Scans []snapScan `json:"scans,omitempty"`
+}
+
+// snapScan is one repository's newest scan: its counts, never its list.
+type snapScan struct {
+	Repo    string              `json:"repo"`
+	Commit  string              `json:"commit,omitempty"`
+	Verdict string              `json:"verdict,omitempty"`
+	Sum     gateway.ScanSummary `json:"sum"`
+	Vulns   vulnTally           `json:"vulns"`
+	At      time.Time           `json:"at,omitzero"`
 }
 
 // snapDay is how many builds of one repository passed, and how many
@@ -249,6 +262,7 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 		b := &snapBuild{Repo: shorten(sc.Repo), Commit: shortCommit(sc.Commit), Scanned: true, Verdict: shorten(sc.Verdict), Sum: sc.Summary,
 			By: shorten(sc.KeyName), At: sc.ReceivedAt, Blocking: sc.Blocking}
 		builds[sc.Repo] = b
+		snap.Scans = append(snap.Scans, snapScan{Repo: b.Repo, Commit: b.Commit, Verdict: b.Verdict, Sum: sc.Summary, Vulns: vulnCounts(sc), At: sc.ReceivedAt})
 	}
 	// The tools, through MCP with the same key.
 	has := func(b string) bool { return slices.Contains(k.Grants, b+":read") }

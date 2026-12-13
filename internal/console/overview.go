@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
 // The overview is the team's home: one page across every stack of the
@@ -51,6 +53,9 @@ type overviewView struct {
 	// Recent is the newest activity, overviewRecent rows at most.
 	Recent []ovActivity
 	Stacks []ovStack
+	// LatestScan is the newest scan across the stacks and repositories
+	// shown, or nil when there is none.
+	LatestScan *ovScan
 	// ReadOnly is a contributor's view.
 	ReadOnly bool
 }
@@ -81,6 +86,14 @@ type ovStack struct {
 }
 
 type ovToolLink struct{ Title, URL string }
+
+// ovScan is the overview's Latest scan card.
+type ovScan struct {
+	Repo, Commit, Stack, When, Verdict, Tone, Link string
+	Sum                                            gateway.ScanSummary
+	Vulns                                          vulnTally
+	at                                             time.Time
+}
 
 // home is the start page. With no workspace yet it is the getting-started
 // page; otherwise it is the team's overview.
@@ -255,6 +268,14 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 		if len(sn.Missing) > 0 {
 			v.Unreached = append(v.Unreached, sr.In.Name+" did not give its "+strings.Join(sn.Missing, ", ")+" this time.")
 		}
+		for _, sc := range sn.Scans {
+			if !stackRepo(sc.Repo) || (v.LatestScan != nil && !sc.At.After(v.LatestScan.at)) {
+				continue
+			}
+			word, tone := scanVerdict(sc.Verdict)
+			v.LatestScan = &ovScan{Repo: sc.Repo, Commit: sc.Commit, Stack: sr.In.Name, When: day(sc.At), Verdict: word, Tone: tone,
+				Link: "/installs/" + sr.In.ID + "/scans", Sum: sc.Sum, Vulns: sc.Vulns, at: sc.At}
+		}
 		for _, d := range sn.Daily {
 			if stackRepo(d.Repo) {
 				c := daily[d.Day]
@@ -270,7 +291,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 				row.Text = fmt.Sprintf("A security scan stopped the deploy of %s on %s: %d secrets, %d high.", b.Repo, sr.In.Name, b.Sum.Secrets, b.Sum.High)
 			}
 			if b.Scanned {
-				row.Link, row.LinkText = "/installs/"+sr.In.ID+"/scans", "See findings"
+				row.Link, row.LinkText = "/installs/"+sr.In.ID+"/scans", "See the scan"
 			}
 			v.Attention = append(v.Attention, row)
 		}

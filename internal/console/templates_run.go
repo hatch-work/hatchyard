@@ -763,8 +763,8 @@ func (s *Server) stepBuild(ctx context.Context, ops templateOps, key string, p *
 		}
 		switch {
 		case audit == "failure" || audit == "error":
-			return stepResult{state: "failed", ref: sp.Ref, detail: "The security check of the code did not pass (" + shorten(strings.TrimSuffix(auditWhy, ".")) +
-				"). Ask your AI to read it with scans.latest and fix it, push the fix, then try again."}
+			return stepResult{state: "failed", ref: sp.Ref, detail: "The security check of the code stopped this deploy (" + shorten(strings.TrimSuffix(auditWhy, ".")) +
+				"). Your AI can read the report with scans.latest. Push a new commit when you are ready, then try again."}
 		case build == "failure" || build == "error":
 			// builds.list and builds.log cover both the build queue's builds
 			// and Jenkins push builds (negative ids).

@@ -45,7 +45,24 @@
   </ul>{{else}}<p class="chart-empty">Nothing yet. What members and MCP clients do shows here.</p>{{end}}
 </section>
 </div>
-<section class="card" aria-labelledby="h-stacks">
+{{with .LatestScan}}<section class="card" aria-labelledby="h-scan">
+  <div class="card-head"><div><h2 id="h-scan">Latest scan</h2><p class="card-sub">{{.Repo}}{{if .Commit}} at <code>{{.Commit}}</code>{{end}} on {{.Stack}}, {{.When}}. Scans report what they find; you decide what to act on.</p></div><a class="see-all" href="{{.Link}}">See all scans</a></div>
+  <details class="scan-kinds"><summary><strong class="scan-total">{{.Vulns.TotalText}}</strong> <span>vulnerabilities</span> <span class="pill pill-{{.Tone}}">{{.Verdict}}</span></summary>
+    {{if and .Vulns.Known (not .Vulns.Exact)}}<p class="hint">The scan listed more than {{.Vulns.Total}} vulnerabilities; the counts by severity are of the first {{.Vulns.Total}}.</p>{{end}}<dl class="facts">
+      <div><dt>Secrets</dt><dd class="num">{{.Sum.Secrets}}</dd></div>
+      {{if .Vulns.Known}}<div><dt>Critical</dt><dd class="num">{{.Vulns.Critical}}</dd></div>
+      <div><dt>High</dt><dd class="num">{{.Vulns.High}}</dd></div>
+      <div><dt>Medium</dt><dd class="num">{{.Vulns.Medium}}</dd></div>
+      <div><dt>Low</dt><dd class="num">{{.Vulns.Low}}</dd></div>
+      {{if .Vulns.Unknown}}<div><dt>Unrated</dt><dd class="num">{{.Vulns.Unknown}}</dd></div>
+      {{end}}{{else}}<div><dt>By severity</dt><dd title="This scan has no vulnerability list.">—</dd></div>
+      {{end}}<div><dt>Misconfig</dt><dd class="num">{{.Sum.Misconfig}}</dd></div>
+      <div><dt>Code errors</dt><dd class="num">{{.Sum.CodeErrors}}</dd></div>
+      <div><dt>Code warnings</dt><dd class="num">{{.Sum.CodeWarnings}}</dd></div>
+    </dl>
+  </details>
+</section>
+{{end}}<section class="card" aria-labelledby="h-stacks">
   <div class="card-head"><div><h2 id="h-stacks">Workspaces</h2><p class="card-sub">Every workspace on this page. You can open the ones you added.</p></div></div>
   <ul class="stack-list">
     {{range .Stacks}}<li>{{if .Link}}<a class="stack-item" href="{{.Link}}">{{else}}<div class="stack-item">{{end}}
