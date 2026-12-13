@@ -218,15 +218,23 @@ func TestBuildBlockedByScan(t *testing.T) {
 		}
 	}
 	// A failed scan Job means the scan itself failed (no image at that
-	// digest), which fails under any policy, and is not "blocked". So does
-	// a scan that left no counts.
+	// digest); so does a scan that left no counts. Under critical or high
+	// that fails the build, and is not "blocked"; under none (or the
+	// default) nothing blocks: the log says so and the image goes on.
 	for _, scan := range []result{{batchv1.JobFailed, "BackoffLimitExceeded", ""}, {batchv1.JobComplete, "", ""}} {
-		for _, blockOn := range []string{"none", "critical"} {
+		for _, blockOn := range []string{"", "none", "critical", "high"} {
 			kc := fake.NewClientset(registryObjects()...)
 			b, _ := newBuilder(kc)
 			b.BlockOn = blockOn
 			runCluster(t, kc, map[string]result{roleBuild: {batchv1.JobComplete, "", goodDigest}, roleScan: scan})
-			if _, _, err := b.Build(context.Background(), okRequest()); err == nil || errors.Is(err, ErrBlocked) {
+			digest, logs, err := b.Build(context.Background(), okRequest())
+			if blockOn == "" || blockOn == "none" {
+				if err != nil || digest != goodDigest || !strings.Contains(logs, "the scan could not finish") {
+					t.Errorf("%q, %v: %q, %v; want deployed with the failure in the log", blockOn, scan, digest, err)
+				}
+				continue
+			}
+			if err == nil || errors.Is(err, ErrBlocked) {
 				t.Errorf("%s, %v: err = %v", blockOn, scan, err)
 			}
 		}

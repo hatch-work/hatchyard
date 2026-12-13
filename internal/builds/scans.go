@@ -59,10 +59,9 @@ func scanResult(repo, commit, image string, o scanOutcome) gateway.Scan {
 	c := o.counts
 	secrets := c.Secrets()
 	sc := gateway.Scan{Repo: repo, Commit: commit, Image: image, Verdict: verdict, Blocking: blocking, KeyName: scanReporter,
-		// As the pipeline's summary counts them: a critical with no fixed
-		// version yet counts as high.
-		Summary: gateway.ScanSummary{Secrets: secrets, CriticalFixed: c.CriticalFixed, High: c.High + c.Critical - c.CriticalFixed,
-			Critical: c.Critical, HighOnly: c.High, Medium: c.Medium, Low: c.Low, Unknown: c.Unknown, Vulnerabilities: c.Vulnerabilities()}}
+		// Each vulnerability once, by its own severity.
+		Summary: gateway.ScanSummary{Secrets: secrets, CriticalFixed: c.CriticalFixed, High: c.High,
+			Critical: c.Critical, Medium: c.Medium, Low: c.Low, Unknown: c.Unknown, Vulnerabilities: c.Vulnerabilities()}}
 	if o.vulns != nil {
 		sc.Vulnerabilities = make([]gateway.Vulnerability, 0, len(o.vulns))
 		for _, v := range o.vulns {

@@ -67,7 +67,9 @@ Then each build is two Kubernetes Jobs in the namespace `hatchyard-build`:
    (`scans.block_on` in [policy.md](policy.md)): `none` (the default) never
    blocks and only reports, `critical` blocks on a CRITICAL vulnerability or
    secret, `high` on HIGH or CRITICAL. A blocked image is not deployed, and
-   the findings are in the build log. Because the scan pulls by digest from the
+   the findings are in the build log. A scan that could not finish is
+   recorded with the verdict `error`; under `none` the image deploys anyway,
+   under `critical` or `high` it does not. Because the scan pulls by digest from the
    build's own repository, it also proves the digest is the image this build
    pushed.
 

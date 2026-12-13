@@ -118,7 +118,11 @@ if policy == "high" and high:
 blocking = bool(blocking_reasons)
 has_findings = bool(secrets or critical or high or misconfig or errors or warnings)
 
-if not scanners_ran:
+if not scanners_ran and policy == "none":
+    # Never block: under none a check that could not finish is reported, and
+    # the version still goes live.
+    verdict, state, desc = "error", "warning", "Hatchyard could not finish checking this version; it goes live anyway, as nothing blocks (scans.block_on: none)"
+elif not scanners_ran:
     verdict, state, desc = "error", "error", "Hatchyard could not finish checking this version"
 elif blocking:
     verdict, state = "blocked", "failure"
@@ -161,9 +165,11 @@ summary = {
     "commit": os.environ.get("SHA", ""),
     "verdict": verdict,
     "blocking": blocking,
-    "summary": {"secrets": len(secrets), "critical_fixed": len(critical_fixed), "high": len(high) + (len(critical) - len(critical_fixed)),
+    # Each vulnerability once, by its own severity; critical_fixed is the
+    # critical ones with a fixed version.
+    "summary": {"secrets": len(secrets), "critical_fixed": len(critical_fixed), "high": severity_counts["high"],
                 "misconfig": len(misconfig), "code_errors": len(errors), "code_warnings": len(warnings),
-                "critical": severity_counts["critical"], "high_only": severity_counts["high"], "medium": severity_counts["medium"],
+                "critical": severity_counts["critical"], "medium": severity_counts["medium"],
                 "low": severity_counts["low"], "unknown": severity_counts["unknown"], "vulnerabilities": sum(severity_counts.values())},
     "report_url": os.environ.get("BUILD_URL", ""),
     "findings": findings[:MAX_FINDINGS],

@@ -91,9 +91,20 @@ class SummaryTest(unittest.TestCase):
 
     def test_scanner_missing_is_error(self):
         os.remove(os.path.join(self.out, "trivy.json"))
-        s, status = run(self.out)
+        for policy in ("critical", "high"):
+            s, status = run(self.out, {"POLICY_BLOCK_ON": policy})
+            self.assertEqual(s["verdict"], "error")
+            self.assertEqual(status.split("\t")[0], "error")
+
+    def test_scanner_missing_under_none_goes_live(self):
+        os.remove(os.path.join(self.out, "trivy.json"))
+        s, status = run(self.out, {"POLICY_BLOCK_ON": "none"})
         self.assertEqual(s["verdict"], "error")
-        self.assertEqual(status.split("\t")[0], "error")
+        self.assertFalse(s["blocking"])
+        state, desc = status.split("\t", 1)
+        self.assertEqual(state, "warning")
+        self.assertIn("could not finish", desc)
+        self.assertIn("goes live", desc)
 
     def test_caps(self):
         with open(os.path.join(self.out, "gitleaks.json"), "w", encoding="utf-8") as f:
@@ -151,8 +162,16 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(len(v[2]["installed"]), 200)
         self.assertEqual(v[3]["severity"], "unknown")
         self.assertFalse(s["vulnerabilities_truncated"])
-        self.assertEqual({k: s["summary"][k] for k in ("critical", "high_only", "medium", "low", "unknown", "vulnerabilities")},
-                         {"critical": 1, "high_only": 0, "medium": 1, "low": 1, "unknown": 1, "vulnerabilities": 4})
+        self.assertEqual({k: s["summary"][k] for k in ("critical", "critical_fixed", "high", "medium", "low", "unknown", "vulnerabilities")},
+                         {"critical": 1, "critical_fixed": 1, "high": 0, "medium": 1, "low": 1, "unknown": 1, "vulnerabilities": 4})
+
+    def test_high_does_not_count_critical_without_a_fix(self):
+        self.write_trivy([{"Target": "go.mod", "Vulnerabilities": [
+            {"VulnerabilityID": "CVE-1", "PkgName": "a", "InstalledVersion": "1", "Severity": "CRITICAL"},
+            {"VulnerabilityID": "CVE-2", "PkgName": "b", "InstalledVersion": "1", "FixedVersion": "2", "Severity": "CRITICAL"},
+            {"VulnerabilityID": "CVE-3", "PkgName": "c", "InstalledVersion": "1", "Severity": "HIGH"}]}])
+        s, _ = run(self.out, {"POLICY_BLOCK_ON": "none"})
+        self.assertEqual((s["summary"]["critical"], s["summary"]["critical_fixed"], s["summary"]["high"], s["summary"]["vulnerabilities"]), (2, 1, 1, 3))
 
     def test_medium_and_low_leave_the_verdict_alone(self):
         with open(os.path.join(self.out, "gitleaks.json"), "w", encoding="utf-8") as f:

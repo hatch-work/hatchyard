@@ -237,14 +237,14 @@ type Scan struct {
 	KeyName              string    `json:"key_name,omitempty"` // the key that reported it
 }
 
-// ScanSummary counts findings by kind. High counts HIGH vulnerabilities
-// and the CRITICAL ones without a fixed version yet (as it always has);
-// CriticalFixed the CRITICAL ones with one. Critical, HighOnly, Medium,
-// Low, Unknown and Vulnerabilities (all of them) are full counts of
-// trivy's vulnerability findings by severity, whatever was cut from the
-// list; they are only meaningful when the scan's VulnerabilitiesKnown is
-// true (0 in a scan stored before they were counted). Every count is an
-// integer, so the summary reads as a map of numbers.
+// ScanSummary counts findings by kind. In a scan with VulnerabilitiesKnown,
+// each vulnerability is counted once, by its own severity: Critical, High,
+// Medium, Low and Unknown, and Vulnerabilities is all of them, whatever was
+// cut from the list; CriticalFixed is the CRITICAL ones with a fixed
+// version. In an older scan High also counted the CRITICAL ones without a
+// fixed version, and Critical, Medium, Low, Unknown and Vulnerabilities
+// read 0. Every count is an integer, so the summary reads as a map of
+// numbers.
 type ScanSummary struct {
 	Secrets         int `json:"secrets"`
 	CriticalFixed   int `json:"critical_fixed"`
@@ -253,7 +253,6 @@ type ScanSummary struct {
 	CodeErrors      int `json:"code_errors"`
 	CodeWarnings    int `json:"code_warnings"`
 	Critical        int `json:"critical"`
-	HighOnly        int `json:"high_only"`
 	Medium          int `json:"medium"`
 	Low             int `json:"low"`
 	Unknown         int `json:"unknown"`

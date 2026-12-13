@@ -591,6 +591,22 @@ func (r *runner) scanPhase(ctx context.Context) error {
 		}
 	}
 	r.recordScan(ctx, ref, o)
+	if (jobFailed || !o.read) && (r.s.cfg.BlockOn == "none" || r.s.cfg.BlockOn == "") {
+		// Never block: under none a scan that could not run or left no
+		// counts is recorded as an error, and the image still deploys.
+		why := "its counts could not be read"
+		switch {
+		case jobFailed && reason == "DeadlineExceeded":
+			why = fmt.Sprintf("it ran longer than %s", timeout)
+		case jobFailed && evicted(pod):
+			why = "its pod was evicted: the server ran short of memory or disk"
+		case jobFailed:
+			why = fmt.Sprintf("it failed (%s)", reason)
+		}
+		r.note("the scan could not finish (" + why + "); deploying anyway, as nothing blocks (scans.block_on: none); read the log with builds.log")
+		r.s.log.WarnContext(ctx, "build queue: the scan could not finish; deploying under block_on none", "build", r.b.ID, "repo", r.b.Repo, "commit", r.b.Commit, "why", why)
+		return nil
+	}
 	if jobFailed {
 		if reason == "DeadlineExceeded" {
 			return &stop{state: model.BuildFailed, message: fmt.Sprintf("the scan ran longer than %s", timeout), status: "error"}
@@ -601,8 +617,8 @@ func (r *runner) scanPhase(ctx context.Context) error {
 		return failed("the scan failed (%s); read the log with builds.log", reason)
 	}
 	if !o.read {
-		// trivy ran, but what it found cannot be told: not deployed, as a
-		// scan that failed, whatever the policy.
+		// trivy ran, but what it found cannot be told: under a policy that
+		// blocks, not deployed, as a scan that failed.
 		return &stop{state: model.BuildFailed, message: "the scan ran but its counts could not be read; start the build again, and read the log with builds.log", status: "error"}
 	}
 	if o.counts.Blocks(r.s.cfg.BlockOn) {

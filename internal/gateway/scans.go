@@ -191,7 +191,7 @@ func maxSummary(a, b model.ScanSummary) model.ScanSummary {
 	return model.ScanSummary{
 		Secrets: max(a.Secrets, b.Secrets), CriticalFixed: max(a.CriticalFixed, b.CriticalFixed), High: max(a.High, b.High),
 		Misconfig: max(a.Misconfig, b.Misconfig), CodeErrors: max(a.CodeErrors, b.CodeErrors), CodeWarnings: max(a.CodeWarnings, b.CodeWarnings),
-		Critical: max(a.Critical, b.Critical), HighOnly: max(a.HighOnly, b.HighOnly), Medium: max(a.Medium, b.Medium), Low: max(a.Low, b.Low), Unknown: max(a.Unknown, b.Unknown),
+		Critical: max(a.Critical, b.Critical), Medium: max(a.Medium, b.Medium), Low: max(a.Low, b.Low), Unknown: max(a.Unknown, b.Unknown),
 		Vulnerabilities: max(a.Vulnerabilities, b.Vulnerabilities),
 	}
 }
@@ -232,7 +232,7 @@ func (g *Gateway) RecordScan(ctx context.Context, sc Scan) (Scan, error) {
 	}
 	sc.Vulnerabilities, sc.VulnerabilitiesTruncated = cleanVulns(sc.Vulnerabilities, sc.VulnerabilitiesTruncated)
 	s := &sc.Summary
-	for _, n := range []*int{&s.Secrets, &s.CriticalFixed, &s.High, &s.Misconfig, &s.CodeErrors, &s.CodeWarnings, &s.Critical, &s.HighOnly, &s.Medium, &s.Low, &s.Unknown, &s.Vulnerabilities} {
+	for _, n := range []*int{&s.Secrets, &s.CriticalFixed, &s.High, &s.Misconfig, &s.CodeErrors, &s.CodeWarnings, &s.Critical, &s.Medium, &s.Low, &s.Unknown, &s.Vulnerabilities} {
 		*n = max(*n, 0)
 	}
 	// Known only with a list: a sender cannot claim it without one.

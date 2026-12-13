@@ -126,7 +126,22 @@ else: print("success\tall %d components built" % len(states))
   post_status hatchyard/build "${line%%$'\t'*}" "${line#*$'\t'}"
 }
 
+# scan: under block_on none a scan that cannot run does not stop the build:
+# out/trivy-image.json is left out, report records the verdict error, and the
+# image still deploys. Under critical or high it stops the build, as before.
 scan() {
+  if ( scan_image ); then
+    return 0
+  fi
+  if [ "${POLICY_BLOCK_ON:-none}" = none ]; then
+    rm -f "$OUT/trivy-image.json"
+    echo "build: the image could not be scanned; it deploys anyway, as nothing blocks (scans.block_on: none)"
+    return 0
+  fi
+  die "the image could not be scanned"
+}
+
+scan_image() {
   local ref cfg
   ref=$(cat "$OUT/image-ref.txt")
   cfg="$PWD/.scan-docker"
@@ -221,7 +236,9 @@ deploy() {
   verdict=$("$PY" -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["verdict"], "yes" if s.get("blocking") else "no")' "$OUT/summary.json")
   blocking=${verdict##* }
   verdict=${verdict%% *}
-  if [ "$blocking" = yes ] || [ "$verdict" = error ]; then
+  # A scan that could not finish (verdict error) stops the deploy unless the
+  # policy is none: then nothing blocks.
+  if [ "$blocking" = yes ] || { [ "$verdict" = error ] && [ "${POLICY_BLOCK_ON:-none}" != none ]; }; then
     echo "build: not deployed: the scan verdict is $verdict"
     exit 3
   fi

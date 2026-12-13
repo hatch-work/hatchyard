@@ -76,7 +76,9 @@ func TestScanResultIsStored(t *testing.T) {
 	if got.Verdict != "blocked" || !got.Blocking || got.Commit != testCommit || got.Image != image || got.KeyName != scanReporter {
 		t.Fatalf("scan %+v", got)
 	}
-	want := model.ScanSummary{Secrets: 1, CriticalFixed: 1, High: 2, Critical: 2, HighOnly: 1, Medium: 1, Vulnerabilities: 4}
+	// Each once, by its own severity: high does not take the critical
+	// without a fix.
+	want := model.ScanSummary{Secrets: 1, CriticalFixed: 1, High: 1, Critical: 2, Medium: 1, Vulnerabilities: 4}
 	if got.Summary != want {
 		t.Fatalf("summary %+v", got.Summary)
 	}
@@ -117,16 +119,25 @@ func TestCleanScanSendsAnEmptyList(t *testing.T) {
 func TestQueueRecordsScans(t *testing.T) {
 	for name, c := range map[string]struct {
 		end     jobEnd
+		blockOn string
 		state   string
 		verdict string
 	}{
-		"clean":                    {jobEnd{}, model.BuildSucceeded, "clean"},
-		"failed without a report":  {jobEnd{fail: true, reason: "BackoffLimitExceeded"}, model.BuildFailed, "error"},
-		"evicted":                  {jobEnd{fail: true, reason: "BackoffLimitExceeded", podReason: "Evicted"}, model.BuildFailed, "error"},
-		"longer than its deadline": {jobEnd{fail: true, reason: "DeadlineExceeded"}, model.BuildFailed, "error"},
+		"clean":                    {jobEnd{}, "", model.BuildSucceeded, "clean"},
+		"failed without a report":  {jobEnd{fail: true, reason: "BackoffLimitExceeded"}, "critical", model.BuildFailed, "error"},
+		"evicted":                  {jobEnd{fail: true, reason: "BackoffLimitExceeded", podReason: "Evicted"}, "high", model.BuildFailed, "error"},
+		"longer than its deadline": {jobEnd{fail: true, reason: "DeadlineExceeded"}, "critical", model.BuildFailed, "error"},
+		"no counts":                {jobEnd{noSummary: true}, "critical", model.BuildFailed, "error"},
+		// Never block: under none a scan that could not finish is
+		// recorded as an error, and the image deploys.
+		"failed, none":    {jobEnd{fail: true, reason: "BackoffLimitExceeded"}, "none", model.BuildSucceeded, "error"},
+		"evicted, none":   {jobEnd{fail: true, reason: "BackoffLimitExceeded", podReason: "Evicted"}, "none", model.BuildSucceeded, "error"},
+		"deadline, none":  {jobEnd{fail: true, reason: "DeadlineExceeded"}, "none", model.BuildSucceeded, "error"},
+		"no counts, none": {jobEnd{noSummary: true}, "", model.BuildSucceeded, "error"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
+			h.svc.cfg.BlockOn = c.blockOn
 			h.kc.ends["image-scan"] = c.end
 			h.start(h.svc)
 			id, why := h.svc.queuePush(context.Background(), "yard/site", "refs/heads/main", testCommit)

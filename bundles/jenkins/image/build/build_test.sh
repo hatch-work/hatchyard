@@ -76,6 +76,33 @@ start_fake "$tmp/err.jsonl"
 stop_fake
 grep -q '"state": "error"' "$tmp/err.jsonl" || { echo "build_test: missing scan state"; cat "$tmp/err.jsonl"; exit 1; }
 
+# A scanner that cannot run. Under none nothing blocks: the scan step goes
+# on, report records verdict error with a warning, and the image deploys.
+# Under critical the scan step stops the build.
+mkdir -p "$tmp/fakebin"
+printf '#!/bin/sh\necho "trivy: cannot reach the registry" >&2\nexit 1\n' > "$tmp/fakebin/trivy"
+chmod +x "$tmp/fakebin/trivy"
+rm -f "$tmp/out/trivy-image.json" "$tmp/out/status-posted" "$tmp/out/summary.json"
+start_fake "$tmp/scanfail.jsonl"
+( cd "$tmp" && env "${base[@]}" PATH="$tmp/fakebin:$PATH" GITEA_URL="http://127.0.0.1:$port" GITEA_TOKEN=gt-secret-1 ARGOCD_URL="http://127.0.0.1:$port" ARGOCD_TOKEN=at-secret-2 POLICY_BLOCK_ON=none \
+    HATCHYARD_REGISTRY_TOKEN_URL="http://127.0.0.1:$port/api/registry/build-tokens" HATCHYARD_SCANS_URL="http://127.0.0.1:$port/api/scans" HATCHYARD_SCANS_KEY=hy_k-secret-3 \
+    bash "$here/build.sh" scan report deploy notify > "$tmp/scanfail.log" 2>&1 ) || { echo "build_test: under none a failed scan must not stop the deploy"; cat "$tmp/scanfail.log"; stop_fake; exit 1; }
+stop_fake
+grep -q 'deploys anyway' "$tmp/scanfail.log" || { echo "build_test: the failed scan is not said"; cat "$tmp/scanfail.log"; exit 1; }
+grep -q '"state": "warning"' "$tmp/scanfail.jsonl" || { echo "build_test: failed scan under none state"; cat "$tmp/scanfail.jsonl"; exit 1; }
+grep -q '/applications/acme-site/sync' "$tmp/scanfail.jsonl" || { echo "build_test: failed scan under none must deploy"; exit 1; }
+grep -q '"verdict": "error"' "$tmp/scanfail.jsonl" || { echo "build_test: failed scan under none must post verdict error"; exit 1; }
+rm -f "$tmp/out/trivy-image.json" "$tmp/out/status-posted" "$tmp/out/summary.json"
+start_fake "$tmp/scanfail2.jsonl"
+( cd "$tmp" && env "${base[@]}" PATH="$tmp/fakebin:$PATH" GITEA_URL="http://127.0.0.1:$port" GITEA_TOKEN=gt-secret-1 POLICY_BLOCK_ON=critical \
+    HATCHYARD_REGISTRY_TOKEN_URL="http://127.0.0.1:$port/api/registry/build-tokens" HATCHYARD_SCANS_KEY=hy_k-secret-3 \
+    bash "$here/build.sh" scan > "$tmp/scanfail2.log" 2>&1 ) && { echo "build_test: under critical a failed scan must stop the build"; stop_fake; exit 1; }
+stop_fake
+# A report whose scan could not run refuses to deploy under critical.
+echo '{"verdict": "error", "blocking": false}' > "$tmp/out/summary.json"
+( cd "$tmp" && env "${base[@]}" GITEA_URL="http://127.0.0.1:1" ARGOCD_URL="http://127.0.0.1:1" ARGOCD_TOKEN=at POLICY_BLOCK_ON=critical bash "$here/build.sh" deploy > /dev/null 2>&1 ) \
+  && { echo "build_test: deploy must refuse verdict error under critical"; exit 1; }
+
 # Automated sync already running: ArgoCD answers the explicit sync with 400
 # "another operation is already in progress"; that is success, not failure.
 cp testdata/trivy-image-clean.json "$tmp/out/trivy-image.json"

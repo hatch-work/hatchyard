@@ -10,7 +10,11 @@ scans:
 ```
 
 By default nothing blocks a deploy: every finding is reported, with how to
-fix it, and you decide what to fix and when. Blocking is an opt-in.
+fix it, and you decide what to fix and when. Blocking is an opt-in. Under
+`none` even a scan that could not finish does not stop the deploy: it is
+recorded with the verdict `error` and the reason, and the version goes live.
+Under `critical` or `high` such a scan stops the deploy, since what it would
+have found cannot be told.
 
 Every push to a repository in your Gitea is checked by the Jenkins building block
 without running any of the code: secrets (gitleaks), known vulnerabilities in
@@ -49,10 +53,11 @@ Each vulnerability reads `{"id", "package", "installed", "fixed",
 "severity", "url", "target"}`: severity is `critical`, `high`, `medium`, `low`
 or `unknown`; `fixed` is empty when there is no fix yet; `url` is kept only
 when it is an https link to a known advisory site. The counts are in
-`summary`: `critical`, `high_only`, `medium`, `low`, `unknown` and
-`vulnerabilities` (all of them), whatever was cut from the list (`high` keeps
-its older meaning, HIGH plus CRITICAL without a fix). A scan stored before
-the list was kept has `"vulnerabilities": null` and
+`summary`, each vulnerability once by its own severity: `critical`, `high`,
+`medium`, `low`, `unknown` and `vulnerabilities` (all of them), whatever was
+cut from the list; `critical_fixed` is the critical ones with a fix. A scan
+stored before the list was kept counted `high` as HIGH plus CRITICAL without
+a fix, has `"vulnerabilities": null` and
 `"vulnerabilities_known": false`. Called without a repository,
 `scans.latest` gives every repository's newest scan with its counts only;
 the console reads the same from the gateway's `GET /api/scans/latest`, and one

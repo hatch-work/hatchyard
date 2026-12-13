@@ -185,12 +185,19 @@ func (b *Builder) Build(ctx context.Context, req Request) (digest string, logs s
 	if spod != nil {
 		logs += scrub.do(b.logs(ctx, spod, "trivy"))
 	}
-	if err = b.outcome(failed, reason, err, scanTimeout, "the scan", scrub); err != nil {
-		return "", logs, err
-	}
+	err = b.outcome(failed, reason, err, scanTimeout, "the scan", scrub)
 	counts, ok := PodScanSummary(spod)
-	if !ok {
-		return "", logs, fmt.Errorf("the scan ran but its counts could not be read; see the log")
+	if err == nil && !ok {
+		err = fmt.Errorf("the scan ran but its counts could not be read; see the log")
+	}
+	if err != nil {
+		if b.BlockOn == "none" || b.BlockOn == "" {
+			// Never block: under none a scan that could not finish is
+			// said in the log, and the image still goes on.
+			logs += fmt.Sprintf("the scan could not finish (%s); going on, as nothing blocks (scans.block_on: none)\n", err.Error())
+			return digest, logs, nil
+		}
+		return "", logs, err
 	}
 	if counts.Blocks(b.BlockOn) {
 		return "", logs, fmt.Errorf("%w (scans.block_on: %s), or the scan could not run; see the log", ErrBlocked, b.BlockOn)
