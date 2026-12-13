@@ -296,15 +296,30 @@ login:
   scopes: [openid, email, profile, hatchyard:app]
   redirect_paths: [/oauth/oidc/callback]    # the app's own sign-in callback
   role_claim: groups                        # groups | hatchyard_app_role | immich_role
-  disable: { role: pending }                # read by the gateway
+  start_path: /oauth/oidc/login             # where Open sends people while sign-in is on
+  env:                                      # added only while personal sign-in is on
+    OAUTH_CLIENT_ID: ${login.client_id}
+    OAUTH_CLIENT_SECRET: ${login.client_secret}
+    OPENID_PROVIDER_URL: ${login.discovery_url}
+    OPENID_REDIRECT_URI: ${app.url}/oauth/oidc/callback
+  disable:                                  # how the gateway switches a person off
+    port: http
+    sign_in: { path: /api/v1/auths/signin, user_field: email, password_field: password, token: token }
+    find: { path: /api/v1/users/, query: query, list: users, id: id, email: email }
+    calls:
+      - { method: POST, path: "/api/v1/users/{id}/update", json: { role: pending } }
+      - { method: POST, path: "/api/v1/users/{id}/sessions/revoke" }
 ```
 
 - `scopes` are what the app asks for: `openid`, `email`, `profile` and `hatchyard:app`, nothing else. When you list them, include `openid`.
 - `redirect_paths` are required for `oidc`: one to four paths of the app's own callback, each starting with `/`, at most 200 characters, with no spaces, `..`, `/./`, `?`, `#`, `%` or `\`, and not ending in `/.`. Hatchyard registers each path on each of the app's addresses, and the app may send people back only there. Check the path in the pinned version's source, not its docs.
 - `role_claim` is the claim the app reads the person's role from. With `hatchyard:app`, the ID token and userinfo carry `groups` (a one-item list) and `hatchyard_app_role`, both `admin`, `developer` or `reader` (a team's contributors are readers), and `immich_role`, `admin` for an admin and `user` for everyone else.
-- `disable` says how a person is switched off in the app when they leave the team or come off the app's list. Its fields are read by the gateway; the recipe check takes any map here for now.
+- `env` is what the app gets while a team admin has personal sign-in on, over `run.env` (a name in both takes the `env` value then). Values may use `${login.client_id}`, `${login.client_secret}`, `${login.issuer}`, `${login.discovery_url}` (the issuer's `/.well-known/openid-configuration`), `${config.*}` and `${app.*}`; `${login.*}` works nowhere else. Every value goes to the app's Secret, never the pod spec. Turning sign-in on or off deploys the app again; it never happens by itself.
+- `start_path` is the app's own "sign in with Hatchyard" address, on its first host.
+- `disable` says how a person is switched off in the app when they leave the team or come off the app's list. The gateway signs in with the admin login the bootstrap kept (so the bootstrap must output `admin_username` and `admin_password`), finds the account whose email is exactly the person's, then makes each call with `{id}` set to its id. Nothing is ever deleted. No account means nothing to do. A failed switch-off is tried again with a growing wait, for up to 7 days.
+- `env`, `start_path` and `disable` are only for `method: oidc`.
 
-Email addresses are never marked verified, so set the app never to link an existing account by email. A recipe's `login` block does not change the app's deployment by itself.
+Email addresses are never marked verified, so set the app never to link an existing account by email.
 
 ### `listing`: the marketplace page
 Optional, but every recipe Hatchyard ships has one. It is what people read before they trust your recipe with their server.

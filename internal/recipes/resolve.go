@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -48,6 +49,10 @@ type Inputs struct {
 	// its first public port beside the names Hatchyard gives it. Each is
 	// checked with CheckExtraHost against Domain.
 	ExtraHosts []string
+	// Login is the app's sign-in client while personal sign-in is on
+	// (client_id, client_secret, issuer), nil while it is off. With it,
+	// the recipe's login.env is added over run.env, all of it secret.
+	Login map[string]string
 }
 
 // Export is one resolved export. Secret is true when it was made from a
@@ -367,6 +372,21 @@ func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
 				}
 				return out.Hosts[0].Host, false, nil
 			}
+		case "login":
+			if in.Login == nil {
+				return "", false, fmt.Errorf("%s: personal sign-in is off", ref)
+			}
+			if ref.Path[0] == LoginDiscoveryURL {
+				if in.Login[LoginIssuer] == "" {
+					return "", false, fmt.Errorf("%s: the sign-in client has no issuer", ref)
+				}
+				return in.Login[LoginIssuer] + "/.well-known/openid-configuration", true, nil
+			}
+			v := in.Login[ref.Path[0]]
+			if v == "" {
+				return "", false, fmt.Errorf("%s: the sign-in client has no %s", ref, ref.Path[0])
+			}
+			return v, true, nil
 		}
 		return "", false, fmt.Errorf("%s is not a reference a recipe can use", ref)
 	}
@@ -441,6 +461,18 @@ func Resolve(r *Recipe, in Inputs) (*Resolved, error) {
 				return nil, fmt.Errorf("requires.%s.env.%s: %w", q.As, k, err)
 			}
 			add(k, v, secret)
+		}
+	}
+	// Personal sign-in: login.env, over anything run.env set under the
+	// same name (sign-up off, for one), and always into the Secret.
+	if in.Login != nil && r.LoginMethod() == LoginOIDC {
+		for _, k := range sortedKeys(r.Login.Env) {
+			v, _, err := expand(r.Login.Env[k], lookup)
+			if err != nil {
+				return nil, fmt.Errorf("login.env.%s: %w", k, err)
+			}
+			out.Env = slices.DeleteFunc(out.Env, func(e EnvVar) bool { return e.Name == k })
+			add(k, v, true)
 		}
 	}
 	sort.SliceStable(out.Env, func(i, j int) bool { return out.Env[i].Name < out.Env[j].Name })

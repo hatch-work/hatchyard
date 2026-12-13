@@ -1,7 +1,7 @@
 recipe: 1
 name: open-webui
 version: "0.13.5"
-revision: 8
+revision: 9
 title: Open WebUI
 summary: A chat interface for AI models, with the history kept in Postgres.
 headline: Your own AI chat, with the history kept private
@@ -109,17 +109,57 @@ bootstrap:
 # its OpenID Connect callback at /oauth/oidc/login/callback and, as a
 # legacy name, /oauth/oidc/callback; with OPENID_REDIRECT_URI unset it sends
 # the legacy one (main.py, both routes on oauth_login_callback; the first
-# registered wins). Both are listed. The gateway renders the settings and
-# reads disable; the revision stays, as nothing about the deployment
-# changes yet.
+# registered wins). Both are listed, and OPENID_REDIRECT_URI names the
+# legacy one so the app never guesses.
+#
+# env is added only while a team admin has personal sign-in on for the app
+# (the gateway's "Turn on personal sign-in"), over run.env. Every oauth.*
+# setting of v0.13.5 is read from the environment on each start
+# (ENABLE_OAUTH_PERSISTENT_CONFIG defaults to false; it is set here so a
+# later default cannot keep the settings after sign-in is turned off).
+# ui.enable_signup is kept in the app's database after the first start, so
+# ENABLE_SIGNUP=false applies to new installs; existing ones keep the
+# recipe's default, off, unless a team admin turned it on in the app.
+# Accounts are never merged by email (the console's email_verified is
+# false). The password form stays, for the emergency admin login.
 login:
   method: oidc
   scopes: [openid, email, profile, hatchyard:app]
   redirect_paths: [/oauth/oidc/callback, /oauth/oidc/login/callback]
   role_claim: groups
+  start_path: /oauth/oidc/login
+  env:
+    ENABLE_OAUTH_SIGNUP: "true"
+    ENABLE_OAUTH_PERSISTENT_CONFIG: "false"
+    OAUTH_MERGE_ACCOUNTS_BY_EMAIL: "false"
+    ENABLE_SIGNUP: "false"
+    OAUTH_PROVIDER_NAME: Hatchyard
+    OPENID_PROVIDER_URL: ${login.discovery_url}
+    OPENID_REDIRECT_URI: ${app.url}/oauth/oidc/callback
+    OAUTH_CLIENT_ID: ${login.client_id}
+    OAUTH_CLIENT_SECRET: ${login.client_secret}
+    OAUTH_SCOPES: openid email profile hatchyard:app
+    OAUTH_CODE_CHALLENGE_METHOD: S256
+    ENABLE_OAUTH_ROLE_MANAGEMENT: "true"
+    OAUTH_ROLES_CLAIM: groups
+    OAUTH_ALLOWED_ROLES: admin,developer,reader
+    OAUTH_ADMIN_ROLES: admin
+  # Switching a person off, checked against v0.13.5's routers/users.py:
+  # sign in as the admin (POST /api/v1/auths/signin, the bootstrap's own
+  # call), find the account by email (GET /api/v1/users/?query=, admin
+  # only, {"users": [{"id", "email", ...}]}), set its role to pending
+  # (POST /api/v1/users/{id}/update: every field optional, only role
+  # sent), then end its sessions (POST /api/v1/users/{id}/sessions/revoke,
+  # admin only: revoke_user_tokens). A pending account can use nothing
+  # that needs a verified user; the console refuses the person's next
+  # sign-in, so the role is never set back from the token.
   disable:
-    # Set the person's role to pending, then end their sessions.
-    role: pending
+    port: http
+    sign_in: { path: /api/v1/auths/signin, user_field: email, password_field: password, token: token }
+    find: { path: /api/v1/users/, query: query, list: users, id: id, email: email }
+    calls:
+      - { method: POST, path: "/api/v1/users/{id}/update", json: { role: pending } }
+      - { method: POST, path: "/api/v1/users/{id}/sessions/revoke" }
 tools: none
 listing:
   icon: icon.svg     # the Open WebUI logo, unaltered, drawn as a vector; see ASSETS.md

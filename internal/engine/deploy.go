@@ -539,6 +539,9 @@ func (e *Engine) deploy(ctx context.Context, r *run, app gateway.App, publish bo
 	for _, v := range secrets.Outputs {
 		r.remember(v)
 	}
+	if v := secrets.Login["client_secret"]; v != "" {
+		r.remember(v)
+	}
 	// Until its setup is done the app gets no public address: its Ingress
 	// is held back, and one left from before is deleted, so the cluster
 	// says what the record says.
@@ -658,6 +661,9 @@ func (e *Engine) resolve(ctx context.Context, r *run, all map[string]*recipes.Re
 		// The host prefixes the gateway chose when it recorded the app:
 		// its address, the same on every deploy. None means the recipe's.
 		in.Prefixes = app.Prefixes
+		// The app's sign-in client while personal sign-in is on: the
+		// recipe's login.env, into the app's Secret only.
+		in.Login = secrets.Login
 	}
 	res, err := recipes.Resolve(rec, in)
 	if err != nil {

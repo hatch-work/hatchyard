@@ -355,6 +355,39 @@ func TestDeployKeepsGeneratedValues(t *testing.T) {
 	}
 }
 
+// With personal sign-in on, the gateway sends the app's sign-in client:
+// its settings go to the app's Secret, the secret nowhere else (not the
+// pod spec, not the run's log). Without it, none of them.
+func TestDeployRendersPersonalSignin(t *testing.T) {
+	const clientSecret = "app-sign-in-client-secret-value"
+	for _, on := range []bool{true, false} {
+		app := testApp(t, "chat", "open-webui")
+		h := newHarness(t, app)
+		h.g.secrets.Outputs = setUp("chat")
+		if on {
+			h.g.secrets.Login = map[string]string{"client_id": "a10", "client_secret": clientSecret, "issuer": "https://console.example.com"}
+		}
+		if _, err := h.e.Run(context.Background(), request("upgrade", app)); err != nil {
+			t.Fatal(err)
+		}
+		inSecret, elsewhere, discovery := false, false, false
+		for _, a := range h.c.applies {
+			for _, d := range a.docs {
+				s := toString(d)
+				if d["kind"] == "Secret" {
+					inSecret = inSecret || strings.Contains(s, clientSecret)
+					discovery = discovery || strings.Contains(s, "https://console.example.com/.well-known/openid-configuration")
+				} else if strings.Contains(s, clientSecret) || strings.Contains(s, "OAUTH_CLIENT_SECRET") && !strings.Contains(s, "secretKeyRef") {
+					elsewhere = true
+				}
+			}
+		}
+		if inSecret != on || discovery != on || elsewhere || strings.Contains(h.logs.String(), clientSecret) {
+			t.Fatalf("on=%v: in the Secret %v, discovery %v, elsewhere %v\nlogs:\n%s", on, inSecret, discovery, elsewhere, h.logs)
+		}
+	}
+}
+
 func TestDeployRefusesATakenHost(t *testing.T) {
 	app := testApp(t, "status", "uptime-kuma")
 	h := newHarness(t, app)

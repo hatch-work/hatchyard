@@ -135,6 +135,9 @@ var (
 	allKinds    = map[string]bool{"config": true, "secret": true, "cred": true, "dep": true, "size": true, "app": true}
 	plainKinds  = map[string]bool{"config": true, "size": true, "app": true}
 	exportKinds = map[string]bool{"config": true, "secret": true, "size": true, "app": true}
+	// loginKinds are what login.env may read: the sign-in client only
+	// there.
+	loginKinds = map[string]bool{"config": true, "app": true, "login": true}
 )
 
 func (p *parser) checkRules(r *Recipe) {
@@ -682,6 +685,11 @@ func (r *Recipe) refFields() []field {
 	for _, k := range sortedKeys(r.Exports) {
 		out = append(out, field{[]string{"exports", k}, "exports." + k, r.Exports[k], exportKinds})
 	}
+	if r.Login != nil {
+		for _, k := range sortedKeys(r.Login.Env) {
+			out = append(out, field{[]string{"login", "env", k}, "login.env." + k, r.Login.Env[k], loginKinds})
+		}
+	}
 	return out
 }
 
@@ -722,6 +730,9 @@ func (p *parser) checkRefs(r *Recipe) {
 }
 
 func placeHint(allowed map[string]bool) string {
+	if allowed["login"] {
+		return "login.env may use login, config and app"
+	}
 	if allowed["cred"] {
 		return "see the list in the guide"
 	}

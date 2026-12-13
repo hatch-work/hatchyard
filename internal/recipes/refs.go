@@ -16,6 +16,8 @@ import (
 //	${size.cpu|memory|storage}
 //	${app.name|namespace|host|url}
 //	${boot.<name>}            a bootstrap value (only inside bootstrap)
+//	${login.client_id|client_secret|issuer|discovery_url}
+//	                          the app's sign-in client (only in login.env)
 //
 // "$${" writes a literal "${". References are replaced in Go, as text; the
 // result is always one whole string in one object field, so no value can
@@ -29,15 +31,21 @@ func (r Ref) String() string { return "${" + r.Kind + "." + strings.Join(r.Path,
 
 // Sensitive reports whether the reference can carry a secret value. Dep
 // exports are sensitive only when the export is; Resolve knows which.
-func (r Ref) Sensitive() bool { return r.Kind == "secret" || r.Kind == "cred" || r.Kind == "boot" }
+func (r Ref) Sensitive() bool {
+	return r.Kind == "secret" || r.Kind == "cred" || r.Kind == "boot" || r.Kind == "login"
+}
 
 var refBodyRe = regexp.MustCompile(`^[a-z]+(\.[A-Za-z0-9_-]+)+$`)
 
 // refArity is the number of path parts after the kind.
-var refArity = map[string]int{"config": 1, "secret": 1, "cred": 2, "dep": 2, "size": 1, "app": 1, "boot": 1}
+var refArity = map[string]int{"config": 1, "secret": 1, "cred": 2, "dep": 2, "size": 1, "app": 1, "boot": 1, "login": 1}
 
 var sizeFields = map[string]bool{"cpu": true, "memory": true, "storage": true}
 var appFields = map[string]bool{"name": true, "namespace": true, "host": true, "url": true}
+
+// loginFields are the parts of the app's sign-in client a login.env value
+// may read (Inputs.Login).
+var loginFields = map[string]bool{LoginClientID: true, LoginClientSecret: true, LoginIssuer: true, LoginDiscoveryURL: true}
 
 // segment is literal text or one reference.
 type segment struct {
@@ -105,6 +113,10 @@ func parseRef(body string) (Ref, error) {
 		if !appFields[r.Path[0]] {
 			return Ref{}, fmt.Errorf("${%s} does not exist; use ${app.name}, ${app.namespace}, ${app.host} or ${app.url}", body)
 		}
+	case "login":
+		if !loginFields[r.Path[0]] {
+			return Ref{}, fmt.Errorf("${%s} does not exist; use ${login.client_id}, ${login.client_secret}, ${login.issuer} or ${login.discovery_url}", body)
+		}
 	}
 	return r, nil
 }
@@ -117,6 +129,7 @@ var refShape = map[string]string{
 	"size":   "${size.cpu|memory|storage}",
 	"app":    "${app.name|namespace|host|url}",
 	"boot":   "${boot.<name>}",
+	"login":  "${login.client_id|client_secret|issuer|discovery_url}",
 }
 
 // refsOf returns the references in s, or the parse error.

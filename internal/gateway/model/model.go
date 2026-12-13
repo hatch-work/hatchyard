@@ -495,6 +495,17 @@ type App struct {
 	Access      string  `json:"access"`
 	MemberScope string  `json:"member_scope"`
 	Members     []int64 `json:"members"`
+	// Roles are the people whose role on this app differs from their team
+	// role, by email in lower case: admin, developer or reader. A person
+	// not listed has their team role (a contributor is a reader). They are
+	// what the app is told at sign-in with personal sign-in.
+	Roles map[string]string `json:"roles"`
+	// PersonalSignin is whether people sign in to the app as themselves
+	// ("Sign in with Hatchyard", gateway/appaccounts.go). The gateway fills
+	// it on every read; it is never stored here. SigninURL is where Open
+	// goes while it is on: the app's own sign-in-with-Hatchyard address.
+	PersonalSignin *AppPersonalSignin `json:"personal_signin,omitempty"`
+	SigninURL      string             `json:"signin_url,omitempty"`
 	// AccessFixed, set by the gateway on every read and never stored, says
 	// "members" cannot be chosen on this server now: it has no door
 	// client yet (sign-in is not turned on), or it is in IP mode.
@@ -503,6 +514,16 @@ type App struct {
 	// who can reach the app cannot be changed on this server (IP mode:
 	// visitors arrive through the self-hoster's own proxy).
 	AllowFixed bool `json:"allow_fixed,omitempty"`
+}
+
+// AppPersonalSignin is an app's personal sign-in. Available says its
+// recipe can sign people in with Hatchyard; State is off, turning_on, on,
+// turning_off or failed; Message says why, in a sentence, when there is
+// something to say.
+type AppPersonalSignin struct {
+	Available bool   `json:"available"`
+	State     string `json:"state"`
+	Message   string `json:"message"`
 }
 
 // AppWire is one value an app takes from another app on the same stack.
@@ -731,6 +752,10 @@ type AppSecrets struct {
 	Generated map[string]string            `json:"generated"` // name -> value
 	// Outputs are the bootstrap outputs kept earlier: "<app>.<output>" -> value.
 	Outputs map[string]string `json:"outputs"`
+	// Login is the app's sign-in client while personal sign-in is on or
+	// turning on (client_id, client_secret, issuer: recipes.Inputs.Login);
+	// nil otherwise, and then the recipe's login.env is left out.
+	Login map[string]string `json:"login,omitempty"`
 }
 
 // AppStatus is what the agent reports about an app it deploys.
