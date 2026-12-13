@@ -5,119 +5,287 @@ package gateway
 // copies it into Gitea with gitea.repo_migrate, a plain copy and not a
 // mirror, so pushes to it work, where the starter repository would have
 // been made. It then adds, in one commit on the branch main, only the
-// build and deploy files the repository lacks (templates.ImportFiles);
-// nothing of the team's is overwritten. The repository's own Dockerfile,
-// when it has one, is its code: it is built like any pushed commit.
+// build and deploy files it lacks (templates.ImportFiles); nothing of the
+// team's is overwritten. The repository's own Dockerfile, when it has
+// one, is its code: it is built like any pushed commit.
 //
-// The copy is built and deployed from main, as a starter repository is:
-// pushes to main build, and ArgoCD follows main. When the chosen branch is
-// another one, main is made from it, unless the repository has a main of
-// its own, which stops the install with what to do.
+// The copy is built and deployed from main, as a starter repository is,
+// and main becomes its default branch in Gitea, so only main builds and
+// the propose guard covers it. When the chosen branch is another one, main
+// is made from it, unless the repository has a main of its own, which
+// stops the install with what to do. Until main is the default branch the
+// copy's description carries templates.CopyingMarker, so the build queue
+// does not give it a first build of its old default branch; the install's
+// own first build step starts the build of main when no push did.
+//
+// The copy can take minutes: it runs in the background, outside the
+// runner's turn, for up to importCopyWait, and the step waits for it. The
+// step's ref records how far it got: "copying", "imported", then
+// "files:<commit copied>", then the commit main runs.
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/templates"
 	templatesfs "github.com/hatch-work/hatchyard/templates"
 )
 
+const (
+	// importCopyWait is the longest one copy may run.
+	importCopyWait = 15 * time.Minute
+	// importBuildWait is how long the first build of an imported
+	// repository's main is waited for before the run starts it.
+	importBuildWait = 30 * time.Second
+)
+
+// importState is the copies running now, by install, and how a copied
+// repository's settings are changed in Gitea.
+type importState struct {
+	mu   sync.Mutex
+	jobs map[string]*importJob
+	// edit changes a repository's settings (PATCH /repos/{owner}/{repo});
+	// nil is the gateway's own call to Gitea. Tests set it.
+	edit func(ctx context.Context, owner, repo string, body map[string]any) error
+}
+
+// importJob is one copy: running until done, then its error.
+type importJob struct {
+	done bool
+	err  error
+}
+
 // importMessage begins the commit that adds an imported repository's
 // build files.
 func importMessage(template string) string { return "Build files from the " + template + " template" }
 
-// stepImportRepo copies the team's repository once, then adds the files it
-// lacks once. The ref records how far it got: "imported", then the commit
-// main runs.
+// importDescription is a copy's description in Gitea; copying marks it as
+// not ready to build yet.
+func importDescription(addr, template, appID string, copying bool) string {
+	d := "Copied from " + addr + " for the " + template + " template (" + repoMarker(appID) + ")"
+	if copying {
+		d += " " + templates.CopyingMarker
+	}
+	return d
+}
+
+// startCopy starts the copy of rs.Import in the background, once per
+// install, as the run's key.
+func (g *Gateway) startCopy(run *templateRun, rs *templates.RepoStep) {
+	s := &g.tmplImports
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.jobs == nil {
+		s.jobs = map[string]*importJob{}
+	}
+	if j, ok := s.jobs[run.App]; ok && !j.done {
+		return
+	}
+	job := &importJob{}
+	s.jobs[run.App] = job
+	key, app, tmpl := run.Key, run.App, run.Plan.Template
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), importCopyWait)
+		defer cancel()
+		_, err := g.runToolWait(ctx, key, "gitea.repo_migrate", map[string]any{"body": map[string]any{
+			"clone_addr": rs.Import, "repo_owner": rs.Org, "repo_name": rs.Name, "service": "git",
+			"mirror": false, "private": true, "lfs": false, "wiki": false, "issues": false, "pull_requests": false,
+			"releases": false, "labels": false, "milestones": false,
+			"description": importDescription(rs.Import, tmpl, app, true)}}, importCopyWait)
+		s.mu.Lock()
+		job.done, job.err = true, err
+		s.mu.Unlock()
+		g.kickTemplates()
+	}()
+}
+
+// copyJob is the install's copy, if one ran since the gateway started.
+func (g *Gateway) copyJob(app string) (importJob, bool) {
+	s := &g.tmplImports
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j, ok := s.jobs[app]
+	if !ok {
+		return importJob{}, false
+	}
+	return *j, true
+}
+
+func (g *Gateway) forgetCopy(app string) {
+	s := &g.tmplImports
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.jobs, app)
+}
+
+// stepImportRepo copies the team's repository once, then adds the files
+// it lacks once, then makes main its default branch.
 func (g *Gateway) stepImportRepo(ctx context.Context, run *templateRun, sp *templateStep, rs *templates.RepoStep) runResult {
 	full := rs.Org + "/" + rs.Name
-	if sp.Ref == "" {
+	retry := func(ref string) runResult {
+		return runResult{state: runRunning, ref: ref, detail: "Gitea could not be read just now; trying again."}
+	}
+	switch {
+	case sp.Ref == "":
 		// The same checks as any gitea.repo_migrate call: https to public
 		// addresses only, no user name or password.
 		if err := templates.CheckSourceRepo(rs.Import); err != nil {
 			return runResult{state: runFailed, detail: "The repository was not copied: " + sentenceOf(err)}
 		}
-		if err := g.checkPublicHTTPS(ctx, "source_repo", rs.Import); err != nil {
+		if err := g.checkPublicHTTPS(ctx, templates.SourceRepoInput, rs.Import); err != nil {
+			var le *lookupError
+			if errors.As(err, &le) {
+				return runResult{state: runRunning, detail: "The name in " + rs.Import + " could not be looked up just now; trying again."}
+			}
 			return runResult{state: runFailed, detail: "The repository was not copied: " + sentenceOf(err)}
 		}
-		_, err := g.runTool(ctx, run.Key, "gitea.repo_migrate", map[string]any{"body": map[string]any{
-			"clone_addr": rs.Import, "repo_owner": rs.Org, "repo_name": rs.Name, "service": "git",
-			"mirror": false, "private": true, "lfs": false, "wiki": false, "issues": false, "pull_requests": false,
-			"releases": false, "labels": false, "milestones": false,
-			"description": "Copied from " + rs.Import + " for the " + run.Plan.Template + " template (" + repoMarker(run.App) + ")"}})
-		if err != nil {
-			// Copied by an earlier turn that did not record it?
-			cur, gerr := g.runTool(ctx, run.Key, "gitea.repo_get", map[string]any{"owner": rs.Org, "repo": rs.Name})
-			if desc, _ := cur["description"].(string); gerr != nil || !strings.Contains(desc, repoMarker(run.App)) {
-				if gerr == nil {
-					return runResult{state: runFailed, detail: "Gitea already has a repository called " + full + " that this install did not make, so it was left alone. Remove the install and choose another name."}
-				}
-				return importFailed(rs.Import, err)
-			}
+		g.forgetCopy(run.App)
+		g.startCopy(run, rs)
+		return runResult{state: runRunning, ref: "copying", detail: "Copying " + rs.Import + " into " + full + "."}
+
+	case sp.Ref == "copying":
+		job, ok := g.copyJob(run.App)
+		if ok && !job.done {
+			return runResult{state: runRunning, ref: sp.Ref, detail: "Copying " + rs.Import + " into " + full + "."}
 		}
-		sp.Ref = "imported"
-		sp.Detail = "Copied " + rs.Import + " into " + full + "."
+		cur, gerr := g.runTool(ctx, run.Key, "gitea.repo_get", map[string]any{"owner": rs.Org, "repo": rs.Name})
+		ours := gerr == nil && strings.Contains(strOf(cur, "description"), repoMarker(run.App))
+		switch {
+		case gerr != nil && !isNotThere(gerr):
+			return retry(sp.Ref)
+		case ok && job.err != nil && !ours:
+			g.forgetCopy(run.App)
+			if gerr == nil {
+				return runResult{state: runFailed, detail: "Gitea already has a repository called " + full + " that this install did not make, so it was left alone. Remove the install and choose another name."}
+			}
+			return importFailed(rs.Import, job.err)
+		case !ours:
+			// The gateway restarted during the copy, and Gitea has no copy
+			// now: copy again.
+			return runResult{state: runRunning, detail: "Copying " + rs.Import + " again."}
+		case cur["empty"] == true:
+			// A copy Gitea is still making.
+			return runResult{state: runRunning, ref: sp.Ref, detail: "Gitea is still copying " + rs.Import + "."}
+		}
+		g.forgetCopy(run.App)
+		sp.Ref, sp.Detail = "imported", "Copied "+rs.Import+" into "+full+"."
 		if err := g.saveRun(run); err != nil {
 			return runResult{state: runRunning, ref: sp.Ref, detail: sp.Detail}
 		}
-	}
-	if sp.Ref != "imported" {
-		return runResult{state: runDone, ref: sp.Ref, detail: "Your code is in " + full + "."}
-	}
-	retry := func() runResult {
-		return runResult{state: runRunning, ref: sp.Ref, detail: "Gitea could not be read just now; trying again."}
-	}
-	repo, err := g.runTool(ctx, run.Key, "gitea.repo_get", map[string]any{"owner": rs.Org, "repo": rs.Name})
-	if err != nil {
-		return retry()
-	}
-	src := rs.ImportRef
-	if src == "" {
-		src, _ = repo["default_branch"].(string)
-	}
-	if src == "" {
-		src = templates.ImportBranch
-	}
-	message := importMessage(run.Plan.Template)
-	branch := func(name string) (string, string, error) {
-		b, err := g.runTool(ctx, run.Key, "gitea.repo_get_branch", map[string]any{"owner": rs.Org, "repo": rs.Name, "branch": name})
+		fallthrough
+
+	case sp.Ref == "imported":
+		cur, err := g.runTool(ctx, run.Key, "gitea.repo_get", map[string]any{"owner": rs.Org, "repo": rs.Name})
+		if isNotThere(err) {
+			return runResult{state: runRunning, detail: "The copy is gone from Gitea; copying " + rs.Import + " again."}
+		}
 		if err != nil {
-			return "", "", err
+			return retry(sp.Ref)
 		}
-		c, _ := b["commit"].(map[string]any)
-		msg, _ := c["message"].(string)
-		return commitOf(b, "id"), msg, nil
-	}
-	mainSHA, mainMsg, mainErr := branch(templates.ImportBranch)
-	if mainErr != nil && !isNotThere(mainErr) {
-		return retry()
-	}
-	// Added by an earlier turn that did not record it.
-	if mainErr == nil && mainSHA != "" && strings.HasPrefix(strings.TrimSpace(mainMsg), message) {
-		return runResult{state: runDone, ref: mainSHA, detail: "Your code is in " + full + ", with its build files."}
-	}
-	srcSHA, _, err := branch(src)
-	if isNotThere(err) {
-		return runResult{state: runFailed, ref: sp.Ref, detail: "The repository " + rs.Import + " has no branch " + src + ". Remove this install with apps.remove, then install it again with source_ref set to one of its branches, or without source_ref to use its default branch."}
-	}
-	if err != nil || srcSHA == "" {
-		return retry()
-	}
-	if src != templates.ImportBranch && mainErr == nil {
-		if mainSHA == srcSHA {
-			// main was made from the branch by an earlier turn.
-			return runResult{state: runDone, ref: mainSHA, detail: "Your code is in " + full + ", on the branch main."}
+		if cur["empty"] == true {
+			return runResult{state: runRunning, ref: sp.Ref, detail: "Gitea is still copying " + rs.Import + "."}
 		}
-		return runResult{state: runFailed, ref: sp.Ref, detail: "The repository " + rs.Import + " has a branch main as well as " + src + ". Hatchyard builds and deploys the branch main, so it would not run " + src +
-			". Merge " + src + " into main, or use main, then remove this install with apps.remove and install it again."}
+		def := strOf(cur, "default_branch")
+		src := rs.ImportRef
+		if src == "" {
+			src = def
+		}
+		if src == "" {
+			return runResult{state: runRunning, ref: sp.Ref, detail: "Gitea is still copying " + rs.Import + "."}
+		}
+		srcSHA, _, err := g.branchHead(ctx, run.Key, rs, src)
+		if isNotThere(err) {
+			// A branch the repository does not have, or a copy not finished.
+			if rs.ImportRef == "" || def == "" || def == src {
+				return runResult{state: runRunning, ref: sp.Ref, detail: "Gitea is still copying " + rs.Import + "."}
+			}
+			if defSHA, _, derr := g.branchHead(ctx, run.Key, rs, def); derr != nil || defSHA == "" {
+				return runResult{state: runRunning, ref: sp.Ref, detail: "Gitea is still copying " + rs.Import + "."}
+			}
+			return runResult{state: runFailed, ref: sp.Ref, detail: "The repository " + rs.Import + " has no branch " + src + ". Remove this install with apps.remove, then install it again with source_ref set to one of its branches, or without source_ref to use its default branch."}
+		}
+		if err != nil || srcSHA == "" {
+			return retry(sp.Ref)
+		}
+		if src != templates.ImportBranch {
+			_, _, merr := g.branchHead(ctx, run.Key, rs, templates.ImportBranch)
+			switch {
+			case merr == nil:
+				return runResult{state: runFailed, ref: sp.Ref, detail: "The repository " + rs.Import + " has a branch main as well as " + src + ". Hatchyard builds and deploys the branch main, so it would not run " + src +
+					". Merge " + src + " into main, or use main, then remove this install with apps.remove and install it again."}
+			case !isNotThere(merr):
+				return retry(sp.Ref)
+			}
+		}
+		sp.Ref = "files:" + srcSHA
+		if err := g.saveRun(run); err != nil {
+			return runResult{state: runRunning, ref: sp.Ref, detail: sp.Detail}
+		}
+		return g.addImportFiles(ctx, run, sp, rs, src, srcSHA)
+
+	case strings.HasPrefix(sp.Ref, "files:"):
+		base := strings.TrimPrefix(sp.Ref, "files:")
+		cur, err := g.runTool(ctx, run.Key, "gitea.repo_get", map[string]any{"owner": rs.Org, "repo": rs.Name})
+		if isNotThere(err) {
+			return runResult{state: runRunning, detail: "The copy is gone from Gitea; copying " + rs.Import + " again."}
+		}
+		if err != nil {
+			return retry(sp.Ref)
+		}
+		src := rs.ImportRef
+		if src == "" {
+			src = strOf(cur, "default_branch")
+		}
+		return g.addImportFiles(ctx, run, sp, rs, src, base)
+	}
+	// A commit: done.
+	return runResult{state: runDone, ref: sp.Ref, detail: "Your code is in " + full + "."}
+}
+
+// branchHead is a branch's head commit and message in the copy.
+func (g *Gateway) branchHead(ctx context.Context, key string, rs *templates.RepoStep, name string) (string, string, error) {
+	b, err := g.runTool(ctx, key, "gitea.repo_get_branch", map[string]any{"owner": rs.Org, "repo": rs.Name, "branch": name})
+	if err != nil {
+		return "", "", err
+	}
+	c, _ := b["commit"].(map[string]any)
+	msg, _ := c["message"].(string)
+	return commitOf(b, "id"), msg, nil
+}
+
+// addImportFiles adds the files the copy lacks on main, made from src at
+// base, then makes main the default branch. Run again, it finds its own
+// commit: main's head carries its message and its parent is base.
+func (g *Gateway) addImportFiles(ctx context.Context, run *templateRun, sp *templateStep, rs *templates.RepoStep, src, base string) runResult {
+	full := rs.Org + "/" + rs.Name
+	retry := runResult{state: runRunning, ref: sp.Ref, detail: "Gitea could not be read just now; trying again."}
+	message := importMessage(run.Plan.Template)
+	mainSHA, mainMsg, merr := g.branchHead(ctx, run.Key, rs, templates.ImportBranch)
+	if merr != nil && !isNotThere(merr) {
+		return retry
+	}
+	hasMain := merr == nil && mainSHA != ""
+	if hasMain && mainSHA != base {
+		if !strings.HasPrefix(strings.TrimSpace(mainMsg), message) || !g.parentIs(ctx, run.Key, rs, mainSHA, base) {
+			return runResult{state: runFailed, ref: sp.Ref, detail: "The branch main of " + full + " changed while the install was adding its build files, so nothing was added. Remove this install with apps.remove and install it again."}
+		}
+		// Added by an earlier turn that did not record it.
+		return g.finishImport(ctx, run, sp, rs, mainSHA, "Your code is in "+full+", with its build files.")
 	}
 
 	readFailed := false
 	has := func(p string) (bool, error) {
-		_, err := g.runTool(ctx, run.Key, "gitea.repo_get_contents", map[string]any{"owner": rs.Org, "repo": rs.Name, "filepath": p, "ref": src})
+		_, err := g.runTool(ctx, run.Key, "gitea.repo_get_contents", map[string]any{"owner": rs.Org, "repo": rs.Name, "filepath": p, "ref": base})
 		switch {
 		case err == nil:
 			return true, nil
@@ -129,19 +297,19 @@ func (g *Gateway) stepImportRepo(ctx context.Context, run *templateRun, sp *temp
 	}
 	files, err := templates.ImportFiles(templatesfs.FS, run.Plan.Template, rs, has)
 	if readFailed {
-		return retry()
+		return retry
 	}
 	if err != nil {
 		return runResult{state: runFailed, ref: sp.Ref, detail: sentenceOf(err)}
 	}
 	if len(files) == 0 {
-		if src != templates.ImportBranch {
+		if !hasMain {
 			if _, err := g.runTool(ctx, run.Key, "gitea.repo_create_branch", map[string]any{"owner": rs.Org, "repo": rs.Name,
 				"body": map[string]any{"new_branch_name": templates.ImportBranch, "old_ref_name": src}}); err != nil {
 				return runResult{state: runFailed, ref: sp.Ref, detail: "Gitea did not make the branch main from " + src + ": " + sentenceOf(err)}
 			}
 		}
-		return runResult{state: runDone, ref: srcSHA, detail: "Your code is in " + full + ". It has its own Dockerfile and every build file, so nothing was added."}
+		return g.finishImport(ctx, run, sp, rs, base, "Your code is in "+full+". It has its own Dockerfile and every build file, so nothing was added.")
 	}
 	var changes []map[string]any
 	var added []string
@@ -149,9 +317,9 @@ func (g *Gateway) stepImportRepo(ctx context.Context, run *templateRun, sp *temp
 		changes = append(changes, map[string]any{"operation": "create", "path": f.Path, "content": base64.StdEncoding.EncodeToString(f.Data)})
 		added = append(added, f.Path)
 	}
-	body := map[string]any{"files": changes, "branch": src, "message": message + ": " + capText(strings.Join(added, ", "), 400)}
-	if src != templates.ImportBranch {
-		body["new_branch"] = templates.ImportBranch
+	body := map[string]any{"files": changes, "branch": templates.ImportBranch, "message": message + ": " + capText(strings.Join(added, ", "), 400)}
+	if !hasMain {
+		body["branch"], body["new_branch"] = src, templates.ImportBranch
 	}
 	out, err := g.runTool(ctx, run.Key, "gitea.repo_change_files", map[string]any{"owner": rs.Org, "repo": rs.Name, "body": body})
 	if err != nil {
@@ -161,20 +329,81 @@ func (g *Gateway) stepImportRepo(ctx context.Context, run *templateRun, sp *temp
 	if sha == "" {
 		return runResult{state: runFailed, ref: sp.Ref, detail: "Gitea took the build files but did not say which commit it made."}
 	}
-	return runResult{state: runDone, ref: sha, detail: "Your code is in " + full + "; added " + capText(strings.Join(added, ", "), 300) + ". Its push started the build."}
+	return g.finishImport(ctx, run, sp, rs, sha, "Your code is in "+full+"; added "+capText(strings.Join(added, ", "), 300)+". Its first build starts next.")
 }
 
-// importBuildWait is how long the first build of an imported repository
-// is waited for before one is started.
-const importBuildWait = 2 * time.Minute
+// parentIs reports whether commit sha's first parent is base.
+func (g *Gateway) parentIs(ctx context.Context, key string, rs *templates.RepoStep, sha, base string) bool {
+	c, err := g.runTool(ctx, key, "gitea.repo_get_single_commit", map[string]any{"owner": rs.Org, "repo": rs.Name, "sha": sha})
+	if err != nil {
+		return false
+	}
+	parents, _ := c["parents"].([]any)
+	if len(parents) == 0 {
+		return false
+	}
+	p, _ := parents[0].(map[string]any)
+	return strOf(p, "sha") == base
+}
+
+// finishImport makes main the copy's default branch and takes the copying
+// mark off its description; then the step is done at commit sha.
+func (g *Gateway) finishImport(ctx context.Context, run *templateRun, sp *templateStep, rs *templates.RepoStep, sha, detail string) runResult {
+	body := map[string]any{"default_branch": templates.ImportBranch, "description": importDescription(rs.Import, run.Plan.Template, run.App, false)}
+	if err := g.editGiteaRepo(ctx, rs.Org, rs.Name, body); err != nil {
+		g.audit(ctx, run.Key, "gitea.repo_edit", fmt.Sprintf(`{"repo":%q,"default_branch":"main"}`, rs.Org+"/"+rs.Name), StatusHandlerError, scrubError(err.Error()))
+		return runResult{state: runRunning, ref: sp.Ref, detail: "Gitea did not make main the default branch of " + rs.Org + "/" + rs.Name + " just now; trying again."}
+	}
+	g.audit(ctx, run.Key, "gitea.repo_edit", fmt.Sprintf(`{"repo":%q,"default_branch":"main"}`, rs.Org+"/"+rs.Name), StatusOK, "")
+	return runResult{state: runDone, ref: sha, detail: detail}
+}
+
+// editGiteaRepo changes a repository's settings with the gateway's own
+// Gitea token: no tool offers it, so no key can.
+func (g *Gateway) editGiteaRepo(ctx context.Context, owner, repo string, body map[string]any) error {
+	if f := g.tmplImports.edit; f != nil {
+		return f(ctx, owner, repo, body)
+	}
+	if g.opts.Domain == "" {
+		return errors.New("the gateway does not know its domain")
+	}
+	tok, err := g.BundleSecret(ctx, "gitea", "api-token")
+	if err != nil || len(tok) == 0 {
+		return errors.New("the gitea building block's api-token is not stored in the gateway")
+	}
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	u := "https://gitea." + g.opts.Domain + "/api/v1/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, u, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "token "+string(tok))
+	resp, err := noRedirects.Do(req)
+	if err != nil {
+		return errors.New("Gitea could not be reached")
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("Gitea answered %d", resp.StatusCode)
+	}
+	return nil
+}
 
 // startImportBuild starts the first build of an imported repository's
-// commit sha when no push started one within importBuildWait, and reports
-// whether it did. A copied repository whose default branch is not main
-// gets no first build from the build queue's new-repository check, and its
-// build-files commit can land before the queue's webhook exists. Only the
-// build queue is started this way (Jenkins builds pushes itself), and only
-// when it has no build of the commit.
+// commit sha on main when no push started one within importBuildWait, and
+// reports whether it did. The build queue gives a copy no first build of
+// its own while it is marked as copying, and the build-files commit can
+// land before the copy's webhook exists. Only the build queue is started
+// this way (Jenkins builds pushes itself), and only when it has no build of
+// the commit.
 func (g *Gateway) startImportBuild(ctx context.Context, run *templateRun, sp *templateStep, repo, sha string) bool {
 	st := planStep(run.Plan, templates.StepRepo, 0)
 	if !strings.HasPrefix(sp.Ref, "sha:") || st == nil || st.Repo == nil || st.Repo.Import == "" {
@@ -194,13 +423,19 @@ func (g *Gateway) startImportBuild(ctx context.Context, run *templateRun, sp *te
 	return err == nil
 }
 
+// isImport reports whether the run's plan copies the team's repository.
+func isImport(p *templates.Plan) bool {
+	st := planStep(p, templates.StepRepo, 0)
+	return st != nil && st.Repo != nil && st.Repo.Import != ""
+}
+
 // importFailed is a copy Gitea refused. Gitea answers 422 when it cannot
-// clone the address, which for a public host means the repository is
-// private or not there: only public repositories are copied for now.
+// clone the address: the repository is private, not there, or the server
+// cannot reach it. Only public repositories are copied for now.
 func importFailed(addr string, err error) runResult {
 	switch toolStatus(err) {
 	case http.StatusUnprocessableEntity, http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden:
-		return runResult{state: runFailed, detail: "The repository " + addr + " could not be copied: it is private, or there is no repository at that address. " +
+		return runResult{state: runFailed, detail: "The repository " + addr + " could not be copied: it is private, it is not there, or this server cannot reach that address. " +
 			"Hatchyard copies public repositories only for now. If the address is right, make the repository public and call templates.install again with the same name; " +
 			"if it is wrong, remove this install with apps.remove and install it again with the right address."}
 	}

@@ -32,6 +32,11 @@ const (
 // it.
 const ImportBranch = "main"
 
+// CopyingMarker is in the description of a repository still being copied
+// for an install, until main is its default branch: the build queue gives
+// such a repository no first build of its own.
+const CopyingMarker = "hatchyard-copying"
+
 // importBuildFiles are the starter's build files an imported repository
 // gets when it has no Dockerfile of its own; with one, it gets neither.
 var importBuildFiles = []string{"Dockerfile", ".dockerignore"}

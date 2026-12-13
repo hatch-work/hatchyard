@@ -153,6 +153,7 @@ func (g gitea) aheadBy(ctx context.Context, token, repo, base, head string) (int
 type giteaRepo struct {
 	FullName      string `json:"full_name"`
 	DefaultBranch string `json:"default_branch"`
+	Description   string `json:"description"`
 	Empty         bool   `json:"empty"`
 	Archived      bool   `json:"archived"`
 }

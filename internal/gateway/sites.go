@@ -9,9 +9,8 @@ package gateway
 //  1. the install is found by name, with its repository (the plan the
 //     gateway ran, or for an install the console made, the template's
 //     repository or the install's own name, whichever ArgoCD deploys into
-//     the install's namespace) and its default branch, or main when that
-//     is another branch and main exists (a repository the team brought);
-//  2. every change is one commit on that branch, through the same
+//     the install's namespace) and its default branch;
+//  2. every change is one commit on the default branch, through the same
 //     Gitea tools the template runner uses, authored as the caller;
 //  3. the build the push's webhook queued for that commit is found, or
 //     started through the builds tools when none shows within a few
@@ -419,14 +418,6 @@ func (g *Gateway) sitesPublish(ctx context.Context, name string, changes []siteC
 	branch, _ := repo["default_branch"].(string)
 	if branch == "" {
 		branch = "main"
-	}
-	if branch != "main" {
-		// A repository the team brought (templates.install's source_repo)
-		// keeps its own default branch, but is built and deployed from main,
-		// which the install made.
-		if _, err := g.runTool(ctx, keyName, "gitea.repo_get_branch", map[string]any{"owner": tg.org, "repo": tg.repo, "branch": "main"}); err == nil {
-			branch = "main"
-		}
 	}
 	ops, err := g.siteOps(ctx, keyName, tg, branch, changes)
 	if err != nil {

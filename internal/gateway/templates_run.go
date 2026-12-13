@@ -404,10 +404,29 @@ func httpToolBody(name string, out json.RawMessage) (json.RawMessage, error) {
 // console reads it (console/templates_ops.go toolAnswer). A 404 from the
 // API behind the tool is a notThereError (isNotThere).
 func (g *Gateway) runTool(ctx context.Context, keyName, name string, args map[string]any) (map[string]any, error) {
+	return g.runToolWait(ctx, keyName, name, args, 0)
+}
+
+// runToolWait is runTool with the call allowed up to wait (at most
+// MaxUpstreamWait) instead of the tool's own limit, when wait is longer.
+func (g *Gateway) runToolWait(ctx context.Context, keyName, name string, args map[string]any, wait time.Duration) (map[string]any, error) {
 	t, ok := g.Tool(name)
 	if !ok {
 		bundle, _, _ := strings.Cut(name, ".")
 		return nil, fmt.Errorf("the %s tools are not on this server; its building block %s is not installed", bundle, bundle)
+	}
+	if wait > 0 {
+		if t.Handler != nil {
+			t.MaxWait = max(t.MaxWait, wait)
+		} else {
+			var up map[string]any
+			if err := json.Unmarshal(t.Upstream, &up); err == nil {
+				up["timeout_seconds"] = int(wait / time.Second)
+				if b, err := json.Marshal(up); err == nil {
+					t.Upstream = b
+				}
+			}
+		}
 	}
 	raw, err := json.Marshal(args)
 	if err != nil {
@@ -780,7 +799,15 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 		sy, _ := syncSt["status"].(string)
 		// The starter, or a commit pushed on top of it since: either is
 		// the install running.
-		if deployed, _ := notes["hatchyard.dev/deployed-sha"].(string); deployed != "" && h == "Healthy" && sy == "Synced" {
+		deployed, _ := notes["hatchyard.dev/deployed-sha"].(string)
+		if deployed != "" && isImport(run.Plan) && deployed != strings.TrimPrefix(sp.Ref, "built:") {
+			// A copy runs only a build of main: the commit built, or main's
+			// head since.
+			if head, _, err := g.branchHead(ctx, run.Key, planStep(run.Plan, templates.StepRepo, 0).Repo, templates.ImportBranch); err != nil || head != deployed {
+				deployed = ""
+			}
+		}
+		if deployed != "" && h == "Healthy" && sy == "Synced" {
 			return runResult{state: runDone, ref: sp.Ref, detail: b.Component + " runs."}
 		}
 		detail := "Waiting for ArgoCD to run the new version."

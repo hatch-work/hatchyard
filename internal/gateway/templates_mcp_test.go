@@ -38,6 +38,17 @@ type fakeForge struct {
 	// branches, when set for a repository, the branches it has.
 	defaults map[string]string
 	branches map[string]map[string]bool
+	// parents is each commit's parent; edits are the repository edits
+	// the gateway made itself; editFails makes them fail.
+	parents   map[string]string
+	edits     []map[string]any
+	editFails bool
+	// empty marks a repository Gitea is still copying; deployed, when
+	// set, is the commit ArgoCD runs; copyGate, when set, holds each
+	// repo_migrate until it is closed or sent to.
+	empty    map[string]bool
+	deployed string
+	copyGate chan struct{}
 	// api is the fake ArgoCD REST API behind the http-kind tools.
 	api *httptest.Server
 }
@@ -54,7 +65,7 @@ func argoApp(name, project, ns, repoURL, sourceRepo string) map[string]any {
 
 func newFakeForge() *fakeForge {
 	return &fakeForge{repos: map[string]string{}, files: map[string]map[string][]byte{}, head: map[string][2]string{}, argo: map[string]map[string]any{}, built: true,
-		sources: map[string]fakeSource{}, defaults: map[string]string{}, branches: map[string]map[string]bool{}}
+		sources: map[string]fakeSource{}, defaults: map[string]string{}, branches: map[string]map[string]bool{}, parents: map[string]string{}, empty: map[string]bool{}}
 }
 
 // fakeSource is a public repository repo_migrate copies: its files, and
@@ -72,6 +83,9 @@ func (f *fakeForge) tool(name string, do func(args map[string]any) (any, error))
 			var args map[string]any
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return nil, err
+			}
+			if name == "gitea.repo_migrate" && f.copyGate != nil {
+				<-f.copyGate
 			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -115,6 +129,12 @@ func (f *fakeForge) argoAPI(w http.ResponseWriter, r *http.Request) {
 			// The pipeline deployed the build of the repository's head.
 			notes := app["metadata"].(map[string]any)["annotations"].(map[string]any)
 			sha := strings.Repeat("2", 40)
+			if f.deployed != "" {
+				notes["hatchyard.dev/deployed-sha"] = f.deployed
+				app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}}
+				_ = json.NewEncoder(w).Encode(app)
+				return
+			}
 			if h, ok := f.head[str(notes, "hatchyard.dev/source-repo")]; ok && h[0] != strings.Repeat("1", 40) {
 				sha = h[0]
 			}
@@ -179,7 +199,7 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 			if def == "" {
 				def = "main"
 			}
-			return map[string]any{"description": d, "default_branch": def}, nil
+			return map[string]any{"description": d, "default_branch": def, "empty": f.empty[str(a, "owner")+"/"+str(a, "repo")]}, nil
 		}),
 		f.tool("gitea.repo_get_branch", func(a map[string]any) (any, error) {
 			full := str(a, "owner") + "/" + str(a, "repo")
@@ -224,6 +244,7 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 			sha := strings.Repeat(string(rune('2'+f.commits%8)), 40)
 			f.commits++
 			f.lastChange = body
+			f.parents[sha] = f.head[full][0]
 			f.head[full] = [2]string{sha, str(body, "message")}
 			return map[string]any{"commit": map[string]any{"sha": sha}}, nil
 		}),
@@ -249,6 +270,13 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 				f.branches[full] = map[string]bool{src.branch: true, "main": src.otherMain}
 			}
 			return map[string]any{"name": str(body, "repo_name")}, nil
+		}),
+		f.tool("gitea.repo_get_single_commit", func(a map[string]any) (any, error) {
+			p, ok := f.parents[str(a, "sha")]
+			if !ok {
+				return nil, &UpstreamError{Status: 404, Body: "not found"}
+			}
+			return map[string]any{"sha": str(a, "sha"), "parents": []any{map[string]any{"sha": p}}}, nil
 		}),
 		f.tool("gitea.repo_create_branch", func(a map[string]any) (any, error) {
 			full := str(a, "owner") + "/" + str(a, "repo")
@@ -298,7 +326,7 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 		return out
 	}
 	return []Bundle{
-		{Name: "gitea", Tools: gitea, Scopes: map[string][]string{"read": names(gitea), "write": names(gitea)}},
+		{Name: "gitea", Tools: gitea, Scopes: map[string][]string{"read": names(gitea), "write": names(gitea), "propose": {"gitea.repo_change_files"}}},
 		{Name: "argocd", Tools: argo, Scopes: map[string][]string{"read": names(argo)}},
 		{Name: "registry", Tools: []Tool{noop("registry.list")}, Scopes: map[string][]string{"read": {"registry.list"}}},
 		{Name: "rollouts", Tools: []Tool{noop("rollouts.list")}, Scopes: map[string][]string{"read": {"rollouts.list"}}},
@@ -320,6 +348,23 @@ func templateHarness(t *testing.T) (appsHarness, *fakeForge) {
 		if err := h.g.RegisterBundle(ctx, b); err != nil {
 			t.Fatalf("register %s: %v", b.Name, err)
 		}
+	}
+	// The gateway's own repository edits (a copy's default branch).
+	h.g.tmplImports.edit = func(_ context.Context, owner, repo string, body map[string]any) error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.editFails {
+			return fmt.Errorf("Gitea answered 500")
+		}
+		full := owner + "/" + repo
+		f.edits = append(f.edits, body)
+		if b := str(body, "default_branch"); b != "" {
+			f.defaults[full] = b
+		}
+		if d := str(body, "description"); d != "" {
+			f.repos[full] = d
+		}
+		return nil
 	}
 	return h, f
 }
@@ -350,7 +395,8 @@ func (h appsHarness) agentRuns(t *testing.T, action, state string, status map[st
 // ticksUntil runs the template runner until the run of app is in state.
 func (h appsHarness) ticksUntil(t *testing.T, id, state string) *templateRun {
 	t.Helper()
-	for range 20 {
+	for range 40 {
+		time.Sleep(2 * time.Millisecond) // a copy runs in the background
 		h.g.TemplateTick(context.Background())
 		run, err := h.g.loadRun(id)
 		if err != nil {

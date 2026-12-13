@@ -18,6 +18,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/obs"
+	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
 const (
@@ -71,7 +72,8 @@ type pushEvent struct {
 	Ref        string `json:"ref"`
 	After      string `json:"after"`
 	Repository struct {
-		FullName string `json:"full_name"`
+		FullName      string `json:"full_name"`
+		DefaultBranch string `json:"default_branch"`
 	} `json:"repository"`
 }
 
@@ -79,7 +81,9 @@ type pushEvent struct {
 // No gateway key: each delivery must carry the signature (X-Gitea-Signature,
 // HMAC-SHA256 of the body) under the secret of the repository its path
 // names, and the body must name that same repository. A push to main or
-// master of a watched repository queues a build of its new commit.
+// master of a watched repository queues a build of its new commit, when
+// that branch is the repository's default branch (a copied repository may
+// keep its old default branch beside main, which does not build).
 func (s *Service) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		repo := r.PathValue("org") + "/" + r.PathValue("repo")
@@ -111,6 +115,10 @@ func (s *Service) Handler() http.Handler {
 		var ev pushEvent
 		if err := json.Unmarshal(body, &ev); err != nil || !strings.EqualFold(ev.Repository.FullName, repo) {
 			http.Error(w, "the delivery does not name this repository", http.StatusBadRequest)
+			return
+		}
+		if b, ok := strings.CutPrefix(ev.Ref, "refs/heads/"); ok && ev.Repository.DefaultBranch != "" && b != ev.Repository.DefaultBranch {
+			writeJSON(w, http.StatusAccepted, map[string]string{"ignored": "only pushes to the repository's default branch build"})
 			return
 		}
 		id, why := s.queuePush(r.Context(), ev.Repository.FullName, ev.Ref, ev.After)
@@ -191,7 +199,7 @@ func (s *Service) KickHooks() {
 
 // repoCreatingTools are the gateway tools that make a repository in an
 // organisation the queue may watch.
-var repoCreatingTools = map[string]bool{"gitea.create_org_repo": true, "gitea.repo_migrate": true}
+var repoCreatingTools = map[string]bool{"gitea.create_org_repo": true}
 
 // ToolDone is told each tool call that succeeded (gateway.SetToolDone).
 // After one that made a repository, the hook keeper looks at once, so the
@@ -250,7 +258,10 @@ func (s *Service) syncHooks(ctx context.Context) error {
 					rp = now
 				}
 			}
-			if created && !rp.Empty {
+			if created && !rp.Empty && !strings.Contains(rp.Description, templates.CopyingMarker) {
+				// A copy still marked as copying gets its first build
+				// from the install, of main, not of its old default
+				// branch.
 				s.firstBuild(ctx, tok, rp)
 			}
 		}

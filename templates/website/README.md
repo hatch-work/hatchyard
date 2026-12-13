@@ -41,11 +41,21 @@ files it needs and the repository lacks, and never overwrites one of yours:
   added, so the repository is served as a static site as it is;
 - `deploy/` and `.hatchyard/pipeline.yaml`, when they are not there.
 
-The site is built and released from the branch `main`, as a new one is.
-When the chosen branch has another name, `main` is made from it; when the
-repository has a `main` of its own as well, the install stops and says
-what to do. Every push after that, and every change made with
-`sites.publish`, is built, scanned and released the same way.
+The site is built and released from the branch `main`, as a new one is,
+and `main` becomes the copy's default branch. When the chosen branch has
+another name, `main` is made from it; when the repository has a `main` of
+its own as well, the install stops and says what to do. Every push to
+`main` after that, and every change made with `sites.publish`, is built,
+scanned and released the same way; a push to another branch, such as the
+repository's old default branch, is not.
+
+The template's `Dockerfile` copies the site out of a first stage that
+removes `.git`, `.dockerignore`, `.hatchyard`, `Dockerfile` and `deploy`,
+so those are never on the web, even when your own `.dockerignore` lets
+them in.
+
+Known limit: there is no size limit on the repository yet. A large one
+takes long to copy; the copy stops after 15 minutes.
 
 Ask your AI: "Change the homepage headline to the name of my business and
 deploy it." It edits `index.html` in Gitea, waits for the build and scan,

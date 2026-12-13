@@ -196,6 +196,12 @@ func (g *Gateway) guardMigrate(ctx context.Context, args json.RawMessage) error 
 	return nil
 }
 
+// lookupError is checkPublicHTTPS's answer that the address's name could
+// not be looked up, which may pass.
+type lookupError struct{ msg string }
+
+func (e *lookupError) Error() string { return e.msg }
+
 // checkPublicHTTPS refuses an address that is not https, carries a user
 // name or password, or whose host resolves to any address that is not
 // public.
@@ -221,7 +227,7 @@ func (g *Gateway) checkPublicHTTPS(ctx context.Context, field, addr string) erro
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		if addrs, err = lookup(ctx, host); err != nil || len(addrs) == 0 {
-			return fmt.Errorf("%s: the name %s could not be looked up", field, host)
+			return &lookupError{msg: fmt.Sprintf("%s: the name %s could not be looked up", field, host)}
 		}
 	}
 	for _, ip := range addrs {

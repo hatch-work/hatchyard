@@ -186,7 +186,7 @@ func TestTemplatesInstallOwnRepoBranchProblems(t *testing.T) {
 func TestTemplatesInstallOwnRepoPrivateOrMissing(t *testing.T) {
 	h, _ := ownRepoHarness(t)
 	run := installOwn(t, h, map[string]any{"source_repo": ownSite}, runFailed)
-	for _, want := range []string{"could not be copied: it is private, or there is no repository at that address", "public repositories only", "make the repository public"} {
+	for _, want := range []string{"could not be copied: it is private, it is not there, or this server cannot reach that address", "public repositories only", "make the repository public"} {
 		if !strings.Contains(run.Detail, want) {
 			t.Fatalf("detail %q lacks %q", run.Detail, want)
 		}

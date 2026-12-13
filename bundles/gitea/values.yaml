@@ -121,6 +121,10 @@ gitea:
       # Jenkins service the setup job points the yard webhook at and the
       # gateway's build queue (one webhook per repository).
       ALLOWED_HOST_LIST: "external,jenkins.jenkins.svc.cluster.local,hatchyard.hatchyard.svc.cluster.local"
+    migrations:
+      # A copy (repo_migrate) may read public hosts only, never the server,
+      # its network or a private range: the gateway checks the address too.
+      ALLOW_LOCALNETWORKS: false
 
 {{- if not $signin.On }}
 # Personal sign-in off: the chart's first init container (init-directories,

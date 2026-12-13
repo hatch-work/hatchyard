@@ -183,6 +183,9 @@ type Gateway struct {
 	archive archiveState
 	// Template installs and removes an AI asked for (templates_run.go).
 	tmplRuns templateRunState
+	// Repositories being copied for template installs, and how a copied
+	// repository's settings are changed in Gitea (templates_import.go).
+	tmplImports importState
 	// The front door of private apps (door.go).
 	door doorState
 	// Per-member app accounts (appaccounts.go).
