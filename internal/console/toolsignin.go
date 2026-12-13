@@ -47,10 +47,7 @@ func (s *Server) toolSigninsOf(r *http.Request, in *Install) []*signinBox {
 		b := &signinBox{App: platformTitle(name), Action: "/installs/" + in.ID + "/tools/" + name, CSRF: stateOf(r).session.CSRF,
 			CanEdit: s.canAdmin(r), Key: name}
 		b.Roles = s.roleRowsOf(in, v.Roles)
-		s.signinStateOf(r, b, in, "bundle:"+name, *v.PersonalSignIn, page)
-		if b.Busy {
-			s.signinBusy.add(in.ID, "bundle:"+name, s.now())
-		}
+		s.signinStateOf(r, b, in, "bundle:"+name, v, page)
 		out = append(out, b)
 	}
 	return out
@@ -152,7 +149,7 @@ func (s *Server) toolPersonalSignIn(w http.ResponseWriter, r *http.Request, in *
 	}
 	key := "bundle:" + name
 	s.audit(stateOf(r).account.ID, "tool_personal_signin", signinDetail(in.InstallID, key, on))
-	s.signinBusy.add(in.ID, key, s.now())
+	s.signinBusy.seen(in.ID, key, map[bool]string{true: client.SignInTurningOn, false: client.SignInTurningOff}[on], s.now())
 	done := "signin-on"
 	if !on {
 		done = "signin-off"

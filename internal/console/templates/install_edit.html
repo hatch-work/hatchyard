@@ -1,4 +1,4 @@
-{{define "content"}}<section class="card card-narrow">
+{{define "content"}}{{if .ToolSignIns}}{{template "fresh" .Fresh}}{{end}}<section class="card card-narrow">
 <h2>Name</h2>
 {{if .TeamAdmin}}<form method="post" action="/installs/{{.Install.ID}}/edit" class="form">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -108,7 +108,7 @@
   </form>{{end}}{{end}}
   {{if and (not .Hosted) (not $.TeamAdmin)}}<p class="hint">Only a team admin can turn sign-in on or off. Ask one of them.</p>{{end}}
 </section>
-{{end}}{{range .ToolSignIns}}<section class="card card-narrow" id="tool-{{.Key}}" aria-labelledby="tool-h-{{.Key}}">
+{{end}}{{range .ToolSignIns}}<section class="card card-narrow tool-signin" id="tool-{{.Key}}" aria-labelledby="tool-h-{{.Key}}">
   <h2 id="tool-h-{{.Key}}">{{.App}}</h2>
   <p>With personal sign-in on, everyone on your team signs in to {{.App}} as themselves, with the role below.</p>
   {{template "appsignin" .}}

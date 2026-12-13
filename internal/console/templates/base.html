@@ -277,11 +277,11 @@ its own head and has a freshness line (the app page), that line instead. */}}
 {{define "appsignin"}}<h3 id="signin-{{.Key}}">Personal sign-in</h3>
     <div data-live id="signin-live-{{.Key}}">{{if .Failed}}<p class="stl"><span class="st st-input"><span class="dot" aria-hidden="true"></span>Needs your input</span></p>
     <p class="l">{{.Message}}</p>{{else}}<p class="l">Personal sign-in: {{.Word}}</p>{{with .Message}}<p class="l">{{.}}</p>{{end}}{{end}}
-    {{if .Busy}}<p class="l">{{.App}} restarts while it changes. It takes about a minute.</p>{{else if not .CanEdit}}<p class="l">Only team admins can turn personal sign-in on or off.</p>{{else if .Confirm}}<div class="stopq" role="group" aria-labelledby="signin-q-{{.Key}}">
-      <p id="signin-q-{{.Key}}">{{.Notice}} Go ahead?</p>
-      <div class="btns"><form method="post" action="{{.Action}}/personal-signin"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="on" value="{{.On}}"><input type="hidden" name="confirm" value="yes"><button type="submit" class="btn btn-sm">{{.Button}}</button></form><a class="btn btn-secondary btn-sm" href="{{.Cancel}}">Cancel</a></div>
-    </div>{{else}}<p class="l">{{.Notice}}</p>
-    <a class="btn btn-secondary btn-sm" href="{{.Cancel}}?confirm=signin-{{.Key}}#signin-{{.Key}}">{{.Button}}</a>{{end}}</div>
+    {{if .Busy}}<p class="l">{{.App}} restarts while it changes. It takes about a minute.</p>{{else if not .CanEdit}}<p class="l">Only team admins can turn personal sign-in on or off.</p>{{else if .Confirm}}{{$c := .Confirm}}<div class="stopq" role="group" aria-labelledby="signin-q-{{.Key}}">
+      <p id="signin-q-{{.Key}}">{{$c.Notice}} Go ahead?</p>
+      <div class="btns"><form method="post" action="{{.Action}}/personal-signin"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="on" value="{{$c.On}}"><input type="hidden" name="confirm" value="yes"><button type="submit" class="btn btn-sm">{{$c.Button}}</button></form><a class="btn btn-secondary btn-sm" href="{{.Cancel}}">Cancel</a></div>
+    </div>{{else}}{{range .Choices}}<p class="l">{{.Notice}}</p>
+    <a class="btn btn-secondary btn-sm" href="{{.Href}}">{{.Button}}</a>{{end}}{{end}}</div>
     <h3>Roles in {{.App}}</h3>
     <p class="l">Each person's role inside {{.App}}. A new role applies the next time they sign in to it; {{.App}} does not restart.</p>
     {{if .CanEdit}}<form method="post" action="{{.Action}}/roles" class="field">

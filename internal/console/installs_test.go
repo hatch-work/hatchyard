@@ -615,6 +615,10 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		defer g.mu.Unlock()
 		for _, a := range g.apps {
 			if a.ID == r.PathValue("id") {
+				if s := g.signIn[a.ID]; s != nil && s.readFails() {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
 				writeJSON(w, g.withSignIn(a, g.signIn[a.ID]))
 				return
 			}

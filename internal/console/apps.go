@@ -1125,6 +1125,11 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 		}
 	}
 	wg.Wait()
+	if errSignIn == nil && signin.PersonalSignIn != nil {
+		// Before the freshness line is drawn, so it folds what this page
+		// shows (signinwatch.go).
+		s.signinBusy.seen(in.ID, a.ID, signin.PersonalSignIn.State, s.now())
+	}
 	if mq.window() == "1h" {
 		hour, errH = traffic, errT
 	}

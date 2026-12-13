@@ -27,16 +27,11 @@ package console
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
@@ -67,12 +62,46 @@ type signinBox struct {
 	// Busy: it is turning on or off.
 	Word, Message string
 	Failed, Busy  bool
-	// On is the change the button sends; Button its label and Notice the
-	// sentence beside it. Confirm draws the second step instead
-	// (?confirm=signin); Cancel is where its Cancel goes.
-	On                     bool
-	Button, Notice, Cancel string
-	Confirm                bool
+	// Choices are the buttons a team admin has: one, or Turn on and Turn
+	// off when a failed change's direction is not known. Confirm is the
+	// one whose second step is drawn instead (?confirm=signin-<key>-on or
+	// -off); Cancel is where its Cancel goes.
+	Choices []signinChoice
+	Confirm *signinChoice
+	// Retry labels a failed change's one button Try again.
+	Retry  bool
+	Cancel string
+}
+
+// signinChoice is one button: the change it sends, its label, the
+// sentence beside it and the address of its second step.
+type signinChoice struct {
+	On                   bool
+	Button, Notice, Href string
+}
+
+// signinNotYetText is the line when a server's Hatchyard does not have
+// personal sign-in for a tool yet.
+const signinNotYetText = "Personal sign-in is not available on this server yet. Nothing was changed."
+
+// signinFallback is the line for a gateway sentence a customer should not
+// read (signinWords).
+const signinFallback = "Personal sign-in could not be changed. Try again, or contact support."
+
+// signinWords are words of how the service runs, which a customer never
+// reads: a gateway sentence with one is replaced by signinFallback.
+var signinWords = []string{"oidc", "oauth", "client", "bundle", "droplet"}
+
+// signinMessage is the gateway's sentence as the card shows it.
+func signinMessage(msg string) string {
+	msg = sentence(shorten(msg))
+	low := strings.ToLower(msg)
+	for _, w := range signinWords {
+		if strings.Contains(low, w) {
+			return signinFallback
+		}
+	}
+	return msg
 }
 
 // roleRow is one member's role inside the app: Role is the stored value
@@ -149,24 +178,26 @@ func (s *Server) signinBoxOf(r *http.Request, in *Install, a gateway.App, ours b
 	b := &signinBox{App: shorten(a.Name), Action: "/installs/" + in.ID + "/apps/" + a.ID, CSRF: stateOf(r).session.CSRF,
 		CanEdit: ours && s.canAdmin(r), Key: "app"}
 	b.Roles = s.roleRowsOf(in, v.Roles)
-	s.signinStateOf(r, b, in, a.ID, *v.PersonalSignIn, b.Action)
-	if b.Busy {
-		s.signinBusy.add(in.ID, a.ID, s.now())
-	}
+	s.signinStateOf(r, b, in, a.ID, v, b.Action)
 	return b
 }
 
-// signinStateOf fills in b's state line and button for ps, for the app
-// or building block key (an app id or "bundle:<name>") of in, on the page
-// at page.
-func (s *Server) signinStateOf(r *http.Request, b *signinBox, in *Install, key string, ps client.PersonalSignIn, page string) {
+// signinStateOf fills in b's state line and buttons from the read v, for
+// the app or building block key (an app id or "bundle:<name>") of in, on
+// the page at page, and records the state for the freshness poll
+// (signinWatch).
+func (s *Server) signinStateOf(r *http.Request, b *signinBox, in *Install, key string, v client.AppSignInView, page string) {
+	ps := *v.PersonalSignIn
 	b.Cancel = page
 	// The gateway's sentence shows in every state: an app may need an
 	// upgrade first, for example, while it is still off.
-	b.Message = sentence(shorten(ps.Message))
+	if ps.Message != "" {
+		b.Message = signinMessage(ps.Message)
+	}
+	turnOn, turnOff := true, true
 	switch ps.State {
 	case client.SignInOn:
-		b.Word, b.On = "On", false
+		b.Word, turnOn = "On", false
 	case client.SignInTurningOn:
 		b.Word, b.Busy = "Turning on…", true
 	case client.SignInTurningOff:
@@ -176,24 +207,64 @@ func (s *Server) signinStateOf(r *http.Request, b *signinBox, in *Install, key s
 		if b.Message == "" {
 			b.Message = "Personal sign-in could not be changed."
 		}
-		b.On = s.store.lastSignInChange(in.InstallID, key)
+		var retry bool
+		turnOn, turnOff, retry = s.failedDirection(in, key, v)
+		b.Retry = retry
 	default:
-		b.Word, b.On = "Off", true
+		b.Word, turnOff = "Off", false
 	}
-	switch {
-	case b.Failed:
-		b.Button = "Try again"
-	case b.On:
-		b.Button = "Turn on personal sign-in"
-	default:
-		b.Button = "Turn off personal sign-in"
+	if !b.Busy && b.CanEdit {
+		for _, on := range []bool{true, false} {
+			if (on && !turnOn) || (!on && !turnOff) {
+				continue
+			}
+			c := signinChoice{On: on, Button: "Turn on personal sign-in", Notice: "Turns on personal sign-in. " + b.App + " restarts for about a minute.",
+				Href: page + "?confirm=signin-" + b.Key + "-on#signin-" + b.Key}
+			if !on {
+				c.Button, c.Notice, c.Href = "Turn off personal sign-in", "Turns off personal sign-in. "+b.App+" restarts for about a minute.",
+					page+"?confirm=signin-"+b.Key+"-off#signin-"+b.Key
+			}
+			if b.Retry {
+				c.Button = "Try again"
+			}
+			b.Choices = append(b.Choices, c)
+		}
+		if r.Method == http.MethodGet {
+			want := r.URL.Query().Get("confirm")
+			for i := range b.Choices {
+				if want == "signin-"+b.Key+map[bool]string{true: "-on", false: "-off"}[b.Choices[i].On] {
+					b.Confirm = &b.Choices[i]
+				}
+			}
+		}
 	}
-	if b.On {
-		b.Notice = "Turns on personal sign-in. " + b.App + " restarts for about a minute."
-	} else {
-		b.Notice = "Turns off personal sign-in. " + b.App + " restarts for about a minute."
+	s.signinBusy.seen(in.ID, key, ps.State, s.now())
+}
+
+// failedDirection is which change to offer after a failed one (turnOn,
+// turnOff; both when it cannot tell), and whether it is the same change
+// again (retry, "Try again"). The gateway's own words come first: a
+// sentence that says to turn it off (and on again, after the app's main
+// address moved) offers Turn off. Then the change last asked for here (the
+// audit log), the change this console last saw on its way, and a sign-in
+// address (it was on, so it was being turned off).
+func (s *Server) failedDirection(in *Install, key string, v client.AppSignInView) (turnOn, turnOff, retry bool) {
+	if v.PersonalSignIn != nil && strings.Contains(strings.ToLower(v.PersonalSignIn.Message), "turn off") {
+		return false, true, false
 	}
-	b.Confirm = b.CanEdit && !b.Busy && r.Method == http.MethodGet && r.URL.Query().Get("confirm") == "signin-"+b.Key
+	if on, ok := s.store.lastSignInChange(in.InstallID, key); ok {
+		return on, !on, true
+	}
+	switch s.signinBusy.last(in.ID, key) {
+	case client.SignInTurningOn:
+		return true, false, true
+	case client.SignInTurningOff:
+		return false, true, true
+	}
+	if v.SignInURL != "" {
+		return false, true, true
+	}
+	return true, true, false
 }
 
 // signinOpen points app a's Open at its own sign-in address while
@@ -201,6 +272,12 @@ func (s *Server) signinStateOf(r *http.Request, b *signinBox, in *Install, key s
 // for team admins only. v is the read of a (err its error).
 func (s *Server) signinOpen(r *http.Request, av *appView, a gateway.App, v client.AppSignInView, err error) {
 	av.LoginWord = "Admin login"
+	if err != nil && !errors.Is(err, errSignInSkipped) {
+		// Not known whether it is the emergency login: only team admins
+		// see it (fail closed).
+		av.LoginHidden = !s.canAdmin(r)
+		return
+	}
 	if err != nil || !signinInEffect(v) {
 		return
 	}
@@ -249,109 +326,16 @@ func signinDetail(installID, key string, on bool) string {
 }
 
 // lastSignInChange is the change last asked for key's personal sign-in on
-// the stack (true for on), from the audit log; on when none is recorded.
-func (s *Store) lastSignInChange(installID, key string) bool {
+// the stack (true for on), from the audit log; ok is false when none is
+// recorded.
+func (s *Store) lastSignInChange(installID, key string) (on, ok bool) {
 	var detail string
 	err := s.db.QueryRow(`SELECT detail FROM audit WHERE action IN ('app_personal_signin', 'tool_personal_signin') AND detail IN (?, ?) ORDER BY id DESC LIMIT 1`,
 		signinDetail(installID, key, true), signinDetail(installID, key, false)).Scan(&detail)
 	if err != nil {
-		return true
+		return false, false
 	}
-	return strings.HasSuffix(detail, " on")
-}
-
-// signinWatchFor is how long a workspace's poll keeps looking at a change
-// of personal sign-in, and signinWatchMax how many per workspace.
-const (
-	signinWatchFor = 15 * time.Minute
-	signinWatchMax = 8
-)
-
-// signinWatch is, per workspace, the apps and building blocks whose
-// personal sign-in was last seen turning on or off, and when. The
-// freshness poll (fresh.go) reads their state too, so the pages that show
-// them refresh until the change is done.
-type signinWatch struct {
-	mu sync.Mutex
-	m  map[string]map[string]time.Time
-}
-
-// add watches key on workspace ws.
-func (w *signinWatch) add(ws, key string, now time.Time) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.m == nil {
-		w.m = map[string]map[string]time.Time{}
-	}
-	if w.m[ws] == nil {
-		w.m[ws] = map[string]time.Time{}
-	}
-	if _, ok := w.m[ws][key]; ok || len(w.m[ws]) < signinWatchMax {
-		w.m[ws][key] = now
-	}
-}
-
-// list is what ws watches, sorted, without what was added longer than
-// signinWatchFor ago.
-func (w *signinWatch) list(ws string, now time.Time) []string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	var out []string
-	for k, at := range w.m[ws] {
-		if now.Sub(at) > signinWatchFor {
-			delete(w.m[ws], k)
-			continue
-		}
-		out = append(out, k)
-	}
-	if len(w.m[ws]) == 0 {
-		delete(w.m, ws)
-	}
-	slices.Sort(out)
-	return out
-}
-
-// drop stops watching key on ws.
-func (w *signinWatch) drop(ws, key string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	delete(w.m[ws], key)
-	if len(w.m[ws]) == 0 {
-		delete(w.m, ws)
-	}
-}
-
-// signinFresh folds the state of what ws watches into its version v, and
-// stops watching what is no longer turning on or off. While a change is
-// on its way the version differs from the one a page drew, so the page
-// fetches itself again; once it is done the version settles.
-func (s *Server) signinFresh(ctx context.Context, in *Install, c *client.Client, v string) string {
-	keys := s.signinBusy.list(in.ID, s.now())
-	if len(keys) == 0 {
-		return v
-	}
-	h := sha256.New()
-	h.Write([]byte(v + "\n"))
-	for _, k := range keys {
-		var (
-			sv  client.AppSignInView
-			err error
-		)
-		if name, ok := strings.CutPrefix(k, "bundle:"); ok {
-			sv, err = c.BundleSignIn(ctx, name)
-		} else {
-			sv, err = c.AppSignIn(ctx, k)
-		}
-		state := "?"
-		if err == nil && sv.PersonalSignIn != nil {
-			state = sv.PersonalSignIn.State
-		}
-		if !client.SignInBusy(state) {
-			s.signinBusy.drop(in.ID, k)
-		}
-		h.Write([]byte("signin:" + k + ":" + state + "\n"))
-	}
-	return hex.EncodeToString(h.Sum(nil))[:12]
+	return strings.HasSuffix(detail, " on"), true
 }
 
 // appPersonalSignIn turns personal sign-in on or off for an app, after
@@ -394,7 +378,7 @@ func (s *Server) appPersonalSignIn(w http.ResponseWriter, r *http.Request, in *I
 		return
 	}
 	s.audit(stateOf(r).account.ID, "app_personal_signin", signinDetail(in.InstallID, a.ID, on))
-	s.signinBusy.add(in.ID, a.ID, s.now())
+	s.signinBusy.seen(in.ID, a.ID, map[bool]string{true: client.SignInTurningOn, false: client.SignInTurningOff}[on], s.now())
 	s.readsDrop(in.ID)
 	done := "signin-on"
 	if !on {
@@ -437,6 +421,9 @@ func signinRefusal(v client.AppSignInView, name string) string {
 // sign-in the gateway refused: its own plain reason for a 409 (stopped,
 // another change running), and the page's usual sentences otherwise.
 func (s *Server) signinProblem(r *http.Request, in *Install, err error) (int, string) {
+	if errors.Is(err, client.ErrNoPersonalSignIn) {
+		return http.StatusConflict, signinNotYetText
+	}
 	if client.StatusCode(err) == http.StatusConflict {
 		if t := client.RefusalText(err); t != "" {
 			return http.StatusConflict, sentence(t) + " Nothing was changed."
@@ -568,6 +555,9 @@ func (s *Server) roleChanges(r *http.Request, in *Install) (map[string]string, b
 // refused: its own plain words for a 400 (a person not on the team), and
 // the page's usual sentences otherwise.
 func (s *Server) rolesProblem(r *http.Request, in *Install, err error) (int, string) {
+	if errors.Is(err, client.ErrNoPersonalSignIn) {
+		return http.StatusConflict, signinNotYetText
+	}
 	if client.StatusCode(err) == http.StatusBadRequest {
 		if t := client.RefusalText(err); t != "" {
 			return http.StatusBadRequest, sentence(t) + " Nothing was changed."

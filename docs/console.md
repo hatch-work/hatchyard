@@ -1251,7 +1251,9 @@ admin login. When an app can, its **Who can reach it** card shows
   Nothing turns it on by itself. The card then reads *Turning on…*, *On*,
   *Turning off…* or *Off*, and the page refreshes itself until the change
   is done. If it did not work, the card shows what happened as *Needs your
-  input*, with **Try again**, which sends the same change again. Other
+  input*, with **Try again**, which sends the same change again (or
+  **Turn off** when the app says to turn it off and on again, and both
+  buttons when the console cannot tell which way the change went). Other
   members see the state but no button.
 - **Roles.** Each team member has a role inside the app: **Admin**,
   **Developer** or **Reader**. By default it is their team role, shown as

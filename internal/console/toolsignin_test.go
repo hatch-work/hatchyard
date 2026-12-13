@@ -70,7 +70,7 @@ func TestToolSignInWorks(t *testing.T) {
 	page := f.admin.do("GET", path, nil).Body.String()
 	sec := between(page, `id="tool-gitea"`, "</section>")
 	for _, want := range []string{">Gitea</h2>", "Personal sign-in: Off", "Turns on personal sign-in. Gitea restarts for about a minute.",
-		`href="` + path + `?confirm=signin-gitea#signin-gitea">Turn on personal sign-in</a>`, "Roles in Gitea",
+		`href="` + path + `?confirm=signin-gitea-on#signin-gitea">Turn on personal sign-in</a>`, "Roles in Gitea",
 		`action="/installs/` + f.id + `/tools/gitea/roles"`, `name="rolewas.` + itoa(f.devID) + `" value="reader"`} {
 		if !strings.Contains(sec, want) {
 			t.Errorf("the section lacks %q: %s", want, sec)
@@ -79,7 +79,7 @@ func TestToolSignInWorks(t *testing.T) {
 	if strings.Contains(page, `id="tool-jenkins"`) {
 		t.Error("Jenkins shows without its routes")
 	}
-	if sec := between(f.admin.do("GET", path+"?confirm=signin-gitea", nil).Body.String(), `id="tool-gitea"`, "</section>"); !strings.Contains(sec, `action="/installs/`+f.id+`/tools/gitea/personal-signin"`) ||
+	if sec := between(f.admin.do("GET", path+"?confirm=signin-gitea-on", nil).Body.String(), `id="tool-gitea"`, "</section>"); !strings.Contains(sec, `action="/installs/`+f.id+`/tools/gitea/personal-signin"`) ||
 		!strings.Contains(sec, `name="on" value="true"`) {
 		t.Fatalf("second step: %s", sec)
 	}
@@ -143,5 +143,42 @@ func TestToolSignInWorks(t *testing.T) {
 		if rec := f.dev.do("GET", "/installs/"+f.id+"/open/gitea", nil); rec.Code != http.StatusFound || rec.Header().Get("Location") != c.want {
 			t.Errorf("open with %q: %d %q, want %q", c.url, rec.Code, rec.Header().Get("Location"), c.want)
 		}
+	}
+}
+
+// A gateway that reads a tool's sign-in but has no route to change it:
+// plain words that it is not there yet.
+func TestToolSignInNotYetOnThisServer(t *testing.T) {
+	f := newToolTeam(t)
+	f.g.setSignIn("bundle:gitea", &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOff}, noWrite: true})
+	path := "/installs/" + f.id + "/edit"
+	for route, form := range map[string]url.Values{
+		"personal-signin": {"on": {"true"}, "confirm": {"yes"}},
+		"roles":           {"role." + itoa(f.devID): {"admin"}, "rolewas." + itoa(f.devID): {"team"}},
+	} {
+		form.Set("csrf", f.admin.csrf(path))
+		res := f.admin.do("POST", "/installs/"+f.id+"/tools/gitea/"+route, form)
+		if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "Personal sign-in is not available on this server yet. Nothing was changed.") {
+			t.Errorf("%s: %d %s", route, res.Code, res.Body.String())
+		}
+	}
+}
+
+// The settings page refreshes itself while a tool's change is on its way:
+// it has the freshness line, and the card is a live region.
+func TestToolSignInSettingsRefreshes(t *testing.T) {
+	f := newToolTeam(t)
+	path := "/installs/" + f.id + "/edit"
+	if page := f.admin.do("GET", path, nil).Body.String(); strings.Contains(page, "data-fresh=") {
+		t.Fatal("a freshness line without a tool card")
+	}
+	f.g.setSignIn("bundle:gitea", &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInTurningOn}})
+	page := f.admin.do("GET", path, nil).Body.String()
+	if !strings.Contains(page, `data-fresh="/installs/`+f.id+`/fresh"`) || !strings.Contains(page, `data-live id="signin-live-gitea"`) ||
+		!strings.Contains(page, `class="card card-narrow tool-signin"`) {
+		t.Fatalf("settings: %s", between(page, `id="tool-gitea"`, "</section>"))
+	}
+	if keys, states := f.e.srv.signinBusy.live(f.id, f.e.clock.Now()); !slices.Equal(keys, []string{"bundle:gitea"}) || states["bundle:gitea"] != client.SignInTurningOn {
+		t.Fatalf("watched %v %v", keys, states)
 	}
 }

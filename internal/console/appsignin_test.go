@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,18 @@ type fakeSignIn struct {
 	// roleSets are the role changes got; posts the on values posted.
 	roleSets []map[string]string
 	posts    []bool
+	// readsOK, when set, lets that many reads of the app through and
+	// fails the rest with 500; noWrite answers the building block's PATCH
+	// and POST with 404, as a gateway with only the read.
+	readsOK int
+	reads   int
+	noWrite bool
+}
+
+// readFails counts a read of s and says whether it fails.
+func (s *fakeSignIn) readFails() bool {
+	s.reads++
+	return s.readsOK > 0 && s.reads > s.readsOK
 }
 
 // withSignIn is v (an app or a building block) as JSON with s's fields
@@ -182,7 +195,7 @@ func (g *fakeGateway) signInRoutes(mux *http.ServeMux, authed func(http.HandlerF
 			Roles *map[string]string `json:"roles"`
 		}
 		switch {
-		case s == nil:
+		case s == nil || s.noWrite:
 			http.NotFound(w, r)
 		case json.NewDecoder(r.Body).Decode(&in) != nil || in.Roles == nil:
 			w.WriteHeader(http.StatusBadRequest)
@@ -199,7 +212,7 @@ func (g *fakeGateway) signInRoutes(mux *http.ServeMux, authed func(http.HandlerF
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		s, b := bundle(r)
-		if s == nil {
+		if s == nil || s.noWrite {
 			http.NotFound(w, r)
 			return
 		}
@@ -400,14 +413,16 @@ func TestPersonalSignInStates(t *testing.T) {
 		banned     []string
 	}{
 		{client.SignInOff, "", []string{"Personal sign-in: Off", "Turns on personal sign-in. crm restarts for about a minute.",
-			`href="` + path + `?confirm=signin-app#signin-app">Turn on personal sign-in</a>`}, []string{"Needs your input", "<form"}},
+			`href="` + path + `?confirm=signin-app-on#signin-app">Turn on personal sign-in</a>`}, []string{"Needs your input", "<form"}},
+		// Failed first: nothing seen on its way yet, so both ways.
+		{client.SignInFailed, "crm did not start again with personal sign-in", []string{"Needs your input",
+			"Crm did not start again with personal sign-in.", "?confirm=signin-app-on#signin-app\">Turn on personal sign-in</a>",
+			"?confirm=signin-app-off#signin-app\">Turn off personal sign-in</a>"}, []string{"Personal sign-in: ", "Try again"}},
 		{client.SignInTurningOn, "", []string{"Personal sign-in: Turning on…", "crm restarts while it changes."},
 			[]string{"confirm=signin", "<form", "Turn on personal sign-in", "Turn off"}},
 		{client.SignInOn, "", []string{"Personal sign-in: On", "Turns off personal sign-in. crm restarts for about a minute.",
 			">Turn off personal sign-in</a>"}, []string{"Needs your input"}},
 		{client.SignInTurningOff, "", []string{"Personal sign-in: Turning off…"}, []string{"confirm=signin", "<form", "Turn on", "Turn off personal"}},
-		{client.SignInFailed, "crm did not start again with personal sign-in", []string{"Needs your input",
-			"Crm did not start again with personal sign-in.", ">Try again</a>"}, []string{"Personal sign-in: "}},
 	} {
 		f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: c.state, Message: c.msg}})
 		part := signinPart(t, f.admin.do("GET", path, nil).Body.String())
@@ -434,7 +449,7 @@ func TestPersonalSignInStates(t *testing.T) {
 func TestPersonalSignInTurnOnAsksThenSends(t *testing.T) {
 	f := newAppTeam(t)
 	appID, path := signinApp(t, f, client.SignInOff)
-	part := signinPart(t, f.admin.do("GET", path+"?confirm=signin-app", nil).Body.String())
+	part := signinPart(t, f.admin.do("GET", path+"?confirm=signin-app-on", nil).Body.String())
 	for _, want := range []string{"Turns on personal sign-in. crm restarts for about a minute. Go ahead?", `action="` + path + `/personal-signin"`,
 		`name="on" value="true"`, `name="confirm" value="yes"`, ">Turn on personal sign-in</button>", `href="` + path + `">Cancel</a>`} {
 		if !strings.Contains(part, want) {
@@ -474,7 +489,7 @@ func TestPersonalSignInAdminOnly(t *testing.T) {
 	f := newAppTeam(t)
 	appID, path := signinApp(t, f, client.SignInOff)
 	for name, b := range map[string]*browser{"developer": f.dev, "contributor": f.con} {
-		part := signinPart(t, b.do("GET", path+"?confirm=signin-app", nil).Body.String())
+		part := signinPart(t, b.do("GET", path+"?confirm=signin-app-on", nil).Body.String())
 		if !strings.Contains(part, "Personal sign-in: Off") || !strings.Contains(part, "Only team admins can turn personal sign-in on or off.") ||
 			strings.Contains(part, "<form") || strings.Contains(part, "confirm=") || strings.Contains(part, "Turn on") {
 			t.Errorf("%s sees: %s", name, part)
@@ -512,7 +527,10 @@ func TestPersonalSignInTryAgainSendsTheSameChange(t *testing.T) {
 		t.Fatalf("turn off: %d %s", res.code, res.body)
 	}
 	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInFailed, Message: "crm did not start"}})
-	part := signinPart(t, f.admin.do("GET", path+"?confirm=signin-app", nil).Body.String())
+	if part := signinPart(t, f.admin.do("GET", path, nil).Body.String()); strings.Count(part, "Try again") != 1 || strings.Contains(part, "confirm=signin-app-on") {
+		t.Fatalf("one Try again, turning it off: %s", part)
+	}
+	part := signinPart(t, f.admin.do("GET", path+"?confirm=signin-app-off", nil).Body.String())
 	if !strings.Contains(part, `name="on" value="false"`) || !strings.Contains(part, ">Try again</button>") || !strings.Contains(part, "Crm did not start.") {
 		t.Fatalf("try again: %s", part)
 	}
@@ -524,47 +542,107 @@ func TestPersonalSignInTryAgainSendsTheSameChange(t *testing.T) {
 	}
 }
 
-// While a change is on its way, the workspace's version keeps moving, so
-// the page refreshes; once it is done the version settles.
+// pageVersion is the freshness version a page was drawn with.
+func pageVersion(t *testing.T, page string) string {
+	t.Helper()
+	m := regexp.MustCompile(`data-fresh="[^"]*" data-v="([^"]*)"`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatal("no freshness line")
+	}
+	return m[1]
+}
+
+// pollVersion is the workspace's version as the page's poll reads it,
+// after the cached one has run out.
+func (f *appTeam) pollVersion(t *testing.T, b *browser, ws string) string {
+	t.Helper()
+	f.e.clock.Advance(freshTTL + time.Second)
+	rec := b.do("GET", "/installs/"+ws+"/fresh", nil)
+	var v struct{ V string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil || v.V == "" {
+		t.Fatalf("poll: %d %s", rec.Code, rec.Body.String())
+	}
+	return v.V
+}
+
+// appReads counts the gateway's reads of app id.
+func (g *fakeGateway) appReads(id string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for _, p := range g.paths {
+		if p == "/api/apps/"+id {
+			n++
+		}
+	}
+	return n
+}
+
+// While a change is on its way, a page and the poll agree on the version,
+// so nothing flips; it moves once when the change is done, and then
+// settles again.
 func TestPersonalSignInRefreshesWhileBusy(t *testing.T) {
 	f := newAppTeam(t)
 	appID, path := signinApp(t, f, client.SignInOff)
+	f.admin.do("GET", path, nil)
 	if res := signinPost(f.admin, path, url.Values{"on": {"true"}, "confirm": {"yes"}}); res.code != http.StatusSeeOther {
 		t.Fatalf("turn on: %d %s", res.code, res.body)
 	}
-	in, err := f.e.store.Install(teamOf(t, f.e, f.adminID), f.adminIn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, ok := f.e.srv.installClient(&in)
-	if !ok {
-		t.Fatal("no client")
-	}
-	ctx := t.Context()
-	if got := f.e.srv.signinBusy.list(in.ID, f.e.clock.Now()); !slices.Equal(got, []string{appID}) {
-		t.Fatalf("watched %v", got)
-	}
-	busy := f.e.srv.signinFresh(ctx, &in, c, "base")
-	if busy == "base" {
-		t.Fatal("the version does not move while it turns on")
+	drawn := pageVersion(t, f.admin.do("GET", path, nil).Body.String())
+	for i := range 2 {
+		if v := f.pollVersion(t, f.admin, f.adminIn); v != drawn {
+			t.Fatalf("poll %d while turning on: %q, the page drew %q", i, v, drawn)
+		}
 	}
 	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOn}, URL: "https://crm.example.com/login"})
-	done := f.e.srv.signinFresh(ctx, &in, c, "base")
-	if done == "base" || done == busy {
-		t.Fatalf("the version did not show the change: %q %q", busy, done)
+	done := f.pollVersion(t, f.admin, f.adminIn)
+	if done == drawn {
+		t.Fatal("the version did not move when the change was done")
 	}
-	if got := f.e.srv.signinFresh(ctx, &in, c, "base"); got != "base" {
-		t.Fatalf("the version does not settle: %q", got)
+	// The page fetched again draws the same version; it stays.
+	if v := pageVersion(t, f.admin.do("GET", path, nil).Body.String()); v != done {
+		t.Fatalf("the page after: %q, the poll %q", v, done)
 	}
-	// Drawing a page that shows it turning on watches it again.
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInTurningOff}})
-	f.admin.do("GET", path, nil)
-	if got := f.e.srv.signinBusy.list(in.ID, f.e.clock.Now()); !slices.Equal(got, []string{appID}) {
-		t.Fatalf("watched after a page: %v", got)
+	for i := range 2 {
+		if v := f.pollVersion(t, f.admin, f.adminIn); v != done {
+			t.Fatalf("poll %d after: %q, want %q", i, v, done)
+		}
 	}
-	f.e.clock.Advance(signinWatchFor + time.Second)
-	if got := f.e.srv.signinBusy.list(in.ID, f.e.clock.Now()); len(got) != 0 {
-		t.Fatalf("still watched: %v", got)
+}
+
+// A change stuck on its way is read for 15 minutes only, even with its
+// page open: then the version settles and the poll stops reading it.
+func TestPersonalSignInStuckStopsBeingPolled(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := signinApp(t, f, client.SignInTurningOn)
+	drawn := pageVersion(t, f.admin.do("GET", path, nil).Body.String())
+	start := f.e.clock.Now()
+	var last string
+	for f.e.clock.Now().Sub(start) <= signinWatchFor {
+		v := f.pollVersion(t, f.admin, f.adminIn)
+		if f.e.clock.Now().Sub(start) < signinWatchFor-2*time.Minute && v != drawn {
+			t.Fatalf("the version moved while the change was still watched: %q, the page drew %q", v, drawn)
+		}
+		if v != drawn && v != last {
+			// The one move: past the 15 minutes the change is no longer
+			// folded. The open page fetches itself and draws it again.
+			drawn = pageVersion(t, f.admin.do("GET", path, nil).Body.String())
+		}
+		last = v
+		f.e.clock.Advance(time.Minute)
+	}
+	settled := pageVersion(t, f.admin.do("GET", path, nil).Body.String())
+	reads := f.g.appReads(appID)
+	for i := range 3 {
+		if v := f.pollVersion(t, f.admin, f.adminIn); v != settled {
+			t.Fatalf("poll %d after 15 minutes: %q, the page drew %q", i, v, settled)
+		}
+	}
+	if got := f.g.appReads(appID); got != reads {
+		t.Fatalf("the poll still reads the stuck change: %d reads, was %d", got, reads)
+	}
+	if keys, _ := f.e.srv.signinBusy.live(f.adminIn, f.e.clock.Now()); len(keys) != 0 {
+		t.Fatalf("still live: %v", keys)
 	}
 }
 
@@ -665,5 +743,73 @@ func TestPersonalSignInMessageInAnyState(t *testing.T) {
 		if state == client.SignInOff && !strings.Contains(part, ">Turn on personal sign-in</a>") {
 			t.Errorf("off with a message lost its button: %s", part)
 		}
+	}
+}
+
+// After a failed change, the evidence picks the button: a sign-in
+// address means it was on, so Turn off; the gateway's own "turn off and
+// on again" offers Turn off, as it says; with nothing to go on, both.
+func TestPersonalSignInFailedDirection(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := signinApp(t, f, client.SignInFailed)
+	for _, c := range []struct {
+		name string
+		s    fakeSignIn
+		on   bool // offers Turn on
+		off  bool // offers Turn off
+	}{
+		{"nothing known", fakeSignIn{}, true, true},
+		{"a sign-in address", fakeSignIn{URL: "https://crm.example.com/login"}, false, true},
+		{"the gateway says turn off", fakeSignIn{PS: &client.PersonalSignIn{Message: "crm's main address moved: turn off and on again"}}, false, true},
+	} {
+		s := c.s
+		if s.PS == nil {
+			s.PS = &client.PersonalSignIn{}
+		}
+		s.PS.Available, s.PS.State = true, client.SignInFailed
+		f.g.setSignIn(appID, &s)
+		part := signinPart(t, f.admin.do("GET", path, nil).Body.String())
+		if strings.Contains(part, "confirm=signin-app-on") != c.on || strings.Contains(part, "confirm=signin-app-off") != c.off {
+			t.Errorf("%s: %s", c.name, part)
+		}
+		if c.name == "the gateway says turn off" && (!strings.Contains(part, ">Turn off personal sign-in</a>") || !strings.Contains(part, "Crm&#39;s main address moved: turn off and on again.")) {
+			t.Errorf("%s: %s", c.name, part)
+		}
+	}
+	// What this console saw on its way wins over a guess.
+	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInTurningOff}})
+	f.admin.do("GET", path, nil)
+	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInFailed}})
+	if part := signinPart(t, f.admin.do("GET", path, nil).Body.String()); !strings.Contains(part, "confirm=signin-app-off") || strings.Contains(part, "confirm=signin-app-on") || !strings.Contains(part, ">Try again</a>") {
+		t.Errorf("seen turning off: %s", part)
+	}
+}
+
+// A gateway sentence with words of how the service runs is not shown.
+func TestPersonalSignInMessageWithServiceWords(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := signinApp(t, f, client.SignInFailed)
+	for _, msg := range []string{"OIDC discovery failed", "the oauth client a12 was refused", "bundle gitea is not ready", "droplet is busy"} {
+		f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInFailed, Message: msg}})
+		part := signinPart(t, f.admin.do("GET", path, nil).Body.String())
+		if !strings.Contains(part, "Personal sign-in could not be changed. Try again, or contact support.") || strings.Contains(part, msg[:4]) {
+			t.Errorf("%q: %s", msg, part)
+		}
+	}
+}
+
+// When the read of personal sign-in fails, the admin login is shown to
+// team admins only: it may be the emergency one.
+func TestAdminLoginHiddenWhenSignInUnknown(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := signinApp(t, f, client.SignInOn)
+	f.g.changeApp(appID, func(a *gateway.App) { a.Login = "revealed" })
+	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOn}, readsOK: 1})
+	if page := f.dev.do("GET", path, nil).Body.String(); strings.Contains(page, "admin login") || strings.Contains(page, "Admin login") {
+		t.Fatalf("the developer sees the login while sign-in is unknown")
+	}
+	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOn}, readsOK: 1})
+	if page := f.admin.do("GET", path, nil).Body.String(); !strings.Contains(page, ">Admin login</h2>") {
+		t.Fatalf("the admin lost the login while sign-in is unknown")
 	}
 }

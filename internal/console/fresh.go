@@ -44,8 +44,10 @@ type freshLine struct {
 type freshEntry struct {
 	mu sync.Mutex
 	// v and at are the last good read; tried is the last attempt, good or
-	// not, and err its error.
+	// not, and err its error. base is v before the personal sign-in
+	// changes on their way were folded in (signinwatch.go).
 	v     string
+	base  string
 	at    time.Time
 	tried time.Time
 	err   error
@@ -132,13 +134,13 @@ func (s *Server) freshVersionOf(ctx context.Context, in *Install, c *client.Clie
 	// caller's request.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gatewayTimeout)
 	defer cancel()
-	v, err := freshRead(ctx, c)
+	base, err := freshRead(ctx, c)
 	if err != nil {
 		e.err = err
 		return e.v, e.at, err
 	}
-	v = s.signinFresh(ctx, in, c, v)
-	e.v, e.at, e.err = v, now, nil
+	v := s.signinFresh(ctx, in, c, base)
+	e.v, e.base, e.at, e.err = v, base, now, nil
 	return v, now, nil
 }
 
@@ -158,7 +160,11 @@ func (s *Server) freshCached(in *Install) *freshLine {
 	e := s.freshEntryOf(in.ID)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return freshLineFor(in, e.v, e.at)
+	v := e.v
+	if e.base != "" {
+		v = s.signinBusy.fold(in.ID, e.base, s.now())
+	}
+	return freshLineFor(in, v, e.at)
 }
 
 // freshPut stores v, worked out from a page's own read just now, as the
@@ -168,8 +174,11 @@ func (s *Server) freshPut(in *Install, v string) *freshLine {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := s.now()
-	e.v, e.at, e.tried, e.err = v, now, now, nil
-	return freshLineFor(in, v, now)
+	// The changes of personal sign-in on their way, as last recorded: the
+	// poll folds them the same way, so the page and the poll agree.
+	folded := s.signinBusy.fold(in.ID, v, now)
+	e.v, e.base, e.at, e.tried, e.err = folded, v, now, now, nil
+	return freshLineFor(in, folded, now)
 }
 
 // freshDrop forgets a removed workspace's version.

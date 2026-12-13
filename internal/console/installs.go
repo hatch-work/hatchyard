@@ -575,6 +575,11 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 	}
 	p.SignInSetting = s.signInSettingFor(r.Context(), in, p.Hosted)
 	p.ToolSignIns = s.toolSigninsOf(r, in)
+	if len(p.ToolSignIns) > 0 && r.Method == http.MethodGet {
+		// Refreshes the Gitea and Jenkins cards while a change is on its
+		// way, as the workspace's other pages do (fresh.go).
+		p.Fresh = s.freshCached(in)
+	}
 	if p.TeamAdmin && !p.Hosted {
 		p.Upgrade = s.serverUpgradeFor(r.Context(), in)
 	}
