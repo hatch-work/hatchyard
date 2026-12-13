@@ -13,7 +13,7 @@ controller:
   image:
     registry: ghcr.io
     repository: hatch-work/hatchyard-jenkins
-    tag: "2.580.3-4@sha256:6169259bbfaea27fbf095b2407e7bf613e574abc32bec2bda6ca454db9648edb"
+    tag: "2.580.3-5@sha256:901d03a227105282e2ecb781be38d9ffebe3b6693f1b82b03ad9edfae6219465"
     # The tag is a fixed release; a pull on every start only adds a way to fail.
     pullPolicy: IfNotPresent
   installPlugins: false
