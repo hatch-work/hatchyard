@@ -146,27 +146,68 @@ func (h *Helm) UpgradeInstall(ctx context.Context, release, ns string, spec bund
 	}
 
 	if s := releaseStatus(last); s == "" || s == rcommon.StatusUninstalled {
-		in := action.NewInstall(cfg)
-		in.ReleaseName = release
-		in.Namespace = ns
-		in.CreateNamespace = false
-		in.Replace = last != nil
-		in.WaitStrategy = kube.StatusWatcherStrategy
-		in.Timeout = timeout
+		in := newInstall(cfg, release, ns, last != nil, timeout)
 		_, err = in.RunWithContext(ctx, ch, vals)
 	} else {
-		up := action.NewUpgrade(cfg)
-		up.Install = true
-		up.Namespace = ns
-		up.ResetValues = true
-		up.WaitStrategy = kube.StatusWatcherStrategy
-		up.Timeout = timeout
+		up := newUpgrade(cfg, ns, timeout)
 		_, err = up.RunWithContext(ctx, release, ch, vals)
 	}
 	if err != nil {
 		return fmt.Errorf("Installing %s did not finish: %w", release, err)
 	}
 	return nil
+}
+
+// A building block's chart is applied with server-side apply, forcing
+// conflicts, so the apply takes ownership of every field the chart renders
+// from whichever manager held it before. Without force, one field held by
+// another manager stops the upgrade: a server upgraded from v0.3.29 failed
+// with "conflict with \"before-first-apply\" ... checksum/config", because
+// the API server files every field an object already has under
+// before-first-apply when the object reaches its first apply with no
+// managed fields recorded (written by a path that did not track them, or
+// whose record was cleared).
+//
+// Forcing is safe here, and only here:
+//   - Helm applies only the objects the chart renders, into the building
+//     block's own namespace (the release and namespace are the catalog
+//     name, which no customer app may use), and it refuses to touch an
+//     existing object that does not carry this release's Helm annotations.
+//     Customer objects never go through Helm.
+//   - Force moves only the fields in the applied object. Fields that other
+//     managers own and the chart does not render, such as the restart
+//     annotation hatchyard.dev/restarted-at, keep their owner and value.
+//   - The chart is the source of truth for the fields it renders: an
+//     upgrade that leaves a stale value in place is the bug.
+//
+// Forcing needs server-side apply, so upgrades use it always rather than
+// Helm's "auto" (the method of the previous revision); a release once made
+// with client-side apply is moved over by Helm.
+func newInstall(cfg *action.Configuration, release, ns string, replace bool, timeout time.Duration) *action.Install {
+	in := action.NewInstall(cfg)
+	in.ReleaseName = release
+	in.Namespace = ns
+	in.CreateNamespace = false
+	in.Replace = replace
+	in.ServerSideApply = true
+	in.ForceConflicts = true
+	in.WaitStrategy = kube.StatusWatcherStrategy
+	in.Timeout = timeout
+	return in
+}
+
+// newUpgrade is the upgrade of a building block's release; see newInstall
+// for why it forces conflicts.
+func newUpgrade(cfg *action.Configuration, ns string, timeout time.Duration) *action.Upgrade {
+	up := action.NewUpgrade(cfg)
+	up.Install = true
+	up.Namespace = ns
+	up.ResetValues = true
+	up.ServerSideApply = "true"
+	up.ForceConflicts = true
+	up.WaitStrategy = kube.StatusWatcherStrategy
+	up.Timeout = timeout
+	return up
 }
 
 // Uninstall removes the release and its resources. A release that does not

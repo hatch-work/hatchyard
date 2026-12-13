@@ -187,6 +187,13 @@ func (s Sleep) Scale(ctx context.Context, ns, appID, kind, name string, replicas
 // Deployment, as kubectl rollout restart sets kubectl.kubernetes.io/restartedAt.
 const RestartedAtAnnotation = "hatchyard.dev/restartedAt"
 
+// restartQuery names the gateway's field manager on a restart, so the
+// restart is filed under hatchyard-gateway rather than under a name taken
+// from the HTTP client. A restart is an update, not an apply, of a field no
+// chart or app manifest renders, so a later server-side apply of the
+// workload neither conflicts with it nor drops it.
+var restartQuery = url.Values{"fieldManager": {fieldManager}}.Encode()
+
 // Restart replaces the pods of one Deployment (a new restart annotation on
 // its pod template: a rollout like any other) or Argo Rollout (its own
 // restart, spec.restartAt), in the app's own namespace. The cluster lets
@@ -205,11 +212,11 @@ func (s Sleep) Restart(ctx context.Context, ns, appID, kind, name string) error 
 	path := workloadPath(kind, ns) + "/" + url.PathEscape(name)
 	if kind == "Rollout" {
 		// A merge patch: a custom resource takes no strategic merge.
-		_, err := s.E.do(ctx, "PATCH", path, "", []byte(fmt.Sprintf(`{"spec":{"restartAt":%q}}`, at)), "application/merge-patch+json")
+		_, err := s.E.do(ctx, "PATCH", path, restartQuery, []byte(fmt.Sprintf(`{"spec":{"restartAt":%q}}`, at)), "application/merge-patch+json")
 		return err
 	}
 	body := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, RestartedAtAnnotation, at)
-	_, err := s.E.do(ctx, "PATCH", path, "", []byte(body), "application/strategic-merge-patch+json")
+	_, err := s.E.do(ctx, "PATCH", path, restartQuery, []byte(body), "application/strategic-merge-patch+json")
 	return err
 }
 

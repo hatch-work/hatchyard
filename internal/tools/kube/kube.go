@@ -513,7 +513,7 @@ func (e *Executor) podLogs(ctx context.Context, a args) (json.RawMessage, error)
 
 func (e *Executor) restart(ctx context.Context, ns, name string) (json.RawMessage, error) {
 	patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"hatchyard.dev/restartedAt":%q}}}}}`, time.Now().UTC().Format(time.RFC3339))
-	if _, err := e.do(ctx, "PATCH", "/apis/apps/v1/namespaces/"+url.PathEscape(ns)+"/deployments/"+url.PathEscape(name), "", []byte(patch), "application/strategic-merge-patch+json"); err != nil {
+	if _, err := e.do(ctx, "PATCH", "/apis/apps/v1/namespaces/"+url.PathEscape(ns)+"/deployments/"+url.PathEscape(name), restartQuery, []byte(patch), "application/strategic-merge-patch+json"); err != nil {
 		return nil, err
 	}
 	return json.Marshal(map[string]string{"restarted": name, "namespace": ns, "note": "the pods are being replaced one by one; check kube.workloads_list in a minute"})

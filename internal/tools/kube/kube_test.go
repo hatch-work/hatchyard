@@ -172,6 +172,10 @@ func TestDeploymentRestartPatchesTheAnnotation(t *testing.T) {
 	if last.method != "PATCH" || last.contentType != "application/strategic-merge-patch+json" || !strings.Contains(last.body, "hatchyard.dev/restartedAt") {
 		t.Fatalf("patch = %+v", last)
 	}
+	// The restart is filed under the gateway's own field manager.
+	if last.query != "fieldManager=hatchyard-gateway" {
+		t.Fatalf("restart query = %q, want fieldManager=hatchyard-gateway", last.query)
+	}
 	if _, _, err := call(t, e, "frobnicate", `{}`); err == nil || !strings.Contains(err.Error(), "frobnicate") {
 		t.Fatalf("unknown op error = %v", err)
 	}
