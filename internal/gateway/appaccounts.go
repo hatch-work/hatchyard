@@ -746,16 +746,15 @@ func (g *Gateway) pushPeople(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var apps []App
+	var apps, blocks []App
 	byApp := map[string]store.AppSignin{}
 	roles := false
 	for _, row := range rows {
-		if !signinListed(row) {
-			continue
-		}
 		if name, ok := bundleOfSignin(row.AppID); ok {
-			// A building block: listed while it is installed, as the
-			// whole team with the people's own roles in it.
+			// A building block: kept in line while it is installed, on or
+			// off (the accounts its sign-in made stay in it); listed for
+			// the console only while sign-in is on, as the whole team with
+			// the people's own roles in it.
 			if _, installed := g.registeredBundle(name); !installed {
 				continue
 			}
@@ -763,9 +762,15 @@ func (g *Gateway) pushPeople(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			apps = append(apps, a)
+			blocks = append(blocks, a)
 			byApp[a.ID] = row
-			roles = roles || len(a.Roles) > 0
+			roles = true // a block's accounts follow each person's role
+			if signinListed(row) {
+				apps = append(apps, a)
+			}
+			continue
+		}
+		if !signinListed(row) {
 			continue
 		}
 		a, _, err := g.store.GetApp(row.AppID)
@@ -828,7 +833,10 @@ func (g *Gateway) pushPeople(ctx context.Context) error {
 			g.doorLog().InfoContext(ctx, "app accounts: the console left out people who are not on the team", "kind", "door", "app", app, "people", len(ids))
 		}
 		if terr == nil {
-			g.notePeople(ctx, apps, byApp, team)
+			g.notePeople(ctx, append(slices.DeleteFunc(slices.Clone(apps), func(a App) bool {
+				_, block := bundleOfSignin(a.ID)
+				return block
+			}), blocks...), byApp, team)
 		}
 		return nil
 	}
@@ -869,6 +877,9 @@ func (g *Gateway) notePeople(ctx context.Context, apps []App, rows map[string]st
 			if _, ok := old[id]; !ok {
 				_ = g.store.DeleteAccountDrop(a.ID, id)
 			}
+		}
+		if name, ok := bundleOfSignin(a.ID); ok {
+			g.noteBlockRoles(ctx, name, a, now, team)
 		}
 		if _, err := g.store.UpdateAppSignin(a.ID, func(s *store.AppSignin) error {
 			s.People = now
@@ -1003,7 +1014,10 @@ func (g *Gateway) checkTeam(ctx context.Context) {
 		return
 	}
 	rows, err := g.store.AppSignins()
-	if err != nil || !slices.ContainsFunc(rows, signinListed) {
+	if err != nil || !slices.ContainsFunc(rows, func(r store.AppSignin) bool {
+		_, block := bundleOfSignin(r.AppID) // kept in line while off too
+		return block || signinListed(r)
+	}) {
 		return
 	}
 	s := &g.accts

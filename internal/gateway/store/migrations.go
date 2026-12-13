@@ -470,5 +470,23 @@ CREATE TABLE bundle_roles (
   bundle     TEXT PRIMARY KEY,
   roles_json TEXT NOT NULL DEFAULT ''
 );
+-- The block's own record of its sign-in, kept until the block is removed:
+-- source_id is Gitea's id of the "hatchyard" sign-in source (0 until it is
+-- learnt from an account the source made), the only source whose accounts
+-- the gateway changes.
+CREATE TABLE bundle_signin_source (
+  bundle    TEXT PRIMARY KEY,
+  source_id INTEGER NOT NULL
+);
+-- The people the gateway keeps in line inside a block: the role it last
+-- set (or found) for them, and whether it switched their account off, so it
+-- only ever lifts a lock it set.
+CREATE TABLE bundle_accounts (
+  bundle     TEXT NOT NULL,
+  account_id INTEGER NOT NULL,
+  role       TEXT NOT NULL DEFAULT '',
+  locked     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (bundle, account_id)
+);
 `,
 }

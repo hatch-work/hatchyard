@@ -122,6 +122,32 @@ gitea:
       # gateway's build queue (one webhook per repository).
       ALLOWED_HOST_LIST: "external,jenkins.jenkins.svc.cluster.local,hatchyard.hatchyard.svc.cluster.local"
 
+{{- if not $signin.On }}
+# Personal sign-in off: the chart's first init container (init-directories,
+# Gitea's own image, before Gitea starts) deletes the sign-in source named
+# hatchyard if one is left from when it was on, so Gitea's sign-in page has
+# no button that goes nowhere. Fixed text only, nothing from any setting.
+# Gitea refuses to delete a source that accounts still use; then the
+# source stays (its button fails at the console) and Gitea starts anyway.
+# On a first start there is no app.ini yet and nothing to do.
+initPreScript: |
+  hatchyard_signin_off() {
+    [ -f "${GITEA_APP_INI}" ] || return 0
+    local list id
+    list=$(gitea admin auth list --vertical-bars 2>/dev/null) || return 0
+    id=$(printf '%s\n' "$list" | awk -F'|' '{ for (i = 1; i <= 3; i++) gsub(/^[ \t]+|[ \t]+$/, "", $i) } $2 == "hatchyard" && $3 == "OAuth2" { print $1; exit }')
+    case "$id" in
+      '' | *[!0-9]*) return 0 ;;
+    esac
+    if gitea admin auth delete --id "$id"; then
+      echo "hatchyard: removed the sign-in source hatchyard (personal sign-in is off)"
+    else
+      echo "hatchyard: the sign-in source hatchyard is still used by accounts, so it stays"
+    fi
+  }
+  hatchyard_signin_off || true
+{{- end }}
+
 # One pod with SQLite on its volume: no bundled databases or caches.
 redis-cluster:
   enabled: false

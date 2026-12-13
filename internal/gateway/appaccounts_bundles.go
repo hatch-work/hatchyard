@@ -26,10 +26,10 @@ package gateway
 //     revision) and restarts for about a minute. Nothing here turns it on
 //     or off by itself, and never while the block, or Hatchyard, is being
 //     installed, upgraded or removed.
-//   - Leaving: Gitea switches the person's account off (prohibit_login,
-//     the account matched by the sign-in's subject, which is the person's
-//     account id); Jenkins drops the person's API tokens. In both the
-//     console's grant is revoked already, so their next refresh fails.
+//   - Keeping accounts in line, on or off, until the block is removed:
+//     Gitea switches a leaver's account off (prohibit_login) and gives the
+//     others the admin flag and yard team of their role at once; Jenkins
+//     drops a leaver's API tokens. See "keeping people in line" below.
 
 import (
 	"context"
@@ -39,6 +39,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -216,7 +217,8 @@ func (g *Gateway) BundleView(ctx context.Context, name string, withRoles bool) (
 	if ps.State == SigninOff && ps.Message == "" && b.Revision < bl.Revision {
 		ps.Message = fmt.Sprintf(signinUpgradeText, blockTitle(name))
 	}
-	if name == "gitea" && ps.Message == "" && (ps.State == SigninOn || ps.State == SigninTurningOn) {
+	if name == "gitea" && withRoles && ps.Message == "" && (ps.State == SigninOn || ps.State == SigninTurningOn) {
+		// It names people by email: never for an observer key.
 		if team, err := g.DoorMembers(ctx); err == nil {
 			ps.Message = giteaClashNote(team)
 		}
@@ -249,10 +251,21 @@ func (g *Gateway) BundleSigninSettings(name string) (BundleSigninSettings, error
 	if !signinActive(row) || row.ClientID == "" || len(row.Secret) == 0 {
 		return BundleSigninSettings{}, nil
 	}
+	if !IssuerOK(row.Issuer) {
+		return BundleSigninSettings{}, refuse(http.StatusBadGateway, "the console's address kept for %s is not a plain https address, so its sign-in is not rendered; turn personal sign-in off and on again", blockTitle(name))
+	}
 	sum := sha256.Sum256(row.Secret) // of the sealed secret: says nothing of it
 	return BundleSigninSettings{On: true, Issuer: row.Issuer, ClientID: row.ClientID, Secret: BundleSigninSecret,
 		Revision: hex.EncodeToString(sum[:8])}, nil
 }
+
+// issuerRe is an issuer the building blocks' settings may carry: a plain
+// https address, which the templates put in a URL and a chart's shell
+// script.
+var issuerRe = regexp.MustCompile(`^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$`)
+
+// IssuerOK says issuer is a plain https address (issuerRe).
+func IssuerOK(issuer string) bool { return issuerRe.MatchString(issuer) }
 
 // --- Gitea names ---
 
@@ -408,7 +421,10 @@ func (g *Gateway) turnBundleSigninOn(ctx context.Context, keyName, name string, 
 	if name == "gitea" {
 		// The teams the roles map to: made by the setup job on new
 		// installs, and here for those made before it did.
-		if err := g.ensureGiteaTeams(ctx); err != nil {
+		var qe *queueError
+		if _, err := g.ensureGiteaTeams(ctx); errors.As(err, &qe) {
+			return err // a team with other access: said plainly
+		} else if err != nil {
 			return refuse(http.StatusServiceUnavailable, "Gitea's teams for the roles could not be made (%s). Check that Gitea runs, then try again.", sentenceOf(err))
 		}
 	}
@@ -418,6 +434,9 @@ func (g *Gateway) turnBundleSigninOn(ctx context.Context, keyName, name string, 
 	if err != nil {
 		return err
 	}
+	if !IssuerOK(ans.Issuer) {
+		return abandon(refuse(http.StatusBadGateway, "the console's address is not a plain https address, so personal sign-in was not turned on for %s", title))
+	}
 	secret := ans.ClientSecret
 	if secret == "" {
 		plain, err := g.secrets.OpenInternal(appSigninPurpose, id+"/"+ans.ClientID, sealed)
@@ -426,6 +445,13 @@ func (g *Gateway) turnBundleSigninOn(ctx context.Context, keyName, name string, 
 		}
 		secret = string(plain)
 		clear(plain)
+	}
+	if name == "gitea" && !cur.WantOn {
+		// Learnt again from the first account it makes: a source deleted
+		// while sign-in was off comes back under a new id.
+		if err := g.store.SetBundleSource(name, 0); err != nil {
+			return abandon(err)
+		}
 	}
 	if err := w.PutSigninSecret(ctx, name, ans.ClientID, secret); err != nil {
 		return abandon(refuse(http.StatusServiceUnavailable, "%s's sign-in settings could not be written into its namespace (%s). Try again in a minute.", title, sentenceOf(err)))
@@ -497,8 +523,10 @@ func (g *Gateway) bundleSigninReported(ctx context.Context, name, state string) 
 }
 
 // reconcileBundleSignin is reconcileSignin for building block name: the
-// console's client and the Secret go once the block is not to have them
-// (or is gone), and a change that never finished fails.
+// console's client and the Secret go once the block runs without them, a
+// change that never finished fails, and everything goes with the block.
+// The row itself stays until then: the accounts its sign-in made are kept
+// in line while it is off.
 func (g *Gateway) reconcileBundleSignin(ctx context.Context, c *doorClient, name string, row store.AppSignin, now time.Time) {
 	_, installed := g.registeredBundle(name)
 	switch {
@@ -507,10 +535,15 @@ func (g *Gateway) reconcileBundleSignin(ctx context.Context, c *doorClient, name
 		if row.ClientLive && (c == nil || !g.deleteAppClient(ctx, c, row.AppID)) {
 			return
 		}
+		if err := g.store.ForgetBundle(name); err != nil {
+			return
+		}
 		if err := g.store.DeleteAppSignin(row.AppID); err == nil {
 			g.markPeopleDirty()
 		}
-	case !row.WantOn && row.ClientLive && row.State != SigninTurningOff:
+	case !row.WantOn && row.ClientLive && row.State == SigninOff:
+		// Only once the block runs without them (state off): a block
+		// whose turn-off failed may still read the Secret.
 		if w := g.signinWriter(); w != nil {
 			if err := w.ClearSigninSecret(ctx, name); err != nil {
 				g.doorLog().WarnContext(ctx, "app accounts: a building block's sign-in Secret could not be cleared; trying again next minute", "kind", "door", "bundle", name, "err", sentenceOf(err))
@@ -544,8 +577,8 @@ func (g *Gateway) reconcileBundleSignin(ctx context.Context, c *doorClient, name
 // SetBundleRoles sets people's roles in building block name (a merge;
 // "team" takes a person's own role away). Everything is checked before
 // anything is saved, and nothing restarts: the console is sent the
-// people again, and the block takes the role at the person's next
-// sign-in.
+// people again; Gitea's accounts are changed through its API (the removal
+// queue), Jenkins takes the role at the person's next sign-in.
 func (g *Gateway) SetBundleRoles(ctx context.Context, keyName, name string, in map[string]string) (BundleView, error) {
 	if _, ok := g.signinBlocks()[name]; !ok {
 		return BundleView{}, refuse(http.StatusNotFound, "there is no building block %s that signs people in with Hatchyard", capText(name, 60))
@@ -590,23 +623,93 @@ func (g *Gateway) SetBundleRoles(ctx context.Context, keyName, name string, in m
 	return g.BundleView(ctx, name, true)
 }
 
-// --- switching people off inside a building block ---
+// --- keeping people in line inside a building block ---
+//
+// The accounts a block's sign-in made stay in the block when sign-in is
+// turned off, with their tokens and SSH keys, so the gateway keeps them in
+// line while the block is installed, on or off. Each person in it goes
+// through the removal queue (app_account_drops) whenever what the block
+// should hold for them changes: they left, their role changed, or they
+// came back after the gateway switched them off. The queue's run looks at
+// what holds now and brings the block in line, with the queue's back-off.
+//
+//   - Gitea: someone who may not sign in has their account switched off
+//     (prohibit_login); someone who may gets the admin flag and the yard
+//     team (developers or readers) of their role, and the lock lifted if
+//     the gateway set it. Only accounts of the "hatchyard" sign-in source
+//     are touched, matched by its id.
+//   - Jenkins: someone who may not sign in has their API tokens dropped.
+//     A role change reaches Jenkins at the person's next sign-in.
 
-// switchOffInBundle switches one person off inside building block name;
-// nil when they are off, may sign in again, or never had an account.
+// blockRole is the role member m has in a building block: their own role
+// there (own, by email), else their team role (a contributor reads).
+func blockRole(m DoorMember, own map[string]string) string {
+	if r, ok := own[strings.ToLower(m.Email)]; ok && r != AppRoleTeam {
+		return r
+	}
+	switch m.Role {
+	case AppRoleAdmin:
+		return AppRoleAdmin
+	case AppRoleDeveloper:
+		return AppRoleDeveloper
+	}
+	return AppRoleReader
+}
+
+// noteBlockRoles queues the people of block name (a, as bundleAsApp makes
+// it) whose account must change though they still may sign in: their
+// role is not the one the gateway last set, or the gateway switched them
+// off. Someone it has never seen is recorded with their role: sign-in
+// gives it to them.
+func (g *Gateway) noteBlockRoles(ctx context.Context, name string, a App, now map[int64]string, team []DoorMember) {
+	if name != "gitea" {
+		return
+	}
+	accs, err := g.store.BundleAccounts(name)
+	if err != nil {
+		g.doorLog().ErrorContext(ctx, "app accounts: the people kept in a building block could not be read", "kind", "door", "bundle", name, "err", err.Error())
+		return
+	}
+	for _, m := range team {
+		email, ok := now[m.ID]
+		if !ok {
+			continue
+		}
+		role := blockRole(m, a.Roles)
+		acc, seen := accs[m.ID]
+		switch {
+		case !seen:
+			err = g.store.SetBundleAccount(name, m.ID, store.BundleAccount{Role: role})
+		case acc.Locked || acc.Role != role:
+			err = g.store.AddAccountDrop(a.ID, m.ID, email)
+		}
+		if err != nil {
+			g.doorLog().ErrorContext(ctx, "app accounts: a person's change in a building block could not be queued", "kind", "door", "bundle", name, "account", m.ID, "err", err.Error())
+			return
+		}
+	}
+}
+
+// switchOffInBundle brings one person's account in building block name in
+// line (the removal queue's run); nil when it is, or they never signed in.
 func (g *Gateway) switchOffInBundle(ctx context.Context, name string, d store.AccountDrop) error {
 	if _, installed := g.registeredBundle(name); !installed {
 		return nil
 	}
-	if row, err := g.store.AppSignin(d.AppID); err == nil {
-		if _, back := row.People[d.AccountID]; back {
-			return nil // they may sign in again
-		}
+	row, err := g.store.AppSignin(d.AppID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
 	}
-	switch name {
-	case "gitea":
-		return g.giteaSwitchOff(ctx, d.AccountID)
-	case "jenkins":
+	if err != nil {
+		return err
+	}
+	_, may := row.People[d.AccountID]
+	switch {
+	case name == "gitea" && may:
+		return g.giteaKeepInLine(ctx, d.AccountID)
+	case name == "gitea":
+		return g.giteaSwitchOff(ctx, d.AccountID, d.Email)
+	case name == "jenkins" && !may:
 		return g.jenkinsSwitchOff(ctx, d.Email)
 	}
 	return nil
@@ -657,80 +760,228 @@ func (g *Gateway) blockAccess(ctx context.Context, name string) (base, auth stri
 	return base, prefix + string(v), nil
 }
 
-// giteaTeams are the teams of the yard organisation the roles map to:
-// developer writes, reader reads, both in every repository.
-var giteaTeams = []map[string]any{
-	{"name": "developers", "description": "Hatchyard sign-in: people with the Developer role. Write to every yard repository",
-		"permission": "write", "includes_all_repositories": true, "can_create_org_repo": true,
-		"units": []string{"repo.code", "repo.issues", "repo.pulls", "repo.releases", "repo.wiki", "repo.packages", "repo.projects"}},
-	{"name": "readers", "description": "Hatchyard sign-in: people with the Reader role. Read every yard repository",
-		"permission": "read", "includes_all_repositories": true, "can_create_org_repo": false,
-		"units": []string{"repo.code", "repo.issues", "repo.pulls", "repo.releases", "repo.wiki", "repo.packages", "repo.projects"}},
+// giteaTeam is one of the yard teams the roles map to.
+type giteaTeam struct {
+	Name, Permission, Description string
+	CanCreate                     bool
 }
 
-// ensureGiteaTeams makes the yard teams the roles map to, keeping those
-// that exist.
-func (g *Gateway) ensureGiteaTeams(ctx context.Context) error {
+// giteaTeams are the teams of the yard organisation the roles map to:
+// developer writes, reader reads, both in every repository.
+var giteaTeams = []giteaTeam{
+	{"developers", "write", "Hatchyard sign-in: people with the Developer role. Write to every yard repository", true},
+	{"readers", "read", "Hatchyard sign-in: people with the Reader role. Read every yard repository", false},
+}
+
+// giteaTeamUnits are the parts of a repository the two teams reach.
+var giteaTeamUnits = []string{"repo.code", "repo.issues", "repo.pulls", "repo.releases", "repo.wiki", "repo.packages", "repo.projects"}
+
+// ensureGiteaTeams makes the yard teams the roles map to and returns
+// their ids by name. A team of that name with other access (another
+// permission, or not every repository) is refused, never reused: people
+// would get what it gives.
+func (g *Gateway) ensureGiteaTeams(ctx context.Context) (map[string]int64, error) {
 	base, auth, err := g.blockAccess(ctx, "gitea")
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var have []struct {
+		ID         int64  `json:"id"`
+		Name       string `json:"name"`
+		Permission string `json:"permission"`
+		All        bool   `json:"includes_all_repositories"`
+	}
+	if err := g.appCallAuth(ctx, http.MethodGet, base+"/api/v1/orgs/"+giteaOrg+"/teams?limit=50", auth, nil, &have); err != nil {
+		return nil, fmt.Errorf("reading the yard teams: %w", err)
+	}
+	ids := map[string]int64{}
 	for _, t := range giteaTeams {
-		err := g.appCallAuth(ctx, http.MethodPost, base+"/api/v1/orgs/"+giteaOrg+"/teams", auth, t, nil)
-		if err != nil && !appAnswered(err, http.StatusConflict) && !appAnswered(err, http.StatusUnprocessableEntity) {
-			return fmt.Errorf("team %s: %w", t["name"], err)
+		i := slices.IndexFunc(have, func(h struct {
+			ID         int64  `json:"id"`
+			Name       string `json:"name"`
+			Permission string `json:"permission"`
+			All        bool   `json:"includes_all_repositories"`
+		}) bool {
+			return strings.EqualFold(h.Name, t.Name)
+		})
+		if i >= 0 {
+			h := have[i]
+			if h.Permission != t.Permission || !h.All {
+				return nil, refuse(http.StatusConflict, "Gitea's yard team %s already exists with other access (%s, every repository: %t), and personal sign-in would put people in it. Rename it or give it %s access to every repository in Gitea, then try again.",
+					t.Name, capText(h.Permission, 20), h.All, t.Permission)
+			}
+			ids[t.Name] = h.ID
+			continue
 		}
+		body := map[string]any{"name": t.Name, "description": t.Description, "permission": t.Permission,
+			"includes_all_repositories": true, "can_create_org_repo": t.CanCreate, "units": giteaTeamUnits}
+		var made struct {
+			ID int64 `json:"id"`
+		}
+		if err := g.appCallAuth(ctx, http.MethodPost, base+"/api/v1/orgs/"+giteaOrg+"/teams", auth, body, &made); err != nil {
+			return nil, fmt.Errorf("making team %s: %w", t.Name, err)
+		}
+		if made.ID == 0 {
+			return nil, fmt.Errorf("making team %s: Gitea did not say its id", t.Name)
+		}
+		ids[t.Name] = made.ID
 	}
-	return nil
+	return ids, nil
 }
 
 // giteaLoginRe is a Gitea account name the gateway sends back in a path.
 var giteaLoginRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,40}$`)
 
+// giteaUser is an account as Gitea's admin API lists it.
+type giteaUser struct {
+	Login         string `json:"login"`
+	LoginName     string `json:"login_name"`
+	SourceID      int64  `json:"source_id"`
+	Email         string `json:"email"`
+	ProhibitLogin bool   `json:"prohibit_login"`
+	IsAdmin       bool   `json:"is_admin"`
+}
+
+// giteaAccountOf is the account sign-in made for account (Gitea keeps the
+// sign-in's subject, the account id, as its login_name), of the hatchyard
+// source only. The source's id is learnt once, from an account whose
+// email is the person's (email, when known), and kept; without it nothing
+// is changed. found is false when they never signed in.
+func (g *Gateway) giteaAccountOf(ctx context.Context, base, auth string, account int64, email string) (u giteaUser, found bool, err error) {
+	sub := strconv.FormatInt(account, 10)
+	var users []giteaUser
+	q := url.Values{"login_name": {sub}, "limit": {"50"}}
+	if err := g.appCallAuth(ctx, http.MethodGet, base+"/api/v1/admin/users?"+q.Encode(), auth, nil, &users); err != nil {
+		return u, false, fmt.Errorf("finding the person's Gitea account: %w", err)
+	}
+	users = slices.DeleteFunc(users, func(x giteaUser) bool { return x.LoginName != sub || x.SourceID == 0 }) // local accounts: never
+	if len(users) == 0 {
+		return u, false, nil
+	}
+	src, err := g.store.BundleSource("gitea")
+	if err != nil {
+		return u, false, err
+	}
+	if src == 0 {
+		email = strings.ToLower(strings.TrimSpace(email))
+		i := slices.IndexFunc(users, func(x giteaUser) bool { return email != "" && strings.ToLower(x.Email) == email })
+		if i < 0 {
+			return u, false, errors.New("which of Gitea's sign-in sources is Hatchyard's is not known yet; it is learnt from an account the source made")
+		}
+		src = users[i].SourceID
+		if err := g.store.SetBundleSource("gitea", src); err != nil {
+			return u, false, err
+		}
+	}
+	i := slices.IndexFunc(users, func(x giteaUser) bool { return x.SourceID == src })
+	if i < 0 {
+		return u, false, nil
+	}
+	if !giteaLoginRe.MatchString(users[i].Login) {
+		return u, false, errors.New("Gitea sent an account name the gateway does not send back")
+	}
+	return users[i], true, nil
+}
+
+// giteaEdit changes account u (Gitea's edit needs its source and login
+// name again, or it would change them).
+func (g *Gateway) giteaEdit(ctx context.Context, base, auth string, u giteaUser, set map[string]any) error {
+	body := map[string]any{"source_id": u.SourceID, "login_name": u.LoginName}
+	maps.Copy(body, set)
+	return g.appCallAuth(ctx, http.MethodPatch, base+"/api/v1/admin/users/"+url.PathEscape(u.Login), auth, body, nil)
+}
+
 // giteaSwitchOff stops account's Gitea account from signing in
-// (prohibit_login). The account is the one sign-in made: Gitea keeps the
-// sign-in's subject, the person's account id, as its login_name, with
-// the source it came from. No account means they never signed in.
-func (g *Gateway) giteaSwitchOff(ctx context.Context, account int64) error {
+// (prohibit_login), and records that the gateway did, so only it lifts
+// the lock. An account already switched off is left as it is.
+func (g *Gateway) giteaSwitchOff(ctx context.Context, account int64, email string) error {
 	base, auth, err := g.blockAccess(ctx, "gitea")
 	if err != nil {
 		return err
 	}
-	sub := strconv.FormatInt(account, 10)
-	var users []struct {
-		Login         string `json:"login"`
-		LoginName     string `json:"login_name"`
-		SourceID      int64  `json:"source_id"`
-		ProhibitLogin bool   `json:"prohibit_login"`
+	u, found, err := g.giteaAccountOf(ctx, base, auth, account, email)
+	if err != nil || !found || u.ProhibitLogin {
+		return err
 	}
-	q := url.Values{"login_name": {sub}, "limit": {"50"}}
-	if err := g.appCallAuth(ctx, http.MethodGet, base+"/api/v1/admin/users?"+q.Encode(), auth, nil, &users); err != nil {
-		return fmt.Errorf("finding the person's Gitea account: %w", err)
+	if err := g.giteaEdit(ctx, base, auth, u, map[string]any{"prohibit_login": true}); err != nil {
+		return fmt.Errorf("switching the Gitea account off: %w", err)
 	}
-	for _, u := range users {
-		if u.LoginName != sub || u.SourceID == 0 {
-			continue // a local account, never one sign-in made
+	accs, err := g.store.BundleAccounts("gitea")
+	if err != nil {
+		return err
+	}
+	acc := accs[account]
+	acc.Locked = true
+	return g.store.SetBundleAccount("gitea", account, acc)
+}
+
+// giteaKeepInLine gives account's Gitea account what their role holds now
+// (team and own role read again): Gitea admin for admin; developer or
+// reader in the yard team of that name and out of the other (an admin is
+// in neither); and the lock lifted when the gateway set it. No restart.
+func (g *Gateway) giteaKeepInLine(ctx context.Context, account int64) error {
+	team, err := g.DoorMembers(ctx)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(team, func(m DoorMember) bool { return m.ID == account })
+	if i < 0 {
+		return nil // gone again: the next push queues them
+	}
+	m := team[i]
+	own, err := g.store.BundleRoles("gitea")
+	if err != nil {
+		return err
+	}
+	role := blockRole(m, own)
+	accs, err := g.store.BundleAccounts("gitea")
+	if err != nil {
+		return err
+	}
+	acc := accs[account]
+	base, auth, err := g.blockAccess(ctx, "gitea")
+	if err != nil {
+		return err
+	}
+	u, found, err := g.giteaAccountOf(ctx, base, auth, account, m.Email)
+	if err != nil {
+		return err
+	}
+	if found {
+		set := map[string]any{"admin": role == AppRoleAdmin}
+		if acc.Locked {
+			set["prohibit_login"] = false
 		}
-		if u.ProhibitLogin {
-			return nil
+		if err := g.giteaEdit(ctx, base, auth, u, set); err != nil {
+			return fmt.Errorf("changing the Gitea account: %w", err)
 		}
-		if !giteaLoginRe.MatchString(u.Login) {
-			return errors.New("Gitea sent an account name the gateway does not send back")
+		ids, err := g.ensureGiteaTeams(ctx)
+		if err != nil {
+			return err
 		}
-		// Gitea's edit needs the account's source and login name again,
-		// or it would change them.
-		body := map[string]any{"source_id": u.SourceID, "login_name": u.LoginName, "prohibit_login": true}
-		if err := g.appCallAuth(ctx, http.MethodPatch, base+"/api/v1/admin/users/"+url.PathEscape(u.Login), auth, body, nil); err != nil {
-			return fmt.Errorf("switching the Gitea account off: %w", err)
+		for _, t := range giteaTeams {
+			in := (t.Name == "developers" && role == AppRoleDeveloper) || (t.Name == "readers" && role == AppRoleReader)
+			method := http.MethodDelete
+			if in {
+				method = http.MethodPut
+			}
+			p := fmt.Sprintf("%s/api/v1/teams/%d/members/%s", base, ids[t.Name], url.PathEscape(u.Login))
+			if err := g.appCallAuth(ctx, method, p, auth, nil, nil); err != nil {
+				return fmt.Errorf("changing team %s: %w", t.Name, err)
+			}
 		}
 	}
-	return nil
+	// Not found: they never signed in, and sign-in gives them the role.
+	return g.store.SetBundleAccount("gitea", account, store.BundleAccount{Role: role})
 }
 
 // jenkinsSwitchOff drops every API token of the person's Jenkins user
-// (the user is named by their email: casc userNameField email), through
-// Jenkins' own revokeAll call (ApiTokenProperty.DescriptorImpl,
-// Overall/Administer). No user means they never signed in.
+// (the user is named by their email: casc userNameField email). A user
+// Jenkins does not know never signed in. The tokens go through Jenkins'
+// own web method ApiTokenProperty.DescriptorImpl.doRevokeAll (core
+// 2.580.3, core/src/main/java/jenkins/security/ApiTokenProperty.java:
+// @RequirePOST, Overall/Administer), the one the user's settings page
+// calls.
 func (g *Gateway) jenkinsSwitchOff(ctx context.Context, email string) error {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if email == "" {
@@ -743,10 +994,17 @@ func (g *Gateway) jenkinsSwitchOff(ctx context.Context, email string) error {
 	if err != nil {
 		return err
 	}
-	u := base + "/user/" + url.PathEscape(email) + "/descriptorByName/jenkins.security.ApiTokenProperty/revokeAll"
-	err = g.appCallAuth(ctx, http.MethodPost, u, auth, nil, nil)
+	user := base + "/user/" + url.PathEscape(email)
+	err = g.appCallAuth(ctx, http.MethodGet, user+"/api/json?tree=id", auth, nil, nil)
 	if appAnswered(err, http.StatusNotFound) {
-		return nil
+		return nil // never signed in
+	}
+	if err != nil {
+		return fmt.Errorf("finding the person's Jenkins user: %w", err)
+	}
+	err = g.appCallAuth(ctx, http.MethodPost, user+"/descriptorByName/jenkins.security.ApiTokenProperty/revokeAll", auth, nil, nil)
+	if appAnswered(err, http.StatusBadRequest) {
+		return nil // doRevokeAll: the user has no API token store, so no token
 	}
 	if err != nil {
 		return fmt.Errorf("dropping the person's Jenkins API tokens: %w", err)

@@ -42,11 +42,15 @@ func (f *fakeSigninSecrets) ClearSigninSecret(_ context.Context, ns string) erro
 
 // fakeBlocks is Gitea's and Jenkins' admin API, as the gateway calls it.
 type fakeBlocks struct {
-	mu     sync.Mutex
-	calls  []string
-	bodies []string
-	users  []map[string]any // Gitea's accounts
-	auth   []string
+	mu       sync.Mutex
+	calls    []string
+	bodies   []string
+	auth     []string
+	users    []map[string]any // Gitea's accounts
+	teams    []map[string]any // yard's teams
+	teamPOST int              // the answer to making a team, 0: 201
+	jusers   []string         // Jenkins' users
+	revoke   int              // the answer to revokeAll, 0: 200
 }
 
 const (
@@ -68,11 +72,18 @@ func newBlockHarness(t *testing.T) *blockHarness {
 	h.acc = h.fakeAccounts(t)
 	h.sec = &fakeSigninSecrets{}
 	h.g.SetSigninSecrets(h.sec)
-	fb := &fakeBlocks{users: []map[string]any{
-		{"login": "cy", "login_name": "3", "source_id": 2, "prohibit_login": false},
-		// A local account whose login name is the same text: never touched.
-		{"login": "three", "login_name": "3", "source_id": 0, "prohibit_login": false},
-	}}
+	fb := &fakeBlocks{
+		users: []map[string]any{
+			{"login": "cy", "login_name": "3", "source_id": 2, "email": "cy@example.com", "prohibit_login": false},
+			// A local account whose login name is the same text: never touched.
+			{"login": "three", "login_name": "3", "source_id": 0, "email": "cy@example.com", "prohibit_login": false},
+			// Another source's account with the same subject: never touched.
+			{"login": "cy-other", "login_name": "3", "source_id": 9, "email": "cy@example.test", "prohibit_login": false},
+		},
+		// readers was made by the setup job already.
+		teams:  []map[string]any{{"id": 12, "name": "readers", "permission": "read", "includes_all_repositories": true}},
+		jusers: []string{"cy@example.com"},
+	}
 	h.blocks = fb
 	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -82,15 +93,21 @@ func newBlockHarness(t *testing.T) *blockHarness {
 		fb.bodies = append(fb.bodies, string(b))
 		fb.auth = append(fb.auth, r.Header.Get("Authorization"))
 		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v1/orgs/yard/teams":
+			json.NewEncoder(w).Encode(fb.teams)
 		case r.Method == "POST" && r.URL.Path == "/api/v1/orgs/yard/teams":
-			if strings.Contains(string(b), `"name":"readers"`) {
-				w.WriteHeader(http.StatusUnprocessableEntity) // made by the setup job already
+			if fb.teamPOST != 0 {
+				w.WriteHeader(fb.teamPOST)
 				return
 			}
+			var in map[string]any
+			json.Unmarshal(b, &in)
+			in["id"] = 10 + len(fb.teams)
+			fb.teams = append(fb.teams, in)
 			w.WriteHeader(http.StatusCreated)
-			w.Write([]byte(`{}`))
+			json.NewEncoder(w).Encode(in)
 		case r.Method == "GET" && r.URL.Path == "/api/v1/admin/users":
-			var out []map[string]any
+			out := []map[string]any{}
 			for _, u := range fb.users {
 				if u["login_name"] == r.URL.Query().Get("login_name") {
 					out = append(out, u)
@@ -98,10 +115,27 @@ func newBlockHarness(t *testing.T) *blockHarness {
 			}
 			json.NewEncoder(w).Encode(out)
 		case r.Method == "PATCH" && strings.HasPrefix(r.URL.Path, "/api/v1/admin/users/"):
+			var in map[string]any
+			json.Unmarshal(b, &in)
+			for _, u := range fb.users {
+				if "/api/v1/admin/users/"+u["login"].(string) == r.URL.Path {
+					if v, ok := in["prohibit_login"]; ok {
+						u["prohibit_login"] = v
+					}
+				}
+			}
+			w.Write([]byte(`{}`))
+		case (r.Method == "PUT" || r.Method == "DELETE") && strings.HasPrefix(r.URL.Path, "/api/v1/teams/"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/user/") && strings.HasSuffix(r.URL.Path, "/api/json"):
+			if !slices.Contains(fb.jusers, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/user/"), "/api/json")) {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			w.Write([]byte(`{}`))
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/descriptorByName/jenkins.security.ApiTokenProperty/revokeAll"):
-			if strings.HasPrefix(r.URL.Path, "/user/ben@") {
-				w.WriteHeader(http.StatusNotFound) // never signed in
+			if fb.revoke != 0 {
+				w.WriteHeader(fb.revoke)
 				return
 			}
 			w.WriteHeader(http.StatusOK)
@@ -117,6 +151,33 @@ func newBlockHarness(t *testing.T) *blockHarness {
 		"jenkins": {Revision: 9, Host: "jenkins", RedirectPaths: []string{"/securityRealm/finishLogin"}, StartPath: "/securityRealm/commenceLogin"},
 	}
 	return h
+}
+
+// since are the calls to the blocks after the first n.
+func (h *blockHarness) since(n int) []string { return h.took()[n:] }
+
+// body is the body of the i-th call to the blocks.
+func (h *blockHarness) body(i int) map[string]any {
+	h.blocks.mu.Lock()
+	defer h.blocks.mu.Unlock()
+	var m map[string]any
+	json.Unmarshal([]byte(h.blocks.bodies[i]), &m)
+	return m
+}
+
+// leave takes member id off the team; join puts m on it.
+func (h *blockHarness) leave(id int64) {
+	h.console.mu.Lock()
+	h.console.members = slices.DeleteFunc(h.console.members, func(m DoorMember) bool { return m.ID == id })
+	h.console.mu.Unlock()
+	h.g.door.members.reset()
+}
+
+func (h *blockHarness) join(m DoorMember) {
+	h.console.mu.Lock()
+	h.console.members = append(h.console.members, m)
+	h.console.mu.Unlock()
+	h.g.door.members.reset()
 }
 
 // install registers building block name at revision rev, with a tool
@@ -185,7 +246,7 @@ func TestBundleSigninOnAndOff(t *testing.T) {
 	if code != http.StatusAccepted || signinOf(t, m)["state"] != SigninTurningOn {
 		t.Fatalf("turn on: %d %s", code, raw)
 	}
-	if got := h.took(); !slices.Equal(got, []string{"POST /api/v1/orgs/yard/teams", "POST /api/v1/orgs/yard/teams"}) {
+	if got := h.took(); !slices.Equal(got, []string{"GET /api/v1/orgs/yard/teams?limit=50", "POST /api/v1/orgs/yard/teams"}) {
 		t.Fatalf("gitea calls: %v", got)
 	}
 	if h.blocks.auth[0] != "token "+giteaToken {
@@ -483,8 +544,9 @@ func TestBundleRemovalSwitchesPeopleOff(t *testing.T) {
 	want := []string{
 		"GET /api/v1/admin/users?limit=50&login_name=2",
 		"GET /api/v1/admin/users?limit=50&login_name=3",
+		"GET /user/ben@example.com/api/json?tree=id",
+		"GET /user/cy@example.com/api/json?tree=id",
 		"PATCH /api/v1/admin/users/cy",
-		"POST /user/ben@example.com/descriptorByName/jenkins.security.ApiTokenProperty/revokeAll",
 		"POST /user/cy@example.com/descriptorByName/jenkins.security.ApiTokenProperty/revokeAll",
 	}
 	if !slices.Equal(got, want) {
@@ -499,11 +561,14 @@ func TestBundleRemovalSwitchesPeopleOff(t *testing.T) {
 				t.Errorf("patch: %s", h.blocks.bodies[i])
 			}
 		}
-		if strings.Contains(c, "revokeAll") && h.blocks.auth[i] != "Basic "+jenkinsAuth {
+		if strings.Contains(c, "/user/") && h.blocks.auth[i] != "Basic "+jenkinsAuth {
 			t.Errorf("jenkins call without its admin access")
 		}
 	}
 	h.blocks.mu.Unlock()
+	if src, _ := h.g.store.BundleSource("gitea"); src != 2 {
+		t.Fatalf("source learnt: %d", src)
+	}
 	if ds := drops(t, h.doorHarness); len(ds) != 0 {
 		t.Fatalf("left queued: %+v", ds)
 	}

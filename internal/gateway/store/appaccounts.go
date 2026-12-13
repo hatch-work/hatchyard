@@ -284,3 +284,69 @@ func (s *Store) UpdateBundleRoles(bundle string, change func(cur map[string]stri
 	}
 	return next, tx.Commit()
 }
+
+// BundleSource is the id of building block bundle's sign-in source, 0
+// when it is not known.
+func (s *Store) BundleSource(bundle string) (int64, error) {
+	var id int64
+	err := s.db.QueryRow(`SELECT source_id FROM bundle_signin_source WHERE bundle = ?`, bundle).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
+}
+
+// SetBundleSource records the id of building block bundle's sign-in
+// source; 0 forgets it.
+func (s *Store) SetBundleSource(bundle string, id int64) error {
+	if id == 0 {
+		_, err := s.db.Exec(`DELETE FROM bundle_signin_source WHERE bundle = ?`, bundle)
+		return err
+	}
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO bundle_signin_source (bundle, source_id) VALUES (?, ?)`, bundle, id)
+	return err
+}
+
+// BundleAccount is one person the gateway keeps in line inside a block.
+type BundleAccount struct {
+	Role   string
+	Locked bool
+}
+
+// BundleAccounts are the people the gateway keeps in line inside
+// building block bundle, by account id.
+func (s *Store) BundleAccounts(bundle string) (map[int64]BundleAccount, error) {
+	rows, err := s.db.Query(`SELECT account_id, role, locked FROM bundle_accounts WHERE bundle = ?`, bundle)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]BundleAccount{}
+	for rows.Next() {
+		var id int64
+		var a BundleAccount
+		if err := rows.Scan(&id, &a.Role, &a.Locked); err != nil {
+			return nil, err
+		}
+		out[id] = a
+	}
+	return out, rows.Err()
+}
+
+// SetBundleAccount records what the gateway set for one person inside
+// building block bundle.
+func (s *Store) SetBundleAccount(bundle string, account int64, a BundleAccount) error {
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO bundle_accounts (bundle, account_id, role, locked) VALUES (?, ?, ?, ?)`,
+		bundle, account, a.Role, a.Locked)
+	return err
+}
+
+// ForgetBundle drops what the gateway keeps about building block bundle's
+// accounts: its source and its people. Its roles stay.
+func (s *Store) ForgetBundle(bundle string) error {
+	if _, err := s.db.Exec(`DELETE FROM bundle_accounts WHERE bundle = ?`, bundle); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM bundle_signin_source WHERE bundle = ?`, bundle)
+	return err
+}

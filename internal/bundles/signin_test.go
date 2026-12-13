@@ -332,6 +332,17 @@ func TestJenkinsCascSignin(t *testing.T) {
 	if !strings.Contains(string(docker), `sed '/# hatchyard:local-realm:begin/,/# hatchyard:local-realm:end/d'`) {
 		t.Error("the Dockerfile does not make casc-signin the way this test does")
 	}
+	// One begin and one end, each counted on its own: two begins and no
+	// end would cut the rest of the file.
+	for _, m := range []string{"begin", "end"} {
+		check := `test "$(grep -c '# hatchyard:local-realm:` + m + `' /usr/share/jenkins/ref/casc/jenkins.yaml)" = 1`
+		if !strings.Contains(string(docker), check) {
+			t.Errorf("the Dockerfile does not check the %s marker on its own", m)
+		}
+		if n := strings.Count(string(base), "# hatchyard:local-realm:"+m); n != 1 {
+			t.Errorf("%s markers: %d", m, n)
+		}
+	}
 }
 
 // Both blocks make the empty sign-in Secret and let only the gateway's
@@ -424,6 +435,14 @@ func TestInstallerSignin(t *testing.T) {
 	if s, err := (&Installer{GW: gw}).signinFor(context.Background(), m)(); err != nil || s.On {
 		t.Fatalf("old gateway: %v %v", s, err)
 	}
+	// An issuer that is not a plain https address never reaches a template.
+	for _, bad := range []string{"http://console.example.test", `https://console.example.test/"$(id)"`, "https://console.example.test/a b"} {
+		s := signinOn
+		s.Issuer = bad
+		if got, err := (&Installer{GW: &signinGW{s: s}}).signinFor(context.Background(), m)(); err == nil || got.On {
+			t.Fatalf("%q: %v %v", bad, got, err)
+		}
+	}
 	gw = &signinGW{err: errors.New("the gateway answered 503")}
 	if _, err := (&Installer{GW: gw}).signinFor(context.Background(), m)(); err == nil {
 		t.Fatal("an error became off")
@@ -431,4 +450,94 @@ func TestInstallerSignin(t *testing.T) {
 	if _, err := (&Installer{GW: gw}).signinFor(context.Background(), &Manifest{Name: "argocd"})(); err == nil {
 		t.Fatal("a bundle without login read sign-in")
 	}
+}
+
+// Off, Gitea's first init container deletes a leftover sign-in source
+// named hatchyard, with fixed text only; on, it does not.
+func TestGiteaSigninSourceRemovedWhenOff(t *testing.T) {
+	_, off := renderBlockValues(t, "gitea", model.BundleSigninSettings{})
+	script, _ := off["initPreScript"].(string)
+	for _, want := range []string{
+		`[ -f "${GITEA_APP_INI}" ] || return 0`,
+		"gitea admin auth list --vertical-bars",
+		`$2 == "hatchyard" && $3 == "OAuth2" { print $1; exit }`,
+		`'' | *[!0-9]*) return 0 ;;`,
+		`gitea admin auth delete --id "$id"`,
+		"hatchyard_signin_off || true",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the script has no %q:\n%s", want, script)
+		}
+	}
+	// Fixed text: rendering it with other settings changes nothing.
+	raw, _ := os.ReadFile("../../bundles/gitea/values.yaml")
+	i := strings.Index(string(raw), "initPreScript: |")
+	j := strings.Index(string(raw)[i:], "{{- end }}")
+	if i < 0 || j < 0 || strings.Contains(string(raw)[i:i+j], "{{") {
+		t.Fatal("the script is not fixed text")
+	}
+	if _, on := renderBlockValues(t, "gitea", signinOn); on["initPreScript"] != nil {
+		t.Fatal("the source is deleted while sign-in is on")
+	}
+}
+
+// jenkinsSigninImage is the first image of the Jenkins building block
+// that carries casc-signin/ and the sign-in plugins: Jenkins 2.580.3,
+// build 5. A newer Jenkins version starts its builds at 1 again, and all
+// of them carry it.
+const jenkinsSigninImage = "2.580.3-5"
+
+// The image values.yaml pins must carry personal sign-in once the bundle
+// has a login block: turning it on with an older image fails to start.
+// Until the image is built and pinned this test fails, on purpose.
+func TestJenkinsImageCarriesSignin(t *testing.T) {
+	m, err := os.ReadFile("../../bundles/jenkins/hatchyard.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(m), "\nlogin:\n") {
+		t.Skip("the jenkins building block has no login block")
+	}
+	values, err := os.ReadFile("../../bundles/jenkins/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag := regexp.MustCompile(`(?m)^    tag: "([0-9.]+)-([0-9]+)[@"]`).FindSubmatch(values)
+	first := regexp.MustCompile(`^([0-9.]+)-([0-9]+)$`).FindStringSubmatch(jenkinsSigninImage)
+	if tag == nil {
+		t.Fatal("values.yaml has no tag <version>-<n>")
+	}
+	if c := compareVersions(string(tag[1]), first[1]); c > 0 {
+		return
+	} else if c == 0 && atoi(string(tag[2])) >= atoi(first[2]) {
+		return
+	}
+	t.Fatalf("values.yaml pins hatchyard-jenkins %s-%s, older than %s, the first image with personal sign-in; build and pin the image (docs/releasing.md, \"The Jenkins image\")",
+		tag[1], tag[2], jenkinsSigninImage)
+}
+
+func atoi(s string) int {
+	n := 0
+	for _, r := range s {
+		n = n*10 + int(r-'0')
+	}
+	return n
+}
+
+// compareVersions compares dotted numbers.
+func compareVersions(a, b string) int {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < max(len(as), len(bs)); i++ {
+		var x, y int
+		if i < len(as) {
+			x = atoi(as[i])
+		}
+		if i < len(bs) {
+			y = atoi(bs[i])
+		}
+		if x != y {
+			return x - y
+		}
+	}
+	return 0
 }

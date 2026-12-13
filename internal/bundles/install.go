@@ -21,6 +21,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/hatch-work/hatchyard/internal/config"
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/tools/openapi"
@@ -501,6 +502,10 @@ func (in *Installer) signinFor(ctx context.Context, m *Manifest) func() (model.B
 		}
 		if err != nil {
 			err = fmt.Errorf("whether personal sign-in is on for %s could not be read from the gateway: %w", m.Name, err)
+		} else if s.On && !gateway.IssuerOK(s.Issuer) {
+			// It goes into a URL and a chart's script: a plain https
+			// address only.
+			s, err = model.BundleSigninSettings{}, fmt.Errorf("the gateway gave %s a console address that is not a plain https address; nothing was changed", m.Name)
 		}
 		return s, err
 	}
