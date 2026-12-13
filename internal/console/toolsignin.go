@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
@@ -39,7 +40,8 @@ func (s *Server) toolSigninsOf(r *http.Request, in *Install) []*signinBox {
 	defer cancel()
 	var out []*signinBox
 	for _, name := range signinTools {
-		v, err := c.BundleSignIn(ctx, name)
+		bv, err := c.BundleSignIn(ctx, name)
+		v := bundleSignin(bv)
 		if err != nil || !signinAvailable(v) {
 			continue
 		}
@@ -97,7 +99,8 @@ func (s *Server) toolRoles(w http.ResponseWriter, r *http.Request, in *Install) 
 	again := func(status int, msg string) { s.renderSettings(w, r, status, in, msg, "", in.Name, nil) }
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
-	v, err := c.BundleSignIn(ctx, name)
+	bv, err := c.BundleSignIn(ctx, name)
+	v := bundleSignin(bv)
 	if err != nil || !signinAvailable(v) {
 		again(http.StatusConflict, "Personal sign-in is not available for "+title+". Nothing was changed.")
 		return
@@ -135,9 +138,10 @@ func (s *Server) toolPersonalSignIn(w http.ResponseWriter, r *http.Request, in *
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
-	v, err := c.BundleSignIn(ctx, name)
+	bv, err := c.BundleSignIn(ctx, name)
+	v := bundleSignin(bv)
 	if err != nil {
-		v = client.AppSignInView{}
+		v = signinView{}
 	}
 	if msg := signinRefusal(v, platformTitle(name)); msg != "" {
 		again(http.StatusConflict, msg)
@@ -149,7 +153,7 @@ func (s *Server) toolPersonalSignIn(w http.ResponseWriter, r *http.Request, in *
 	}
 	key := "bundle:" + name
 	s.audit(stateOf(r).account.ID, "tool_personal_signin", signinDetail(in.InstallID, key, on))
-	s.signinBusy.seen(in.ID, key, map[bool]string{true: client.SignInTurningOn, false: client.SignInTurningOff}[on], s.now())
+	s.signinBusy.seen(in.ID, key, map[bool]string{true: gateway.SigninTurningOn, false: gateway.SigninTurningOff}[on], s.now())
 	done := "signin-on"
 	if !on {
 		done = "signin-off"
@@ -170,9 +174,10 @@ func (s *Server) toolSignInURL(ctx context.Context, in *Install, name string, ur
 	}
 	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	defer cancel()
-	v, err := c.BundleSignIn(ctx, name)
-	if err != nil || !signinAvailable(v) || v.PersonalSignIn.State != client.SignInOn || !signinURLOK(v.SignInURL, urls) {
+	bv, err := c.BundleSignIn(ctx, name)
+	v := bundleSignin(bv)
+	if err != nil || !signinAvailable(v) || v.PS.State != gateway.SigninOn || !signinURLOK(v.URL, urls) {
 		return ""
 	}
-	return v.SignInURL
+	return v.URL
 }

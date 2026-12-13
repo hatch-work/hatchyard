@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
@@ -61,15 +62,15 @@ func (w *signinWatch) seen(ws, key, state string, now time.Time) {
 	defer w.mu.Unlock()
 	e := w.m[ws][key]
 	switch {
-	case state == client.SignInFailed && e != nil:
+	case state == gateway.SigninFailed && e != nil:
 		e.state = state
-	case !client.SignInBusy(state):
+	case !signinChanging(state):
 		delete(w.m[ws], key)
 		if len(w.m[ws]) == 0 {
 			delete(w.m, ws)
 		}
 	case e != nil:
-		if !client.SignInBusy(e.state) {
+		if !signinChanging(e.state) {
 			// Tried again after it failed: a new change.
 			e.first = now
 		}
@@ -110,7 +111,7 @@ func (w *signinWatch) live(ws string, now time.Time) ([]string, map[string]strin
 			delete(w.m[ws], k)
 			continue
 		}
-		if age > signinWatchFor || !client.SignInBusy(e.state) {
+		if age > signinWatchFor || !signinChanging(e.state) {
 			continue
 		}
 		keys = append(keys, k)
@@ -145,17 +146,21 @@ func (s *Server) signinFresh(ctx context.Context, in *Install, c *client.Client,
 	keys, _ := s.signinBusy.live(in.ID, now)
 	for _, k := range keys {
 		var (
-			sv  client.AppSignInView
+			sv  signinView
 			err error
 		)
 		if name, ok := strings.CutPrefix(k, "bundle:"); ok {
-			sv, err = c.BundleSignIn(ctx, name)
+			var bv client.BundleSignInView
+			bv, err = c.BundleSignIn(ctx, name)
+			sv = bundleSignin(bv)
 		} else {
-			sv, err = c.AppSignIn(ctx, k)
+			var a gateway.App
+			a, err = c.App(ctx, k)
+			sv = appSignin(a)
 		}
 		state := ""
-		if err == nil && sv.PersonalSignIn != nil {
-			state = sv.PersonalSignIn.State
+		if err == nil && sv.PS != nil {
+			state = sv.PS.State
 		}
 		s.signinBusy.seen(in.ID, k, state, now)
 	}

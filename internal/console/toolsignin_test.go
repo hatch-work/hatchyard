@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
 // toolTeam is a workspace with a domain, Gitea installed, a team admin
@@ -64,7 +64,7 @@ func TestToolSignInHiddenOnAnOlderGateway(t *testing.T) {
 // With the routes, Gitea gets roles, the sign-in control and Open.
 func TestToolSignInWorks(t *testing.T) {
 	f := newToolTeam(t)
-	f.g.setSignIn("bundle:gitea", &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOff},
+	f.g.setSignIn("bundle:gitea", &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninOff},
 		Roles: map[string]string{"dev@example.test": "reader"}})
 	path := "/installs/" + f.id + "/edit"
 	page := f.admin.do("GET", path, nil).Body.String()
@@ -139,7 +139,7 @@ func TestToolSignInWorks(t *testing.T) {
 		{"https://gitea.example.net/user/oauth2/hatchyard", home},
 		{strings.Replace(home, "https://", "http://", 1) + "/user/oauth2/hatchyard", home},
 	} {
-		f.g.setSignIn("bundle:gitea", &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOn}, URL: c.url})
+		f.g.setSignIn("bundle:gitea", &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninOn}, URL: c.url})
 		if rec := f.dev.do("GET", "/installs/"+f.id+"/open/gitea", nil); rec.Code != http.StatusFound || rec.Header().Get("Location") != c.want {
 			t.Errorf("open with %q: %d %q, want %q", c.url, rec.Code, rec.Header().Get("Location"), c.want)
 		}
@@ -150,7 +150,7 @@ func TestToolSignInWorks(t *testing.T) {
 // plain words that it is not there yet.
 func TestToolSignInNotYetOnThisServer(t *testing.T) {
 	f := newToolTeam(t)
-	f.g.setSignIn("bundle:gitea", &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOff}, noWrite: true})
+	f.g.setSignIn("bundle:gitea", &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninOff}, noWrite: true})
 	path := "/installs/" + f.id + "/edit"
 	for route, form := range map[string]url.Values{
 		"personal-signin": {"on": {"true"}, "confirm": {"yes"}},
@@ -172,13 +172,13 @@ func TestToolSignInSettingsRefreshes(t *testing.T) {
 	if page := f.admin.do("GET", path, nil).Body.String(); strings.Contains(page, "data-fresh=") {
 		t.Fatal("a freshness line without a tool card")
 	}
-	f.g.setSignIn("bundle:gitea", &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInTurningOn}})
+	f.g.setSignIn("bundle:gitea", &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninTurningOn}})
 	page := f.admin.do("GET", path, nil).Body.String()
 	if !strings.Contains(page, `data-fresh="/installs/`+f.id+`/fresh"`) || !strings.Contains(page, `data-live id="signin-live-gitea"`) ||
 		!strings.Contains(page, `class="card card-narrow tool-signin"`) {
 		t.Fatalf("settings: %s", between(page, `id="tool-gitea"`, "</section>"))
 	}
-	if keys, states := f.e.srv.signinBusy.live(f.id, f.e.clock.Now()); !slices.Equal(keys, []string{"bundle:gitea"}) || states["bundle:gitea"] != client.SignInTurningOn {
+	if keys, states := f.e.srv.signinBusy.live(f.id, f.e.clock.Now()); !slices.Equal(keys, []string{"bundle:gitea"}) || states["bundle:gitea"] != gateway.SigninTurningOn {
 		t.Fatalf("watched %v %v", keys, states)
 	}
 }

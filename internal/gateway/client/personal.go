@@ -10,15 +10,15 @@ package client
 //     email that is not a team member is refused with 400.
 //   - GET /api/apps/{id} adds "roles" (the overrides only),
 //     "personal_signin" {available, state, message} and "signin_url"
-//     (when the state is "on").
+//     (when the state is "on"): gateway.App has them.
 //   - POST /api/apps/{id}/personal-signin {"on": bool} answers 202 with
 //     the app, or 409 when the app cannot change now.
 //   - The same under /api/bundles/{name} for gitea and jenkins. Those may
 //     answer 404 (or 405) until the gateway has them: that is
 //     ErrNoPersonalSignIn, "not available yet", not a failure.
 //
-// These types live here, not on gateway.App, which belongs to the
-// gateway's side.
+// gateway.App carries an app's fields; BundleSignInView is the same for a
+// building block, which has no type of its own for them yet.
 
 import (
 	"context"
@@ -29,53 +29,18 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
-// The states of personal sign-in (PersonalSignIn.State).
-const (
-	SignInOff        = "off"
-	SignInTurningOn  = "turning_on"
-	SignInOn         = "on"
-	SignInTurningOff = "turning_off"
-	SignInFailed     = "failed"
-)
-
-// The roles a person may have on an app (SetAppRoles). RoleTeam removes
-// the person's own role: they get their team role.
-const (
-	AppRoleAdmin     = "admin"
-	AppRoleDeveloper = "developer"
-	AppRoleReader    = "reader"
-	AppRoleTeam      = "team"
-)
-
 // ErrNoPersonalSignIn is a building block's routes answering 404 or 405:
 // the gateway does not have them yet. It is ErrNotFound too.
 var ErrNoPersonalSignIn = fmt.Errorf("%w: personal sign-in is not available on this server yet", ErrNotFound)
 
-// PersonalSignIn is personal sign-in's state on an app or a building
-// block. Available is false for one that cannot do it. Message is the
-// gateway's sentence for a failed change.
-type PersonalSignIn struct {
-	Available bool   `json:"available"`
-	State     string `json:"state"`
-	Message   string `json:"message,omitempty"`
-}
-
-// AppSignInView is what a read of an app or building block says about
-// personal sign-in. PersonalSignIn is nil from a gateway older than it,
-// which hides the feature. Roles lists only the people with a role of
-// their own, by email. SignInURL is the app's own sign-in address, set
-// only while the state is "on".
-type AppSignInView struct {
-	Roles          map[string]string `json:"roles,omitempty"`
-	PersonalSignIn *PersonalSignIn   `json:"personal_signin,omitempty"`
-	SignInURL      string            `json:"signin_url,omitempty"`
-}
-
-// AppRolesPatched is the answer to SetAppRoles: the app as saved
-// (gateway.AppPatched), with its roles.
-type AppRolesPatched struct {
-	gateway.AppPatched
-	Roles map[string]string `json:"roles,omitempty"`
+// BundleSignInView is what a read of a building block says about
+// personal sign-in, in the same fields as gateway.App: PersonalSignin is
+// nil from a gateway older than it, Roles lists only the people with a
+// role of their own, by email, and SigninURL is set only while it is on.
+type BundleSignInView struct {
+	Roles          map[string]string          `json:"roles"`
+	PersonalSignin *gateway.AppPersonalSignin `json:"personal_signin,omitempty"`
+	SigninURL      string                     `json:"signin_url,omitempty"`
 }
 
 // rolesInput is the body of a role change.
@@ -89,20 +54,13 @@ type signInInput struct {
 }
 
 // SetAppRoles sets people's roles on an app with PATCH /api/apps/{id}
-// {"roles": {email: role}}. Only the people sent change; AppRoleTeam
-// gives one their team role back. An email that is not on the team is
-// refused with 400 and the gateway's plain reason (RefusalText).
-func (c *Client) SetAppRoles(ctx context.Context, id string, roles map[string]string) (AppRolesPatched, error) {
-	var out AppRolesPatched
+// {"roles": {email: role}}. Only the people sent change;
+// gateway.AppRoleTeam gives one their team role back. An email that is
+// not on the team is refused with 400 and the gateway's plain reason
+// (RefusalText). The answer's App.Roles are the roles after it.
+func (c *Client) SetAppRoles(ctx context.Context, id string, roles map[string]string) (gateway.AppPatched, error) {
+	var out gateway.AppPatched
 	err := c.do(ctx, http.MethodPatch, "/api/apps/"+url.PathEscape(id), rolesInput{nonNil(roles)}, &out)
-	return out, err
-}
-
-// AppSignIn reads an app's roles, personal sign-in and sign-in address
-// with GET /api/apps/{id}. ErrNotFound when there is no such app.
-func (c *Client) AppSignIn(ctx context.Context, id string) (AppSignInView, error) {
-	var out AppSignInView
-	err := c.do(ctx, http.MethodGet, "/api/apps/"+url.PathEscape(id), nil, &out)
 	return out, err
 }
 
@@ -118,17 +76,17 @@ func (c *Client) SetPersonalSignIn(ctx context.Context, id string, on bool) erro
 // SetBundleRoles is SetAppRoles for a building block (gitea, jenkins),
 // with PATCH /api/bundles/{name}. ErrNoPersonalSignIn when the gateway
 // does not have the route yet.
-func (c *Client) SetBundleRoles(ctx context.Context, name string, roles map[string]string) (AppSignInView, error) {
-	var out AppSignInView
+func (c *Client) SetBundleRoles(ctx context.Context, name string, roles map[string]string) (BundleSignInView, error) {
+	var out BundleSignInView
 	err := c.do(ctx, http.MethodPatch, "/api/bundles/"+url.PathEscape(name), rolesInput{nonNil(roles)}, &out)
 	return out, notYet(err)
 }
 
-// BundleSignIn is AppSignIn for a building block, with GET
+// BundleSignIn reads a building block's personal sign-in with GET
 // /api/bundles/{name}. ErrNoPersonalSignIn when the gateway does not have
 // the route yet, or the block is not installed.
-func (c *Client) BundleSignIn(ctx context.Context, name string) (AppSignInView, error) {
-	var out AppSignInView
+func (c *Client) BundleSignIn(ctx context.Context, name string) (BundleSignInView, error) {
+	var out BundleSignInView
 	err := c.do(ctx, http.MethodGet, "/api/bundles/"+url.PathEscape(name), nil, &out)
 	return out, notYet(err)
 }
@@ -156,7 +114,3 @@ func nonNil(m map[string]string) map[string]string {
 	}
 	return m
 }
-
-// SignInBusy reports whether a personal sign-in state is a change on its
-// way (turning on or off).
-func SignInBusy(state string) bool { return state == SignInTurningOn || state == SignInTurningOff }

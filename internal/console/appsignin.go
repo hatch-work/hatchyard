@@ -37,9 +37,29 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
-// errSignInSkipped stands for a read of personal sign-in that was not
-// made (a removed app).
-var errSignInSkipped = errors.New("not read")
+// signinView is personal sign-in as the gateway gave it, for an app
+// (gateway.App) or a building block (client.BundleSignInView): PS is nil
+// from a gateway older than it.
+type signinView struct {
+	Roles map[string]string
+	PS    *gateway.AppPersonalSignin
+	URL   string
+}
+
+// appSignin is app a's personal sign-in.
+func appSignin(a gateway.App) signinView {
+	return signinView{Roles: a.Roles, PS: a.PersonalSignin, URL: a.SigninURL}
+}
+
+// bundleSignin is a building block's personal sign-in.
+func bundleSignin(v client.BundleSignInView) signinView {
+	return signinView{Roles: v.Roles, PS: v.PersonalSignin, URL: v.SigninURL}
+}
+
+// signinChanging says whether a state is a change on its way.
+func signinChanging(state string) bool {
+	return state == gateway.SigninTurningOn || state == gateway.SigninTurningOff
+}
 
 // maxRoleChanges is the most roles one save may send (the gateway takes
 // at most 500).
@@ -105,7 +125,7 @@ func signinMessage(msg string) string {
 }
 
 // roleRow is one member's role inside the app: Role is the stored value
-// (client.AppRole*, "team" when they have none of their own) and Word how
+// (gateway.AppRole*, "team" when they have none of their own) and Word how
 // it reads ("Developer", "Team role (Reader)"). Options are the choices a
 // team admin has.
 type roleRow struct {
@@ -124,11 +144,11 @@ type roleOption struct {
 // appRoleWord is how an app role reads.
 func appRoleWord(role string) string {
 	switch role {
-	case client.AppRoleAdmin:
+	case gateway.AppRoleAdmin:
 		return "Admin"
-	case client.AppRoleDeveloper:
+	case gateway.AppRoleDeveloper:
 		return "Developer"
-	case client.AppRoleReader:
+	case gateway.AppRoleReader:
 		return "Reader"
 	}
 	return ""
@@ -139,16 +159,16 @@ func appRoleWord(role string) string {
 func teamRoleOnApp(teamRole string) string {
 	switch teamRole {
 	case string(RoleAdmin):
-		return client.AppRoleAdmin
+		return gateway.AppRoleAdmin
 	case string(RoleDeveloper):
-		return client.AppRoleDeveloper
+		return gateway.AppRoleDeveloper
 	}
-	return client.AppRoleReader
+	return gateway.AppRoleReader
 }
 
 // appRoleOK says whether role is one a person may be given.
 func appRoleOK(role string) bool {
-	return role == client.AppRoleTeam || appRoleWord(role) != ""
+	return role == gateway.AppRoleTeam || appRoleWord(role) != ""
 }
 
 // roleOf is a member's own role in roles (by email, in any case), or
@@ -159,20 +179,20 @@ func roleOf(roles map[string]string, email string) string {
 			return v
 		}
 	}
-	return client.AppRoleTeam
+	return gateway.AppRoleTeam
 }
 
 // signinAvailable says whether a read of an app answered with personal
 // sign-in, and the app can do it.
-func signinAvailable(v client.AppSignInView) bool {
-	return v.PersonalSignIn != nil && v.PersonalSignIn.Available
+func signinAvailable(v signinView) bool {
+	return v.PS != nil && v.PS.Available
 }
 
 // signinBoxOf draws the personal sign-in part for app a from the read v
 // (err its error), or nil when it is hidden: the read failed, the
 // gateway is older than the feature, or the app cannot do it.
-func (s *Server) signinBoxOf(r *http.Request, in *Install, a gateway.App, ours bool, v client.AppSignInView, err error) *signinBox {
-	if err != nil || !signinAvailable(v) || appGone(a.State) || !isInstallID(a.ID) {
+func (s *Server) signinBoxOf(r *http.Request, in *Install, a gateway.App, ours bool, v signinView) *signinBox {
+	if !signinAvailable(v) || appGone(a.State) || !isInstallID(a.ID) {
 		return nil
 	}
 	b := &signinBox{App: shorten(a.Name), Action: "/installs/" + in.ID + "/apps/" + a.ID, CSRF: stateOf(r).session.CSRF,
@@ -186,8 +206,8 @@ func (s *Server) signinBoxOf(r *http.Request, in *Install, a gateway.App, ours b
 // the app or building block key (an app id or "bundle:<name>") of in, on
 // the page at page, and records the state for the freshness poll
 // (signinWatch).
-func (s *Server) signinStateOf(r *http.Request, b *signinBox, in *Install, key string, v client.AppSignInView, page string) {
-	ps := *v.PersonalSignIn
+func (s *Server) signinStateOf(r *http.Request, b *signinBox, in *Install, key string, v signinView, page string) {
+	ps := *v.PS
 	b.Cancel = page
 	// The gateway's sentence shows in every state: an app may need an
 	// upgrade first, for example, while it is still off.
@@ -196,13 +216,13 @@ func (s *Server) signinStateOf(r *http.Request, b *signinBox, in *Install, key s
 	}
 	turnOn, turnOff := true, true
 	switch ps.State {
-	case client.SignInOn:
+	case gateway.SigninOn:
 		b.Word, turnOn = "On", false
-	case client.SignInTurningOn:
+	case gateway.SigninTurningOn:
 		b.Word, b.Busy = "Turning on…", true
-	case client.SignInTurningOff:
+	case gateway.SigninTurningOff:
 		b.Word, b.Busy = "Turning off…", true
-	case client.SignInFailed:
+	case gateway.SigninFailed:
 		b.Failed = true
 		if b.Message == "" {
 			b.Message = "Personal sign-in could not be changed."
@@ -244,24 +264,24 @@ func (s *Server) signinStateOf(r *http.Request, b *signinBox, in *Install, key s
 // failedDirection is which change to offer after a failed one (turnOn,
 // turnOff; both when it cannot tell), and whether it is the same change
 // again (retry, "Try again"). The gateway's own words come first: a
-// sentence that says to turn it off (and on again, after the app's main
-// address moved) offers Turn off. Then the change last asked for here (the
+// sentence that says to turn it off and on again (the app's main address
+// moved) offers Turn off. Then the change last asked for here (the
 // audit log), the change this console last saw on its way, and a sign-in
 // address (it was on, so it was being turned off).
-func (s *Server) failedDirection(in *Install, key string, v client.AppSignInView) (turnOn, turnOff, retry bool) {
-	if v.PersonalSignIn != nil && strings.Contains(strings.ToLower(v.PersonalSignIn.Message), "turn off") {
+func (s *Server) failedDirection(in *Install, key string, v signinView) (turnOn, turnOff, retry bool) {
+	if v.PS != nil && strings.Contains(strings.ToLower(v.PS.Message), "off and on again") {
 		return false, true, false
 	}
 	if on, ok := s.store.lastSignInChange(in.InstallID, key); ok {
 		return on, !on, true
 	}
 	switch s.signinBusy.last(in.ID, key) {
-	case client.SignInTurningOn:
+	case gateway.SigninTurningOn:
 		return true, false, true
-	case client.SignInTurningOff:
+	case gateway.SigninTurningOff:
 		return false, true, true
 	}
-	if v.SignInURL != "" {
+	if v.URL != "" {
 		return false, true, true
 	}
 	return true, true, false
@@ -270,27 +290,21 @@ func (s *Server) failedDirection(in *Install, key string, v client.AppSignInView
 // signinOpen points app a's Open at its own sign-in address while
 // personal sign-in is on, and makes its admin login the emergency one,
 // for team admins only. v is the read of a (err its error).
-func (s *Server) signinOpen(r *http.Request, av *appView, a gateway.App, v client.AppSignInView, err error) {
+func (s *Server) signinOpen(r *http.Request, av *appView, a gateway.App, v signinView) {
 	av.LoginWord = "Admin login"
-	if err != nil && !errors.Is(err, errSignInSkipped) {
-		// Not known whether it is the emergency login: only team admins
-		// see it (fail closed).
-		av.LoginHidden = !s.canAdmin(r)
-		return
-	}
-	if err != nil || !signinInEffect(v) {
+	if !signinInEffect(v) {
 		return
 	}
 	av.LoginWord, av.Emergency, av.LoginHidden = "Emergency admin login", true, !s.canAdmin(r)
-	if av.OpenURL != "" && av.OpenURL != "#setup" && v.PersonalSignIn.State == client.SignInOn && signinURLOK(v.SignInURL, appURLs(a)) {
-		av.OpenURL = v.SignInURL
+	if av.OpenURL != "" && av.OpenURL != "#setup" && v.PS.State == gateway.SigninOn && signinURLOK(v.URL, appURLs(a)) {
+		av.OpenURL = v.URL
 	}
 }
 
 // signinInEffect says whether people sign in to the app as themselves:
 // personal sign-in is on, or still on while it turns off.
-func signinInEffect(v client.AppSignInView) bool {
-	return signinAvailable(v) && (v.PersonalSignIn.State == client.SignInOn || v.PersonalSignIn.State == client.SignInTurningOff)
+func signinInEffect(v signinView) bool {
+	return signinAvailable(v) && (v.PS.State == gateway.SigninOn || v.PS.State == gateway.SigninTurningOff)
 }
 
 // signinURLOK says whether raw, a sign-in address the gateway gave, may
@@ -362,12 +376,7 @@ func (s *Server) appPersonalSignIn(w http.ResponseWriter, r *http.Request, in *I
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
-	v, err := c.AppSignIn(ctx, a.ID)
-	if err != nil {
-		status, msg := s.appGatewayProblem(r, in, err)
-		s.renderApp(w, r, in, c, a, status, msg, "")
-		return
-	}
+	v := appSignin(a)
 	if msg := signinRefusal(v, shorten(a.Name)); msg != "" {
 		s.renderApp(w, r, in, c, a, http.StatusConflict, msg, "")
 		return
@@ -378,7 +387,7 @@ func (s *Server) appPersonalSignIn(w http.ResponseWriter, r *http.Request, in *I
 		return
 	}
 	s.audit(stateOf(r).account.ID, "app_personal_signin", signinDetail(in.InstallID, a.ID, on))
-	s.signinBusy.seen(in.ID, a.ID, map[bool]string{true: client.SignInTurningOn, false: client.SignInTurningOff}[on], s.now())
+	s.signinBusy.seen(in.ID, a.ID, map[bool]string{true: gateway.SigninTurningOn, false: gateway.SigninTurningOff}[on], s.now())
 	s.readsDrop(in.ID)
 	done := "signin-on"
 	if !on {
@@ -405,13 +414,13 @@ func signinOnOf(r *http.Request) (on, ok bool) {
 // signinRefusal is why personal sign-in cannot change now, from a read
 // just made, or "": it is not available, or a change is on its way (a
 // second click).
-func signinRefusal(v client.AppSignInView, name string) string {
+func signinRefusal(v signinView, name string) string {
 	switch {
 	case !signinAvailable(v):
 		return "Personal sign-in is not available for " + name + ". Nothing was changed."
-	case v.PersonalSignIn.State == client.SignInTurningOn:
+	case v.PS.State == gateway.SigninTurningOn:
 		return "Personal sign-in for " + name + " is already turning on. Wait until it is done."
-	case v.PersonalSignIn.State == client.SignInTurningOff:
+	case v.PS.State == gateway.SigninTurningOff:
 		return "Personal sign-in for " + name + " is already turning off. Wait until it is done."
 	}
 	return ""
@@ -450,11 +459,11 @@ func (s *Server) roleRowsOf(in *Install, roles map[string]string) []roleRow {
 		team := "Team role (" + appRoleWord(teamRoleOnApp(m.Role)) + ")"
 		row := roleRow{ID: m.ID, Name: name, Email: m.Email, Role: roleOf(roles, m.Email)}
 		row.Word = appRoleWord(row.Role)
-		if row.Role == client.AppRoleTeam {
+		if row.Role == gateway.AppRoleTeam {
 			row.Word = team
 		}
-		for _, o := range []roleOption{{client.AppRoleTeam, team, false}, {client.AppRoleAdmin, "Admin", false},
-			{client.AppRoleDeveloper, "Developer", false}, {client.AppRoleReader, "Reader", false}} {
+		for _, o := range []roleOption{{gateway.AppRoleTeam, team, false}, {gateway.AppRoleAdmin, "Admin", false},
+			{gateway.AppRoleDeveloper, "Developer", false}, {gateway.AppRoleReader, "Reader", false}} {
 			o.Selected = o.Value == row.Role
 			row.Options = append(row.Options, o)
 		}
@@ -482,12 +491,7 @@ func (s *Server) appRoles(w http.ResponseWriter, r *http.Request, in *Install) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
-	v, err := c.AppSignIn(ctx, a.ID)
-	if err != nil {
-		status, msg := s.appGatewayProblem(r, in, err)
-		s.renderApp(w, r, in, c, a, status, msg, "")
-		return
-	}
+	v := appSignin(a)
 	if !signinAvailable(v) {
 		s.renderApp(w, r, in, c, a, http.StatusConflict, "Personal sign-in is not available for "+shorten(a.Name)+". Nothing was changed.", "")
 		return

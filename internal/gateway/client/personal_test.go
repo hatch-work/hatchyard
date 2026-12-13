@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
@@ -74,7 +75,7 @@ type answer = struct {
 	body   string
 }
 
-// The app calls use the shapes' exact paths, methods and bodies.
+// The app calls use the shapes (an app's read is gateway.App, App)' exact paths, methods and bodies.
 func TestPersonalSignInAppCalls(t *testing.T) {
 	app := "/api/apps/" + logsAppID
 	c, got := shapesGateway(t, map[string]answer{
@@ -86,7 +87,7 @@ func TestPersonalSignInAppCalls(t *testing.T) {
 	ctx := context.Background()
 
 	res, err := c.SetAppRoles(ctx, logsAppID, map[string]string{"dev@example.com": "admin", "con@example.com": "team"})
-	if err != nil || res.App.ID != logsAppID || res.Roles["dev@example.com"] != "admin" {
+	if err != nil || res.App.ID != logsAppID || res.App.Roles["dev@example.com"] != "admin" {
 		t.Fatalf("roles: %+v %v", res, err)
 	}
 	if s := got()[0]; s.Method != "PATCH" || s.Path != app || !jsonEqual(t, s.Body, `{"roles":{"dev@example.com":"admin","con@example.com":"team"}}`) {
@@ -96,9 +97,9 @@ func TestPersonalSignInAppCalls(t *testing.T) {
 		t.Fatalf("no roles: %v %+v", err, got()[1])
 	}
 
-	v, err := c.AppSignIn(ctx, logsAppID)
-	if err != nil || v.PersonalSignIn == nil || !v.PersonalSignIn.Available || v.PersonalSignIn.State != client.SignInOn ||
-		v.SignInURL != "https://chat.example.com/oauth/oidc/login" || v.Roles["dev@example.com"] != "admin" {
+	v, err := c.App(ctx, logsAppID)
+	if err != nil || v.PersonalSignin == nil || !v.PersonalSignin.Available || v.PersonalSignin.State != gateway.SigninOn ||
+		v.SigninURL != "https://chat.example.com/oauth/oidc/login" || v.Roles["dev@example.com"] != "admin" {
 		t.Fatalf("read: %+v %v", v, err)
 	}
 	if s := got()[2]; s.Method != "GET" || s.Path != app || s.Body != "" {
@@ -125,8 +126,8 @@ func TestPersonalSignInOlderGatewayReadsNothing(t *testing.T) {
 	c, _ := shapesGateway(t, map[string]answer{
 		"GET /api/apps/" + logsAppID: {200, `{"id":"` + logsAppID + `","name":"chat"}`},
 	})
-	v, err := c.AppSignIn(context.Background(), logsAppID)
-	if err != nil || v.PersonalSignIn != nil || v.Roles != nil || v.SignInURL != "" {
+	v, err := c.App(context.Background(), logsAppID)
+	if err != nil || v.PersonalSignin != nil || len(v.Roles) != 0 || v.SigninURL != "" {
 		t.Fatalf("old: %+v %v", v, err)
 	}
 }
@@ -166,7 +167,7 @@ func TestPersonalSignInBundleCalls(t *testing.T) {
 	})
 	ctx := context.Background()
 	v, err := c.BundleSignIn(ctx, "gitea")
-	if err != nil || v.PersonalSignIn == nil || v.PersonalSignIn.State != client.SignInFailed || v.PersonalSignIn.Message != "Gitea did not start again." || v.Roles["dev@example.com"] != "reader" {
+	if err != nil || v.PersonalSignin == nil || v.PersonalSignin.State != gateway.SigninFailed || v.PersonalSignin.Message != "Gitea did not start again." || v.Roles["dev@example.com"] != "reader" {
 		t.Fatalf("read: %+v %v", v, err)
 	}
 	v, err = c.SetBundleRoles(ctx, "gitea", map[string]string{"dev@example.com": "developer"})

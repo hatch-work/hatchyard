@@ -12,14 +12,13 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
-	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
 // fakeSignIn is the fake gateway's personal sign-in and roles of one app
 // or building block, as the shapes doc has them.
 type fakeSignIn struct {
 	Roles map[string]string
-	PS    *client.PersonalSignIn
+	PS    *gateway.AppPersonalSignin
 	URL   string
 	// rolesRefuse, when set, refuses role changes with 400 and this;
 	// postRefuse refuses turning it on or off with 409 and this.
@@ -27,18 +26,9 @@ type fakeSignIn struct {
 	// roleSets are the role changes got; posts the on values posted.
 	roleSets []map[string]string
 	posts    []bool
-	// readsOK, when set, lets that many reads of the app through and
-	// fails the rest with 500; noWrite answers the building block's PATCH
-	// and POST with 404, as a gateway with only the read.
-	readsOK int
-	reads   int
+	// noWrite answers the building block's PATCH and POST with 404, as a
+	// gateway with only the read.
 	noWrite bool
-}
-
-// readFails counts a read of s and says whether it fails.
-func (s *fakeSignIn) readFails() bool {
-	s.reads++
-	return s.readsOK > 0 && s.reads > s.readsOK
 }
 
 // withSignIn is v (an app or a building block) as JSON with s's fields
@@ -91,7 +81,7 @@ func (s *fakeSignIn) changeRoles(in map[string]string) {
 		s.Roles = map[string]string{}
 	}
 	for k, v := range in {
-		if v == client.AppRoleTeam {
+		if v == gateway.AppRoleTeam {
 			delete(s.Roles, k)
 		} else {
 			s.Roles[k] = v
@@ -149,9 +139,9 @@ func (g *fakeGateway) postSignIn(w http.ResponseWriter, r *http.Request, s *fake
 		fakeJSON(w, map[string]string{"error": s.postRefuse})
 		return
 	}
-	s.PS.State, s.PS.Message, s.URL = client.SignInTurningOn, "", ""
+	s.PS.State, s.PS.Message, s.URL = gateway.SigninTurningOn, "", ""
 	if !*in.On {
-		s.PS.State = client.SignInTurningOff
+		s.PS.State = gateway.SigninTurningOff
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
@@ -229,7 +219,7 @@ func signinApp(t *testing.T, f *appTeam, state string) (string, string) {
 		a.AllowMode, a.AllowFrom = gateway.AllowAnyone, []gateway.AllowEntry{}
 		a.Access, a.MemberScope = gateway.AccessAnyone, gateway.MemberScopeTeam
 	})
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: state}})
+	f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: state}})
 	return appID, path
 }
 
@@ -244,8 +234,8 @@ func rolesPost(b *browser, path string, form url.Values) *controlResult {
 // contributor's team role reads as Reader.
 func TestRolesAdminSeesThePicker(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOff)
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOff},
+	appID, path := signinApp(t, f, gateway.SigninOff)
+	f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninOff},
 		Roles: map[string]string{"DEV@example.test": "admin"}})
 	card := reachCard(t, f.admin.do("GET", path, nil).Body.String())
 	for _, want := range []string{"Roles in crm", `action="` + path + `/roles"`, "Save roles",
@@ -269,8 +259,8 @@ func TestRolesAdminSeesThePicker(t *testing.T) {
 // Anyone else reads the roles as text, and cannot post a change.
 func TestRolesMemberSeesTextOnly(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOff)
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOff},
+	appID, path := signinApp(t, f, gateway.SigninOff)
+	f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninOff},
 		Roles: map[string]string{"dev@example.test": "reader"}})
 	for name, b := range map[string]*browser{"developer": f.dev, "contributor": f.con} {
 		card := reachCard(t, b.do("GET", path, nil).Body.String())
@@ -293,8 +283,8 @@ func TestRolesMemberSeesTextOnly(t *testing.T) {
 // card drawn after shows what was saved.
 func TestRolesSaveSendsOnlyChanges(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOn)
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOn},
+	appID, path := signinApp(t, f, gateway.SigninOn)
+	f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninOn},
 		Roles: map[string]string{"con@example.test": "developer"}})
 	dev, con := itoa(f.devID), itoa(f.conID(t))
 	res := rolesPost(f.admin, path, url.Values{
@@ -343,8 +333,8 @@ func TestRolesSaveSendsOnlyChanges(t *testing.T) {
 // The gateway's 400 shows in its own plain words.
 func TestRolesGatewayRefusalInPlainWords(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOff)
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOff},
+	appID, path := signinApp(t, f, gateway.SigninOff)
+	f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninOff},
 		rolesRefuse: "dev@example.test is not on the team"})
 	res := rolesPost(f.admin, path, url.Values{"role." + itoa(f.devID): {"admin"}, "rolewas." + itoa(f.devID): {"team"}})
 	if res.code != http.StatusBadRequest || !strings.Contains(res.body, "Dev@example.test is not on the team. Nothing was changed.") {
@@ -355,12 +345,12 @@ func TestRolesGatewayRefusalInPlainWords(t *testing.T) {
 // A gateway older than the feature, or an app that cannot do it: no roles.
 func TestRolesHiddenWithoutPersonalSignIn(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOff)
+	appID, path := signinApp(t, f, gateway.SigninOff)
 	f.g.setSignIn(appID, nil)
 	if card := reachCard(t, f.admin.do("GET", path, nil).Body.String()); strings.Contains(card, "Roles in") {
 		t.Fatalf("roles on an old gateway: %s", card)
 	}
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: false, State: client.SignInOff}})
+	f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: false, State: gateway.SigninOff}})
 	if card := reachCard(t, f.admin.do("GET", path, nil).Body.String()); strings.Contains(card, "Roles in") {
 		t.Fatalf("roles on an app that cannot: %s", card)
 	}
@@ -406,25 +396,25 @@ func signinPost(b *browser, path string, form url.Values) *controlResult {
 // Each state reads as its own line, with the button a team admin has.
 func TestPersonalSignInStates(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOff)
+	appID, path := signinApp(t, f, gateway.SigninOff)
 	for _, c := range []struct {
 		state, msg string
 		want       []string
 		banned     []string
 	}{
-		{client.SignInOff, "", []string{"Personal sign-in: Off", "Turns on personal sign-in. crm restarts for about a minute.",
+		{gateway.SigninOff, "", []string{"Personal sign-in: Off", "Turns on personal sign-in. crm restarts for about a minute.",
 			`href="` + path + `?confirm=signin-app-on#signin-app">Turn on personal sign-in</a>`}, []string{"Needs your input", "<form"}},
 		// Failed first: nothing seen on its way yet, so both ways.
-		{client.SignInFailed, "crm did not start again with personal sign-in", []string{"Needs your input",
+		{gateway.SigninFailed, "crm did not start again with personal sign-in", []string{"Needs your input",
 			"Crm did not start again with personal sign-in.", "?confirm=signin-app-on#signin-app\">Turn on personal sign-in</a>",
 			"?confirm=signin-app-off#signin-app\">Turn off personal sign-in</a>"}, []string{"Personal sign-in: ", "Try again"}},
-		{client.SignInTurningOn, "", []string{"Personal sign-in: Turning on…", "crm restarts while it changes."},
+		{gateway.SigninTurningOn, "", []string{"Personal sign-in: Turning on…", "crm restarts while it changes."},
 			[]string{"confirm=signin", "<form", "Turn on personal sign-in", "Turn off"}},
-		{client.SignInOn, "", []string{"Personal sign-in: On", "Turns off personal sign-in. crm restarts for about a minute.",
+		{gateway.SigninOn, "", []string{"Personal sign-in: On", "Turns off personal sign-in. crm restarts for about a minute.",
 			">Turn off personal sign-in</a>"}, []string{"Needs your input"}},
-		{client.SignInTurningOff, "", []string{"Personal sign-in: Turning off…"}, []string{"confirm=signin", "<form", "Turn on", "Turn off personal"}},
+		{gateway.SigninTurningOff, "", []string{"Personal sign-in: Turning off…"}, []string{"confirm=signin", "<form", "Turn on", "Turn off personal"}},
 	} {
-		f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: c.state, Message: c.msg}})
+		f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: c.state, Message: c.msg}})
 		part := signinPart(t, f.admin.do("GET", path, nil).Body.String())
 		for _, w := range c.want {
 			if !strings.Contains(part, w) {
@@ -448,7 +438,7 @@ func TestPersonalSignInStates(t *testing.T) {
 // {"on": true}, and the card then says it is turning on.
 func TestPersonalSignInTurnOnAsksThenSends(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOff)
+	appID, path := signinApp(t, f, gateway.SigninOff)
 	part := signinPart(t, f.admin.do("GET", path+"?confirm=signin-app-on", nil).Body.String())
 	for _, want := range []string{"Turns on personal sign-in. crm restarts for about a minute. Go ahead?", `action="` + path + `/personal-signin"`,
 		`name="on" value="true"`, `name="confirm" value="yes"`, ">Turn on personal sign-in</button>", `href="` + path + `">Cancel</a>`} {
@@ -487,7 +477,7 @@ func TestPersonalSignInTurnOnAsksThenSends(t *testing.T) {
 // Only a team admin may turn it on or off; everyone sees the state.
 func TestPersonalSignInAdminOnly(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOff)
+	appID, path := signinApp(t, f, gateway.SigninOff)
 	for name, b := range map[string]*browser{"developer": f.dev, "contributor": f.con} {
 		part := signinPart(t, b.do("GET", path+"?confirm=signin-app-on", nil).Body.String())
 		if !strings.Contains(part, "Personal sign-in: Off") || !strings.Contains(part, "Only team admins can turn personal sign-in on or off.") ||
@@ -507,8 +497,8 @@ func TestPersonalSignInAdminOnly(t *testing.T) {
 // The gateway's 409 shows its own reason.
 func TestPersonalSignInGatewayRefusal(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOn)
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOn},
+	appID, path := signinApp(t, f, gateway.SigninOn)
+	f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninOn},
 		postRefuse: "crm is stopped; start it first"})
 	res := signinPost(f.admin, path, url.Values{"on": {"false"}, "confirm": {"yes"}})
 	if res.code != http.StatusConflict || !strings.Contains(res.body, "Crm is stopped; start it first. Nothing was changed.") {
@@ -522,11 +512,11 @@ func TestPersonalSignInGatewayRefusal(t *testing.T) {
 // Try again sends the change asked before: here turning it off.
 func TestPersonalSignInTryAgainSendsTheSameChange(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOn)
+	appID, path := signinApp(t, f, gateway.SigninOn)
 	if res := signinPost(f.admin, path, url.Values{"on": {"false"}, "confirm": {"yes"}}); res.code != http.StatusSeeOther {
 		t.Fatalf("turn off: %d %s", res.code, res.body)
 	}
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInFailed, Message: "crm did not start"}})
+	f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninFailed, Message: "crm did not start"}})
 	if part := signinPart(t, f.admin.do("GET", path, nil).Body.String()); strings.Count(part, "Try again") != 1 || strings.Contains(part, "confirm=signin-app-on") {
 		t.Fatalf("one Try again, turning it off: %s", part)
 	}
@@ -583,7 +573,7 @@ func (g *fakeGateway) appReads(id string) int {
 // settles again.
 func TestPersonalSignInRefreshesWhileBusy(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOff)
+	appID, path := signinApp(t, f, gateway.SigninOff)
 	f.admin.do("GET", path, nil)
 	if res := signinPost(f.admin, path, url.Values{"on": {"true"}, "confirm": {"yes"}}); res.code != http.StatusSeeOther {
 		t.Fatalf("turn on: %d %s", res.code, res.body)
@@ -594,7 +584,7 @@ func TestPersonalSignInRefreshesWhileBusy(t *testing.T) {
 			t.Fatalf("poll %d while turning on: %q, the page drew %q", i, v, drawn)
 		}
 	}
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOn}, URL: "https://crm.example.com/login"})
+	f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninOn}, URL: "https://crm.example.com/login"})
 	done := f.pollVersion(t, f.admin, f.adminIn)
 	if done == drawn {
 		t.Fatal("the version did not move when the change was done")
@@ -614,7 +604,7 @@ func TestPersonalSignInRefreshesWhileBusy(t *testing.T) {
 // page open: then the version settles and the poll stops reading it.
 func TestPersonalSignInStuckStopsBeingPolled(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInTurningOn)
+	appID, path := signinApp(t, f, gateway.SigninTurningOn)
 	drawn := pageVersion(t, f.admin.do("GET", path, nil).Body.String())
 	start := f.e.clock.Now()
 	var last string
@@ -662,25 +652,25 @@ func openHref(t *testing.T, page string) string {
 // address, but only when it is https on one of the app's own hosts.
 func TestOpenUsesTheSignInAddress(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOn)
+	appID, path := signinApp(t, f, gateway.SigninOn)
 	f.g.changeApp(appID, func(a *gateway.App) { a.Hosts = []string{"crm.example.com", "crm.team.example.test"} })
 	for _, c := range []struct {
 		state, url, want string
 	}{
-		{client.SignInOn, "https://crm.example.com/oauth/oidc/login", "https://crm.example.com/oauth/oidc/login"},
-		{client.SignInOn, "https://CRM.team.example.test/login?next=%2F", "https://CRM.team.example.test/login?next=%2F"},
+		{gateway.SigninOn, "https://crm.example.com/oauth/oidc/login", "https://crm.example.com/oauth/oidc/login"},
+		{gateway.SigninOn, "https://CRM.team.example.test/login?next=%2F", "https://CRM.team.example.test/login?next=%2F"},
 		// Not the app's own host, not https, a user, a port: ignored.
-		{client.SignInOn, "https://evil.example.net/oauth/oidc/login", "https://crm.example.com"},
-		{client.SignInOn, "https://crm.example.com.evil.example.net/login", "https://crm.example.com"},
-		{client.SignInOn, "http://crm.example.com/login", "https://crm.example.com"},
-		{client.SignInOn, "https://me@crm.example.com/login", "https://crm.example.com"},
-		{client.SignInOn, "https://crm.example.com:8443/login", "https://crm.example.com"},
-		{client.SignInOn, "javascript:alert(1)", "https://crm.example.com"},
+		{gateway.SigninOn, "https://evil.example.net/oauth/oidc/login", "https://crm.example.com"},
+		{gateway.SigninOn, "https://crm.example.com.evil.example.net/login", "https://crm.example.com"},
+		{gateway.SigninOn, "http://crm.example.com/login", "https://crm.example.com"},
+		{gateway.SigninOn, "https://me@crm.example.com/login", "https://crm.example.com"},
+		{gateway.SigninOn, "https://crm.example.com:8443/login", "https://crm.example.com"},
+		{gateway.SigninOn, "javascript:alert(1)", "https://crm.example.com"},
 		// Not on: today's Open.
-		{client.SignInTurningOn, "https://crm.example.com/login", "https://crm.example.com"},
-		{client.SignInOff, "", "https://crm.example.com"},
+		{gateway.SigninTurningOn, "https://crm.example.com/login", "https://crm.example.com"},
+		{gateway.SigninOff, "", "https://crm.example.com"},
 	} {
-		f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: c.state}, URL: c.url})
+		f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: c.state}, URL: c.url})
 		if got := openHref(t, f.dev.do("GET", path, nil).Body.String()); got != c.want {
 			t.Errorf("%s %q: Open goes to %q, want %q", c.state, c.url, got, c.want)
 		}
@@ -705,14 +695,14 @@ func TestEmergencyLoginOnlyForTeamAdmins(t *testing.T) {
 	})
 	path := "/installs/" + f.adminIn + "/apps/" + appID
 
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOff}})
+	f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninOff}})
 	if page := f.dev.do("GET", path, nil).Body.String(); !strings.Contains(page, ">Admin login</h2>") || !strings.Contains(page, "Show the admin login") ||
 		strings.Contains(page, "Emergency admin login") {
 		t.Fatalf("off, the installer: %s", between(page, `class="mainc"`, `id="h-ww"`))
 	}
 
-	for _, state := range []string{client.SignInOn, client.SignInTurningOff} {
-		f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: state}, URL: "https://crm.example.com/login"})
+	for _, state := range []string{gateway.SigninOn, gateway.SigninTurningOff} {
+		f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: state}, URL: "https://crm.example.com/login"})
 		for name, b := range map[string]*browser{"developer (the installer)": f.dev, "contributor": f.con} {
 			if page := b.do("GET", path, nil).Body.String(); strings.Contains(page, "admin login") || strings.Contains(page, "Admin login") {
 				t.Errorf("%s, %s sees the login: %s", state, name, between(page, `class="mainc"`, `id="h-ww"`))
@@ -733,14 +723,14 @@ func TestEmergencyLoginOnlyForTeamAdmins(t *testing.T) {
 // (the gateway's 409 says why if it still cannot).
 func TestPersonalSignInMessageInAnyState(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOff)
-	for _, state := range []string{client.SignInOff, client.SignInOn, client.SignInTurningOn} {
-		f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: state, Message: "upgrade crm first"}})
+	appID, path := signinApp(t, f, gateway.SigninOff)
+	for _, state := range []string{gateway.SigninOff, gateway.SigninOn, gateway.SigninTurningOn} {
+		f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: state, Message: "upgrade crm first"}})
 		part := signinPart(t, f.admin.do("GET", path, nil).Body.String())
 		if !strings.Contains(part, "Upgrade crm first.") || strings.Contains(part, "Needs your input") {
 			t.Errorf("%s: %s", state, part)
 		}
-		if state == client.SignInOff && !strings.Contains(part, ">Turn on personal sign-in</a>") {
+		if state == gateway.SigninOff && !strings.Contains(part, ">Turn on personal sign-in</a>") {
 			t.Errorf("off with a message lost its button: %s", part)
 		}
 	}
@@ -751,7 +741,7 @@ func TestPersonalSignInMessageInAnyState(t *testing.T) {
 // on again" offers Turn off, as it says; with nothing to go on, both.
 func TestPersonalSignInFailedDirection(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInFailed)
+	appID, path := signinApp(t, f, gateway.SigninFailed)
 	for _, c := range []struct {
 		name string
 		s    fakeSignIn
@@ -760,26 +750,26 @@ func TestPersonalSignInFailedDirection(t *testing.T) {
 	}{
 		{"nothing known", fakeSignIn{}, true, true},
 		{"a sign-in address", fakeSignIn{URL: "https://crm.example.com/login"}, false, true},
-		{"the gateway says turn off", fakeSignIn{PS: &client.PersonalSignIn{Message: "crm's main address moved: turn off and on again"}}, false, true},
+		{"the gateway says turn off", fakeSignIn{PS: &gateway.AppPersonalSignin{Message: "The app's address changed; turn personal sign-in off and on again to use the new address."}}, false, true},
 	} {
 		s := c.s
 		if s.PS == nil {
-			s.PS = &client.PersonalSignIn{}
+			s.PS = &gateway.AppPersonalSignin{}
 		}
-		s.PS.Available, s.PS.State = true, client.SignInFailed
+		s.PS.Available, s.PS.State = true, gateway.SigninFailed
 		f.g.setSignIn(appID, &s)
 		part := signinPart(t, f.admin.do("GET", path, nil).Body.String())
 		if strings.Contains(part, "confirm=signin-app-on") != c.on || strings.Contains(part, "confirm=signin-app-off") != c.off {
 			t.Errorf("%s: %s", c.name, part)
 		}
-		if c.name == "the gateway says turn off" && (!strings.Contains(part, ">Turn off personal sign-in</a>") || !strings.Contains(part, "Crm&#39;s main address moved: turn off and on again.")) {
+		if c.name == "the gateway says turn off" && (!strings.Contains(part, ">Turn off personal sign-in</a>") || !strings.Contains(part, "The app&#39;s address changed; turn personal sign-in off and on again to use the new address.")) {
 			t.Errorf("%s: %s", c.name, part)
 		}
 	}
 	// What this console saw on its way wins over a guess.
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInTurningOff}})
+	f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninTurningOff}})
 	f.admin.do("GET", path, nil)
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInFailed}})
+	f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninFailed}})
 	if part := signinPart(t, f.admin.do("GET", path, nil).Body.String()); !strings.Contains(part, "confirm=signin-app-off") || strings.Contains(part, "confirm=signin-app-on") || !strings.Contains(part, ">Try again</a>") {
 		t.Errorf("seen turning off: %s", part)
 	}
@@ -788,28 +778,12 @@ func TestPersonalSignInFailedDirection(t *testing.T) {
 // A gateway sentence with words of how the service runs is not shown.
 func TestPersonalSignInMessageWithServiceWords(t *testing.T) {
 	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInFailed)
+	appID, path := signinApp(t, f, gateway.SigninFailed)
 	for _, msg := range []string{"OIDC discovery failed", "the oauth client a12 was refused", "bundle gitea is not ready", "droplet is busy"} {
-		f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInFailed, Message: msg}})
+		f.g.setSignIn(appID, &fakeSignIn{PS: &gateway.AppPersonalSignin{Available: true, State: gateway.SigninFailed, Message: msg}})
 		part := signinPart(t, f.admin.do("GET", path, nil).Body.String())
 		if !strings.Contains(part, "Personal sign-in could not be changed. Try again, or contact support.") || strings.Contains(part, msg[:4]) {
 			t.Errorf("%q: %s", msg, part)
 		}
-	}
-}
-
-// When the read of personal sign-in fails, the admin login is shown to
-// team admins only: it may be the emergency one.
-func TestAdminLoginHiddenWhenSignInUnknown(t *testing.T) {
-	f := newAppTeam(t)
-	appID, path := signinApp(t, f, client.SignInOn)
-	f.g.changeApp(appID, func(a *gateway.App) { a.Login = "revealed" })
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOn}, readsOK: 1})
-	if page := f.dev.do("GET", path, nil).Body.String(); strings.Contains(page, "admin login") || strings.Contains(page, "Admin login") {
-		t.Fatalf("the developer sees the login while sign-in is unknown")
-	}
-	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOn}, readsOK: 1})
-	if page := f.admin.do("GET", path, nil).Body.String(); !strings.Contains(page, ">Admin login</h2>") {
-		t.Fatalf("the admin lost the login while sign-in is unknown")
 	}
 }
