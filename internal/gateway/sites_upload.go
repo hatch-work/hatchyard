@@ -50,6 +50,13 @@ var uploadFilesSchema = `{"type":"array","maxItems":` + strconv.Itoa(upload.MaxF
 	`"encoding":{"type":"string","enum":["` + upload.EncodingUTF8 + `","` + upload.EncodingBase64 + `"],"description":"` + upload.EncodingUTF8 + ` (the default) or ` + upload.EncodingBase64 + `"}` +
 	`},"required":["path","content"],"additionalProperties":false}}`
 
+// uploadPartFilesSchema is uploadFilesSchema with a piece's offset and
+// more, which only sites.upload_part takes.
+var uploadPartFilesSchema = strings.Replace(uploadFilesSchema, `},"required":["path","content"]`,
+	`,"offset":{"type":"integer","minimum":0,"description":"For a piece of a file: the bytes of the file sent before this piece; 0 for the first"},`+
+		`"more":{"type":"boolean","description":"For a piece of a file: true on every piece but the last"}`+
+		`},"required":["path","content"]`, 1)
+
 func sitesUploadTool(g *Gateway) Tool {
 	return Tool{
 		Name: SitesUploadTool,

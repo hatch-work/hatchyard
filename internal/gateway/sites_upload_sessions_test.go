@@ -347,3 +347,94 @@ func TestUploadStagingClearedOnStart(t *testing.T) {
 		t.Fatalf("staging folder: %v", err)
 	}
 }
+
+// A 3 MB file goes in 5 pieces, beside another file open at the same
+// time; a piece at the wrong offset is refused and changes nothing;
+// finish and templates.install refuse while a file is open, naming it;
+// the caps count the whole file.
+func TestUploadSessionPieces(t *testing.T) {
+	h, f, _ := sessionHarness(t)
+	ai := appsSession(t, h, "templates:deploy", "apps:read")
+	b := begin(t, ai, "")
+	const pieces, size = 5, 600 << 10
+	chunk := func(i int) string { return strings.Repeat(string(rune('a'+i)), size) }
+	part := func(files ...map[string]any) (UploadPartReceived, string, bool) {
+		var r UploadPartReceived
+		text, isErr := call(t, ai, SitesUploadPartTool, map[string]any{"upload_id": b.UploadID, "files": files}, &r)
+		return r, text, isErr
+	}
+	piece := func(p string, off int, content string, more bool) map[string]any {
+		return map[string]any{"path": p, "content": content, "offset": off, "more": more}
+	}
+	if _, text, isErr := part(piece("big.js", 0, chunk(0), true), piece("index.html", 0, "<h1>", true)); isErr {
+		t.Fatal(text)
+	}
+	for i := 1; i < pieces; i++ {
+		// A wrong offset first: refused, nothing changes.
+		if _, text, isErr := part(piece("big.js", i*size+1, chunk(i), true)); !isErr || !strings.Contains(text, fmt.Sprintf("offset %d", i*size)) {
+			t.Fatalf("piece %d at a wrong offset: %s", i, text)
+		}
+		r, text, isErr := part(piece("big.js", i*size, chunk(i), i < pieces-1))
+		if isErr || r.BytesReceived != (i+1)*size+4 {
+			t.Fatalf("piece %d: %s", i, text)
+		}
+		if i == 2 {
+			if text, isErr := callText(t, ai, TemplatesInstallTool, map[string]any{"template": "website", "name": "acme", "upload_id": b.UploadID}); !isErr || !strings.Contains(text, "index.html") || !strings.Contains(text, "last piece") {
+				t.Fatalf("install with open files: %s", text)
+			}
+		}
+	}
+	r, text, isErr := part(piece("index.html", 4, "Ours</h1>", false))
+	if isErr || r.FilesReceived != 2 || len(r.OpenFiles) != 0 {
+		t.Fatalf("last piece: %s", text)
+	}
+	// The caps count a whole file: pieces over MaxFileBytes are refused.
+	over := strings.Repeat("z", 900<<10)
+	for i := 0; ; i++ {
+		_, text, isErr := part(piece("huge.bin", i*len(over), over, true))
+		if isErr {
+			if !strings.Contains(text, "MB") || (i+1)*len(over) <= upload.MaxFileBytes {
+				t.Fatalf("huge piece %d: %s", i, text)
+			}
+			break
+		}
+	}
+	var cancelled UploadCancelled
+	if text, isErr := call(t, ai, SitesUploadCancelTool, map[string]any{"upload_id": b.UploadID}, &cancelled); isErr {
+		t.Fatal(text)
+	}
+	// Again, finished this time: the install commits the whole file.
+	b = begin(t, ai, "")
+	for i := range pieces {
+		if _, text, isErr := part(piece("big.js", i*size, chunk(i), i < pieces-1)); isErr {
+			t.Fatalf("piece %d: %s", i, text)
+		}
+	}
+	if _, text, isErr := part(map[string]any{"path": "index.html", "content": "<h1>Ours</h1>"}); isErr {
+		t.Fatal(text)
+	}
+	if text, isErr := callText(t, ai, TemplatesInstallTool, map[string]any{"template": "website", "name": "acme", "upload_id": b.UploadID}); isErr {
+		t.Fatalf("install: %s", text)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	got := f.files["yard/site"]["big.js"]
+	want := ""
+	for i := range pieces {
+		want += chunk(i)
+	}
+	if string(got) != want {
+		t.Fatalf("big.js is %d bytes, want %d", len(got), len(want))
+	}
+}
+
+// sites.upload and templates.install with files take whole files only.
+func TestDirectUploadRefusesPieces(t *testing.T) {
+	h, _, _ := sessionHarness(t)
+	ai := appsSession(t, h, "templates:deploy", "apps:read")
+	text, isErr := callText(t, ai, TemplatesInstallTool, map[string]any{"template": "website", "name": "acme",
+		"files": []map[string]any{{"path": "a.html", "content": "x", "more": true}}})
+	if !isErr || !strings.Contains(text, SitesUploadPartTool) {
+		t.Fatalf("install with a piece: %s", text)
+	}
+}

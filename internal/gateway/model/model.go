@@ -895,7 +895,17 @@ type UploadPartReceived struct {
 	FilesReceived int             `json:"files_received"`
 	BytesReceived int             `json:"bytes_received"`
 	Skipped       []UploadSkipped `json:"skipped"`
-	ExpiresAt     time.Time       `json:"expires_at"`
+	// OpenFiles are the files sent in pieces whose last piece has not
+	// come; never null.
+	OpenFiles []UploadOpenFile `json:"open_files"`
+	ExpiresAt time.Time        `json:"expires_at"`
+}
+
+// UploadOpenFile is a file of an upload sent in pieces whose last piece
+// has not come: the next piece's offset is BytesReceived.
+type UploadOpenFile struct {
+	Path          string `json:"path"`
+	BytesReceived int    `json:"bytes_received"`
 }
 
 // UploadCancelled answers sites.upload_cancel: the upload ended and its

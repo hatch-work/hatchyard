@@ -43,6 +43,11 @@ type File struct {
 	Path     string `json:"path"`
 	Content  string `json:"content"`
 	Encoding string `json:"encoding,omitempty"`
+	// Offset and More send a file in pieces, in an upload sent in parts
+	// only (Stream): Offset is the bytes of the file sent before this
+	// piece, and More is true on every piece but the last.
+	Offset int64 `json:"offset,omitempty"`
+	More   bool  `json:"more,omitempty"`
 }
 
 // Entry is one kept file.
@@ -455,6 +460,9 @@ func FromFiles(in []File) (*Set, error) {
 	}
 	b := newBuilder()
 	for _, f := range in {
+		if f.Offset != 0 || f.More {
+			return nil, fmt.Errorf("%s: offset and more send a file in pieces, which only sites.upload_part takes; send the whole file here", Show(f.Path))
+		}
 		ignored, err := b.begin(f.Path)
 		if err != nil {
 			return nil, err

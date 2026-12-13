@@ -111,6 +111,7 @@ type (
 	UploadSessionBegun     = model.UploadSessionBegun
 	UploadPartReceived     = model.UploadPartReceived
 	UploadCancelled        = model.UploadCancelled
+	UploadOpenFile         = model.UploadOpenFile
 )
 
 const (

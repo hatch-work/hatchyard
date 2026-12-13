@@ -415,12 +415,24 @@ names of its settings, never their values.
    files, each part under `max_part_bytes`. Each part is checked at once,
    as `sites.upload` checks its files: a refused part adds nothing. The caps
    count across all parts, and a path sent twice is refused. It answers
-   `files_received`, `bytes_received`, `skipped` and `expires_at`, for the
-   whole upload so far.
+   `files_received`, `bytes_received`, `skipped`, `open_files` and
+   `expires_at`, for the whole upload so far.
+
+   A file too big for one part goes in pieces, in this part or later ones:
+   each piece is `{"path": "...", "content": "...", "offset": N, "more":
+   true}`, where `offset` is the bytes of the file sent before it (0 for
+   the first piece) and `more` is true on every piece but the last. A piece
+   must come at the offset the file has reached, or the part is refused and
+   nothing changes. Several files may be open at once; `open_files` lists
+   each with `bytes_received`, the next piece's offset. The caps count the
+   whole file, and whether it is a secret file or an archive is checked
+   once its last piece is in. `sites.upload` and `templates.install` with
+   `files` take whole files only.
 3. For a site, `sites.upload_finish` with `{"upload_id": "...", "message":
    "..."}` makes the one commit `sites.upload` would make, with the same
    answer. For a new site, give `upload_id` to `templates.install` instead
    of `files`; `upload_id` does not go with `files` or `source_repo`.
+   Both are refused while a file is still open, naming it.
 4. To start over, `sites.upload_cancel` with `{"upload_id": "..."}` ends the
    upload at once and deletes its files; nothing is committed.
 

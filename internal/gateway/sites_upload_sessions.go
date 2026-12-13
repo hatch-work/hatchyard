@@ -219,36 +219,53 @@ func (g *Gateway) endUpload(s *uploadSession) {
 	_ = os.RemoveAll(s.dir)
 }
 
-// addPart checks files and keeps them in s. A refused part keeps nothing.
+// addPart checks files and keeps them in s. A refused part keeps nothing:
+// the stream puts every file it wrote back as it was (upload.Keeper).
 func (s *uploadSession) addPart(files []upload.File) error {
-	var written []string
-	err := s.stream.Add(files, func(p string, data []byte) error {
-		name := filepath.Join(s.dir, stagedName(s.id, p))
-		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return err
-		}
-		written = append(written, name)
-		if _, err := f.Write(data); err != nil {
-			f.Close()
-			return err
-		}
-		return f.Close()
-	})
-	if err != nil {
-		for _, name := range written {
-			_ = os.Remove(name)
-		}
-	}
-	return err
+	return s.stream.Add(files, s)
 }
 
-// set reads s's files back as one checked upload.
+// set reads s's files back as one checked upload; refused while a file
+// sent in pieces is open.
 func (s *uploadSession) set() (*upload.Set, error) {
-	return s.stream.Finish(func(p string) ([]byte, error) {
-		return os.ReadFile(filepath.Join(s.dir, stagedName(s.id, p)))
-	})
+	return s.stream.Finish(s)
 }
+
+// staged is the file s keeps the file at p in.
+func (s *uploadSession) staged(p string) string { return filepath.Join(s.dir, stagedName(s.id, p)) }
+
+// Write puts data at offset at of the file kept for p (upload.Keeper):
+// a new 0600 file at 0, else one that holds exactly at bytes.
+func (s *uploadSession) Write(p string, at int, data []byte) error {
+	flags := os.O_WRONLY
+	if at == 0 {
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+	f, err := os.OpenFile(s.staged(p), flags, 0o600)
+	if err != nil {
+		return err
+	}
+	if info, err := f.Stat(); err != nil || info.Size() != int64(at) {
+		f.Close()
+		return errors.New("the file kept so far is not the size its pieces add up to")
+	}
+	if _, err := f.WriteAt(data, int64(at)); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// Truncate cuts the file kept for p to size bytes, or removes it at 0.
+func (s *uploadSession) Truncate(p string, size int) error {
+	if size == 0 {
+		return os.Remove(s.staged(p))
+	}
+	return os.Truncate(s.staged(p), int64(size))
+}
+
+// Read is the file kept for p.
+func (s *uploadSession) Read(p string) ([]byte, error) { return os.ReadFile(s.staged(p)) }
 
 // sessionGrants refuses keyName's key a session for app (a site's name or
 // id; "" for templates.install) unless it may call the tool the session
@@ -317,8 +334,11 @@ func uploadSessionTools(g *Gateway) []Tool {
 		{
 			Name: SitesUploadPartTool,
 			Description: "Add files to an upload begun with " + SitesUploadBeginTool + ". " + uploadFilesHelp + " " + limits +
-				" Each part is checked at once: a refused part adds nothing, and the upload stays as it was. Answers files_received, bytes_received and skipped, for the whole upload so far.",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `,"files":` + uploadFilesSchema +
+				" A file too big for one part goes in pieces, in this or later parts: each piece has the file's path, offset (the bytes of the file sent before it, so 0 first) and more (true on every piece but the last). " +
+				"A piece must come at the offset the file has reached, or the part is refused; several files may be open at once. The caps count the whole file; whether it is a secret file or an archive is checked once its last piece is in. " +
+				"Each part is checked at once: a refused part adds nothing, and the upload stays as it was. Answers files_received, bytes_received, skipped and open_files (each file whose last piece has not come, with bytes_received, the next piece's offset), for the whole upload so far. " +
+				"An upload with open files cannot be finished.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `,"files":` + uploadPartFilesSchema +
 				`},"required":["upload_id","files"],"additionalProperties":false}`),
 			Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 				var in struct {
@@ -326,7 +346,7 @@ func uploadSessionTools(g *Gateway) []Tool {
 					Files    []upload.File `json:"files"`
 				}
 				if err := strictJSON(args, &in); err != nil {
-					return nil, errors.New("the arguments must be upload_id and files (a list of {path, content, encoding})")
+					return nil, errors.New("the arguments must be upload_id and files (a list of {path, content, encoding}, with offset and more for a piece of a file)")
 				}
 				key, _ := keyFrom(ctxOf(ctx))
 				s, release, err := g.takeUpload(key.Name, in.UploadID)
@@ -341,7 +361,7 @@ func uploadSessionTools(g *Gateway) []Tool {
 					}
 					return nil, refuse(http.StatusBadRequest, "%s; nothing of this part was added", err.Error())
 				}
-				ans := UploadPartReceived{FilesReceived: s.stream.Files(), BytesReceived: s.stream.Bytes(), Skipped: s.stream.Skipped(), ExpiresAt: s.expiresAfter(g.now()).UTC()}
+				ans := UploadPartReceived{FilesReceived: s.stream.Files(), BytesReceived: s.stream.Bytes(), Skipped: s.stream.Skipped(), OpenFiles: s.stream.Open(), ExpiresAt: s.expiresAfter(g.now()).UTC()}
 				release(true)
 				return json.Marshal(ans)
 			},
