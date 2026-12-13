@@ -246,7 +246,8 @@ func TestUploadInstallStreams(t *testing.T) {
 	page := f.admin.do("GET", ans.Next, nil).Body.String()
 	for _, w := range []string{"Uploaded 2 files.", skipGroupWords[gateway.UploadSkipIgnored].Heading, skipGroupWords[gateway.UploadSkipSecret].Heading,
 		skipGroupWords[gateway.UploadSkipArchive].Heading, "Upload the files inside it instead.", "&lt;b&gt;key&lt;/b&gt;.pem", "<code>API_KEY</code>",
-		"Save these as the site", "Follow the install"} {
+		"Settings your code reads", envKeysWords, "Follow the install",
+		`href="/installs/` + f.adminIn + `/apps/` + siteApp + `/env?names=API_KEY"`, "Add them under Environment"} {
 		if !strings.Contains(page, w) {
 			t.Errorf("the result lacks %s", w)
 		}

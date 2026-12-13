@@ -472,7 +472,7 @@ func (s *Server) templateUpload(w http.ResponseWriter, r *http.Request, in *Inst
 	}
 	follow := s.recordWorkspaceInstall(r, in, t, name, started.App)
 	s.audit(member(r).AccountID, "template_install_uploaded", "stack "+in.InstallID+" template "+t.Name+" app "+shorten(started.App))
-	uploadDone(w, s.keepUpload(r, in, uploadRecord{Title: name, Upload: started.Upload, Install: true, NextHref: follow, Dropped: u.left(form)}))
+	uploadDone(w, s.keepUpload(r, in, uploadRecord{Title: name, Upload: started.Upload, Install: true, NextHref: follow, AppID: started.App, Dropped: u.left(form)}))
 }
 
 // appUpload uploads files as a new version of a site app.
@@ -516,7 +516,7 @@ func (s *Server) appUpload(w http.ResponseWriter, r *http.Request, in *Install) 
 		return
 	}
 	s.audit(member(r).AccountID, "site_uploaded", "stack "+in.InstallID+" app "+a.ID)
-	uploadDone(w, s.keepUpload(r, in, uploadRecord{Title: a.Name, Upload: &res, NextHref: "/installs/" + in.ID + "/apps/" + a.ID, Dropped: u.left(form)}))
+	uploadDone(w, s.keepUpload(r, in, uploadRecord{Title: a.Name, Upload: &res, NextHref: "/installs/" + in.ID + "/apps/" + a.ID, AppID: a.ID, Dropped: u.left(form)}))
 }
 
 // uploadTime gives an upload its own time: the server's read and write
@@ -639,7 +639,9 @@ type uploadRecord struct {
 	Title    string
 	Install  bool
 	NextHref string
-	Upload   *gateway.UploadResult
+	// AppID is the site's app, whose Environment the .env names link to.
+	AppID  string
+	Upload *gateway.UploadResult
 	// Dropped is how many files upload.Ignored left out before they
 	// reached the gateway.
 	Dropped int
@@ -731,7 +733,7 @@ func skipGroups(skipped []gateway.UploadSkipped, dropped int) []skipGroup {
 
 // envKeysWords is the note beside the names of the secrets a skipped .env
 // file named. The console has no place yet for a site's own secrets.
-const envKeysWords = "Your code reads these secrets, and their values were not uploaded. Adding a site's own secrets is not in the console yet; keep the values somewhere safe until it is."
+const envKeysWords = "Your code reads these settings, and their values were not uploaded. Add the values under Environment; the names are filled in for you."
 
 // uploadView is the result page.
 type uploadView struct {
@@ -739,6 +741,8 @@ type uploadView struct {
 	Groups                           []skipGroup
 	EnvKeys                          []string
 	EnvNote                          string
+	// EnvHref is the site's Environment with the names filled in.
+	EnvHref string
 }
 
 func (s *Server) uploadResultPage(w http.ResponseWriter, r *http.Request, in *Install) {
@@ -761,6 +765,9 @@ func (s *Server) uploadResultPage(w http.ResponseWriter, r *http.Request, in *In
 		v.Groups, v.EnvKeys = skipGroups(u.Skipped, rec.Dropped), u.EnvKeys
 		if len(v.EnvKeys) > 0 {
 			v.EnvNote = envKeysWords
+			if isInstallID(rec.AppID) {
+				v.EnvHref = "/installs/" + in.ID + "/apps/" + rec.AppID + "/env?" + url.Values{"names": {strings.Join(v.EnvKeys, ",")}}.Encode()
+			}
 		}
 	} else {
 		v.Line = "The install has started."

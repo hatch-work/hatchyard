@@ -7,8 +7,8 @@
   {{with .Note}}<p class="hint">{{.}}</p>{{end}}
   {{if .Folded}}<details class="tech"><summary>{{len .Paths}} files</summary>{{end}}<ul class="mono-list">{{range .Paths}}<li><code>{{.}}</code></li>{{end}}</ul>{{if .Folded}}</details>{{end}}
   {{end}}
-  {{if .EnvKeys}}<h3>Save these as the site's secrets</h3>
+  {{if .EnvKeys}}<h3>Settings your code reads</h3>
   <ul class="mono-list">{{range .EnvKeys}}<li><code>{{.}}</code></li>{{end}}</ul>
   <p class="hint">{{.EnvNote}}</p>{{end}}
-  <div class="btn-row"><a class="btn" href="{{.NextHref}}">{{.NextLabel}}</a></div>
+  <div class="btn-row">{{with .EnvHref}}<a class="btn" href="{{.}}">Add them under Environment</a>{{end}}<a class="btn{{if .EnvHref}} btn-secondary{{end}}" href="{{.NextHref}}">{{.NextLabel}}</a></div>
 </section>{{end}}{{end}}
