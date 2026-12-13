@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/hatch-work/hatchyard/internal/oidc"
 	"github.com/hatch-work/hatchyard/internal/oidckeys"
 )
 
@@ -70,9 +69,9 @@ func (s *Server) tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 	switch gt, ok := oneParam(form, "grant_type"); {
 	case !ok || gt == "":
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request")
-	case isDoorClientID(client.ID) && gt != "authorization_code" && gt != "refresh_token":
-		// A server's front door signs people in and keeps them signed in;
-		// nothing else (door_client.go).
+	case isFirstPartyClientID(client.ID) && gt != "authorization_code" && gt != "refresh_token":
+		// A server's front door and its apps sign people in and keep them
+		// signed in; nothing else (door_client.go, appaccounts_signin.go).
 		writeOAuthError(w, http.StatusBadRequest, "unauthorized_client")
 	case gt == "authorization_code":
 		s.codeGrant(w, r, client, form)
@@ -118,7 +117,9 @@ func (s *Server) codeGrant(w http.ResponseWriter, r *http.Request, client OAuthC
 	code, ok1 := oneParam(form, "code")
 	redirect, ok2 := oneParam(form, "redirect_uri")
 	verifier, ok3 := oneParam(form, "code_verifier")
-	if !ok1 || !ok2 || !ok3 || code == "" || redirect == "" || verifier == "" {
+	// Only an app's client may come without a verifier, for a code asked
+	// for without PKCE; the exchange checks the two match.
+	if !ok1 || !ok2 || !ok3 || code == "" || redirect == "" || (verifier == "" && !isAppClientID(client.ID)) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
@@ -128,7 +129,7 @@ func (s *Server) codeGrant(w http.ResponseWriter, r *http.Request, client OAuthC
 	// (lock order, RotateSigningKeys).
 	v, err := withKeyOps(s, func() (grantView, error) {
 		return s.store.ExchangeCode(hashToken(code), client.ID, redirect,
-			func(challenge string) bool { return oidc.VerifyPKCE(verifier, challenge) },
+			func(challenge string) bool { return pkceMatches(client.ID, verifier, challenge) },
 			issued{AccessHash: hashToken(access), RefreshHash: hashToken(refresh)},
 			func(v grantView) (string, error) {
 				return s.idToken(v.Grant, v.Account, v.Member, client.ID, v.Nonce, now)

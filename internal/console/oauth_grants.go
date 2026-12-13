@@ -42,6 +42,9 @@ type grantView struct {
 	Member        Membership
 	AccessExpires time.Time
 	Nonce         string
+	// AppRole is the person's role on the app of an app's client
+	// (appAccess), "" for any other client.
+	AppRole string
 	// IDToken is the ID token sign made for this answer, inside the
 	// transaction: if signing fails, nothing is stored or used up.
 	IDToken string
@@ -148,6 +151,9 @@ func (s *Store) ExchangeCode(codeHash, clientID, redirectURI string, pkceOK func
 		return grantView{}, grantDenied{"revoked"}
 	}
 	a, m, err := liveMember(tx, g.AccountID, now)
+	if err == nil {
+		v.AppRole, err = appRoleIn(tx, g.ClientID, m)
+	}
 	var d grantDenied
 	if errors.As(err, &d) {
 		return deny(d.Reason)
@@ -261,9 +267,10 @@ type refreshResult struct {
 //     account and membership still hold, the stored sealed pair is
 //     returned as Replay and nothing changes. Otherwise it is reuse: the
 //     whole grant is revoked and audited oauth_refresh_reuse.
-//   - a grant unused for grantIdle ("idle") or made grantMax ago ("age"), or
-//     an account that is gone or off ("account") or a membership that has
-//     ended ("membership"): the grant is revoked, audited
+//   - a grant unused for grantIdle ("idle") or made grantMax ago ("age"), an
+//     account that is gone or off ("account"), a membership that has ended
+//     ("membership"), or, for an app's client, a person no longer on the
+//     app's list (appAccess): the grant is revoked, audited
 //     oauth_refresh_denied.
 //
 // Otherwise the token is marked used and replaced by nt's refresh token,
@@ -347,6 +354,9 @@ func (s *Store) RefreshGrant(refreshHash, clientID, askedScope string, nt issued
 			return refreshResult{}, errScopeNotGranted
 		}
 		a, m, err := liveMember(tx, g.AccountID, now)
+		if err == nil {
+			v.AppRole, err = appRoleIn(tx, g.ClientID, m)
+		}
 		var d grantDenied
 		if errors.As(err, &d) {
 			return deny(d.Reason)
@@ -368,6 +378,9 @@ func (s *Store) RefreshGrant(refreshHash, clientID, askedScope string, nt issued
 		return deny("age")
 	}
 	a, m, err := liveMember(tx, g.AccountID, now)
+	if err == nil {
+		v.AppRole, err = appRoleIn(tx, g.ClientID, m)
+	}
 	var d grantDenied
 	if errors.As(err, &d) {
 		return deny(d.Reason)

@@ -46,6 +46,9 @@ type accessView struct {
 	Parent string
 	// ExpiresAt is when the token stops working.
 	ExpiresAt time.Time
+	// AppRole is the person's role on the app of an app's client, read
+	// now (appAccess); "" for any other client.
+	AppRole string
 }
 
 // actAssistant marks a token exchanged for the assistant.
@@ -166,6 +169,15 @@ func (s *Store) AccessToken(tokenHash string, now time.Time) (accessView, error)
 		return accessView{}, err
 	}
 	v.Account, v.Member = a, m
+	// An app's client works only while the person is on the app's list.
+	role, err := appRoleIn(tx, g.ClientID, m)
+	if errors.As(err, &d) {
+		return accessView{}, errBadToken
+	}
+	if err != nil {
+		return accessView{}, err
+	}
+	v.AppRole = role
 	return v, nil
 }
 

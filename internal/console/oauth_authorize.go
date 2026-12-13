@@ -50,12 +50,13 @@ const (
 	signInSpent     = "This sign-in has expired or was already used. Go back to the app and try again."
 	teamAccessEnded = "Your access to this team has ended. Ask a team admin to invite you again."
 	doorOtherTeam   = "This app belongs to another team, so you can't open it. Ask a team admin of that team to invite you."
+	appNotListed    = "You are not on this app's list of people, so you can't sign in to it. Ask a team admin to add you to the app."
 )
 
 // knownScopes are the scopes the provider grants, in the order a granted
 // scope is stored. scopeNeeds is the "Needs you" queue (needs_api.go);
 // scopeNeedsAssist is not here, as only token exchange grants it.
-var knownScopes = []string{"openid", "email", "profile", "hatchyard:team", scopeNeeds, gateway.GatewayScope}
+var knownScopes = []string{"openid", "email", "profile", "hatchyard:team", scopeNeeds, gateway.GatewayScope, scopeApp}
 
 // oneParam is parameter k of q and whether it was given at most once (OAuth
 // refuses a repeated parameter).
@@ -142,7 +143,11 @@ func checkAuthorize(q url.Values, req *authRequest) string {
 	}
 	challenge, ok1 := oneParam(q, "code_challenge")
 	method, ok2 := oneParam(q, "code_challenge_method")
-	if !ok1 || !ok2 || method != "S256" || !oidc.ValidChallenge(challenge) {
+	// An app's client proves itself with its secret and has exact redirect
+	// addresses, so it may leave PKCE out when it sends a nonce instead
+	// (appaccounts_signin.go). Every other client must use PKCE.
+	noPKCE := ok1 && ok2 && challenge == "" && method == "" && isAppClientID(req.ClientID)
+	if !noPKCE && (!ok1 || !ok2 || method != "S256" || !oidc.ValidChallenge(challenge)) {
 		return "invalid_request"
 	}
 	req.CodeChallenge = challenge
@@ -151,6 +156,9 @@ func checkAuthorize(q url.Values, req *authRequest) string {
 	}
 	nonce, ok := oneParam(q, "nonce")
 	if !ok || !visibleASCII(nonce, 0, maxNonce) {
+		return "invalid_request"
+	}
+	if noPKCE && nonce == "" {
 		return "invalid_request"
 	}
 	req.Nonce = nonce
@@ -170,6 +178,15 @@ func checkAuthorize(q url.Values, req *authRequest) string {
 	}
 	// A server's front door asks only who the person is (door_client.go).
 	if isDoorClientID(req.ClientID) && !doorScopeOK(scope) {
+		return "invalid_scope"
+	}
+	// An app's client asks who the person is and their role on the app,
+	// nothing more; no other client gets an app role.
+	if isAppClientID(req.ClientID) {
+		if !appScopeOK(scope) {
+			return "invalid_scope"
+		}
+	} else if slices.Contains(strings.Fields(scope), scopeApp) {
 		return "invalid_scope"
 	}
 	if q.Has("request") {
@@ -350,6 +367,20 @@ func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request, st *reqSta
 			Back: s.clientURL(req, url.Values{"error": {"access_denied"}}), Name: client.Name})
 		return
 	}
+	if isAppClientID(client.ID) {
+		// An app signs in only the people on its list (appaccounts_signin.go).
+		title, msg := s.appSignInRefusal(r.Context(), client.ID, *st.member)
+		if msg != "" {
+			s.dropRequest(w, req.IDHash, interactive)
+			if !interactive {
+				s.authorizeError(w, r, req, "access_denied")
+				return
+			}
+			s.render(w, http.StatusForbidden, "oauth", page{Title: title, Message: msg,
+				Back: s.clientURL(req, url.Values{"error": {"access_denied"}}), Name: client.Name})
+			return
+		}
+	}
 	// Choose a plan is never in the way of opening a team's own app.
 	if to := s.doorlessPlanGate(r, st, client.ID); to != "" {
 		if !interactive {
@@ -416,10 +447,10 @@ func (s *Server) planGate(r *http.Request, st *reqState, clientID string) string
 	return "/billing/plans"
 }
 
-// doorlessPlanGate is planGate for every client but a server's front door,
-// which goes on.
+// doorlessPlanGate is planGate for every client but a server's front door
+// and its apps, which go on.
 func (s *Server) doorlessPlanGate(r *http.Request, st *reqState, clientID string) string {
-	if isDoorClientID(clientID) {
+	if isFirstPartyClientID(clientID) {
 		return ""
 	}
 	return s.planGate(r, st, clientID)
