@@ -102,13 +102,43 @@ func bundleClientID(gatewayID int64, app string) string {
 	return "b" + strconv.FormatInt(gatewayID, 10) + "-" + b
 }
 
-// errBadAppClientID is an app client id that would not be one.
-var errBadAppClientID = errors.New("the app's sign-in client id would not be valid")
+// maxAppClients is the most app clients one server may have: 200 apps,
+// the most a people list names, and room for the bundles.
+const maxAppClients = 220
+
+// appIDTries is how many numbers an app's new client id may try when a
+// hand-made client already holds one (from before such ids were kept).
+const appIDTries = 5
+
+var (
+	// errBadAppClientID is an app client id that would not be one.
+	errBadAppClientID = errors.New("the app's sign-in client id would not be valid")
+	// errTooManyAppClients is a new client past maxAppClients.
+	errTooManyAppClients = errors.New("the server has as many app sign-in clients as it may")
+)
+
+// appClientIDTaken is a new client's id that a hand-made client already
+// holds.
+type appClientIDTaken struct{ ID string }
+
+func (e appClientIDTaken) Error() string {
+	return "the sign-in client id " + e.ID + " is already taken by a client made by hand"
+}
 
 // putAppClient makes the sign-in client of app on gateway gatewayID with
 // the secret whose hash is secretHash and the redirect addresses uris, or,
 // when it already exists, sets its redirect addresses and turns it on,
 // keeping its id and secret. It reports the id and whether it was made now.
+//
+// Asked again for a client the operator turned off by hand (`client
+// disable`), it turns it back on, as the door client is: the server's call
+// is the team's own choice. The operator's way to stop a server's sign-ins
+// is to turn off its door client, without which the server can make no
+// call here at all.
+//
+// A new client past maxAppClients is errTooManyAppClients. A new app's
+// number that a hand-made client already holds moves on to the next, at
+// most appIDTries times; a bundle's id that one holds is appClientIDTaken.
 func (s *Store) putAppClient(gatewayID int64, app, secretHash string, uris []string, now time.Time) (string, bool, error) {
 	b, err := json.Marshal(nonNil(uris))
 	if err != nil {
@@ -130,17 +160,49 @@ func (s *Store) putAppClient(gatewayID int64, app, secretHash string, uris []str
 	case !errors.Is(err, sql.ErrNoRows):
 		return "", false, err
 	}
+	var count int
+	if err := tx.QueryRow(`SELECT count(*) FROM app_clients WHERE gateway_id = ?`, gatewayID).Scan(&count); err != nil {
+		return "", false, err
+	}
+	if count >= maxAppClients {
+		return "", false, errTooManyAppClients
+	}
+	free := func(id string) (bool, error) {
+		var n int
+		err := tx.QueryRow(`SELECT count(*) FROM oauth_clients WHERE id = ?`, id).Scan(&n)
+		return n == 0, err
+	}
 	id = bundleClientID(gatewayID, app)
-	if id == "" {
-		res, err := tx.Exec(`INSERT INTO app_client_seq DEFAULT VALUES`)
+	if id != "" {
+		ok, err := free(id)
 		if err != nil {
 			return "", false, err
 		}
-		n, err := res.LastInsertId()
-		if err != nil {
-			return "", false, err
+		if !ok {
+			return "", false, appClientIDTaken{id}
 		}
-		id = "a" + strconv.FormatInt(n, 10)
+	} else {
+		for try := 0; ; try++ {
+			if try == appIDTries {
+				return "", false, appClientIDTaken{id}
+			}
+			res, err := tx.Exec(`INSERT INTO app_client_seq DEFAULT VALUES`)
+			if err != nil {
+				return "", false, err
+			}
+			n, err := res.LastInsertId()
+			if err != nil {
+				return "", false, err
+			}
+			id = "a" + strconv.FormatInt(n, 10)
+			ok, err := free(id)
+			if err != nil {
+				return "", false, err
+			}
+			if ok {
+				break
+			}
+		}
 	}
 	if !isAppClientID(id) || !slugRE.MatchString(id) {
 		return "", false, errBadAppClientID

@@ -61,7 +61,8 @@ func (r *Recipe) LoginMethod() string {
 
 // LoginRedirectPathOK says whether p may be an app's sign-in redirect
 // path: it starts with "/", is at most 200 printable ASCII characters with
-// no whitespace, and has no "..", "?", "#" or "\".
+// no whitespace, and has no "..", "?", "#", "\" or "%" (so no encoded dot
+// either), no "/./" and no "/." at its end.
 func LoginRedirectPathOK(p string) bool {
 	if !strings.HasPrefix(p, "/") || len(p) > MaxLoginRedirectPath {
 		return false
@@ -71,7 +72,8 @@ func LoginRedirectPathOK(p string) bool {
 			return false
 		}
 	}
-	return !strings.Contains(p, "..") && !strings.ContainsAny(p, "?#\\")
+	return !strings.Contains(p, "..") && !strings.ContainsAny(p, "?#\\%") &&
+		!strings.Contains(p, "/./") && !strings.HasSuffix(p, "/.")
 }
 
 // checkLogin checks the login block.
@@ -107,7 +109,7 @@ func (p *parser) checkLogin(r *Recipe) {
 	paths := map[string]bool{}
 	for i, rp := range l.RedirectPaths {
 		if !LoginRedirectPathOK(rp) {
-			p.at(RuleLogin, fmt.Sprintf("a login redirect path starts with /, is at most %d characters, and has no spaces, .., ?, # or \\", MaxLoginRedirectPath),
+			p.at(RuleLogin, fmt.Sprintf("a login redirect path starts with /, is at most %d characters, and has no spaces, .., /./, ?, #, %% or \\", MaxLoginRedirectPath),
 				"login", "redirect_paths", fmt.Sprint(i))
 		}
 		if paths[rp] {

@@ -355,3 +355,16 @@ func TestAppRoleClaims(t *testing.T) {
 		t.Fatalf("claims after narrowing: %v", c)
 	}
 }
+
+// Sign-in turned off for the server: an app's existing refresh token is
+// refused at once.
+func TestAppRefreshAfterSignInOff(t *testing.T) {
+	f := newAppFix(t)
+	f.people(t, 1, teamApp(""))
+	tk := f.tokens(t, f.dev)
+	if err := f.e.store.setInstallSignIn(f.team, f.row, false); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.e.postToken(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tk.RefreshToken}}, f.appID, f.appSecret)
+	wantOAuthError(t, "refresh with sign-in off", rec, http.StatusBadRequest, "invalid_grant")
+}

@@ -68,6 +68,9 @@ func appAccess(q queryRower, clientID string, m Membership) (string, error) {
 	if m.TeamID == 0 || team != m.TeamID {
 		return "", grantDenied{"app_team"}
 	}
+	// An app or bundle with no row in the server's latest list signs nobody
+	// in, on purpose (deny by default): a bundle too needs its row, which
+	// the gateway sends for every bundle with personal sign-in on.
 	p, err := appPeopleOf(q, gatewayID, app)
 	if errors.Is(err, ErrNotFound) {
 		return "", grantDenied{"app_list"}

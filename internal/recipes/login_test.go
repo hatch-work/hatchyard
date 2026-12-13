@@ -31,6 +31,8 @@ func TestLoginBlock(t *testing.T) {
 		"login: { method: oidc, redirect_paths: ['/a#b'] }\n":                               "login",
 		"login: { method: oidc, redirect_paths: ['/a\\b'] }\n":                              "login",
 		"login: { method: oidc, redirect_paths: ['/a b'] }\n":                               "login",
+		"login: { method: oidc, redirect_paths: ['/a/%2e%2e/b'] }\n":                        "login",
+		"login: { method: oidc, redirect_paths: [/a/./b] }\n":                               "login",
 		"login: { method: oidc, redirect_paths: [/a, /a] }\n":                               "duplicate",
 		"login: { method: oidc, redirect_paths: [/a, /b, /c, /d, /e] }\n":                   "schema",
 		"login: { method: oidc, redirect_paths: [/" + strings.Repeat("p", 200) + "] }\n":    "schema",
@@ -53,12 +55,13 @@ func TestLoginBlock(t *testing.T) {
 }
 
 func TestLoginRedirectPathOK(t *testing.T) {
-	for _, p := range []string{"/", "/oauth/oidc/callback", "/a.b/c-d_e~f", "/" + strings.Repeat("p", 199)} {
+	for _, p := range []string{"/", "/oauth/oidc/callback", "/a.b/c-d_e~f", "/.well-known/cb", "/a/.b", "/" + strings.Repeat("p", 199)} {
 		if !recipes.LoginRedirectPathOK(p) {
 			t.Errorf("%q refused", p)
 		}
 	}
-	for _, p := range []string{"", "cb", "/a/../b", "/a..b", "/a?b", "/a#b", "/a\\b", "/a b", "/a\tb", "/a\nb", "/é", "/" + strings.Repeat("p", 200)} {
+	for _, p := range []string{"", "cb", "/a/../b", "/a..b", "/a?b", "/a#b", "/a\\b", "/a b", "/a\tb", "/a\nb", "/é", "/" + strings.Repeat("p", 200),
+		"/a/%2e%2e/b", "/a/.%2e/b", "/a/%2E%2E", "/cb%20", "/a/./b", "/a/.", "/.", "/./"} {
 		if recipes.LoginRedirectPathOK(p) {
 			t.Errorf("%q taken", p)
 		}

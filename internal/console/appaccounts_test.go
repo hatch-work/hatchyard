@@ -211,15 +211,19 @@ func TestAppClientPutRefusals(t *testing.T) {
 		"five paths": good(func(m map[string]any) {
 			m["redirect_paths"] = many(5, func(i int) string { return "/p" + strconv.Itoa(i) })
 		}),
-		"relative path": good(func(m map[string]any) { m["redirect_paths"] = []string{"cb"} }),
-		"dot dot":       good(func(m map[string]any) { m["redirect_paths"] = []string{"/a/../cb"} }),
-		"query":         good(func(m map[string]any) { m["redirect_paths"] = []string{"/cb?x=1"} }),
-		"fragment":      good(func(m map[string]any) { m["redirect_paths"] = []string{"/cb#x"} }),
-		"backslash":     good(func(m map[string]any) { m["redirect_paths"] = []string{"/cb\\x"} }),
-		"space":         good(func(m map[string]any) { m["redirect_paths"] = []string{"/c b"} }),
-		"tab":           good(func(m map[string]any) { m["redirect_paths"] = []string{"/c\tb"} }),
-		"long path":     good(func(m map[string]any) { m["redirect_paths"] = []string{"/" + strings.Repeat("p", 200)} }),
-		"no hosts":      good(func(m map[string]any) { m["hosts"] = []string{} }),
+		"relative path":     good(func(m map[string]any) { m["redirect_paths"] = []string{"cb"} }),
+		"dot dot":           good(func(m map[string]any) { m["redirect_paths"] = []string{"/a/../cb"} }),
+		"query":             good(func(m map[string]any) { m["redirect_paths"] = []string{"/cb?x=1"} }),
+		"fragment":          good(func(m map[string]any) { m["redirect_paths"] = []string{"/cb#x"} }),
+		"backslash":         good(func(m map[string]any) { m["redirect_paths"] = []string{"/cb\\x"} }),
+		"space":             good(func(m map[string]any) { m["redirect_paths"] = []string{"/c b"} }),
+		"tab":               good(func(m map[string]any) { m["redirect_paths"] = []string{"/c\tb"} }),
+		"long path":         good(func(m map[string]any) { m["redirect_paths"] = []string{"/" + strings.Repeat("p", 200)} }),
+		"encoded dots":      good(func(m map[string]any) { m["redirect_paths"] = []string{"/a/%2e%2e/cb"} }),
+		"half-encoded dots": good(func(m map[string]any) { m["redirect_paths"] = []string{"/a/.%2e/cb"} }),
+		"dot segment":       good(func(m map[string]any) { m["redirect_paths"] = []string{"/a/./cb"} }),
+		"ends in dot":       good(func(m map[string]any) { m["redirect_paths"] = []string{"/a/."} }),
+		"no hosts":          good(func(m map[string]any) { m["hosts"] = []string{} }),
 		"seventeen hosts": good(func(m map[string]any) {
 			m["hosts"] = many(17, func(i int) string { return "h" + strconv.Itoa(i) + ".acme.example.test" })
 		}),
@@ -526,5 +530,73 @@ func TestPeoplePutRefusals(t *testing.T) {
 	var v int64
 	if err := f.e.store.db.QueryRow(`SELECT version FROM app_people_version WHERE gateway_id = ?`, f.gw).Scan(&v); err != nil || v != 2 {
 		t.Fatalf("version kept %d (%v)", v, err)
+	}
+}
+
+// A server has at most 220 app clients; asking again for one it has is
+// still fine.
+func TestAppClientCap(t *testing.T) {
+	f := newDoorFix(t)
+	for i := 0; i < maxAppClients; i++ {
+		if _, _, err := f.e.store.putAppClient(f.gw, fmt.Sprintf("%032x", i), hashToken("s"), nil, f.e.clock.Now()); err != nil {
+			t.Fatalf("client %d: %v", i, err)
+		}
+	}
+	code, _, raw := f.putApp(t, map[string]any{"app": strings.Repeat("f", 32), "redirect_paths": []string{"/cb"}, "hosts": []string{"chat.acme.example.test"}})
+	var e struct{ Error string }
+	if code != http.StatusConflict || json.Unmarshal([]byte(raw), &e) != nil || e.Error == "" {
+		t.Fatalf("one too many: %d %s", code, raw)
+	}
+	code, out, raw := f.putApp(t, map[string]any{"app": fmt.Sprintf("%032x", 7), "redirect_paths": []string{"/cb"}, "hosts": []string{"chat.acme.example.test"}})
+	if code != http.StatusOK || out.ClientSecret != "" {
+		t.Fatalf("an existing one again: %d %s", code, raw)
+	}
+}
+
+// A hand-made client that already holds the next a<n> is stepped over;
+// one that holds a bundle's id is a plain 409, not a 500.
+func TestAppClientIDClash(t *testing.T) {
+	f := newDoorFix(t)
+	now := ts(f.e.clock.Now())
+	for _, id := range []string{"a10", "a11", "b" + gwNum(f.gw) + "-gitea"} {
+		if _, err := f.e.store.db.Exec(`INSERT INTO oauth_clients (id, name, secret_hash, redirect_uris, created_at) VALUES (?, 'old', 'x', '[]', ?)`, id, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, raw := f.putApp(t, map[string]any{"app": testApp, "redirect_paths": []string{"/cb"}, "hosts": []string{"chat.acme.example.test"}})
+	if code != http.StatusOK || out.ClientID != "a12" {
+		t.Fatalf("stepping over: %d %s", code, raw)
+	}
+	if c, _ := f.e.store.OAuthClient("a10"); c.Name != "old" {
+		t.Fatal("the hand-made client was changed")
+	}
+	code, _, raw = f.putApp(t, map[string]any{"app": "bundle:gitea", "redirect_paths": []string{"/cb"}, "hosts": []string{"git.acme.example.test"}})
+	if code != http.StatusConflict || !strings.Contains(raw, "b"+gwNum(f.gw)+"-gitea") {
+		t.Fatalf("bundle clash: %d %s", code, raw)
+	}
+	// Five taken numbers in a row: a plain 409 too.
+	for n := 13; n <= 17; n++ {
+		if _, err := f.e.store.db.Exec(`INSERT INTO oauth_clients (id, name, secret_hash, redirect_uris, created_at) VALUES (?, 'old', 'x', '[]', ?)`, "a"+strconv.Itoa(n), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, _, raw = f.putApp(t, map[string]any{"app": strings.Repeat("e", 32), "redirect_paths": []string{"/cb"}, "hosts": []string{"chat.acme.example.test"}})
+	if code != http.StatusConflict {
+		t.Fatalf("five clashes: %d %s", code, raw)
+	}
+}
+
+// A bundle is open to the whole team for now; the version stops at 2^53.
+func TestPeopleBundleScopeAndVersionCap(t *testing.T) {
+	f := newDoorFix(t)
+	rec := f.putPeople(`{"version": 1, "apps": [{"app": "bundle:gitea", "member_scope": "listed", "members": []}]}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "whole team") {
+		t.Fatalf("listed bundle: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.putPeople(`{"version": 9007199254740993, "apps": []}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("past 2^53: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.putPeople(`{"version": 9007199254740992, "apps": []}`); rec.Code != http.StatusOK {
+		t.Fatalf("2^53: %d %s", rec.Code, rec.Body.String())
 	}
 }

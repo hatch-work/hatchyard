@@ -90,7 +90,7 @@ func (s *Server) appClientPutAPI(w http.ResponseWriter, r *http.Request) {
 	for _, p := range in.RedirectPaths {
 		if !appRedirectPathOK(p) {
 			writeDoorError(w, http.StatusBadRequest, "each redirect path must start with /, be at most "+strconv.Itoa(maxAppRedirectPath)+
-				" characters, and have no spaces, .., ?, # or \\")
+				" characters, and have no spaces, .., /./, ?, #, % or \\")
 			return
 		}
 	}
@@ -138,6 +138,20 @@ func (s *Server) appClientPutAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, made, err := s.store.putAppClient(d.GatewayID, in.App, hashToken(secret), uris, s.now())
+	var taken appClientIDTaken
+	switch {
+	case errors.Is(err, errTooManyAppClients):
+		writeDoorError(w, http.StatusConflict, "this server already has "+strconv.Itoa(maxAppClients)+
+			" apps with personal sign-in; turn it off for one before turning it on for another")
+		return
+	case errors.As(err, &taken):
+		// The operator must rename or remove the hand-made client.
+		s.log.ErrorContext(r.Context(), "an app's sign-in client id is held by a client made by hand; remove or rename that client",
+			"install", d.InstallRow, "client", taken.ID)
+		writeDoorError(w, http.StatusConflict, "the sign-in client id "+taken.ID+
+			" is already taken by another client on the console; the console's operator must remove it first")
+		return
+	}
 	if err != nil {
 		s.consoleBusy(w, r, "an app's sign-in client could not be saved", err)
 		return
@@ -254,6 +268,9 @@ const (
 	maxAppRoles   = 500
 	// maxPeopleBody is the largest people list a server may send.
 	maxPeopleBody = 1 << 20
+	// maxPeopleVersion is the largest people version, 2^53, so a version
+	// survives every JSON reader whole.
+	maxPeopleVersion = 1 << 53
 	// peoplePath is where a server sends its apps' people.
 	peoplePath = "/api/door/people"
 )
@@ -301,8 +318,8 @@ func (s *Server) peoplePutAPI(w http.ResponseWriter, r *http.Request) {
 		writeDoorError(w, http.StatusBadRequest, "the body must be {\"version\": n, \"apps\": [...]}")
 		return
 	}
-	if in.Version == nil || *in.Version < 1 {
-		writeDoorError(w, http.StatusBadRequest, "version must be a whole number of 1 or more")
+	if in.Version == nil || *in.Version < 1 || *in.Version > maxPeopleVersion {
+		writeDoorError(w, http.StatusBadRequest, "version must be a whole number from 1 to 2^53")
 		return
 	}
 	if len(in.Apps) > maxPeopleApps {
@@ -387,6 +404,9 @@ func checkAppPeople(apps []appPeople) string {
 		seen[a.App] = true
 		if a.MemberScope != "team" && a.MemberScope != "listed" {
 			return "member_scope must be team or listed"
+		}
+		if strings.HasPrefix(a.App, bundlePrefix) && a.MemberScope != "team" {
+			return "a bundle is open to the whole team for now, so its member_scope must be team"
 		}
 		if len(a.Members) > maxAppMembers {
 			return "at most " + strconv.Itoa(maxAppMembers) + " members an app"

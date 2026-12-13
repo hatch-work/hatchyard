@@ -300,7 +300,7 @@ login:
 ```
 
 - `scopes` are what the app asks for: `openid`, `email`, `profile` and `hatchyard:app`, nothing else. When you list them, include `openid`.
-- `redirect_paths` are required for `oidc`: one to four paths of the app's own callback, each starting with `/`, at most 200 characters, with no spaces, `..`, `?`, `#` or `\`. Hatchyard registers each path on each of the app's addresses, and the app may send people back only there. Check the path in the pinned version's source, not its docs.
+- `redirect_paths` are required for `oidc`: one to four paths of the app's own callback, each starting with `/`, at most 200 characters, with no spaces, `..`, `/./`, `?`, `#`, `%` or `\`, and not ending in `/.`. Hatchyard registers each path on each of the app's addresses, and the app may send people back only there. Check the path in the pinned version's source, not its docs.
 - `role_claim` is the claim the app reads the person's role from. With `hatchyard:app`, the ID token and userinfo carry `groups` (a one-item list) and `hatchyard_app_role`, both `admin`, `developer` or `reader` (a team's contributors are readers), and `immich_role`, `admin` for an admin and `user` for everyone else.
 - `disable` says how a person is switched off in the app when they leave the team or come off the app's list. Its fields are read by the gateway; the recipe check takes any map here for now.
 
