@@ -29,6 +29,7 @@ type (
 	Scan           = model.Scan
 	ScanSummary    = model.ScanSummary
 	Finding        = model.Finding
+	Vulnerability  = model.Vulnerability
 )
 
 const (

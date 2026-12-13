@@ -516,22 +516,34 @@ spec:
     spec:
       automountServiceAccountToken: false
       containers:
-      - args:
-        - image
-        - --image-src=remote
-        - --insecure
-        - --no-progress
-        - --scanners=vuln,secret
-        - --severity=CRITICAL
-        - --exit-code=1
-        - --cache-dir=/tmp/trivy
-        - --timeout=10m
+      - command:
+        - /bin/sh
+        - -c
+        - |
+          set -eu
+          trivy image --image-src=remote --insecure --no-progress --scanners=vuln,secret --exit-code=0 \
+            --cache-dir=/tmp/trivy --timeout=10m --format=json --output=/tmp/hatchyard-scan.json "$1"
+          trivy convert --quiet --format=table /tmp/hatchyard-scan.json
+          letters=$(trivy convert --quiet --format=template --template="$HATCHYARD_LETTERS" /tmp/hatchyard-scan.json)
+          n() { printf '%s' "$letters" | tr -cd "$1" | wc -c | tr -d ' '; }
+          printf 'hatchyard-scan v1 C=%s F=%s H=%s M=%s L=%s U=%s sC=%s sH=%s sO=%s\n' \
+            "$(n C)" "$(n F)" "$(n H)" "$(n M)" "$(n L)" "$(n U)" "$(n c)" "$(n h)" "$(n o)" > /dev/termination-log
+          trivy convert --quiet --format=template --template="$HATCHYARD_VULNS" /tmp/hatchyard-scan.json
+        - scan
         - registry.registry.svc.cluster.local:5000/team-a/linkding@sha256:0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f
         env:
         - name: DOCKER_CONFIG
           value: /creds
         - name: HOME
           value: /tmp
+        - name: HATCHYARD_LETTERS
+          value: '{{range .Results}}{{range .Vulnerabilities}}{{if eq .Severity "CRITICAL"}}{{if
+            .FixedVersion}}F{{else}}C{{end}}{{else}}{{printf "%.1s" (print .Severity
+            "U")}}{{end}}{{end}}{{range .Secrets}}{{if eq .Severity "CRITICAL"}}c{{else
+            if eq .Severity "HIGH"}}h{{else}}o{{end}}{{end}}{{end}}'
+        - name: HATCHYARD_VULNS
+          value: |
+            hatchyard-vulns{{range .Results}}{{$t := .Target}}{{range .Vulnerabilities}}{{printf " %q %q %q %q %q %q %q" $t .VulnerabilityID .PkgName .InstalledVersion .FixedVersion .Severity .PrimaryURL}}{{end}}{{end}} end
         image: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
         name: trivy
         resources:
@@ -552,6 +564,8 @@ spec:
           runAsGroup: 65532
           runAsNonRoot: true
           runAsUser: 65532
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
         volumeMounts:
         - mountPath: /tmp
           name: tmp

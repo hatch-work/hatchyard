@@ -17,8 +17,8 @@ pipeline {
         GIT_TERMINAL_PROMPT = '0'
         // The gateway's scan results endpoint; empty means Gitea only.
         HATCHYARD_SCANS_URL = "${env.HATCHYARD_SCANS_URL ?: ''}"
-        // The install's policy: critical (default), high or none.
-        POLICY_BLOCK_ON = "${env.POLICY_BLOCK_ON ?: 'critical'}"
+        // The install's policy: none (default), critical or high.
+        POLICY_BLOCK_ON = "${env.POLICY_BLOCK_ON ?: 'none'}"
         AUDIT_SKIP_ORGS = "${env.AUDIT_SKIP_ORGS ?: ''}"
         // Branches whose pushes also build and deploy after a passing audit.
         AUTO_BUILD_BRANCHES = "${env.AUTO_BUILD_BRANCHES ?: 'main,master'}"

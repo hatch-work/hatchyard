@@ -59,11 +59,15 @@ Then each build is two Kubernetes Jobs in the namespace `hatchyard-build`:
    own registry as `registry.registry.svc.cluster.local:5000/<team>/<app>:<tag>`.
    The pushed digest comes back through the container's termination message.
 2. The scan. trivy (pinned by digest) pulls the image by that digest and scans
-   it for known vulnerabilities and secrets. The install's policy decides what
-   blocks (`scans.block_on` in [policy.md](policy.md)): `critical` (the
-   default) blocks on a CRITICAL finding, `high` on HIGH or CRITICAL, `none`
-   never blocks and only reports. A blocked image is not deployed, and the
-   findings are in the build log. Because the scan pulls by digest from the
+   it for known vulnerabilities and secrets, every severity. trivy never
+   fails on a finding: the scan writes its counts by severity as the
+   container's termination message and the vulnerability list as the last
+   line of its log, and the queue records both with the scan result
+   (`scans.latest`). The install's policy decides only what blocks
+   (`scans.block_on` in [policy.md](policy.md)): `none` (the default) never
+   blocks and only reports, `critical` blocks on a CRITICAL vulnerability or
+   secret, `high` on HIGH or CRITICAL. A blocked image is not deployed, and
+   the findings are in the build log. Because the scan pulls by digest from the
    build's own repository, it also proves the digest is the image this build
    pushed.
 

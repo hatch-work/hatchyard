@@ -57,7 +57,7 @@ Worked out from the template, not taken from the publisher's word.
 Verified: reviewed by Hatch Work and shipped inside this Hatchyard release. It runs the project's own image, pinned by digest, as its own non-root user.
 
 - **PostgreSQL**: `docker.io/library/postgres:17.12`, pinned by digest `sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9`; not scanned yet: no scan of this digest is recorded; release CI will add a Trivy result; runs as uid 999; read-only filesystem.
-- **Your code**: every push is built in your workspace and scanned before it deploys; a critical finding stops the deploy.
+- **Your code**: every push is built in your workspace and scanned before it deploys; what the scan finds is shown with how to fix it, and you decide what blocks a deploy.
 - **Every app**: every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own space.
 
 ## Tools your AI gets

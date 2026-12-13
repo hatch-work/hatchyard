@@ -58,7 +58,7 @@ func TestWebhookToDeploy(t *testing.T) {
 		t.Fatal("pod spec differs")
 	}
 	scans := h.kc.jobsOfRole("image-scan")
-	if len(scans) != 1 || !strings.HasSuffix(scans[0].Spec.Template.Spec.Containers[0].Args[len(scans[0].Spec.Template.Spec.Containers[0].Args)-1], "/yard/site@"+testDigest) ||
+	if len(scans) != 1 || !strings.HasSuffix(scans[0].Spec.Template.Spec.Containers[0].Command[len(scans[0].Spec.Template.Spec.Containers[0].Command)-1], "/yard/site@"+testDigest) ||
 		scans[0].Spec.Template.Spec.Containers[0].Image != build.TrivyImage {
 		t.Fatalf("scan jobs %+v", scans)
 	}
@@ -206,10 +206,12 @@ func TestComponents(t *testing.T) {
 	}
 }
 
-// A blocked scan does not deploy and says why.
+// A scan the policy blocks (critical, an opt-in) does not deploy and says
+// why.
 func TestScanBlocks(t *testing.T) {
 	h := newHarness(t)
-	h.kc.ends["image-scan"] = jobEnd{fail: true, reason: "BackoffLimitExceeded"}
+	h.svc.cfg.BlockOn = "critical"
+	h.kc.ends["image-scan"] = jobEnd{summary: criticalScan}
 	h.start(h.svc)
 	id, _ := h.svc.queuePush(context.Background(), "yard/site", "refs/heads/main", testCommit)
 	if h.waitFinal(id) != model.BuildFailed {

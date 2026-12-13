@@ -34,13 +34,15 @@ func TestOnEndTellsPlatformFailures(t *testing.T) {
 	}{
 		{"works", "", jobEnd{}, model.BuildSucceeded, false},
 		{"the code does not build", "image-build", jobEnd{fail: true, reason: "BackoffLimitExceeded"}, model.BuildFailed, false},
-		{"the scan blocks", "image-scan", jobEnd{fail: true, reason: "BackoffLimitExceeded"}, model.BuildFailed, false},
+		{"the scan blocks", "image-scan", jobEnd{summary: criticalScan}, model.BuildFailed, false},
+		{"the scan fails", "image-scan", jobEnd{fail: true, reason: "BackoffLimitExceeded"}, model.BuildFailed, false},
 		{"the build timed out", "image-build", jobEnd{fail: true, reason: "DeadlineExceeded"}, model.BuildFailed, true},
 		{"the build was evicted", "image-build", jobEnd{fail: true, reason: "BackoffLimitExceeded", podReason: "Evicted"}, model.BuildFailed, true},
 		{"the scan was evicted", "image-scan", jobEnd{fail: true, reason: "BackoffLimitExceeded", podReason: "Evicted"}, model.BuildFailed, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
+			h.svc.cfg.BlockOn = "critical"
 			if tc.role != "" {
 				h.kc.ends[tc.role] = tc.end
 			}

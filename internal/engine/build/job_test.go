@@ -48,7 +48,7 @@ func renderGolden(t *testing.T) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scan := ScanJob("scan-0123456789ab", "registry.registry.svc.cluster.local:5000/team-a/linkding@sha256:"+strings.Repeat("0f", 32), "critical", 900)
+	scan := ScanJob("scan-0123456789ab", "registry.registry.svc.cluster.local:5000/team-a/linkding@sha256:"+strings.Repeat("0f", 32), 900)
 	internal, err := Validate(Request{
 		Repo:         GiteaCloneBase + "/yard/site.git",
 		Ref:          "2f6c0a3e9d1b4c5a6e7f8091a2b3c4d5e6f70812",
@@ -234,22 +234,40 @@ func TestCloneCanReadToken(t *testing.T) {
 	}
 }
 
+// The scan reports every severity and never fails on findings: what
+// blocks is the reader's to decide under the policy. The image reference
+// is an argument of the script, never part of it.
 func TestScanJob(t *testing.T) {
 	ref := "registry.registry.svc.cluster.local:5000/team/app@sha256:" + strings.Repeat("ab", 32)
-	for _, c := range []struct {
-		blockOn, severity, exit string
-	}{{"", "CRITICAL", "1"}, {"critical", "CRITICAL", "1"}, {"high", "HIGH,CRITICAL", "1"}, {"none", "HIGH,CRITICAL", "0"}} {
-		j := ScanJob("scan-x", ref, c.blockOn, 900)
-		checkPod(t, j, 900)
-		trivy := j.Spec.Template.Spec.Containers[0]
-		for _, a := range []string{"--severity=" + c.severity, "--exit-code=" + c.exit, "--scanners=vuln,secret", ref} {
-			if !slices.Contains(trivy.Args, a) {
-				t.Errorf("block_on %q: trivy args %v lack %s", c.blockOn, trivy.Args, a)
-			}
+	j := ScanJob("scan-x", ref, 900)
+	checkPod(t, j, 900)
+	trivy := j.Spec.Template.Spec.Containers[0]
+	if len(trivy.Command) != 5 || trivy.Command[0] != "/bin/sh" || trivy.Command[1] != "-c" || trivy.Command[2] != scanScript || trivy.Command[4] != ref {
+		t.Fatalf("command %q", trivy.Command)
+	}
+	if len(trivy.Args) != 0 {
+		t.Errorf("args %q", trivy.Args)
+	}
+	for _, want := range []string{"--scanners=vuln,secret", "--exit-code=0", "--format=json", `"$1"`, terminationLog} {
+		if !strings.Contains(scanScript, want) {
+			t.Errorf("the scan script lacks %s", want)
 		}
-		if trivy.SecurityContext.RunAsNonRoot == nil || !*trivy.SecurityContext.RunAsNonRoot {
-			t.Error("trivy runs as root")
-		}
+	}
+	if strings.Contains(scanScript, "--severity") || strings.Contains(scanScript, ref) {
+		t.Error("the scan filters severities, or holds the image reference")
+	}
+	env := map[string]string{}
+	for _, e := range trivy.Env {
+		env[e.Name] = e.Value
+	}
+	if env["HATCHYARD_LETTERS"] != scanLettersTemplate || env["HATCHYARD_VULNS"] != scanVulnsTemplate {
+		t.Errorf("templates not in the environment: %v", env)
+	}
+	if trivy.TerminationMessagePath != terminationLog {
+		t.Errorf("termination message path %q", trivy.TerminationMessagePath)
+	}
+	if trivy.SecurityContext.RunAsNonRoot == nil || !*trivy.SecurityContext.RunAsNonRoot {
+		t.Error("trivy runs as root")
 	}
 }
 

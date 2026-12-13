@@ -1205,7 +1205,7 @@ func TestAddErrorWording(t *testing.T) {
 func TestInstallerPolicy(t *testing.T) {
 	in := &Installer{Policy: config.DefaultPolicy("")}
 	for path, want := range map[string]string{
-		"scans.block_on": "critical", "audit.retain_days": "90", "limits.calls_per_minute": "600", "apps.max_size": "large",
+		"scans.block_on": "none", "audit.retain_days": "90", "limits.calls_per_minute": "600", "apps.max_size": "large",
 	} {
 		got, err := in.policyValue(path)
 		if err != nil || got != want {
@@ -1216,7 +1216,7 @@ func TestInstallerPolicy(t *testing.T) {
 		t.Errorf("unknown path: %v", err)
 	}
 	// Without a policy the defaults apply.
-	if got, err := (&Installer{}).policyValue("scans.block_on"); err != nil || got != "critical" {
+	if got, err := (&Installer{}).policyValue("scans.block_on"); err != nil || got != "none" {
 		t.Errorf("nil policy: %q, %v", got, err)
 	}
 }

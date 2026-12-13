@@ -173,7 +173,7 @@ func New(gw Gateway, st *store.Store, kube kubernetes.Interface, cfg Config) (*S
 	def(&cfg.ScanTimeout, defaultScanTimeout)
 	def(&cfg.HandoverWait, 3*time.Minute)
 	if cfg.BlockOn == "" {
-		cfg.BlockOn = "critical"
+		cfg.BlockOn = "none"
 	}
 	s := &Service{cfg: cfg, gw: gw, st: st, kube: kube,
 		gitea: gitea{base: cfg.GiteaURL, http: cfg.HTTP}, argo: argo{base: cfg.ArgoURL, http: cfg.HTTP},

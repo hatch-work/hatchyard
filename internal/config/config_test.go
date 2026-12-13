@@ -13,8 +13,8 @@ import (
 
 func TestDefaultPolicy(t *testing.T) {
 	p := DefaultPolicy("me@example.com")
-	if p.Scans.BlockOn != "critical" {
-		t.Errorf("block_on = %q", p.Scans.BlockOn)
+	if p.Scans.BlockOn != "none" {
+		t.Errorf("block_on = %q, want none: findings are reported, never blocking by default", p.Scans.BlockOn)
 	}
 	if p.Audit.RetainDays != 90 {
 		t.Errorf("retain_days = %d", p.Audit.RetainDays)
@@ -41,6 +41,25 @@ func TestLoadPolicyFillsDefaults(t *testing.T) {
 	}
 	if p.Audit.RetainDays != 90 || p.Limits.CallsPerMinute != 600 {
 		t.Errorf("defaults not filled: %+v", p)
+	}
+}
+
+// An install whose policy.yaml sets block_on keeps it; one that leaves it
+// out gets none.
+func TestLoadPolicyKeepsExplicitBlockOn(t *testing.T) {
+	for body, want := range map[string]string{
+		"scans: {block_on: critical}\n": "critical",
+		"scans: {block_on: high}\n":     "high",
+		"scans: {notify: [a@b.test]}\n": "none",
+		"audit: {retain_days: 30}\n":    "none",
+	} {
+		p, err := ParsePolicy([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Scans.BlockOn != want {
+			t.Errorf("%q: block_on = %q, want %q", body, p.Scans.BlockOn, want)
+		}
 	}
 }
 

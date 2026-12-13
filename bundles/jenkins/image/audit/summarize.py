@@ -8,10 +8,15 @@ out/report.md for people, and prints "<state>\t<description>" for the Gitea
 commit status.
 
 Only the install's policy decides what blocks (POLICY_BLOCK_ON):
-  critical  a secret in the code, or a CRITICAL vulnerability (default)
+  none      nothing blocks; findings are reported (default)
+  critical  a secret in the code, or a CRITICAL vulnerability
   high      the above, or a HIGH vulnerability
-  none      nothing blocks; findings are reported
 Secrets always count as critical. Fixability is shown, never decisive.
+
+trivy reports every severity. Every vulnerability goes in the scan result's
+"vulnerabilities" list (most severe first, at most 500, each field capped);
+the gateway checks and caps it again. Secrets are never listed: only their
+count is sent, and no secret text is ever copied.
 """
 import json
 import os
@@ -19,12 +24,19 @@ import sys
 
 out = sys.argv[1]
 mode = os.environ.get("SUMMARIZE_MODE", "source")
-policy = os.environ.get("POLICY_BLOCK_ON", "critical").strip().lower()
+policy = os.environ.get("POLICY_BLOCK_ON", "none").strip().lower()
 if policy not in ("critical", "high", "none"):
     print(f"summarize: POLICY_BLOCK_ON must be critical, high or none, not {policy!r}", file=sys.stderr)
     sys.exit(2)
 
 MAX_FINDINGS = 200
+MAX_VULNS = 500
+SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
+
+
+def cap(s, n=200):
+    s = "".join(c for c in str(s or "") if c.isprintable())
+    return s[:n]
 
 
 def load(name, default):
@@ -60,7 +72,8 @@ else:
     scanners_ran = all(os.path.exists(os.path.join(out, n)) for n in ("gitleaks.json", "trivy.json"))
     semgrep_ran = os.path.exists(os.path.join(out, "semgrep.json")) and os.path.getsize(os.path.join(out, "semgrep.json")) > 0
 
-critical, high, other, misconfig = [], [], [], []
+critical, high, other, misconfig, vulns = [], [], [], [], []
+severity_counts = {k: 0 for k in SEVERITY_RANK}
 for result in trivy.get("Results", []) or []:
     target = result.get("Target", "")
     for v in result.get("Vulnerabilities", []) or []:
@@ -72,9 +85,21 @@ for result in trivy.get("Results", []) or []:
             high.append(row)
         else:
             other.append(row)
+        lsev = str(sev or "").lower()
+        if lsev not in SEVERITY_RANK:
+            lsev = "unknown"
+        severity_counts[lsev] += 1
+        url = str(v.get("PrimaryURL") or "")
+        vulns.append({"id": cap(v.get("VulnerabilityID")), "package": cap(v.get("PkgName")), "installed": cap(v.get("InstalledVersion")),
+                      "fixed": cap(v.get("FixedVersion")), "severity": lsev,
+                      "url": cap(url, 500) if url.startswith("https://") and len(url) <= 500 else "", "target": cap(target)})
     for m in result.get("Misconfigurations", []) or []:
-        if m.get("Status", "FAIL") == "FAIL":
+        # Config checks count as before: HIGH and CRITICAL only.
+        if m.get("Status", "FAIL") == "FAIL" and m.get("Severity", "") in ("HIGH", "CRITICAL"):
             misconfig.append((target, m.get("ID", ""), m.get("Severity", ""), m.get("Title", "")))
+vulns.sort(key=lambda v: (SEVERITY_RANK[v["severity"]], v["id"], v["package"], v["installed"], v["target"]))
+vulns_truncated = len(vulns) > MAX_VULNS
+vulns = vulns[:MAX_VULNS]
 
 code_findings = semgrep.get("results", []) or []
 errors = [r for r in code_findings if (r.get("extra", {}).get("severity") or "").upper() == "ERROR"]
@@ -137,9 +162,13 @@ summary = {
     "verdict": verdict,
     "blocking": blocking,
     "summary": {"secrets": len(secrets), "critical_fixed": len(critical_fixed), "high": len(high) + (len(critical) - len(critical_fixed)),
-                "misconfig": len(misconfig), "code_errors": len(errors), "code_warnings": len(warnings)},
+                "misconfig": len(misconfig), "code_errors": len(errors), "code_warnings": len(warnings),
+                "critical": severity_counts["critical"], "high_only": severity_counts["high"], "medium": severity_counts["medium"],
+                "low": severity_counts["low"], "unknown": severity_counts["unknown"], "vulnerabilities": sum(severity_counts.values())},
     "report_url": os.environ.get("BUILD_URL", ""),
     "findings": findings[:MAX_FINDINGS],
+    # Sent only when trivy ran: a scan without its list reads as unknown.
+    **({"vulnerabilities": vulns, "vulnerabilities_truncated": vulns_truncated} if scanners_ran else {}),
 }
 if os.environ.get("IMAGE_REF"):
     summary["image"] = os.environ["IMAGE_REF"]
@@ -156,6 +185,7 @@ for t, pkg, inst, fixed, vid, sev in critical[:100]:
 lines += ["", f"## High vulnerabilities ({len(high)})"]
 for t, pkg, inst, fixed, vid, sev in high[:100]:
     lines.append(f"- {t}: {pkg} {inst} ({vid}{', fix ' + fixed if fixed else ', no fix yet'})")
+lines += ["", f"Also found, listed in the scan result: {severity_counts['medium']} medium, {severity_counts['low']} low, {severity_counts['unknown']} unknown."]
 lines += ["", f"## Dockerfile and config checks ({len(misconfig)})"]
 for t, mid, sev, title in misconfig[:50]:
     lines.append(f"- {t}: {mid} ({sev}) {title}")

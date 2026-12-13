@@ -2,7 +2,8 @@
 # Self-test of build.sh against fakes: a python server stands in for Gitea
 # (commit statuses), ArgoCD (patch and sync) and the gateway (scan results).
 # Covers: the image reference; a clean image is handed to ArgoCD; a blocked
-# image is not, and the status says so; a missing scan is an error.
+# image is not, and the status says so; a missing scan is an error; the
+# scan result carries the vulnerability list ([] when clean).
 set -u
 cd "$(dirname "$0")"
 here=$(pwd)
@@ -41,6 +42,7 @@ grep -q '"auth": "Bearer at-secret-2"' "$tmp/clean.jsonl" || { echo "build_test:
 grep -q 'sha256:000' "$tmp/clean.jsonl" || { echo "build_test: image digest not in the patch"; exit 1; }
 grep -q '"path": "/api/scans"' "$tmp/clean.jsonl" || { echo "build_test: no scan posted"; exit 1; }
 grep -q '"verdict": "clean"' "$tmp/clean.jsonl" || { echo "build_test: verdict"; exit 1; }
+grep -q '"vulnerabilities": \[\], "vulnerabilities_truncated": false' "$tmp/clean.jsonl" || { echo "build_test: a clean scan must post an empty vulnerability list"; cat "$tmp/clean.jsonl"; exit 1; }
 grep -qE 'gt-secret-1|at-secret-2|hy_k-secret-3' "$tmp/clean.log" && { echo "build_test: a token leaked into the log"; cat "$tmp/clean.log"; exit 1; }
 
 # A blocked image: report fails the step, deploy refuses to run, status says not deployed.
@@ -55,13 +57,17 @@ grep -q '"state": "failure"' "$tmp/blocked.jsonl" || { echo "build_test: blocked
 grep -q 'Not deployed' "$tmp/blocked.jsonl" || { echo "build_test: blocked words"; cat "$tmp/blocked.jsonl"; exit 1; }
 grep -q '/applications/' "$tmp/blocked.jsonl" && { echo "build_test: argocd was called for a blocked image"; exit 1; }
 
-# Policy none with the same image: deploys, state warning.
+# Policy none with the same image: deploys, state warning, and the scan
+# result carries the vulnerability list, most severe first.
 start_fake "$tmp/none.jsonl"
 ( cd "$tmp" && env "${base[@]}" GITEA_URL="http://127.0.0.1:$port" GITEA_TOKEN=gt-secret-1 ARGOCD_URL="http://127.0.0.1:$port" ARGOCD_TOKEN=at-secret-2 POLICY_BLOCK_ON=none \
-    bash "$here/build.sh" report deploy > "$tmp/none.log" 2>&1 ) || { echo "build_test: policy none must deploy"; cat "$tmp/none.log"; stop_fake; exit 1; }
+    HATCHYARD_SCANS_URL="http://127.0.0.1:$port/api/scans" HATCHYARD_SCANS_KEY=hy_k-secret-3 \
+    bash "$here/build.sh" report deploy notify > "$tmp/none.log" 2>&1 ) || { echo "build_test: policy none must deploy"; cat "$tmp/none.log"; stop_fake; exit 1; }
 stop_fake
 grep -q '"state": "warning"' "$tmp/none.jsonl" || { echo "build_test: policy none state"; exit 1; }
 grep -q '/applications/acme-site/sync' "$tmp/none.jsonl" || { echo "build_test: policy none sync"; exit 1; }
+grep -q '"vulnerabilities": \[{"id": "CVE-2026-00001", "package": "openssl", "installed": "3.3.0-r0", "fixed": "3.3.1-r0", "severity": "critical", "url": "", "target": "gitea.example/acme/site (alpine 3.20)"}, {"id": "CVE-2026-00002"' "$tmp/none.jsonl" \
+  || { echo "build_test: the scan result lacks the vulnerability list"; cat "$tmp/none.jsonl"; exit 1; }
 
 # No scan output: error, no deploy.
 rm -f "$tmp/out/trivy-image.json" "$tmp/out/status-posted"

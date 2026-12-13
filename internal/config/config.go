@@ -256,7 +256,9 @@ func SaveInstall(dir string, in *Install) error {
 // DefaultPolicy returns the policy used when no policy file says otherwise.
 func DefaultPolicy(email string) *Policy {
 	p := &Policy{}
-	p.Scans.BlockOn = "critical"
+	// Findings never block unless the owner opts in: the scans report
+	// them, and the owner decides what to fix.
+	p.Scans.BlockOn = "none"
 	if email != "" {
 		p.Scans.Notify = []string{email}
 	}

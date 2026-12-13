@@ -53,7 +53,7 @@ Worked out from the template, not taken from the publisher's word.
 
 Verified: reviewed by Hatch Work and shipped inside this Hatchyard release. It runs the project's own image, pinned by digest, as its own non-root user.
 
-- **Your code**: every push is built in your workspace and scanned before it deploys; a critical finding stops the deploy.
+- **Your code**: every push is built in your workspace and scanned before it deploys; what the scan finds is shown with how to fix it, and you decide what blocks a deploy.
 - **Every app**: every Linux capability dropped, no privilege escalation, seccomp on, no Kubernetes token, CPU and memory limits, its own space.
 
 ## Tools your AI gets

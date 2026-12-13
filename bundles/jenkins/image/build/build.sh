@@ -133,7 +133,8 @@ scan() {
   registry_token pull "$cfg/config.json"
   export TRIVY_CACHE_DIR=/var/jenkins_home/trivy-cache DOCKER_CONFIG=$cfg
   # The registry answers plain http inside the cluster; --insecure is for that.
-  trivy image --image-src=remote --insecure --scanners vuln --severity HIGH,CRITICAL --ignorefile "$AUDIT/empty.trivyignore" --timeout 10m --exit-code 0 --quiet \
+  # Every severity: the policy decides only what blocks, never what is reported.
+  trivy image --image-src=remote --insecure --scanners vuln --ignorefile "$AUDIT/empty.trivyignore" --timeout 10m --exit-code 0 --quiet \
     --format json --output "$OUT/trivy-image.json" "$ref" || { rm -rf "$cfg"; die "the image could not be scanned"; }
   rm -rf "$cfg"
   trivy convert --quiet --format table --output "$OUT/trivy-image.txt" "$OUT/trivy-image.json"

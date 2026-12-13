@@ -212,28 +212,66 @@ func (k Key) IsObserver() bool {
 // Scan is one scan result posted by a pipeline (the Jenkins bundle) for a
 // commit, and optionally the image built from it.
 type Scan struct {
-	ID         int64       `json:"id,omitempty"`
-	Repo       string      `json:"repo"`            // org/name
-	Commit     string      `json:"commit"`          // 40 hex
-	Image      string      `json:"image,omitempty"` // registry reference, usually by digest
-	Verdict    string      `json:"verdict"`         // clean | findings | blocked | error
-	Blocking   bool        `json:"blocking"`        // the policy stopped the deploy
-	Summary    ScanSummary `json:"summary"`
-	ReportURL  string      `json:"report_url,omitempty"`
-	Findings   []Finding   `json:"findings,omitempty"` // at most MaxFindings; Truncated says if more were cut
-	Truncated  bool        `json:"truncated,omitempty"`
-	ReceivedAt time.Time   `json:"received_at"`
-	KeyName    string      `json:"key_name,omitempty"` // the key that reported it
+	ID        int64       `json:"id,omitempty"`
+	Repo      string      `json:"repo"`            // org/name
+	Commit    string      `json:"commit"`          // 40 hex
+	Image     string      `json:"image,omitempty"` // registry reference, usually by digest
+	Verdict   string      `json:"verdict"`         // clean | findings | blocked | error
+	Blocking  bool        `json:"blocking"`        // the policy stopped the deploy
+	Summary   ScanSummary `json:"summary"`
+	ReportURL string      `json:"report_url,omitempty"`
+	Findings  []Finding   `json:"findings,omitempty"` // at most MaxFindings; Truncated says if more were cut
+	Truncated bool        `json:"truncated,omitempty"`
+	// Vulnerabilities are trivy's vulnerability findings, every severity,
+	// most severe first, at most MaxVulnerabilities; nil (null) for a scan
+	// that sent none, such as one stored before they were kept. Secret
+	// findings are never listed, only counted in Summary.Secrets.
+	Vulnerabilities []Vulnerability `json:"vulnerabilities"`
+	// VulnerabilitiesTruncated says entries were cut from Vulnerabilities.
+	VulnerabilitiesTruncated bool `json:"vulnerabilities_truncated"`
+	// VulnerabilitiesKnown says the scan sent its vulnerability list and
+	// full counts by severity: false for a scan stored before they were
+	// kept, whose list is null and whose new counts read 0.
+	VulnerabilitiesKnown bool      `json:"vulnerabilities_known"`
+	ReceivedAt           time.Time `json:"received_at"`
+	KeyName              string    `json:"key_name,omitempty"` // the key that reported it
 }
 
-// ScanSummary counts findings by kind.
+// ScanSummary counts findings by kind. High counts HIGH vulnerabilities
+// and the CRITICAL ones without a fixed version yet (as it always has);
+// CriticalFixed the CRITICAL ones with one. Critical, HighOnly, Medium,
+// Low, Unknown and Vulnerabilities (all of them) are full counts of
+// trivy's vulnerability findings by severity, whatever was cut from the
+// list; they are only meaningful when the scan's VulnerabilitiesKnown is
+// true (0 in a scan stored before they were counted). Every count is an
+// integer, so the summary reads as a map of numbers.
 type ScanSummary struct {
-	Secrets       int `json:"secrets"`
-	CriticalFixed int `json:"critical_fixed"`
-	High          int `json:"high"`
-	Misconfig     int `json:"misconfig"`
-	CodeErrors    int `json:"code_errors"`
-	CodeWarnings  int `json:"code_warnings"`
+	Secrets         int `json:"secrets"`
+	CriticalFixed   int `json:"critical_fixed"`
+	High            int `json:"high"`
+	Misconfig       int `json:"misconfig"`
+	CodeErrors      int `json:"code_errors"`
+	CodeWarnings    int `json:"code_warnings"`
+	Critical        int `json:"critical"`
+	HighOnly        int `json:"high_only"`
+	Medium          int `json:"medium"`
+	Low             int `json:"low"`
+	Unknown         int `json:"unknown"`
+	Vulnerabilities int `json:"vulnerabilities"`
+}
+
+// Vulnerability is one of trivy's vulnerability findings, as a scan
+// result keeps it. Severity is critical, high, medium, low or unknown;
+// Fixed is "" when no fixed version exists; URL is the advisory, only
+// https on a known advisory host, else "".
+type Vulnerability struct {
+	ID        string `json:"id"`
+	Package   string `json:"package"`
+	Installed string `json:"installed"`
+	Fixed     string `json:"fixed"`
+	Severity  string `json:"severity"`
+	URL       string `json:"url"`
+	Target    string `json:"target"`
 }
 
 // Finding is one line of a scan report, in words a person can act on.
@@ -247,6 +285,9 @@ type Finding struct {
 
 // MaxFindings is how many findings one scan row keeps.
 const MaxFindings = 200
+
+// MaxVulnerabilities is how many vulnerabilities one scan result keeps.
+const MaxVulnerabilities = 500
 
 // InstallInput is what a caller asks the install queue for. The gateway only
 // stores it; the installer agent on the box runs it.

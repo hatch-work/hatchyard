@@ -30,24 +30,31 @@ var (
 // ScansBundle is the built-in bundle the gateway registers for itself:
 // scans.latest and scans.list (scope read) and the grant-only scope report.
 func ScansBundle(g *Gateway) Bundle {
-	repoSchema := json.RawMessage(`{"type":"object","properties":{"repo":{"type":"string","description":"The repository as org/name"}},"required":["repo"]}`)
+	latestSchema := json.RawMessage(`{"type":"object","properties":{"repo":{"type":"string","description":"The repository as org/name; leave it out for every repository's newest scan, counts only"}}}`)
 	listSchema := json.RawMessage(`{"type":"object","properties":{"repo":{"type":"string","description":"The repository as org/name"},"limit":{"type":"integer","description":"How many, newest first (at most 100)"}},"required":["repo"]}`)
 	return Bundle{
 		Name: "scans",
 		Tools: []Tool{
-			{Name: "scans.latest", Description: "The scan result of a repository's newest scanned commit: the worst verdict of that commit's code audit and image scans, whether the policy blocked the deploy, the highest counts, the findings with how to fix them, and each scan on its own under scans.", InputSchema: repoSchema,
+			{Name: "scans.latest", Description: "With repo: the scan result of that repository's newest scanned commit: the worst verdict of that commit's code audit and image scans, whether the install's policy blocked the deploy (by default nothing blocks; findings are reported), the highest counts, the findings with how to fix them, the vulnerabilities (id, package, installed and fixed version, severity, advisory link, target; most severe first, at most 500; vulnerabilities_known is false for an older scan that has no list), and each scan on its own under scans. Without repo: every repository's newest scan with its counts only, no findings or vulnerability list.", InputSchema: latestSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Repo string `json:"repo"`
 					}
 					json.Unmarshal(args, &in)
+					if in.Repo == "" {
+						list, err := g.store.LatestScans(100)
+						if err != nil {
+							return nil, fmt.Errorf("the scans could not be read")
+						}
+						return json.Marshal(countsOnly(list))
+					}
 					sc, err := g.LatestCommitScan(context.Background(), in.Repo)
 					if err != nil {
 						return nil, err
 					}
 					return json.Marshal(sc)
 				}},
-			{Name: "scans.list", Description: "Recent scan results for a repository, newest first, without the findings.", InputSchema: listSchema,
+			{Name: "scans.list", Description: "Recent scan results for a repository, newest first, without the findings or the vulnerability list (scans.latest has them).", InputSchema: listSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Repo  string `json:"repo"`
@@ -61,13 +68,7 @@ func ScansBundle(g *Gateway) Bundle {
 					if err != nil {
 						return nil, err
 					}
-					for i := range list {
-						list[i].Findings = nil
-					}
-					if list == nil {
-						list = []Scan{}
-					}
-					return json.Marshal(list)
+					return json.Marshal(countsOnly(list))
 				}},
 		},
 		Scopes:    map[string][]string{"read": {"scans.latest", "scans.list"}, "report": {}},
@@ -90,14 +91,18 @@ func (g *Gateway) LatestScan(ctx context.Context, repo string) (Scan, error) {
 // ScanPart is one scan of a commit inside a CommitScan: the audit of the
 // code (kind audit) or the scan of one image built from it (kind image).
 type ScanPart struct {
-	ID         int64             `json:"id"`
-	Kind       string            `json:"kind"`
-	Image      string            `json:"image,omitempty"`
-	Verdict    string            `json:"verdict"`
-	Blocking   bool              `json:"blocking"`
-	Summary    model.ScanSummary `json:"summary"`
-	ReportURL  string            `json:"report_url,omitempty"`
-	ReceivedAt time.Time         `json:"received_at"`
+	ID        int64             `json:"id"`
+	Kind      string            `json:"kind"`
+	Image     string            `json:"image,omitempty"`
+	Verdict   string            `json:"verdict"`
+	Blocking  bool              `json:"blocking"`
+	Summary   model.ScanSummary `json:"summary"`
+	ReportURL string            `json:"report_url,omitempty"`
+	// Vulnerabilities is this scan's own list, null when it sent none.
+	Vulnerabilities          []model.Vulnerability `json:"vulnerabilities"`
+	VulnerabilitiesTruncated bool                  `json:"vulnerabilities_truncated"`
+	VulnerabilitiesKnown     bool                  `json:"vulnerabilities_known"`
+	ReceivedAt               time.Time             `json:"received_at"`
 }
 
 // CommitScan is scans.latest's answer: the newest scan's own fields, but
@@ -125,8 +130,9 @@ func scanKind(image string) string {
 
 // LatestCommitScan combines the scans of the newest scanned commit of a
 // repository: the newest scan of each kind (the audit, each image), the
-// worst verdict, blocking when any blocked, the highest of each count and
-// every finding once.
+// worst verdict, blocking when any blocked, the highest of each count,
+// every finding once, and every vulnerability once (by id, package and
+// installed version), sorted and capped.
 func (g *Gateway) LatestCommitScan(ctx context.Context, repo string) (CommitScan, error) {
 	newest, err := g.LatestScan(ctx, repo)
 	if err != nil {
@@ -139,13 +145,16 @@ func (g *Gateway) LatestCommitScan(ctx context.Context, repo string) (CommitScan
 	out := CommitScan{Scan: newest}
 	out.Findings, out.Truncated = nil, false
 	seenKind, seenFinding := map[string]bool{}, map[Finding]bool{}
+	var parts []Scan
 	for _, sc := range all {
 		kind := scanKind(sc.Image)
 		if seenKind[kind] {
 			continue
 		}
 		seenKind[kind] = true
-		part := ScanPart{ID: sc.ID, Kind: "image", Image: sc.Image, Verdict: sc.Verdict, Blocking: sc.Blocking, Summary: sc.Summary, ReportURL: sc.ReportURL, ReceivedAt: sc.ReceivedAt}
+		parts = append(parts, sc)
+		part := ScanPart{ID: sc.ID, Kind: "image", Image: sc.Image, Verdict: sc.Verdict, Blocking: sc.Blocking, Summary: sc.Summary, ReportURL: sc.ReportURL,
+			Vulnerabilities: sc.Vulnerabilities, VulnerabilitiesTruncated: sc.VulnerabilitiesTruncated, VulnerabilitiesKnown: sc.VulnerabilitiesKnown, ReceivedAt: sc.ReceivedAt}
 		if kind == "" {
 			part.Kind = "audit"
 		}
@@ -171,6 +180,8 @@ func (g *Gateway) LatestCommitScan(ctx context.Context, repo string) (CommitScan
 	if len(out.Scans) == 0 { // the newest scan always belongs; a defence only
 		return CommitScan{Scan: newest, Scans: []ScanPart{}}, nil
 	}
+	out.Vulnerabilities, out.VulnerabilitiesTruncated = mergeVulns(parts)
+	out.VulnerabilitiesKnown = out.Vulnerabilities != nil
 	return out, nil
 }
 
@@ -180,6 +191,8 @@ func maxSummary(a, b model.ScanSummary) model.ScanSummary {
 	return model.ScanSummary{
 		Secrets: max(a.Secrets, b.Secrets), CriticalFixed: max(a.CriticalFixed, b.CriticalFixed), High: max(a.High, b.High),
 		Misconfig: max(a.Misconfig, b.Misconfig), CodeErrors: max(a.CodeErrors, b.CodeErrors), CodeWarnings: max(a.CodeWarnings, b.CodeWarnings),
+		Critical: max(a.Critical, b.Critical), HighOnly: max(a.HighOnly, b.HighOnly), Medium: max(a.Medium, b.Medium), Low: max(a.Low, b.Low), Unknown: max(a.Unknown, b.Unknown),
+		Vulnerabilities: max(a.Vulnerabilities, b.Vulnerabilities),
 	}
 }
 
@@ -217,6 +230,13 @@ func (g *Gateway) RecordScan(ctx context.Context, sc Scan) (Scan, error) {
 		f.Scanner = scrubText(f.Scanner, 40)
 		f.Severity = scrubText(f.Severity, 20)
 	}
+	sc.Vulnerabilities, sc.VulnerabilitiesTruncated = cleanVulns(sc.Vulnerabilities, sc.VulnerabilitiesTruncated)
+	s := &sc.Summary
+	for _, n := range []*int{&s.Secrets, &s.CriticalFixed, &s.High, &s.Misconfig, &s.CodeErrors, &s.CodeWarnings, &s.Critical, &s.HighOnly, &s.Medium, &s.Low, &s.Unknown, &s.Vulnerabilities} {
+		*n = max(*n, 0)
+	}
+	// Known only with a list: a sender cannot claim it without one.
+	sc.VulnerabilitiesKnown = sc.Vulnerabilities != nil
 	sc.ReceivedAt = time.Now()
 	id, err := g.store.InsertScan(sc)
 	if err != nil {
@@ -282,19 +302,53 @@ func (g *Gateway) hasGrant(key Key, grant string) bool {
 	return false
 }
 
-// apiLatestScans is GET /api/scans/latest (operator): the newest scan of
-// each repository, without the findings, for the console's scans page.
+// ScanCounts is a scan without its findings and vulnerability list, as a
+// list of many scans gives it: the summary's counts say how many. Its own
+// fields hide the Scan's of the same JSON name.
+type ScanCounts struct {
+	Scan
+	Vulnerabilities          *struct{} `json:"vulnerabilities,omitempty"`
+	VulnerabilitiesTruncated *struct{} `json:"vulnerabilities_truncated,omitempty"`
+}
+
+// countsOnly is list without findings or vulnerability lists, never nil.
+func countsOnly(list []Scan) []ScanCounts {
+	out := make([]ScanCounts, 0, len(list))
+	for _, sc := range list {
+		sc.Findings, sc.Vulnerabilities = nil, nil
+		out = append(out, ScanCounts{Scan: sc})
+	}
+	return out
+}
+
+// apiLatestScans is GET /api/scans/latest (operator). Without a query, the
+// newest scan of each repository with its counts only (no findings, no
+// vulnerability list), for the console's scans page; with ?repo=org/name,
+// that repository's combined result, as scans.latest gives it, with the
+// full vulnerability list.
 func (g *Gateway) apiLatestScans(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("repo") {
+		repo := r.URL.Query().Get("repo")
+		if !repoPattern.MatchString(repo) {
+			writeError(w, http.StatusBadRequest, "repo must look like org/name")
+			return
+		}
+		sc, err := g.LatestCommitScan(r.Context(), repo)
+		if err != nil {
+			if _, err := g.store.LatestScan(repo); errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "there is no scan for "+repo+" yet")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "the scans could not be read")
+			return
+		}
+		writeJSON(w, http.StatusOK, sc)
+		return
+	}
 	list, err := g.store.LatestScans(100)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "the scans could not be read")
 		return
 	}
-	for i := range list {
-		list[i].Findings = nil
-	}
-	if list == nil {
-		list = []Scan{}
-	}
-	writeJSON(w, http.StatusOK, list)
+	writeJSON(w, http.StatusOK, countsOnly(list))
 }

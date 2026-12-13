@@ -489,4 +489,12 @@ CREATE TABLE bundle_accounts (
   PRIMARY KEY (bundle, account_id)
 );
 `,
+	`
+-- A scan's vulnerability findings (gateway/scans.go): vulns_json is the
+-- list as JSON, NULL for a scan that sent none (every scan stored before
+-- this), so scans.latest can tell "no list" from "nothing found".
+-- vulns_truncated is 1 when entries were cut. Secrets are never listed.
+ALTER TABLE scans ADD COLUMN vulns_json TEXT;
+ALTER TABLE scans ADD COLUMN vulns_truncated INTEGER NOT NULL DEFAULT 0;
+`,
 }

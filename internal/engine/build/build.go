@@ -86,8 +86,8 @@ type Builder struct {
 	// NodeIPs are the node's own addresses; the build's egress policy
 	// blocks them, as an app's does.
 	NodeIPs []string
-	// BlockOn is the install policy's scans.block_on: critical (the
-	// default), high or none.
+	// BlockOn is the install policy's scans.block_on: none (the default,
+	// also when empty), critical or high.
 	BlockOn string
 	// Resolve looks up the repository's host; nil uses the system resolver.
 	Resolve Resolver
@@ -181,26 +181,21 @@ func (b *Builder) Build(ctx context.Context, req Request) (digest string, logs s
 	}
 	scrub = scrub.with(pull)
 	ref := cluster.RegistryHost + "/" + repo + "@" + digest
-	spod, failed, reason, err := b.run(ctx, ScanJob(scanName(name), ref, b.BlockOn, int64(scanTimeout.Seconds())), pull, "", scanTimeout)
+	spod, failed, reason, err := b.run(ctx, ScanJob(scanName(name), ref, int64(scanTimeout.Seconds())), pull, "", scanTimeout)
 	if spod != nil {
 		logs += scrub.do(b.logs(ctx, spod, "trivy"))
-	}
-	if failed && reason != "DeadlineExceeded" {
-		if _, block := Severities(b.BlockOn); block {
-			return "", logs, fmt.Errorf("%w (scans.block_on: %s), or the scan could not run; see the log", ErrBlocked, blockOnWord(b.BlockOn))
-		}
 	}
 	if err = b.outcome(failed, reason, err, scanTimeout, "the scan", scrub); err != nil {
 		return "", logs, err
 	}
-	return digest, logs, nil
-}
-
-func blockOnWord(s string) string {
-	if s == "" {
-		return "critical"
+	counts, ok := PodScanSummary(spod)
+	if !ok {
+		return "", logs, fmt.Errorf("the scan ran but its counts could not be read; see the log")
 	}
-	return s
+	if counts.Blocks(b.BlockOn) {
+		return "", logs, fmt.Errorf("%w (scans.block_on: %s), or the scan could not run; see the log", ErrBlocked, b.BlockOn)
+	}
+	return digest, logs, nil
 }
 
 // outcome turns a Job's end into an error, or nil when it completed.

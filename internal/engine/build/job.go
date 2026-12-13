@@ -476,41 +476,28 @@ func Job(r Request, build string, withToken bool) *batchv1.Job {
 	return job
 }
 
-// Severities is what trivy reports for a block_on policy value.
-func Severities(blockOn string) (severity string, block bool) {
-	switch blockOn {
-	case "high":
-		return "HIGH,CRITICAL", true
-	case "none":
-		return "HIGH,CRITICAL", false
-	}
-	return "CRITICAL", true
-}
-
-// ScanJob scans image@digest with trivy (vulnerabilities and secrets). With
-// block it exits 1 on a finding of the policy's severities, so the Job
-// fails. Pulling the image by digest with a token for its own repository
-// also proves the digest is the one this build pushed there.
-func ScanJob(name, imageRef, blockOn string, deadline int64) *batchv1.Job {
+// ScanJob scans image@digest with trivy (vulnerabilities and secrets, every
+// severity). Findings never fail the Job: it writes their counts as its
+// termination message and the list to its log (see scanreport.go), and
+// the reader decides under the install's policy whether they block. The
+// Job fails only when the scan cannot run. Pulling the image by digest with
+// a token for its own repository also proves the digest is the one this
+// build pushed there.
+func ScanJob(name, imageRef string, deadline int64) *batchv1.Job {
 	q := resource.MustParse
-	severity, block := Severities(blockOn)
-	exit := "0"
-	if block {
-		exit = "1"
-	}
 	trivy := corev1.Container{
-		Name:  "trivy",
-		Image: TrivyImage,
-		Args: []string{
-			"image", "--image-src=remote", "--insecure", "--no-progress",
-			"--scanners=vuln,secret", "--severity=" + severity, "--exit-code=" + exit,
-			"--cache-dir=/tmp/trivy", "--timeout=10m", imageRef,
-		},
+		Name:    "trivy",
+		Image:   TrivyImage,
+		Command: []string{"/bin/sh", "-c", scanScript, "scan", imageRef},
 		Env: []corev1.EnvVar{
 			{Name: "DOCKER_CONFIG", Value: "/creds"},
 			{Name: "HOME", Value: "/tmp"},
+			{Name: "HATCHYARD_LETTERS", Value: scanLettersTemplate},
+			{Name: "HATCHYARD_VULNS", Value: scanVulnsTemplate},
 		},
-		SecurityContext: nonRoot(),
+		TerminationMessagePath:   terminationLog,
+		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
+		SecurityContext:          nonRoot(),
 		Resources: corev1.ResourceRequirements{
 			// trivy downloads its vulnerability database into /tmp on each
 			// scan, which alone is over 1 GiB unpacked: the pod's scratch

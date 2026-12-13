@@ -41,7 +41,8 @@ func TestBuildCarriesItsRequestIDAndLogsItsFailure(t *testing.T) {
 	var out lockedBuffer
 	h.svc.log = slog.New(obs.NewRedactHandler(slog.NewJSONHandler(&out, nil)))
 	h.svc.cfg.InstallID = "inst-0123"
-	h.kc.ends["image-scan"] = jobEnd{fail: true, reason: "BackoffLimitExceeded"}
+	h.svc.cfg.BlockOn = "critical"
+	h.kc.ends["image-scan"] = jobEnd{summary: criticalScan}
 	ctx := obs.WithRequestID(gateway.WithKey(context.Background(), gateway.Key{Name: "claude"}), rid)
 	res, err := h.svc.toolStart(ctx, json.RawMessage(`{"repo":"yard/site"}`))
 	if err != nil {

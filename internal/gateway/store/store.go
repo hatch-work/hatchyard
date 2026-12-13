@@ -390,37 +390,53 @@ func (s *Store) InsertScan(sc model.Scan) (int64, error) {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	blocking, truncated := 0, 0
+	blocking, truncated, vulnsCut := 0, 0, 0
 	if sc.Blocking {
 		blocking = 1
 	}
 	if sc.Truncated {
 		truncated = 1
 	}
-	res, err := s.db.Exec(`INSERT INTO scans (repo, commit_sha, image, verdict, blocking, summary, report_url, findings, truncated, received_at, key_name)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sc.Repo, sc.Commit, sc.Image, sc.Verdict, blocking, string(summary), sc.ReportURL, string(findings), truncated, at.UTC().Format(timeLayout), sc.KeyName)
+	if sc.VulnerabilitiesTruncated {
+		vulnsCut = 1
+	}
+	// No list stays NULL; an empty one is "[]".
+	var vulns any
+	if sc.Vulnerabilities != nil {
+		b, _ := json.Marshal(sc.Vulnerabilities)
+		vulns = string(b)
+	}
+	res, err := s.db.Exec(`INSERT INTO scans (repo, commit_sha, image, verdict, blocking, summary, report_url, findings, truncated, received_at, key_name, vulns_json, vulns_truncated)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sc.Repo, sc.Commit, sc.Image, sc.Verdict, blocking, string(summary), sc.ReportURL, string(findings), truncated, at.UTC().Format(timeLayout), sc.KeyName, vulns, vulnsCut)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
 }
 
-const scanColumns = `id, repo, commit_sha, image, verdict, blocking, summary, report_url, findings, truncated, received_at, key_name`
+const scanColumns = `id, repo, commit_sha, image, verdict, blocking, summary, report_url, findings, truncated, received_at, key_name, vulns_json, vulns_truncated`
 
 func scanScan(row interface{ Scan(...any) error }) (model.Scan, error) {
 	var sc model.Scan
-	var blocking, truncated int
+	var blocking, truncated, vulnsCut int
 	var summary, findings, at string
-	if err := row.Scan(&sc.ID, &sc.Repo, &sc.Commit, &sc.Image, &sc.Verdict, &blocking, &summary, &sc.ReportURL, &findings, &truncated, &at, &sc.KeyName); err != nil {
+	var vulns sql.NullString
+	if err := row.Scan(&sc.ID, &sc.Repo, &sc.Commit, &sc.Image, &sc.Verdict, &blocking, &summary, &sc.ReportURL, &findings, &truncated, &at, &sc.KeyName, &vulns, &vulnsCut); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return sc, ErrNotFound
 		}
 		return sc, err
 	}
-	sc.Blocking, sc.Truncated = blocking == 1, truncated == 1
+	sc.Blocking, sc.Truncated, sc.VulnerabilitiesTruncated = blocking == 1, truncated == 1, vulnsCut == 1
 	json.Unmarshal([]byte(summary), &sc.Summary)
 	json.Unmarshal([]byte(findings), &sc.Findings)
+	if vulns.Valid {
+		sc.Vulnerabilities = []model.Vulnerability{}
+		json.Unmarshal([]byte(vulns.String), &sc.Vulnerabilities)
+	}
+	// Known only for a scan that sent its list, whatever its summary says.
+	sc.VulnerabilitiesKnown = vulns.Valid
 	sc.ReceivedAt, _ = time.Parse(timeLayout, at)
 	return sc, nil
 }

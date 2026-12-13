@@ -213,7 +213,17 @@ type jobEnd struct {
 	hold   bool // never ends
 	// podReason is the pod's status reason, such as Evicted.
 	podReason string
+	// summary is a scan pod's termination message (the counts); empty
+	// is a clean image, noSummary a scan that wrote none.
+	summary   string
+	noSummary bool
 }
+
+// Scan counts as the scan container writes them.
+const (
+	cleanScan    = "hatchyard-scan v1 C=0 F=0 H=0 M=0 L=0 U=0 sC=0 sH=0 sO=0\n"
+	criticalScan = "hatchyard-scan v1 C=1 F=1 H=1 M=2 L=0 U=0 sC=1 sH=0 sO=0\n"
+)
 
 // fakeCluster plays the cluster: each started Job gets a pod (kaniko
 // stopped with the digest as its message) and the end its role is told.
@@ -250,10 +260,17 @@ func (f *fakeCluster) play(ctx context.Context) {
 			if done || end.hold {
 				continue
 			}
+			name, msg := "kaniko", testDigest+"\n"
+			if j.Labels["hatchyard.dev/role"] == "image-scan" {
+				name, msg = "trivy", end.summary
+				if msg == "" && !end.noSummary {
+					msg = cleanScan
+				}
+			}
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: j.Name + "-pod", Namespace: build.Namespace,
 				Labels: map[string]string{"hatchyard.dev/build": j.Name}},
-				Status: corev1.PodStatus{Reason: end.podReason, ContainerStatuses: []corev1.ContainerStatus{{Name: "kaniko",
-					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: testDigest + "\n"}}}}}}
+				Status: corev1.PodStatus{Reason: end.podReason, ContainerStatuses: []corev1.ContainerStatus{{Name: name,
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: msg}}}}}}
 			f.c.CoreV1().Pods(build.Namespace).Create(ctx, pod, metav1.CreateOptions{})
 			cond := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
 			if end.fail {

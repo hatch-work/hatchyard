@@ -63,7 +63,7 @@ scopes:
 
 policy:
   scans:
-    block_on: critical
+    block_on: none
 
 # Backups: Jenkins home without what is rebuilt on start (plugins come from
 # the image, pipelines from the repositories). What is left is credentials,

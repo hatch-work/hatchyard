@@ -574,14 +574,23 @@ func (r *runner) scanPhase(ctx context.Context) error {
 				return nil, "", "", fmt.Errorf("could not get a registry token for the scan: %w", err)
 			}
 			r.secrets = append(r.secrets, pull)
-			return build.ScanJob(name, ref, r.s.cfg.BlockOn, int64(timeout.Seconds())), pull, "", nil
+			return build.ScanJob(name, ref, int64(timeout.Seconds())), pull, "", nil
 		})
 	if err != nil {
 		return err
 	}
-	_, block := build.Severities(r.s.cfg.BlockOn)
-	r.recordScan(ctx, ref, scanOutcome{failed: jobFailed, block: block, cutShort: jobFailed && (reason == "DeadlineExceeded" || evicted(pod)),
-		counts: countTrivy(r.jobLog)})
+	o := scanOutcome{failed: jobFailed, blockOn: r.s.cfg.BlockOn, cutShort: jobFailed && (reason == "DeadlineExceeded" || evicted(pod))}
+	if !jobFailed {
+		o.counts, o.read = build.PodScanSummary(pod)
+		if vulns, found, cut := build.ParseScanVulns(r.jobLog); found {
+			o.vulns, o.vulnsCut = vulns, cut
+		} else if o.read {
+			// A scan that counted sends a list, empty when the log lost
+			// it: cut then, if the counts say there was something.
+			o.vulns, o.vulnsCut = []build.ScanVuln{}, o.counts.Vulnerabilities() > 0
+		}
+	}
+	r.recordScan(ctx, ref, o)
 	if jobFailed {
 		if reason == "DeadlineExceeded" {
 			return &stop{state: model.BuildFailed, message: fmt.Sprintf("the scan ran longer than %s", timeout), status: "error"}
@@ -589,10 +598,15 @@ func (r *runner) scanPhase(ctx context.Context) error {
 		if evicted(pod) {
 			return &stop{state: model.BuildFailed, message: "the scan's pod was evicted: the server ran short of memory or disk; start the build again", status: "error"}
 		}
-		if block {
-			return failed("not deployed: the image scan found what the policy blocks (scans.block_on: %s), or the scan could not run; read the log with builds.log", r.s.cfg.BlockOn)
-		}
 		return failed("the scan failed (%s); read the log with builds.log", reason)
+	}
+	if !o.read {
+		// trivy ran, but what it found cannot be told: not deployed, as a
+		// scan that failed, whatever the policy.
+		return &stop{state: model.BuildFailed, message: "the scan ran but its counts could not be read; start the build again, and read the log with builds.log", status: "error"}
+	}
+	if o.counts.Blocks(r.s.cfg.BlockOn) {
+		return failed("not deployed: the image scan found what the policy blocks (scans.block_on: %s), or the scan could not run; read the log with builds.log", r.s.cfg.BlockOn)
 	}
 	return nil
 }

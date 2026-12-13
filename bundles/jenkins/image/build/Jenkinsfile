@@ -19,7 +19,7 @@ pipeline {
         AUDIT = '/opt/hatchyard-audit'
         BUILD = '/opt/hatchyard-build'
         HATCHYARD_SCANS_URL = "${env.HATCHYARD_SCANS_URL ?: ''}"
-        POLICY_BLOCK_ON = "${env.POLICY_BLOCK_ON ?: 'critical'}"
+        POLICY_BLOCK_ON = "${env.POLICY_BLOCK_ON ?: 'none'}"
         AUDIT_SKIP_ORGS = "${env.AUDIT_SKIP_ORGS ?: ''}"
     }
     stages {

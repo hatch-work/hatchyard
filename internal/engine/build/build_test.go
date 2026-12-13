@@ -121,7 +121,7 @@ func TestBuildPushesScansAndReturnsDigest(t *testing.T) {
 	b, tok := newBuilder(c)
 	ch := runCluster(t, c, map[string]result{
 		roleBuild: {batchv1.JobComplete, "", goodDigest + "\n"},
-		roleScan:  {batchv1.JobComplete, "", ""},
+		roleScan:  {batchv1.JobComplete, "", cleanSummary},
 	})
 	req := okRequest()
 	req.GitToken, req.GitTokenHost = "ghp_secretvalue", "github.com"
@@ -153,8 +153,8 @@ func TestBuildPushesScansAndReturnsDigest(t *testing.T) {
 		t.Error("the credentials are not owned by the Job")
 	}
 	trivy := scan.job.Spec.Template.Spec.Containers[0]
-	if !strings.Contains(strings.Join(trivy.Args, " "), "team/app@"+goodDigest) {
-		t.Errorf("the scan does not pull the pushed digest: %v", trivy.Args)
+	if !strings.Contains(strings.Join(trivy.Command, " "), "team/app@"+goodDigest) {
+		t.Errorf("the scan does not pull the pushed digest: %v", trivy.Command)
 	}
 	ctx := context.Background()
 	for _, name := range []string{build.job.Name, scan.job.Name} {
@@ -178,33 +178,58 @@ func TestBuildPushesScansAndReturnsDigest(t *testing.T) {
 	}
 
 	// A second build reuses the namespace, policy and quota.
-	runCluster(t, c, map[string]result{roleBuild: {batchv1.JobComplete, "", goodDigest}, roleScan: {batchv1.JobComplete, "", ""}})
+	runCluster(t, c, map[string]result{roleBuild: {batchv1.JobComplete, "", goodDigest}, roleScan: {batchv1.JobComplete, "", cleanSummary}})
 	if _, _, err := b.Build(context.Background(), okRequest()); err != nil {
 		t.Fatalf("second build: %v", err)
 	}
 }
 
+// cleanSummary is the scan container's counts for an image with nothing
+// found.
+const cleanSummary = "hatchyard-scan v1 C=0 F=0 H=0 M=0 L=0 U=0 sC=0 sH=0 sO=0\n"
+
+// The scan never fails on findings; the policy decides from its counts.
+// Nothing blocks by default (block_on none or empty); critical and high
+// are opt-in.
 func TestBuildBlockedByScan(t *testing.T) {
-	for _, blockOn := range []string{"", "critical", "high"} {
-		c := fake.NewClientset(registryObjects()...)
-		b, _ := newBuilder(c)
-		b.BlockOn = blockOn
-		runCluster(t, c, map[string]result{
+	critical := "hatchyard-scan v1 C=1 F=0 H=0 M=4 L=2 U=0 sC=0 sH=0 sO=0\n"
+	high := "hatchyard-scan v1 C=0 F=0 H=2 M=0 L=0 U=0 sC=0 sH=0 sO=0\n"
+	for _, c := range []struct {
+		blockOn, summary string
+		blocked          bool
+	}{
+		{"", critical, false}, {"none", critical, false}, {"none", high, false},
+		{"critical", critical, true}, {"critical", high, false},
+		{"high", critical, true}, {"high", high, true}, {"high", cleanSummary, false},
+	} {
+		kc := fake.NewClientset(registryObjects()...)
+		b, _ := newBuilder(kc)
+		b.BlockOn = c.blockOn
+		runCluster(t, kc, map[string]result{
 			roleBuild: {batchv1.JobComplete, "", goodDigest},
-			roleScan:  {batchv1.JobFailed, "BackoffLimitExceeded", ""},
+			roleScan:  {batchv1.JobComplete, "", c.summary},
 		})
-		if _, _, err := b.Build(context.Background(), okRequest()); !errors.Is(err, ErrBlocked) {
-			t.Errorf("block_on %q: err = %v, want ErrBlocked", blockOn, err)
+		_, _, err := b.Build(context.Background(), okRequest())
+		if c.blocked && !errors.Is(err, ErrBlocked) {
+			t.Errorf("block_on %q, %q: err = %v, want ErrBlocked", c.blockOn, c.summary, err)
+		}
+		if !c.blocked && err != nil {
+			t.Errorf("block_on %q, %q: err = %v, want deployed", c.blockOn, c.summary, err)
 		}
 	}
-	// block_on none: findings never block; a failed scan Job means the
-	// scan itself failed (no image at that digest), which still fails.
-	c := fake.NewClientset(registryObjects()...)
-	b, _ := newBuilder(c)
-	b.BlockOn = "none"
-	runCluster(t, c, map[string]result{roleBuild: {batchv1.JobComplete, "", goodDigest}, roleScan: {batchv1.JobFailed, "BackoffLimitExceeded", ""}})
-	if _, _, err := b.Build(context.Background(), okRequest()); err == nil || errors.Is(err, ErrBlocked) {
-		t.Errorf("none: err = %v", err)
+	// A failed scan Job means the scan itself failed (no image at that
+	// digest), which fails under any policy, and is not "blocked". So does
+	// a scan that left no counts.
+	for _, scan := range []result{{batchv1.JobFailed, "BackoffLimitExceeded", ""}, {batchv1.JobComplete, "", ""}} {
+		for _, blockOn := range []string{"none", "critical"} {
+			kc := fake.NewClientset(registryObjects()...)
+			b, _ := newBuilder(kc)
+			b.BlockOn = blockOn
+			runCluster(t, kc, map[string]result{roleBuild: {batchv1.JobComplete, "", goodDigest}, roleScan: scan})
+			if _, _, err := b.Build(context.Background(), okRequest()); err == nil || errors.Is(err, ErrBlocked) {
+				t.Errorf("%s, %v: err = %v", blockOn, scan, err)
+			}
+		}
 	}
 }
 
@@ -250,7 +275,7 @@ func TestBuildSurvivesAPIBlips(t *testing.T) {
 		}
 		return false, nil, nil
 	})
-	runCluster(t, c, map[string]result{roleBuild: {batchv1.JobComplete, "", goodDigest}, roleScan: {batchv1.JobComplete, "", ""}})
+	runCluster(t, c, map[string]result{roleBuild: {batchv1.JobComplete, "", goodDigest}, roleScan: {batchv1.JobComplete, "", cleanSummary}})
 	if _, _, err := b.Build(context.Background(), okRequest()); err != nil {
 		t.Errorf("err = %v", err)
 	}

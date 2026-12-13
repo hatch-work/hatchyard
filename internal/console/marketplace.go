@@ -308,7 +308,7 @@ func (s *Server) templateWordsOf(ti templateItem) *templateWords {
 			NameAsk:    "**Name**: lower-case letters, digits and dashes, starting with a letter. It names the install and its repository, and becomes part of its address.",
 			Net:        "your code: built and deployed only into this workspace's own space, at the address the template names",
 			Data:       "your code: in its own repository in your Gitea",
-			Security:   "- **Your code**: every push is built in your workspace and scanned before it deploys; a critical finding stops the deploy.\n",
+			Security:   "- **Your code**: every push is built in your workspace and scanned before it deploys; what the scan finds is shown with how to fix it, and you decide what blocks a deploy.\n",
 		}
 	}
 	var apps, parts []string

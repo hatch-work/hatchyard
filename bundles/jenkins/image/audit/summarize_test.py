@@ -117,6 +117,76 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(s["summary"]["secrets"], 0)
         self.assertEqual(status.split("\t")[0], "failure")
 
+    def test_default_policy_is_none(self):
+        e = {k: v for k, v in os.environ.items() if k != "POLICY_BLOCK_ON"}
+        e.update({"REPO_FULL_NAME": "acme/site", "SHA": "a" * 40})
+        p = subprocess.run([sys.executable, "-I", os.path.join(HERE, "summarize.py"), self.out], env=e, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(os.path.join(self.out, "summary.json"), encoding="utf-8") as f:
+            s = json.load(f)
+        self.assertEqual(s["verdict"], "findings")
+        self.assertFalse(s["blocking"])
+
+    def write_trivy(self, results, name="trivy.json"):
+        with open(os.path.join(self.out, name), "w", encoding="utf-8") as f:
+            json.dump({"Results": results}, f)
+
+    def test_vulnerability_list(self):
+        self.write_trivy([
+            {"Target": "img (alpine 3.20)", "Vulnerabilities": [
+                {"VulnerabilityID": "CVE-2026-0004", "PkgName": "musl", "InstalledVersion": "1.2.5", "Severity": "MEDIUM", "PrimaryURL": "http://insecure.example.test/x"},
+                {"VulnerabilityID": "CVE-2026-0001", "PkgName": "libcrypto3", "InstalledVersion": "3.3.2-r0", "FixedVersion": "3.3.2-r1", "Severity": "CRITICAL",
+                 "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-0001", "Description": "long text not kept"},
+                {"VulnerabilityID": "CVE-2026-0005", "PkgName": "zlib", "InstalledVersion": "1" * 300, "Severity": "LOW"},
+                {"VulnerabilityID": "CVE-2026-0006", "PkgName": "x", "InstalledVersion": "1", "Severity": "WEIRD"},
+            ]},
+        ], name="trivy-image.json")
+        s, _ = run(self.out, {"SUMMARIZE_MODE": "image", "POLICY_BLOCK_ON": "none"})
+        v = s["vulnerabilities"]
+        self.assertEqual([x["id"] for x in v], ["CVE-2026-0001", "CVE-2026-0004", "CVE-2026-0005", "CVE-2026-0006"])
+        self.assertEqual(v[0], {"id": "CVE-2026-0001", "package": "libcrypto3", "installed": "3.3.2-r0", "fixed": "3.3.2-r1", "severity": "critical",
+                                "url": "https://avd.aquasec.com/nvd/cve-2026-0001", "target": "img (alpine 3.20)"})
+        self.assertEqual(v[1]["url"], "")
+        self.assertEqual(v[1]["fixed"], "")
+        self.assertEqual(len(v[2]["installed"]), 200)
+        self.assertEqual(v[3]["severity"], "unknown")
+        self.assertFalse(s["vulnerabilities_truncated"])
+        self.assertEqual({k: s["summary"][k] for k in ("critical", "high_only", "medium", "low", "unknown", "vulnerabilities")},
+                         {"critical": 1, "high_only": 0, "medium": 1, "low": 1, "unknown": 1, "vulnerabilities": 4})
+
+    def test_medium_and_low_leave_the_verdict_alone(self):
+        with open(os.path.join(self.out, "gitleaks.json"), "w", encoding="utf-8") as f:
+            json.dump([], f)
+        self.write_trivy([{"Target": "go.mod", "Vulnerabilities": [{"VulnerabilityID": "CVE-1", "PkgName": "x", "InstalledVersion": "1", "Severity": "MEDIUM"}],
+                           "Misconfigurations": [{"ID": "DS-0001", "Severity": "LOW", "Status": "FAIL", "Title": "low check"}]}])
+        s, status = run(self.out, {"POLICY_BLOCK_ON": "high"})
+        self.assertEqual(s["verdict"], "clean")
+        self.assertEqual(s["summary"]["misconfig"], 0)
+        self.assertEqual(s["summary"]["medium"], 1)
+        self.assertEqual(len(s["vulnerabilities"]), 1)
+        self.assertEqual(status.split("\t")[0], "success")
+
+    def test_vulnerability_cap(self):
+        self.write_trivy([{"Target": "go.mod", "Vulnerabilities": [
+            {"VulnerabilityID": "CVE-2026-%04d" % i, "PkgName": "p", "InstalledVersion": "1", "Severity": "CRITICAL" if i % 100 == 0 else "LOW"} for i in range(600)]}])
+        s, _ = run(self.out, {"POLICY_BLOCK_ON": "none"})
+        self.assertEqual(len(s["vulnerabilities"]), 500)
+        self.assertTrue(s["vulnerabilities_truncated"])
+        self.assertEqual([x["severity"] for x in s["vulnerabilities"][:7]], ["critical"] * 6 + ["low"])
+        self.assertEqual(s["summary"]["vulnerabilities"], 600)
+
+    def test_secrets_are_never_listed(self):
+        s, _ = run(self.out)
+        text = json.dumps(s["vulnerabilities"])
+        self.assertNotIn("gitleaks", text)
+        self.assertNotIn("config.go", text)
+        self.assertEqual(s["summary"]["secrets"], 2)
+
+    def test_no_list_when_the_scanner_did_not_run(self):
+        os.remove(os.path.join(self.out, "trivy.json"))
+        s, _ = run(self.out)
+        self.assertNotIn("vulnerabilities", s)
+
 
 if __name__ == "__main__":
     unittest.main()
