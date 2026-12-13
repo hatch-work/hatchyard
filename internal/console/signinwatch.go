@@ -158,8 +158,13 @@ func (s *Server) signinFresh(ctx context.Context, in *Install, c *client.Client,
 			a, err = c.App(ctx, k)
 			sv = appSignin(a)
 		}
+		if err != nil {
+			// A failed read says nothing about the change: keep what was
+			// last seen, so its direction and its 15 minutes are kept.
+			continue
+		}
 		state := ""
-		if err == nil && sv.PS != nil {
+		if sv.PS != nil {
 			state = sv.PS.State
 		}
 		s.signinBusy.seen(in.ID, k, state, now)
