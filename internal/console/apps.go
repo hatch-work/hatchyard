@@ -1089,6 +1089,15 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 		}
 	})
 	wg.Go(func() { backups, errS = cachedRead(s, ctx, in.ID, "backups", c.BackupStatus) })
+	// Personal sign-in and roles (appsignin.go): never cached, so a page
+	// drawn after a save shows what was saved.
+	var (
+		signin    client.AppSignInView
+		errSignIn = errSignInSkipped
+	)
+	if !appGone(a.State) && isInstallID(a.ID) {
+		wg.Go(func() { signin, errSignIn = c.AppSignIn(ctx, a.ID) })
+	}
 	// Logs and Requests (appmonitor.go): the log read only for members
 	// who may read logs, and never for the 5 second refresh, which does
 	// not swap the log list; the traffic of the window asked, and of the
@@ -1207,6 +1216,7 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 	}
 	p.AppV = s.appViewOf(r, in, a, listed, ar, bundle, toolCalls, errB == nil, bst)
 	p.AppV.Reach = s.reachBoxOf(r, in, a, ar.Ours)
+	p.AppV.SignIn = s.signinBoxOf(r, in, a, ar.Ours, signin, errSignIn)
 	if !gone && !appGone(a.State) {
 		base := "/installs/" + in.ID
 		if canLogs {

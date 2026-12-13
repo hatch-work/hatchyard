@@ -194,6 +194,10 @@ type fakeGateway struct {
 	// answers besides the id, as a v0.3.11 gateway does; unset, the
 	// answer is the id alone, as from an older gateway.
 	info gateway.InstallInfo
+	// signIn is personal sign-in and roles by app id, or "bundle:<name>"
+	// for a building block (appsignin_test.go); none leaves the fields
+	// out, like a gateway older than them.
+	signIn map[string]*fakeSignIn
 }
 
 // controlRefusal is how the fake refuses an app control: the status and,
@@ -611,7 +615,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		defer g.mu.Unlock()
 		for _, a := range g.apps {
 			if a.ID == r.PathValue("id") {
-				writeJSON(w, a)
+				writeJSON(w, g.withSignIn(a, g.signIn[a.ID]))
 				return
 			}
 		}
@@ -784,8 +788,12 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		json.NewEncoder(w).Encode(map[string]string{"error": "there is no app"})
 	}))
 	mux.HandleFunc("PATCH /api/apps/{id}", authed(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if g.patchRoles(w, r.PathValue("id"), body) {
+			return
+		}
 		var in gateway.AppPatch
-		json.NewDecoder(r.Body).Decode(&in)
+		json.Unmarshal(body, &in)
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		if g.allowRefuse != "" {
@@ -961,6 +969,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		}
 		writeJSON(w, out)
 	}))
+	g.signInRoutes(mux, authed)
 	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.hits.Add(1)
 		g.mu.Lock()

@@ -225,7 +225,11 @@ a member types into are outside them. */}}
     {{if not .Restricted}}<p class="l">Adding a network limits {{$.App.Name}} to the networks listed.</p>{{else if not .Door}}<p class="l">Choosing Anyone clears the list.</p>{{end}}{{else}}<p class="l">Only team admins can change who can reach it.</p>{{end}}
     {{if .History}}<h3>Access history</h3>
     <ul class="reach-hist">{{range .History}}<li><p>{{.Who}} asked · {{.Asked}}</p>{{if .Reason}}<p class="l pre">{{.Reason}}</p>{{end}}<p class="l">{{.Outcome}}</p>{{if .Note}}<p class="l pre">Note: {{.Note}}</p>{{end}}</li>{{end}}</ul>{{end}}
-  </section>{{end}}
+    {{with $v.SignIn}}{{template "appsignin" .}}{{end}}
+  </section>{{else}}{{with $v.SignIn}}<section aria-labelledby="h-reach">
+    <div class="rh"><h2 id="h-reach">Who can reach it</h2></div>
+    {{template "appsignin" .}}
+  </section>{{end}}{{end}}
   <section aria-labelledby="h-state">
     <div class="rh"><h2 id="h-state">State</h2></div>
     <div data-live id="ap-state"><span class="st st-{{stClass $v.Tile.State}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><p class="l">{{$v.Tile.Line}}</p>{{with $v.Pending}}<p class="l">{{.}}</p>{{end}}</div>

@@ -112,6 +112,9 @@ type appView struct {
 	Workspace, Base string
 	// Reach is Who can reach it (appreach.go); nil hides it.
 	Reach *reachBox
+	// SignIn is personal sign-in and roles inside the app
+	// (appsignin.go), on the Reach card; nil hides it.
+	SignIn *signinBox
 }
 
 // worksRow is one linked app: its tile's name, page, state and word, the
