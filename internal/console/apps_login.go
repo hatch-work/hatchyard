@@ -36,6 +36,22 @@ func (s *Server) appLogin(w http.ResponseWriter, r *http.Request, in *Install) {
 	}
 	st := stateOf(r)
 	again := func(status int, msg string) { s.renderApp(w, r, in, c, a, status, msg, "") }
+	if !s.canAdmin(r) {
+		// While personal sign-in is on, the admin login is the emergency
+		// one, for team admins only.
+		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+		v, err := c.AppSignIn(ctx, a.ID)
+		cancel()
+		if err != nil {
+			status, msg := s.appGatewayProblem(r, in, err)
+			again(status, msg)
+			return
+		}
+		if signinInEffect(v) {
+			again(http.StatusForbidden, "Personal sign-in is on for "+shorten(a.Name)+", so only team admins can see its emergency admin login.")
+			return
+		}
+	}
 	sa, err := s.store.StackApp(st.member.TeamID, in.InstallID, a.ID)
 	if err != nil || sa.CreatedBy != st.account.ID {
 		again(http.StatusForbidden, "Only the person who installed this app can see its admin login.")

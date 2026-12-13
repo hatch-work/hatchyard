@@ -115,6 +115,11 @@ type appView struct {
 	// SignIn is personal sign-in and roles inside the app
 	// (appsignin.go), on the Reach card; nil hides it.
 	SignIn *signinBox
+	// LoginWord is the admin login's heading: "Emergency admin login"
+	// while personal sign-in is on, when Emergency says so and only team
+	// admins see it (LoginHidden for everyone else).
+	LoginWord              string
+	Emergency, LoginHidden bool
 }
 
 // worksRow is one linked app: its tile's name, page, state and word, the

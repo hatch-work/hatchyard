@@ -5,7 +5,7 @@ a member types into are outside them. */}}
 {{define "content"}}{{$v := .AppV}}{{with .App}}<div class="ap">
 {{with $.Login}}<p class="callout callout-warn"><strong>Copy it now; it is not shown again.</strong> {{if .Saved}}It is also saved in your vault as a personal credential (App sign-in), which only you can see.{{else}}It could not be saved in your vault, so copy it somewhere safe.{{end}}</p>
 <section class="sec login" aria-labelledby="h-login1">
-  <header><h2 id="h-login1">Admin login</h2></header>
+  <header><h2 id="h-login1">{{$v.LoginWord}}</h2></header>
   <div class="code">
     <div class="code-label">User name <span>Select to copy</span></div>
     <pre>{{.Username}}</pre>
@@ -59,8 +59,9 @@ a member types into are outside them. */}}
     </form>{{end}}
   </section>{{end}}</div>
 
-  {{if or .Legacy .Login}}<section class="sec" aria-labelledby="h-login">
-    <header><h2 id="h-login">Admin login</h2></header>
+  {{if and (or .Legacy .Login) (not $v.LoginHidden)}}<section class="sec" aria-labelledby="h-login">
+    <header><h2 id="h-login">{{$v.LoginWord}}</h2></header>
+    {{if $v.Emergency}}<p class="calm">Personal sign-in is on, so people sign in to {{.RecipeTitle}} as themselves. Use this login only when that does not work. Only team admins see it.</p>{{end}}
     {{if .Legacy}}<p class="calm">This app was installed before Hatchyard set apps up on its own, so its admin login was made by hand then and Hatchyard does not have it. Whoever set it up has it.</p>
     {{else if and (eq .Login "ready") .Installer $.CanDeploy (not $.Login)}}<p>Hatchyard set up {{.RecipeTitle}} with an admin account, so nobody else could claim it. You installed it, so you can see its login once; it is then saved in your vault.</p>
     <form method="post" action="/installs/{{$.Install.ID}}/apps/{{.ID}}/login" class="inline">

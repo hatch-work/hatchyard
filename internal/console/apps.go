@@ -1217,6 +1217,7 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 	p.AppV = s.appViewOf(r, in, a, listed, ar, bundle, toolCalls, errB == nil, bst)
 	p.AppV.Reach = s.reachBoxOf(r, in, a, ar.Ours)
 	p.AppV.SignIn = s.signinBoxOf(r, in, a, ar.Ours, signin, errSignIn)
+	s.signinOpen(r, p.AppV, a, signin, errSignIn)
 	if !gone && !appGone(a.State) {
 		base := "/installs/" + in.ID
 		if canLogs {

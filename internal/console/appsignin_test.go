@@ -567,3 +567,86 @@ func TestPersonalSignInRefreshesWhileBusy(t *testing.T) {
 		t.Fatalf("still watched: %v", got)
 	}
 }
+
+// openHref is the href of the app page's Open button.
+func openHref(t *testing.T, page string) string {
+	t.Helper()
+	head := between(page, `class="go"`, "</div>")
+	i := strings.Index(head, `href="`)
+	if i < 0 {
+		t.Fatalf("no Open: %s", head)
+	}
+	rest := head[i+len(`href="`):]
+	return rest[:strings.Index(rest, `"`)]
+}
+
+// While personal sign-in is on, Open goes to the app's own sign-in
+// address, but only when it is https on one of the app's own hosts.
+func TestOpenUsesTheSignInAddress(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := signinApp(t, f, client.SignInOn)
+	f.g.changeApp(appID, func(a *gateway.App) { a.Hosts = []string{"crm.example.com", "crm.team.example.test"} })
+	for _, c := range []struct {
+		state, url, want string
+	}{
+		{client.SignInOn, "https://crm.example.com/oauth/oidc/login", "https://crm.example.com/oauth/oidc/login"},
+		{client.SignInOn, "https://CRM.team.example.test/login?next=%2F", "https://CRM.team.example.test/login?next=%2F"},
+		// Not the app's own host, not https, a user, a port: ignored.
+		{client.SignInOn, "https://evil.example.net/oauth/oidc/login", "https://crm.example.com"},
+		{client.SignInOn, "https://crm.example.com.evil.example.net/login", "https://crm.example.com"},
+		{client.SignInOn, "http://crm.example.com/login", "https://crm.example.com"},
+		{client.SignInOn, "https://me@crm.example.com/login", "https://crm.example.com"},
+		{client.SignInOn, "https://crm.example.com:8443/login", "https://crm.example.com"},
+		{client.SignInOn, "javascript:alert(1)", "https://crm.example.com"},
+		// Not on: today's Open.
+		{client.SignInTurningOn, "https://crm.example.com/login", "https://crm.example.com"},
+		{client.SignInOff, "", "https://crm.example.com"},
+	} {
+		f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: c.state}, URL: c.url})
+		if got := openHref(t, f.dev.do("GET", path, nil).Body.String()); got != c.want {
+			t.Errorf("%s %q: Open goes to %q, want %q", c.state, c.url, got, c.want)
+		}
+	}
+	// An older gateway: today's Open.
+	f.g.setSignIn(appID, nil)
+	if got := openHref(t, f.dev.do("GET", path, nil).Body.String()); got != "https://crm.example.com" {
+		t.Errorf("old gateway: %q", got)
+	}
+}
+
+// While personal sign-in is on, the admin login is the emergency one,
+// and only team admins see it; while it is off, nothing changes.
+func TestEmergencyLoginOnlyForTeamAdmins(t *testing.T) {
+	f := newAppTeam(t)
+	code, appID := installApp(f.dev, f.devIn, url.Values{"recipe": {"uptime-kuma"}, "name": {"crm"}, "size": {"small"}})
+	if code != http.StatusSeeOther {
+		t.Fatalf("install: %d %s", code, appID)
+	}
+	f.g.changeApp(appID, func(a *gateway.App) {
+		a.State, a.Placed, a.Hosts, a.Login = "running", true, []string{"crm.example.com"}, "ready"
+	})
+	path := "/installs/" + f.adminIn + "/apps/" + appID
+
+	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOff}})
+	if page := f.dev.do("GET", path, nil).Body.String(); !strings.Contains(page, ">Admin login</h2>") || !strings.Contains(page, "Show the admin login") ||
+		strings.Contains(page, "Emergency admin login") {
+		t.Fatalf("off, the installer: %s", between(page, `class="mainc"`, `id="h-ww"`))
+	}
+
+	for _, state := range []string{client.SignInOn, client.SignInTurningOff} {
+		f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: state}, URL: "https://crm.example.com/login"})
+		for name, b := range map[string]*browser{"developer (the installer)": f.dev, "contributor": f.con} {
+			if page := b.do("GET", path, nil).Body.String(); strings.Contains(page, "admin login") || strings.Contains(page, "Admin login") {
+				t.Errorf("%s, %s sees the login: %s", state, name, between(page, `class="mainc"`, `id="h-ww"`))
+			}
+		}
+		page := f.admin.do("GET", path, nil).Body.String()
+		if !strings.Contains(page, ">Emergency admin login</h2>") || !strings.Contains(page, "Use this login only when that does not work.") {
+			t.Errorf("%s, the admin: %s", state, between(page, `class="mainc"`, `id="h-ww"`))
+		}
+	}
+	rec := f.dev.do("POST", path+"/login", url.Values{"csrf": {f.dev.csrf(path)}})
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "only team admins can see its emergency admin login") || f.g.reveals != 0 {
+		t.Fatalf("the installer reveals while on: %d %d", rec.Code, f.g.reveals)
+	}
+}

@@ -31,6 +31,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -189,6 +190,46 @@ func (s *Server) signinStateOf(r *http.Request, b *signinBox, in *Install, key s
 		b.Notice = "Turns off personal sign-in. " + b.App + " restarts for about a minute."
 	}
 	b.Confirm = b.CanEdit && !b.Busy && r.Method == http.MethodGet && r.URL.Query().Get("confirm") == "signin-"+b.Key
+}
+
+// signinOpen points app a's Open at its own sign-in address while
+// personal sign-in is on, and makes its admin login the emergency one,
+// for team admins only. v is the read of a (err its error).
+func (s *Server) signinOpen(r *http.Request, av *appView, a gateway.App, v client.AppSignInView, err error) {
+	av.LoginWord = "Admin login"
+	if err != nil || !signinInEffect(v) {
+		return
+	}
+	av.LoginWord, av.Emergency, av.LoginHidden = "Emergency admin login", true, !s.canAdmin(r)
+	if av.OpenURL != "" && av.OpenURL != "#setup" && v.PersonalSignIn.State == client.SignInOn && signinURLOK(v.SignInURL, appURLs(a)) {
+		av.OpenURL = v.SignInURL
+	}
+}
+
+// signinInEffect says whether people sign in to the app as themselves:
+// personal sign-in is on, or still on while it turns off.
+func signinInEffect(v client.AppSignInView) bool {
+	return signinAvailable(v) && (v.PersonalSignIn.State == client.SignInOn || v.PersonalSignIn.State == client.SignInTurningOff)
+}
+
+// signinURLOK says whether raw, a sign-in address the gateway gave, may
+// be linked: https, no user, and its host one of the app's own addresses
+// (urls, "https://<host>") as the console knows them. Anything else is
+// ignored, and Open goes where it always does.
+func signinURLOK(raw string, urls []string) bool {
+	if len(raw) > 2048 {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.Host == "" || u.Port() != "" {
+		return false
+	}
+	for _, own := range urls {
+		if strings.EqualFold("https://"+u.Host, own) {
+			return true
+		}
+	}
+	return false
 }
 
 // signinDetail is the audit detail of a change of personal sign-in.
