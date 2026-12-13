@@ -349,7 +349,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"GET /static/hatchyard-demo.webm": true, "GET /static/hatchyard-demo.jpg": true, "GET /favicon.svg": true, "GET /favicon.ico": true, "GET /setup": true, "POST /setup": true,
 		"GET /signin": true, "POST /signin": true, "GET /signup": true, "POST /signup": true, "GET /invite/{token}": true, "POST /invite/{token}": true,
 		"GET /password/forgot": true, "POST /password/forgot": true, "GET /password/reset/{token}": true, "GET /password/reset": true, "POST /password/reset": true,
-		"GET /account": true, "POST /account/password": true, "POST /account/name": true, "POST /account/avatar/photo": true, "POST /account/avatar/photo/remove": true, "POST /account/avatar": true, "POST /signout": true, "POST /signout-everywhere": true, "POST /view-as/exit": true,
+		"GET /account": true, "POST /account/password": true, "GET /account/confirm": true, "POST /account/confirm": true, "POST /account/name": true, "POST /account/avatar/photo": true, "POST /account/avatar/photo/remove": true, "POST /account/avatar": true, "POST /signout": true, "POST /signout-everywhere": true, "POST /view-as/exit": true,
 		// Ops API calls carry no account ids; a browser session is not an ops token.
 		"POST /api/ops/device": true, "POST /api/ops/device/token": true, "POST /api/ops/ssh-cert": true, "POST /api/ops/logout": true,
 		"GET /api/ops/testruns": true, "GET /api/ops/testruns/{id}": true,

@@ -8,7 +8,10 @@
 // - A new row's Secret box follows its name until the person ticks or
 //   unticks it: a name with a secret word in it (split on _ - and .) is
 //   secret, as the gateway decides.
-// - A value field is a password field while its row is secret.
+// - A value field is a password field while its row is secret. While
+//   the session has to confirm it's you (data-env-stepup), a new row's
+//   value can't be typed while the row is secret; the console refuses
+//   such a save as well.
 // - Add a row makes one more empty row, up to the most variables a
 //   component may have.
 // - Paste a .env file turns its lines into rows: a name already listed
@@ -47,12 +50,16 @@
     return row.querySelector("input[data-env-secret]");
   }
 
-  // showSecret makes the row's value a password field while it is secret.
-  function showSecret(row) {
+  // showSecret makes the row's value a password field while it is secret,
+  // and a new row's one that can't be typed in before step-up.
+  function showSecret(form, row) {
     var v = valueOf(row);
     var s = secretOf(row);
     if (v && s) {
       v.type = s.checked ? "password" : "text";
+      if (form.hasAttribute("data-env-stepup") && row.hasAttribute("data-env-new")) {
+        v.disabled = s.checked;
+      }
     }
   }
 
@@ -61,7 +68,7 @@
     if (s) {
       s.addEventListener("change", function () {
         s.setAttribute("data-env-touched", "");
-        showSecret(row);
+        showSecret(form, row);
       });
     }
     var n = row.querySelector("input[name^='name.']");
@@ -69,7 +76,7 @@
       n.addEventListener("input", function () {
         if (!s.hasAttribute("data-env-touched")) {
           s.checked = isSecretName(form, n.value.trim());
-          showSecret(row);
+          showSecret(form, row);
         }
       });
     }
@@ -118,7 +125,7 @@
     rows.value = String(i + 1);
     last.parentNode.appendChild(row);
     wireRow(form, row);
-    showSecret(row);
+    showSecret(form, row);
     return row;
   }
 

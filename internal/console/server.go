@@ -697,7 +697,7 @@ func New(cfg Config) (*Server, error) {
 		"install_new", "install", "install_edit", "install_remove", "server_power", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers", "admin_server", "ops_device", "health",
 		"ended", "oauth", "oauth_consent", "logout", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
-		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains", "app_env",
+		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains", "app_env", "confirm",
 		"template_new", "template_run", "templates", "upload_result", "overview", "backups",
 		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing",
 		"domains", "domains_buy", "domain", "suggest", "admin_testruns", "admin_testrun", "access"} {
@@ -970,6 +970,8 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /invite/{token}", s.inviteSubmit)
 	handle("GET /account", s.requireSession(s.accountPage))
 	handle("POST /account/password", s.requireSession(s.changePassword))
+	handle("GET "+stepUpPath, s.requireSession(s.confirmPage))
+	handle("POST "+stepUpPath, s.requireSession(s.confirmSubmit))
 	handle("POST /account/avatar", s.requireSession(s.setAvatar))
 	handle("POST /account/name", s.requireSession(s.setName))
 	handle("POST "+avatarPhotoPath, s.requireSession(s.uploadAvatarPhoto))

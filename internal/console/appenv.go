@@ -53,8 +53,11 @@ type envView struct {
 	// CanEdit is a member who may change the app; CanRestart offers
 	// Restart now (the app is running).
 	CanEdit, CanRestart bool
-	Cards               []envCard
-	Note                string
+	// StepUp, when set, is why secret values can't be changed yet
+	// (stepup.go), and StepUpHref the page that confirms it's you.
+	StepUp, StepUpHref string
+	Cards              []envCard
+	Note               string
 	// The limits and the secret words the page's script checks with, from
 	// the gateway model: never typed again in the script.
 	Words, Prefixes, NamePattern string
@@ -370,6 +373,9 @@ func (s *Server) renderEnv(w http.ResponseWriter, r *http.Request, in *Install, 
 		CanEdit: canEdit, CanRestart: canEdit && shownState(a.State) == shownRunning, Note: envNote,
 		Words: strings.Join(gateway.SecretKeyWords, " "), Prefixes: strings.Join(gateway.EnvReservedPrefixes, " "), NamePattern: gateway.EnvNamePattern,
 		MaxVars: gateway.EnvMaxVars, MaxValue: gateway.EnvMaxValueBytes, MaxName: gateway.EnvMaxNameLen}
+	if canEdit && !s.recentlyConfirmed(r) {
+		v.StepUp, v.StepUpHref = stepUpText, stepUpHref(v.Action)
+	}
 	envs := make([]gateway.AppEnv, len(comps))
 	errs := make([]error, len(comps))
 	versions := make([][]gateway.EnvVersion, len(comps))
@@ -459,6 +465,10 @@ func (s *Server) appEnvSave(w http.ResponseWriter, r *http.Request, in *Install)
 	p, problem := envPatchOf(r.PostForm, cur)
 	if problem != "" {
 		s.renderEnv(w, r, in, c, a, http.StatusBadRequest, problem, "")
+		return
+	}
+	if patchSetsSecret(p, cur) && !s.recentlyConfirmed(r) {
+		s.renderEnv(w, r, in, c, a, http.StatusForbidden, stepUpText, "")
 		return
 	}
 	page := "/installs/" + in.ID + "/apps/" + a.ID + "/env"

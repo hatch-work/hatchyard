@@ -1,0 +1,14 @@
+{{/* Confirm it's you (stepup.go): the password again before secret values can be changed. */}}
+{{define "content"}}<p class="lead">{{.Message}}</p>
+<section class="card card-narrow">
+  <form method="post" action="/account/confirm" class="form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
+    <input type="text" name="username" autocomplete="username" value="{{.Account.Email}}" hidden>
+    <div class="field">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required autofocus{{if .Error}} aria-describedby="form-error"{{end}}>
+    </div>
+    <button type="submit">Confirm</button>
+  </form>
+</section>{{end}}

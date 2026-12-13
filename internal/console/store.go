@@ -1130,6 +1130,7 @@ CREATE TABLE ops_tokens (
 	appAccountsMigration,
 	appPeopleHashMigration,
 	teamSettingsMigration,
+	sessionConfirmedMigration,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also
@@ -1452,6 +1453,9 @@ type Session struct {
 	CSRF       string
 	CreatedAt  time.Time
 	LastSeenAt time.Time
+	// ConfirmedAt is when the session last proved its password: its
+	// sign-in, or Confirm it's you (stepup.go).
+	ConfirmedAt time.Time
 	// SSOHash is the hash of the Lax __Host-hy_sso cookie; "" on a session
 	// from before it existed.
 	SSOHash string
@@ -1487,19 +1491,19 @@ func (s *Store) CreateSession(ns NewSession) error {
 	return err
 }
 
-const sessionColumns = `id_hash, account_id, csrf, created_at, last_seen_at, coalesce(sso_hash, ''), coalesce(return_client, ''), coalesce(view_as, 0), coalesce(view_as_until, '')`
+const sessionColumns = `id_hash, account_id, csrf, created_at, last_seen_at, coalesce(sso_hash, ''), coalesce(return_client, ''), coalesce(view_as, 0), coalesce(view_as_until, ''), coalesce(confirmed_at, created_at)`
 
 func scanSession(row *sql.Row) (Session, error) {
 	var se Session
-	var created, seen, until string
-	err := row.Scan(&se.IDHash, &se.AccountID, &se.CSRF, &created, &seen, &se.SSOHash, &se.ReturnClient, &se.ViewAs, &until)
+	var created, seen, until, confirmed string
+	err := row.Scan(&se.IDHash, &se.AccountID, &se.CSRF, &created, &seen, &se.SSOHash, &se.ReturnClient, &se.ViewAs, &until, &confirmed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNotFound
 	}
 	if err != nil {
 		return Session{}, err
 	}
-	se.CreatedAt, se.LastSeenAt = parseTS(created), parseTS(seen)
+	se.CreatedAt, se.LastSeenAt, se.ConfirmedAt = parseTS(created), parseTS(seen), parseTS(confirmed)
 	if until != "" {
 		se.ViewAsUntil = parseTS(until)
 	}
