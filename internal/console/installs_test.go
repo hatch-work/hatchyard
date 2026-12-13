@@ -85,6 +85,8 @@ type fakeGateway struct {
 	// 7); statsFail, when set, is the status that route answers instead.
 	retainDays int
 	statsFail  int
+	// siteHook, when set under mu, answers the site routes.
+	siteHook http.HandlerFunc
 	// apps
 	apps      []gateway.App
 	appInputs []gateway.AppInput
@@ -250,6 +252,19 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			}
 			authed(h)(w, r)
 		}
+	}
+	// The site routes (sites_upload_test.go): siteHook answers them, or 404.
+	for _, p := range []string{"POST /api/templates/install", "POST /api/templates/install-files", "POST /api/sites/upload-files"} {
+		mux.HandleFunc(p, authed(func(w http.ResponseWriter, r *http.Request) {
+			g.mu.Lock()
+			h := g.siteHook
+			g.mu.Unlock()
+			if h == nil {
+				http.NotFound(w, r)
+				return
+			}
+			h(w, r)
+		}))
 	}
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()

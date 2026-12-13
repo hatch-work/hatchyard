@@ -8,6 +8,27 @@
     <input id="tmpl-name" type="text" name="name" value="{{.Tmpl.InstallName}}" maxlength="{{.MaxAppName}}" required aria-describedby="tmpl-name-help">
     <p class="help" id="tmpl-name-help">Lower-case letters, digits and dashes, starting with a letter. {{if .Tmpl.AppStack}}Each app is called by this name and its part, such as {{.Tmpl.InstallName}}-{{index .Tmpl.Parts 0}}, and gets its own page under Apps.{{else}}It names the repository and becomes the site's address.{{end}}</p>
   </div>
+  {{if .Tmpl.OwnSource}}<fieldset class="startfrom">
+    <legend>Start from</legend>
+    <div class="form">
+      <label class="check"><input type="radio" name="start_from" value="starter"{{if eq .Tmpl.StartFrom "starter"}} checked{{end}}> Starter site: a simple page to change later</label>
+      <label class="check"><input type="radio" name="start_from" value="repo"{{if eq .Tmpl.StartFrom "repo"}} checked{{end}}> My repository: a public Git repository, such as one on GitHub</label>
+      <label class="check"><input type="radio" name="start_from" value="upload"{{if eq .Tmpl.StartFrom "upload"}} checked{{end}}> Upload my project: a folder or files from this computer</label>
+      <div class="sf sf-repo form">
+        <div class="field">
+          <label for="source-repo">Repository address</label>
+          <input id="source-repo" type="url" name="source_repo" value="{{.Tmpl.SourceRepo}}" maxlength="512" placeholder="https://github.com/example/site" spellcheck="false" autocapitalize="off">
+          <p class="help">The https address of a public repository. It is copied into your workspace's Gitea; the original is not changed.</p>
+        </div>
+        <div class="field">
+          <label for="source-ref">Branch (optional)</label>
+          <input id="source-ref" type="text" name="source_ref" value="{{.Tmpl.SourceRef}}" maxlength="100" placeholder="main" spellcheck="false" autocapitalize="off">
+          <p class="help">Leave it empty for the repository's main branch.</p>
+        </div>
+      </div>
+      <div class="sf sf-upload">{{template "upload" .Tmpl.Upload}}</div>
+    </div>
+  </fieldset>{{end}}
   {{if .Tmpl.Inputs}}<fieldset>
     <legend>Settings</legend>
     <div class="form">{{range .Tmpl.Inputs}}<div class="field">
@@ -32,7 +53,7 @@
   {{if .Tmpl.Blocked}}<p class="callout callout-warn">{{.Tmpl.Blocked}}</p>{{end}}
   {{if .Blocked}}<p class="callout callout-warn">This template needs a credential your team does not have yet. Add one, then come back to install it.</p>{{end}}
   <div class="btn-row">
-    <button type="submit"{{if or .Blocked .Tmpl.Blocked}} disabled{{end}}>Install {{.Tmpl.Title}}</button>
+    <button type="submit" class="install-go"{{if or .Blocked .Tmpl.Blocked}} disabled{{end}}>Install {{.Tmpl.Title}}</button>
     <a class="btn btn-ghost" href="/installs/{{.Install.ID}}/market/templates/{{.Tmpl.Template}}">Back</a>
   </div>
 </form>

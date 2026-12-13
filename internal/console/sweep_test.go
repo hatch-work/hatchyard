@@ -148,6 +148,8 @@ func newSweepWorldOn(t *testing.T, e *testEnv) *sweepWorld {
 	}
 	appID := g.apps[0].ID
 	tinst := addTemplateInstallRow(t, e, acctA, id, appID)
+	upload := newTemplateID()
+	e.srv.uploads = map[string]uploadRecord{upload: {TeamID: teamOf(t, e, acctA), InstallRow: id, At: e.clock.Now(), Title: "status", NextHref: "/installs/" + id + "/apps"}}
 	if rec := a.createKey(id, "claude", "gitea:read"); rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
 		t.Fatalf("create key: %d", rec.Code)
 	}
@@ -201,6 +203,7 @@ func newSweepWorldOn(t *testing.T, e *testEnv) *sweepWorld {
 			"{id}", id,
 			"{rid}", rid,
 			"{tinst}", tinst,
+			"{upload}", upload,
 			"{name}", "claude",
 			"{token}", unknownToken,
 			"{recipe}", "uptime-kuma",

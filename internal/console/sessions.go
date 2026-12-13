@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"mime/multipart"
 	"net/http"
 	"time"
 )
@@ -68,6 +69,9 @@ type reqState struct {
 	// viewAs is set while a site admin views account read only
 	// (viewas.go): account and member are then the customer's.
 	viewAs *viewAsState
+	// upload is an upload's multipart body after its csrf part, which
+	// sessionAndCSRF checked (sites_upload.go).
+	upload *multipart.Reader
 }
 
 type ctxKey struct{}

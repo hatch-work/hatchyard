@@ -62,10 +62,19 @@ type templateView struct {
 	AppStack bool
 	// Parts are an app stack's component names, in install order.
 	Parts []string
-	// AI: an AI made the install over MCP; the gateway runs it, and the
-	// page only shows its state. AppHref is its app's page.
-	AI      bool
-	AppHref string
+	// Workspace: the workspace's gateway runs the install (workspaceRuns),
+	// and the page only shows its state; AI: an AI made it over MCP.
+	// AppHref is its app's page.
+	Workspace, AI bool
+	AppHref       string
+	// OwnSource: the template may start from the team's own code, so the
+	// form asks where to start from: StartFrom is startStarter, startRepo
+	// or startUpload, with the repository's address and branch.
+	OwnSource                        bool
+	StartFrom, SourceRepo, SourceRef string
+	// Upload is the upload control: the form's "Upload my project", or on
+	// a finished site install's page "Upload a new version". nil hides it.
+	Upload *uploadBox
 }
 
 type templateInput struct {
@@ -275,8 +284,17 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 	if form != nil {
 		name = strings.TrimSpace(form.Get("name"))
 	}
+	base := "/installs/" + in.ID + "/market/templates/" + url.PathEscape(t.Name)
 	v := templateView{Template: t.Name, Title: templateItem{t: t}.Title(), Summary: t.Summary, InstallName: name,
-		Action: "/installs/" + in.ID + "/market/templates/" + url.PathEscape(t.Name) + "/install"}
+		Action: base + "/install"}
+	if t.TakesOwnRepo() {
+		v.OwnSource, v.StartFrom = true, startStarter
+		if form != nil {
+			v.StartFrom = startFromOf(form)
+			v.SourceRepo, v.SourceRef = strings.TrimSpace(form.Get("source_repo")), strings.TrimSpace(form.Get("source_ref"))
+		}
+		v.Upload = newUploadBox(base+"/upload", st.session.CSRF, "Upload and install")
+	}
 	for _, n := range t.InputOrder {
 		ti := t.Inputs[n]
 		f := templateInput{Input: "input." + n, Label: inputLabel(n), Describe: ti.Describe, Secret: ti.Secret, Required: ti.Default == nil}
@@ -404,6 +422,16 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 	if t.AppStack() {
 		s.stackCreate(w, r, in, t, name)
 		return
+	}
+	if t.TakesOwnRepo() {
+		switch startFromOf(r.PostForm) {
+		case startRepo:
+			s.templateFromRepo(w, r, in, t, name, again)
+			return
+		case startUpload:
+			again(http.StatusBadRequest, uploadNeedsJS+" Nothing was installed.")
+			return
+		}
 	}
 	inputs, bad := readTemplateInputs(t, r.PostForm)
 	if bad != "" {
@@ -590,8 +618,19 @@ func removeSteps(purge bool) []templateStep {
 
 // --- pages ---
 
-// aiInstallWords is why the console does not change an install an AI made.
-const aiInstallWords = "Your AI made this install, so your AI changes it: ask it to try again or to remove it."
+// workspaceInstallWords is why the console does not retry or remove an
+// install the workspace runs, by who made it.
+var workspaceInstallWords = map[string]string{
+	madeByAI:        "Your AI made this install, so your AI changes it: ask it to try again or to remove it.",
+	madeByWorkspace: "Your workspace runs this install itself. Open its app's page to see it or to remove it.",
+}
+
+// workspaceFailedWords is what to do when an install the workspace runs
+// stopped, by who made it.
+var workspaceFailedWords = map[string]string{
+	madeByAI:        "A step stopped. Ask your AI to install it again: it carries on from the step that stopped.",
+	madeByWorkspace: "A step stopped. Open its app's page to see why, then remove it and start again.",
+}
 
 // loadTemplateInstall loads the team's install named by {tinst} on in.
 func (s *Server) loadTemplateInstall(w http.ResponseWriter, r *http.Request, in *Install) (templateInstall, bool) {
@@ -641,15 +680,15 @@ func (s *Server) renderTemplateRun(w http.ResponseWriter, r *http.Request, in *I
 	if t, ok := s.shippedTemplate(ti.Template); ok {
 		v.Title = templateItem{t: t}.Title()
 	}
-	if ti.MadeBy == madeByAI {
+	if workspaceRuns(ti.MadeBy) {
 		// The gateway runs it: the page shows its state as the last read
-		// of the workspace saw it, and the AI that made it goes on.
-		v.AI = true
+		// of the workspace saw it.
+		v.Workspace, v.AI = true, ti.MadeBy == madeByAI
 		if isInstallID(ti.AppID) && ti.State != "removed" {
 			v.AppHref = "/installs/" + in.ID + "/apps/" + ti.AppID
 		}
 		if ti.State == "failed" {
-			v.Reason = "A step stopped. Ask your AI to install it again: it carries on from the step that stopped."
+			v.Reason = workspaceFailedWords[ti.MadeBy]
 		}
 		s.render(w, status, "template_run", page{Title: ti.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg,
 			Tmpl: &v, CanDeploy: s.canDeploy(r)})
@@ -684,6 +723,9 @@ func (s *Server) renderTemplateRun(w http.ResponseWriter, r *http.Request, in *I
 	if ti.State == "done" && planOK {
 		v.Done = p.Done
 	}
+	if t, ok := s.shippedTemplate(ti.Template); ok && t.TakesOwnRepo() && ti.State == "done" && isInstallID(ti.AppID) && s.canDeploy(r) {
+		v.Upload = newUploadBox("/installs/"+in.ID+"/apps/"+ti.AppID+"/upload", st.session.CSRF, "Upload a new version")
+	}
 	switch {
 	case !reasonOurs:
 		v.Reason = ti.Reason
@@ -703,8 +745,8 @@ func (s *Server) templateRetry(w http.ResponseWriter, r *http.Request, in *Insta
 	if !ok {
 		return
 	}
-	if ti.MadeBy == madeByAI {
-		s.renderTemplateRun(w, r, in, ti, http.StatusConflict, aiInstallWords)
+	if workspaceRuns(ti.MadeBy) {
+		s.renderTemplateRun(w, r, in, ti, http.StatusConflict, workspaceInstallWords[ti.MadeBy])
 		return
 	}
 	if ti.State != "failed" {
@@ -763,8 +805,8 @@ func (s *Server) templateRemove(w http.ResponseWriter, r *http.Request, in *Inst
 	if !ok {
 		return
 	}
-	if ti.MadeBy == madeByAI {
-		s.renderTemplateRun(w, r, in, ti, http.StatusConflict, aiInstallWords)
+	if workspaceRuns(ti.MadeBy) {
+		s.renderTemplateRun(w, r, in, ti, http.StatusConflict, workspaceInstallWords[ti.MadeBy])
 		return
 	}
 	if !slices.Contains([]string{"done", "failed"}, ti.State) {

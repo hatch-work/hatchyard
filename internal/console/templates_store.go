@@ -29,12 +29,21 @@ type templateInstall struct {
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 	// MadeBy is "" for an install the console runs, madeByAI for one an
-	// AI made over MCP, which the gateway runs and the console only shows.
+	// AI made over MCP, and madeByWorkspace for one the console started
+	// for the workspace to run (from a repository or uploaded files). The
+	// workspace's gateway runs both of those; the console only shows them.
 	MadeBy string
 }
 
-// madeByAI marks a template install an AI made over MCP.
-const madeByAI = "ai"
+// Who made a template install the workspace's gateway runs.
+const (
+	madeByAI        = "ai"
+	madeByWorkspace = "workspace"
+)
+
+// workspaceRuns says the workspace's gateway runs an install made by
+// madeBy, and the console only follows its state.
+func workspaceRuns(madeBy string) bool { return madeBy == madeByAI || madeBy == madeByWorkspace }
 
 // templateStep is one row of template_steps.
 type templateStep struct {
@@ -266,10 +275,10 @@ func (s *Store) DeleteTemplateInstall(id string) error {
 	return err
 }
 
-// SetAITemplateState records the state the gateway reports for an AI's
-// install; it never touches an install the console runs.
+// SetAITemplateState records the state the gateway reports for an install
+// it runs (workspaceRuns); it never touches an install the console runs.
 func (s *Store) SetAITemplateState(id, state string, at time.Time) error {
-	_, err := s.db.Exec(`UPDATE template_installs SET state = ?, updated_at = ? WHERE id = ? AND made_by = ? AND state <> ?`, state, ts(at), id, madeByAI, state)
+	_, err := s.db.Exec(`UPDATE template_installs SET state = ?, updated_at = ? WHERE id = ? AND made_by IN (?, ?) AND state <> ?`, state, ts(at), id, madeByAI, madeByWorkspace, state)
 	return err
 }
 

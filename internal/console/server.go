@@ -462,6 +462,10 @@ type Server struct {
 	// tmplGoneMiss is when each template install's app was first missing
 	// from its workspace's apps (syncTemplateRows).
 	tmplGoneMiss pointMisses
+	// uploads are the results of the last uploads, for their pages
+	// (sites_upload.go).
+	uploadsMu sync.Mutex
+	uploads   map[string]uploadRecord
 
 	// The network watch (netwatch.go): netw is what it last found for each
 	// server. netTimeout bounds each check (netCheckTimeout when 0; tests
@@ -691,7 +695,7 @@ func New(cfg Config) (*Server, error) {
 		"servers", "server_new", "server", "server_delete", "admin_servers", "admin_server", "ops_device", "health",
 		"ended", "oauth", "oauth_consent", "logout", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
-		"template_new", "template_run", "templates", "overview", "backups",
+		"template_new", "template_run", "templates", "upload_result", "overview", "backups",
 		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing",
 		"domains", "domains_buy", "domain", "suggest", "admin_testruns", "admin_testrun", "access"} {
 		t, err := parsePage(page)
@@ -1315,6 +1319,31 @@ func (s *Server) sessionAndCSRF(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// An upload streams: only its first part, the csrf field, is read
+		// here (sites_upload.go). Any other body goes on as a form, which
+		// the upload's handler refuses.
+		if isUploadPath(r.URL.Path) && strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+			r.Body = http.MaxBytesReader(w, r.Body, maxUploadBody)
+			if r.ContentLength > maxUploadBody {
+				writeUploadText(w, http.StatusRequestEntityTooLarge, tooBig().Error())
+				return
+			}
+			reason := "origin"
+			if s.sameOrigin(r) {
+				st.upload, reason = s.openUpload(r, st)
+			}
+			if reason != "" {
+				s.log.WarnContext(r.Context(), "an upload was refused", "reason", reason, "path", loggablePath(r.URL.Path))
+				status, msg := http.StatusForbidden, "This page was out of date or came from another site, so nothing was uploaded. Reload the page and try again."
+				if reason == "content-type" {
+					status, msg = http.StatusBadRequest, uploadNeedsJS
+				}
+				writeUploadText(w, status, msg)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		// One form takes a file: the avatar photo upload, with its own cap.
 		// Every other path reads only urlencoded forms (ParseForm ignores a
 		// multipart body, so its CSRF field is missing and it is refused).
@@ -1562,7 +1591,9 @@ type page struct {
 	AppsRead bool
 	App      *appRow
 	// AppV is the app page (apppage.go).
-	AppV         *appView
+	AppV *appView
+	// Upload is an upload's result (sites_upload.go).
+	Upload       *uploadView
 	ConfigFields []configField
 	NeedFields   []needField
 	Deps         []string

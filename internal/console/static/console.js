@@ -21,6 +21,11 @@
 // close on a click outside them and on Escape, which gives the focus back
 // to the button that opened them. Opening one closes the other. Without
 // this script they still open and close as <details>.
+// [data-upload] sends a project's files (sites_upload.go): a folder or files
+// picked, or dropped on [data-drop] (folders are walked). It checks the caps
+// the page gives in data-max-*, names the file that is over, and posts the
+// csrf field first, then the form's fields, then a path and a file part for
+// each file. The answer's next page is opened; a refusal's sentence is shown.
 (function () {
   "use strict";
 
@@ -543,4 +548,172 @@
   ctl.hidden = false;
   toBottom();
   open(from);
+})();
+
+(function () {
+  "use strict";
+
+  var MB = 1048576;
+
+  function mb(n) {
+    return Math.ceil(n / MB);
+  }
+
+  function setup(box) {
+    var maxFiles = Number(box.getAttribute("data-max-files"));
+    var maxFile = Number(box.getAttribute("data-max-file-bytes"));
+    var maxTotal = Number(box.getAttribute("data-max-total-bytes"));
+    var drop = box.querySelector("[data-drop]");
+    var chosenLine = box.querySelector("[data-chosen]");
+    var errLine = box.querySelector("[data-upload-error]");
+    var go = box.querySelector("[data-upload-go]");
+    var chosen = [];
+
+    function fail(msg) {
+      errLine.textContent = msg;
+      errLine.hidden = !msg;
+    }
+
+    // check is the first cap the files break, in words, or "".
+    function check(files) {
+      if (files.length > maxFiles) {
+        return "This upload has " + files.length.toLocaleString() + " files; an upload may have at most " + maxFiles + ".";
+      }
+      var total = 0;
+      for (var i = 0; i < files.length; i++) {
+        var f = files[i];
+        if (f.file.size > maxFile) {
+          return f.path + " is " + mb(f.file.size) + " MB; a file may be at most " + mb(maxFile) + " MB.";
+        }
+        total += f.file.size;
+      }
+      if (total > maxTotal) {
+        return "These files come to " + mb(total) + " MB; an upload may be at most " + mb(maxTotal) + " MB in total.";
+      }
+      return "";
+    }
+
+    function choose(files) {
+      chosen = files;
+      var bad = files.length ? check(files) : "";
+      fail(bad);
+      chosenLine.textContent = files.length ? files.length.toLocaleString() + " files chosen." : "";
+      go.disabled = !files.length || bad !== "";
+    }
+
+    var picks = box.querySelectorAll("[data-pick]");
+    for (var i = 0; i < picks.length; i++) {
+      picks[i].addEventListener("change", function (e) {
+        var list = e.target.files;
+        var files = [];
+        for (var j = 0; j < list.length; j++) {
+          files.push({ path: list[j].webkitRelativePath || list[j].name, file: list[j] });
+        }
+        choose(files);
+      });
+    }
+
+    // walk adds the files under a dropped entry; fullPath starts with the
+    // separator, which is left off.
+    function walk(entry, out) {
+      return new Promise(function (resolve, reject) {
+        if (entry.isFile) {
+          entry.file(function (f) {
+            out.push({ path: entry.fullPath.slice(1), file: f });
+            resolve();
+          }, reject);
+          return;
+        }
+        var reader = entry.createReader();
+        var all = [];
+        (function more() {
+          reader.readEntries(function (batch) {
+            if (!batch.length) {
+              Promise.all(all.map(function (c) { return walk(c, out); })).then(resolve, reject);
+              return;
+            }
+            all = all.concat(Array.prototype.slice.call(batch));
+            more();
+          }, reject);
+        })();
+      });
+    }
+
+    drop.addEventListener("dragover", function (e) {
+      e.preventDefault();
+      drop.classList.add("over");
+    });
+    drop.addEventListener("dragleave", function () {
+      drop.classList.remove("over");
+    });
+    drop.addEventListener("drop", function (e) {
+      e.preventDefault();
+      drop.classList.remove("over");
+      var items = e.dataTransfer.items;
+      var out = [];
+      var walks = [];
+      for (var j = 0; j < items.length; j++) {
+        var entry = items[j].webkitGetAsEntry ? items[j].webkitGetAsEntry() : null;
+        if (entry) {
+          walks.push(walk(entry, out));
+        }
+      }
+      Promise.all(walks).then(function () {
+        out.sort(function (a, b) { return a.path < b.path ? -1 : a.path > b.path ? 1 : 0; });
+        choose(out);
+      }, function () {
+        fail("Some of the dropped files could not be read. Choose the folder instead.");
+      });
+    });
+
+    go.addEventListener("click", function () {
+      var bad = check(chosen);
+      if (bad || !chosen.length) {
+        fail(bad || "Choose a folder or files to upload first.");
+        return;
+      }
+      var fd = new FormData();
+      fd.append("csrf", box.getAttribute("data-csrf"));
+      var form = box.closest("form");
+      if (form) {
+        var els = form.elements;
+        for (var k = 0; k < els.length; k++) {
+          var el = els[k];
+          if (!el.name || el.name === "csrf" || el.type === "file" || ((el.type === "radio" || el.type === "checkbox") && !el.checked)) {
+            continue;
+          }
+          fd.append(el.name, el.value);
+        }
+      }
+      for (var n = 0; n < chosen.length; n++) {
+        fd.append("path", chosen[n].path);
+        fd.append("file", chosen[n].file, chosen[n].path);
+      }
+      go.disabled = true;
+      fail("");
+      chosenLine.textContent = "Uploading " + chosen.length.toLocaleString() + " files. Keep this page open.";
+      fetch(box.getAttribute("data-action"), { method: "POST", body: fd, credentials: "same-origin", cache: "no-store" }).then(function (res) {
+        var json = (res.headers.get("Content-Type") || "").indexOf("application/json") === 0;
+        if (res.ok && json) {
+          return res.json().then(function (j) {
+            window.location.assign(j.next);
+          });
+        }
+        return res.text().then(function (t) {
+          var refusal = new Error(res.ok ? "Your session may have ended. Reload the page and try again." : t);
+          refusal.refused = true;
+          throw refusal;
+        });
+      }).catch(function (err) {
+        go.disabled = false;
+        chosenLine.textContent = "";
+        fail(err && err.refused && err.message ? err.message : "The upload did not go through. Check your connection and try again.");
+      });
+    });
+  }
+
+  var boxes = document.querySelectorAll("[data-upload]");
+  for (var b = 0; b < boxes.length; b++) {
+    setup(boxes[b]);
+  }
 })();

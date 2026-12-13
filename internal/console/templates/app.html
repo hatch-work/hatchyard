@@ -138,6 +138,11 @@ a member types into are outside them. */}}
     </form>{{end}}
   </section>
 
+  {{with $v.Upload}}<section class="sec" aria-labelledby="h-upload">
+    <header><h2 id="h-upload">Upload a new version</h2><p>Your site's files from this computer. They replace the site's code as a new version, which is built and released.</p></header>
+    {{template "upload" .}}
+  </section>{{end}}
+
   <section class="sec rm" aria-labelledby="h-rm">
     <header><h2 id="h-rm">Remove {{.Name}}</h2></header>
     {{if not $v.Gone}}<p class="calm">Removes {{.Name}} from {{$.Install.Name}}. Removing it keeps its data, so installing it again under the same name brings it back. Delete the data separately when you no longer need it.</p>

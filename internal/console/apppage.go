@@ -120,6 +120,9 @@ type appView struct {
 	// admins see it (LoginHidden for everyone else).
 	LoginWord              string
 	Emergency, LoginHidden bool
+	// Upload is "Upload a new version" for a site a member may change
+	// (sites_upload.go); nil hides it.
+	Upload *uploadBox
 }
 
 // worksRow is one linked app: its tile's name, page, state and word, the

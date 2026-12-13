@@ -14,6 +14,9 @@ package console
 //     templateGoneAfter apart both miss it; a read that lists it again
 //     starts over. A read with no apps at all (a rebuilt server, a blip)
 //     changes nothing.
+//   - An install the console started for the workspace to run (from a
+//     repository or uploaded files, sites_upload.go) has its row from the
+//     start, and follows its app's state as an AI's does.
 //
 // Nothing here deletes anything on the gateway.
 
@@ -80,7 +83,7 @@ func (s *Server) syncTemplateRows(ctx context.Context, in *Install, apps []gatew
 		known[ti.AppID] = true
 		if a, ok := held[ti.AppID]; ok {
 			s.tmplGoneMiss.forget(ti.ID)
-			if st := aiTemplateState(a.State); ti.MadeBy == madeByAI && st != ti.State {
+			if st := aiTemplateState(a.State); workspaceRuns(ti.MadeBy) && st != ti.State {
 				if err := s.store.SetAITemplateState(ti.ID, st, now); err != nil {
 					s.log.WarnContext(ctx, "templates: an AI's install's state could not be recorded", "install_id", in.ID, "template_install", ti.ID, "err", err)
 				}
@@ -89,7 +92,7 @@ func (s *Server) syncTemplateRows(ctx context.Context, in *Install, apps []gatew
 		}
 		// The console's own install is the runner's while it runs, and a
 		// removed one is the record of its remove.
-		if ti.MadeBy != madeByAI && ti.State != "done" && ti.State != "failed" {
+		if !workspaceRuns(ti.MadeBy) && ti.State != "done" && ti.State != "failed" {
 			continue
 		}
 		if since := s.tmplGoneMiss.note(ti.ID, ti.AppID, now); now.Sub(since) < templateGoneAfter {
@@ -99,7 +102,7 @@ func (s *Server) syncTemplateRows(ctx context.Context, in *Install, apps []gatew
 		if err := s.store.ClearTemplateInstall(ti.ID, ti.State); err != nil {
 			continue
 		}
-		if ti.MadeBy != madeByAI {
+		if !workspaceRuns(ti.MadeBy) {
 			// What the console kept for the app: its credentials' hold on
 			// the vault, and its record.
 			if creds, err := s.store.AppCreds(ti.TeamID, ti.StackID, ti.AppID); err == nil {

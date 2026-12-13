@@ -2526,3 +2526,14 @@ table.tools tr:has(td):hover { background: none; }
 .ap .reach-people .em, .tool-signin .reach-people .em { color: var(--muted-foreground); font-size: 0.75rem; overflow-wrap: anywhere; }
 .ap .reach-hist { list-style: none; margin: 0.375rem 0 0; padding: 0; display: grid; gap: 0.625rem; font-size: 0.78rem; }
 .ap .reach-hist .l { margin: 0; }
+
+/* Start from and the upload control (sites_upload.go). The chosen start shows its own fields; an upload has its own button. */
+.startfrom .sf { display: none; }
+.startfrom:has(input[value="repo"]:checked) .sf-repo,
+.startfrom:has(input[value="upload"]:checked) .sf-upload { display: grid; }
+form:has(.startfrom input[value="upload"]:checked) .install-go { display: none; }
+.upload .drop { border: 1.5px dashed var(--border); border-radius: var(--radius-lg); padding: 1rem 1.25rem; }
+.upload .drop p { margin: 0; }
+.upload .drop.over { border-color: var(--primary); background: color-mix(in oklab, var(--primary) 6%, transparent); }
+.upload label:has(input:focus-visible) { box-shadow: var(--ring-focus); }
+.mono-list { margin: 0.5rem 0 1rem; padding-left: 1.25rem; font-size: 0.875rem; overflow-wrap: anywhere; }

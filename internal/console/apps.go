@@ -63,9 +63,11 @@ func (s *Server) canDeploy(r *http.Request) bool {
 	return m != nil && !m.Expired(s.now()) && (m.Role == RoleAdmin || m.Role == RoleDeveloper)
 }
 
+// deployRefusedWords is why a member who may not change apps is refused.
+const deployRefusedWords = "Only admins and developers of your team can install, change or remove apps. Ask one of them, or ask a team admin to change your role."
+
 func (s *Server) deployRefused(w http.ResponseWriter) {
-	s.message(w, http.StatusForbidden, "Only admins and developers can do this",
-		"Only admins and developers of your team can install, change or remove apps. Ask one of them, or ask a team admin to change your role.")
+	s.message(w, http.StatusForbidden, "Only admins and developers can do this", deployRefusedWords)
 }
 
 // canAdmin reports whether the signed-in member is a team admin whose
@@ -1036,9 +1038,9 @@ func (s *Server) appPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	}
 	if a.Template != "" {
 		// A template install the console made has its own page: its steps,
-		// retry and remove. One an AI made has only its state there, so
-		// its app page stays.
-		if ti, err := s.store.TemplateInstallByApp(member(r).TeamID, in.InstallID, a.ID); err == nil && ti.MadeBy != madeByAI {
+		// retry and remove. One the workspace runs has only its state
+		// there, so its app page stays.
+		if ti, err := s.store.TemplateInstallByApp(member(r).TeamID, in.InstallID, a.ID); err == nil && !workspaceRuns(ti.MadeBy) {
 			http.Redirect(w, r, "/installs/"+in.ID+"/templates/"+ti.ID, http.StatusSeeOther)
 			return
 		}
@@ -1224,6 +1226,9 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 			p.AppV.Logs = s.logsBoxOf(base, a, mq, logs, errL, passive(r))
 		}
 		p.AppV.Requests = s.requestsBoxOf(base, a, p.AppV.Tile, mq, traffic, errT, hour, errH, canLogs && p.AppV.Logs != nil)
+		if p.CanDeploy && s.isSiteApp(a) {
+			p.AppV.Upload = newUploadBox(base+"/apps/"+a.ID+"/upload", p.CSRF, "Upload a new version")
+		}
 	}
 	s.render(w, status, "app", p)
 }
