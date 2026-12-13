@@ -58,9 +58,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
@@ -117,6 +120,16 @@ const (
 	signinFailedOn    = "The app didn't start with personal sign-in. Try again, or turn it off."
 	signinFailedOff   = "The app didn't start again after personal sign-in was turned off. Try again."
 	signinStuckText   = "The app didn't finish restarting within 30 minutes. Try again."
+	signinMovedText   = "The app's address changed; turn personal sign-in off and on again to use the new address."
+	signinMainRefused = "%s doesn't belong to the team, so people couldn't sign in to %s there. Add the domain to the team first."
+)
+
+const (
+	// teamCheckEvery is how often the team's members are read fresh, to
+	// find people who left without any change on this server.
+	teamCheckEvery = 10 * time.Minute
+	// accountDropRunMax bounds one run of switch-offs.
+	accountDropRunMax = 5 * time.Minute
 )
 
 var appAccountIDRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,100}$`)
@@ -136,6 +149,21 @@ type appAccountsState struct {
 	debounce time.Duration
 	// http calls into apps (nil: appCallHTTP).
 	http *http.Client
+
+	// The team check (checkTeam): when the members were last read fresh,
+	// and a hash of them then.
+	teamMu      sync.Mutex
+	teamChecked time.Time
+	teamHash    string
+
+	// The switch-off runs: one at a time, off the tick (dropsWG lets tests
+	// wait for one).
+	dropsRunning atomic.Bool
+	dropsWG      sync.WaitGroup
+
+	// failSave, when set, makes the save after the console's PUT fail
+	// (tests).
+	failSave func() error
 }
 
 // appClientRequest is PUT /api/door/app-client's body.
@@ -332,16 +360,27 @@ func (g *Gateway) turnSigninOn(ctx context.Context, keyName string, a App, r *re
 	if err != nil {
 		return err
 	}
+	// From here the console's client is on: any failure before it is
+	// saved turns it off again, unless the app is to have it anyway.
+	abandon := func(err error) error {
+		if !cur.WantOn {
+			g.deleteAppClient(ctx, c, a.ID)
+		}
+		return err
+	}
 	if ans.Issuer != c.Issuer {
-		return refuse(http.StatusBadGateway, "the console answered for another address than its own, so personal sign-in was not turned on")
+		return abandon(refuse(http.StatusBadGateway, "the console answered for another address than its own, so personal sign-in was not turned on"))
+	}
+	if slices.Contains(ans.Refused, req.Hosts[0]) {
+		return abandon(refuse(http.StatusConflict, signinMainRefused, req.Hosts[0], a.Name))
 	}
 	sealed := cur.Secret
 	if ans.ClientSecret != "" {
 		if sealed, err = g.secrets.SealInternal(appSigninPurpose, a.ID+"/"+ans.ClientID, []byte(ans.ClientSecret)); err != nil {
-			return fmt.Errorf("the app's sign-in secret could not be sealed: %w", err)
+			return abandon(fmt.Errorf("the app's sign-in secret could not be sealed: %w", err))
 		}
 	} else if len(sealed) == 0 || ans.ClientID != cur.ClientID {
-		return refuse(http.StatusBadGateway, "the console sent no sign-in secret for the app, so personal sign-in was not turned on; try again")
+		return abandon(refuse(http.StatusBadGateway, "the console sent no sign-in secret for the app, so personal sign-in was not turned on; try again"))
 	}
 	msg := ""
 	if len(ans.Refused) > 0 {
@@ -349,11 +388,17 @@ func (g *Gateway) turnSigninOn(ctx context.Context, keyName string, a App, r *re
 	}
 	now := g.now().UTC()
 	if _, err := g.store.UpdateAppSignin(a.ID, func(s *store.AppSignin) error {
+		if g.accts.failSave != nil {
+			if err := g.accts.failSave(); err != nil {
+				return err
+			}
+		}
 		s.State, s.WantOn, s.Message = SigninTurningOn, true, msg
 		s.ClientID, s.Issuer, s.Secret, s.ClientLive, s.UpdatedAt = ans.ClientID, ans.Issuer, sealed, true, now
+		s.Hosts = req.Hosts
 		return nil
 	}); err != nil {
-		return fmt.Errorf("the app's sign-in could not be saved: %w", err)
+		return abandon(fmt.Errorf("the app's sign-in could not be saved: %w", err))
 	}
 	if err := g.redeployForSignin(ctx, keyName, a); err != nil {
 		// Back as it was; the console's client goes again at the next
@@ -417,6 +462,14 @@ func (g *Gateway) signinReported(ctx context.Context, id, state string) {
 			s.State, s.Message = SigninOff, ""
 		case s.State == SigninTurningOff:
 			s.State, s.Message = SigninFailed, signinFailedOff
+		case s.State == SigninFailed && ok && s.Message != signinMovedText:
+			// The app runs again (a later deploy, a restart): it runs
+			// with the settings it is to have. An address change stays
+			// failed until a person turns sign-in off and on.
+			s.State, s.Message = SigninOff, ""
+			if s.WantOn {
+				s.State = SigninOn
+			}
 		default:
 			return errSleepSkip
 		}
@@ -610,6 +663,24 @@ func (g *Gateway) flushPeople(ctx context.Context) {
 	}
 }
 
+// An app lists at most model.MaxMembers people, which must fit the
+// console's maxPeopleMembers (this fails to compile when it does not).
+const _ = uint(maxPeopleMembers - model.MaxMembers)
+
+// sentMembers are an app's listed members as the console is sent them:
+// at most maxPeopleMembers. eligibleOn uses the same list, so no one is
+// counted as able to sign in who the console was never told of.
+func sentMembers(a App) []int64 {
+	members := slices.Clone(a.Members)
+	if members == nil {
+		members = []int64{}
+	}
+	if len(members) > maxPeopleMembers {
+		members = members[:maxPeopleMembers]
+	}
+	return members
+}
+
 // peopleOf is the people list of apps (with their rows), roles mapped to
 // account ids through team.
 func peopleOf(apps []App, team []DoorMember) []peopleApp {
@@ -619,13 +690,7 @@ func peopleOf(apps []App, team []DoorMember) []peopleApp {
 	}
 	out := []peopleApp{}
 	for _, a := range apps {
-		members := slices.Clone(a.Members)
-		if members == nil {
-			members = []int64{}
-		}
-		if len(members) > maxPeopleMembers {
-			members = members[:maxPeopleMembers]
-		}
+		members := sentMembers(a)
 		roles := map[string]string{}
 		for email, role := range a.Roles {
 			if m, ok := byEmail[email]; ok && len(roles) < maxAppRoles {
@@ -728,8 +793,9 @@ func (g *Gateway) pushPeople(ctx context.Context) error {
 // the team's admins.
 func eligibleOn(a App, team []DoorMember) map[int64]string {
 	out := map[int64]string{}
+	listed := sentMembers(a)
 	for _, m := range team {
-		if curScope(a) == MemberScopeTeam || m.Role == AppRoleAdmin || slices.Contains(a.Members, m.ID) {
+		if curScope(a) == MemberScopeTeam || m.Role == AppRoleAdmin || slices.Contains(listed, m.ID) {
 			out[m.ID] = strings.ToLower(m.Email)
 		}
 	}
@@ -768,61 +834,169 @@ func (g *Gateway) notePeople(ctx context.Context, apps []App, rows map[string]st
 // --- the tick ---
 
 // appAccountsTick brings the app clients in line with what each app is to
-// have, sends the people when they changed, and switches off the people
-// due. DoorTick calls it every minute and after a kick.
+// have, finds people who left the team, sends the people when they
+// changed, and starts the switch-offs due (off the tick: a hung app never
+// holds up the door). DoorTick calls it every minute and after a kick.
 func (g *Gateway) appAccountsTick(ctx context.Context) {
 	g.reconcileSignins(ctx)
+	g.checkTeam(ctx)
 	g.accts.dirtyMu.Lock()
 	waiting := g.accts.timer != nil // the coalesced push is on its way
 	g.accts.dirtyMu.Unlock()
 	if !waiting {
 		g.flushPeople(ctx)
 	}
-	g.runAccountDrops(ctx)
+	g.startAccountDrops(ctx)
 }
 
 // reconcileSignins turns off the console's client of every app that is
-// gone or is not to have it, and fails a change that never finished.
+// gone or is not to have it, gives the console an app's new hosts, and
+// fails a change that never finished.
 func (g *Gateway) reconcileSignins(ctx context.Context) {
 	rows, err := g.store.AppSignins()
-	if err != nil || len(rows) == 0 {
+	if err != nil {
+		return
+	}
+	for _, row := range rows {
+		g.reconcileSignin(ctx, row)
+	}
+}
+
+// reconcileSignin is reconcileSignins for the app of seen, a row read
+// earlier. It holds the change lock and reads the row again, so a person's
+// turn-on in between is never undone.
+func (g *Gateway) reconcileSignin(ctx context.Context, seen store.AppSignin) {
+	g.accts.mu.Lock()
+	defer g.accts.mu.Unlock()
+	row, err := g.store.AppSignin(seen.AppID)
+	if err != nil {
 		return
 	}
 	c := g.doorClientNow()
 	now := g.now().UTC()
-	for _, row := range rows {
-		a, _, err := g.store.GetApp(row.AppID)
-		gone := errors.Is(err, store.ErrNotFound) || (err == nil && a.State == "removed")
-		if err != nil && !gone {
-			continue
-		}
-		switch {
-		case gone:
-			if row.ClientLive && (c == nil || !g.deleteAppClient(ctx, c, row.AppID)) {
-				continue
-			}
-			if err := g.store.DeleteAppSignin(row.AppID); err == nil {
-				g.markPeopleDirty()
-			}
-		case !row.WantOn && row.ClientLive && row.State != SigninTurningOff:
-			if c == nil || !g.deleteAppClient(ctx, c, row.AppID) {
-				continue
-			}
-			_, _ = g.store.UpdateAppSignin(row.AppID, func(s *store.AppSignin) error {
-				s.ClientLive = false
-				return nil
-			})
-			g.markPeopleDirty()
-		case (row.State == SigninTurningOn || row.State == SigninTurningOff) && now.Sub(row.UpdatedAt) > signinStuckAfter:
-			_, _ = g.store.UpdateAppSignin(row.AppID, func(s *store.AppSignin) error {
-				if s.State == SigninTurningOn || s.State == SigninTurningOff {
-					s.State, s.Message, s.UpdatedAt = SigninFailed, signinStuckText, now
-				}
-				return nil
-			})
-			g.markPeopleDirty()
-		}
+	a, _, err := g.store.GetApp(row.AppID)
+	gone := errors.Is(err, store.ErrNotFound) || (err == nil && a.State == "removed")
+	if err != nil && !gone {
+		return
 	}
+	switch {
+	case gone:
+		if row.ClientLive && (c == nil || !g.deleteAppClient(ctx, c, row.AppID)) {
+			return
+		}
+		if err := g.store.DeleteAppSignin(row.AppID); err == nil {
+			g.markPeopleDirty()
+		}
+	case !row.WantOn && row.ClientLive && row.State != SigninTurningOff:
+		if c == nil || !g.deleteAppClient(ctx, c, row.AppID) {
+			return
+		}
+		_, _ = g.store.UpdateAppSignin(row.AppID, func(s *store.AppSignin) error {
+			if s.WantOn {
+				return errSleepSkip // turned on again meanwhile
+			}
+			s.ClientLive = false
+			return nil
+		})
+		g.markPeopleDirty()
+	case (row.State == SigninTurningOn || row.State == SigninTurningOff) && now.Sub(row.UpdatedAt) > signinStuckAfter:
+		_, _ = g.store.UpdateAppSignin(row.AppID, func(s *store.AppSignin) error {
+			if s.State == SigninTurningOn || s.State == SigninTurningOff {
+				s.State, s.Message, s.UpdatedAt = SigninFailed, signinStuckText, now
+			}
+			return nil
+		})
+		g.markPeopleDirty()
+	case row.WantOn && row.ClientLive && (row.State == SigninOn || row.State == SigninFailed) && c != nil:
+		g.syncSigninHosts(ctx, c, a, row)
+	}
+}
+
+// syncSigninHosts gives the console the app's hosts when they changed
+// since it was last told. A new main host (the one the app's settings
+// name) fails the app's sign-in until a person turns it off and on: the
+// gateway never restarts the app by itself.
+func (g *Gateway) syncSigninHosts(ctx context.Context, c *doorClient, a App, row store.AppSignin) {
+	r := g.loginRecipe(a)
+	if r == nil || len(a.Hosts) == 0 {
+		return
+	}
+	req := appClientRequestFor(a, r, false)
+	if slices.Equal(req.Hosts, row.Hosts) {
+		return
+	}
+	if _, err := g.putAppClient(ctx, c, req); err != nil {
+		g.doorLog().WarnContext(ctx, "app accounts: the console could not be given an app's new addresses; trying again next minute", "kind", "door", "app", a.ID, "err", sentenceOf(err))
+		return
+	}
+	moved := len(row.Hosts) > 0 && row.Hosts[0] != req.Hosts[0]
+	_, _ = g.store.UpdateAppSignin(a.ID, func(s *store.AppSignin) error {
+		s.Hosts = req.Hosts
+		if moved && s.WantOn {
+			s.State, s.Message, s.UpdatedAt = SigninFailed, signinMovedText, g.now().UTC()
+		}
+		return nil
+	})
+	if moved {
+		g.markPeopleDirty()
+	}
+}
+
+// checkTeam reads the team's members (fresh every teamCheckEvery) while
+// any app has personal sign-in, and asks for a people push when they
+// changed: that is how someone who left the team, with no change on this
+// server, comes off the apps they could sign in to.
+func (g *Gateway) checkTeam(ctx context.Context) {
+	if g.doorClientNow() == nil {
+		return
+	}
+	rows, err := g.store.AppSignins()
+	if err != nil || !slices.ContainsFunc(rows, signinListed) {
+		return
+	}
+	s := &g.accts
+	s.teamMu.Lock()
+	defer s.teamMu.Unlock()
+	if now := g.now(); s.teamChecked.IsZero() || now.Sub(s.teamChecked) >= teamCheckEvery {
+		g.door.members.reset()
+		s.teamChecked = now
+	}
+	team, err := g.DoorMembers(ctx)
+	if err != nil {
+		return
+	}
+	if h := teamHash(team); h != s.teamHash {
+		s.teamHash = h
+		g.markPeopleDirty()
+	}
+}
+
+// teamHash is a digest of the team's members: id, email and role.
+func teamHash(team []DoorMember) string {
+	ms := slices.Clone(team)
+	sort.Slice(ms, func(i, j int) bool { return ms[i].ID < ms[j].ID })
+	var b strings.Builder
+	for _, m := range ms {
+		fmt.Fprintf(&b, "%d\x00%s\x00%s\n", m.ID, strings.ToLower(m.Email), m.Role)
+	}
+	return b.String()
+}
+
+// startAccountDrops runs the switch-offs due in their own goroutine, one
+// run at a time, each run at most accountDropRunMax.
+func (g *Gateway) startAccountDrops(ctx context.Context) {
+	s := &g.accts
+	if !s.dropsRunning.CompareAndSwap(false, true) {
+		return
+	}
+	s.dropsWG.Add(1)
+	go func() {
+		defer s.dropsWG.Done()
+		defer s.dropsRunning.Store(false)
+		cctx, cancel := context.WithTimeout(ctx, accountDropRunMax)
+		defer cancel()
+		obs.Safely(cctx, "switching people off inside apps", func() { g.runAccountDrops(cctx) })
+	}()
 }
 
 // --- switching people off inside apps ---
@@ -997,12 +1171,13 @@ func (g *Gateway) callDisable(ctx context.Context, a App, r *recipes.Recipe, dis
 		return fmt.Errorf("finding the person's account: %w", err)
 	}
 	list, _ := found[dis.Find.List].([]any)
-	id := ""
+	id, matched := "", false
 	for _, it := range list {
 		m, _ := it.(map[string]any)
 		if e, _ := m[dis.Find.Email].(string); !strings.EqualFold(strings.TrimSpace(e), email) {
 			continue
 		}
+		matched = true
 		switch v := m[dis.Find.ID].(type) {
 		case string:
 			id = v
@@ -1011,8 +1186,13 @@ func (g *Gateway) callDisable(ctx context.Context, a App, r *recipes.Recipe, dis
 		}
 		break
 	}
-	if id == "" {
+	if !matched {
 		return nil // no account: they never signed in
+	}
+	if id == "" {
+		// The account is there but its id is not one we can read: try
+		// again rather than leave it on.
+		return errors.New("the app sent the person's account without an id the gateway can read")
 	}
 	if !appAccountIDRe.MatchString(id) {
 		return errors.New("the app's account id is not one the gateway sends back")
@@ -1060,8 +1240,16 @@ func (g *Gateway) planRoles(ctx context.Context, id string, in map[string]string
 		}
 		p.changes[e] = v
 	}
-	if _, err := g.GetApp(ctx, id); err != nil {
+	a, err := g.GetApp(ctx, id)
+	if err != nil {
 		return rolesPlan{}, err
+	}
+	if a.State == "removing" {
+		return rolesPlan{}, refuse(http.StatusConflict, "app %s is being removed", a.Name)
+	}
+	// The limit counts the roles as they will be once saved.
+	if n := len(mergeRoles(a.Roles, p.changes)); n > maxAppRoles {
+		return rolesPlan{}, refuse(http.StatusBadRequest, "at most %d people may have their own role on an app; this change would make %d", maxAppRoles, n)
 	}
 	team, err := g.DoorMembers(ctx)
 	if err != nil {
@@ -1084,6 +1272,23 @@ func (g *Gateway) planRoles(ctx context.Context, id string, in map[string]string
 	return p, nil
 }
 
+// mergeRoles is roles with changes made (team takes a person's own role
+// away).
+func mergeRoles(roles, changes map[string]string) map[string]string {
+	next := map[string]string{}
+	for e, r := range roles {
+		next[e] = r
+	}
+	for e, r := range changes {
+		if r == AppRoleTeam {
+			delete(next, e)
+		} else {
+			next[e] = r
+		}
+	}
+	return next
+}
+
 // applyRoles saves a checked change to an app's roles (a merge) and sends
 // the people again. Nothing restarts.
 func (g *Gateway) applyRoles(ctx context.Context, keyName string, p rolesPlan) (App, error) {
@@ -1093,17 +1298,7 @@ func (g *Gateway) applyRoles(ctx context.Context, keyName string, p rolesPlan) (
 			return refuse(http.StatusConflict, "app %s is being removed", a.Name)
 		}
 		before = a.Roles
-		next := map[string]string{}
-		for e, r := range a.Roles {
-			next[e] = r
-		}
-		for e, r := range p.changes {
-			if r == AppRoleTeam {
-				delete(next, e)
-			} else {
-				next[e] = r
-			}
-		}
+		next := mergeRoles(a.Roles, p.changes)
 		if len(next) > maxAppRoles {
 			return refuse(http.StatusBadRequest, "at most %d people may have their own role on an app", maxAppRoles)
 		}

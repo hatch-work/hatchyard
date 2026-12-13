@@ -23,16 +23,36 @@ type AppSignin struct {
 	Secret     []byte
 	ClientLive bool
 	People     map[int64]string
-	UpdatedAt  time.Time
+	// Hosts are the hosts the console's client was last given.
+	Hosts     []string
+	UpdatedAt time.Time
 }
 
-const appSigninCols = `app_id, state, want_on, message, client_id, issuer, secret, client_live, people_json, updated_at`
+const appSigninCols = `app_id, state, want_on, message, client_id, issuer, secret, client_live, people_json, hosts_json, updated_at`
+
+// putAppSignin writes a with ex (the store or a transaction).
+func putAppSignin(ex interface {
+	Exec(string, ...any) (sql.Result, error)
+}, a AppSignin) error {
+	people, hosts := "", ""
+	if len(a.People) > 0 {
+		b, _ := json.Marshal(a.People)
+		people = string(b)
+	}
+	if len(a.Hosts) > 0 {
+		b, _ := json.Marshal(a.Hosts)
+		hosts = string(b)
+	}
+	_, err := ex.Exec(`INSERT OR REPLACE INTO app_signin (`+appSigninCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.AppID, a.State, boolInt(a.WantOn), a.Message, a.ClientID, a.Issuer, a.Secret, boolInt(a.ClientLive), people, hosts, fmtTime(a.UpdatedAt))
+	return err
+}
 
 func scanAppSignin(row interface{ Scan(...any) error }) (AppSignin, error) {
 	var s AppSignin
 	var want, live int
-	var people, updated string
-	err := row.Scan(&s.AppID, &s.State, &want, &s.Message, &s.ClientID, &s.Issuer, &s.Secret, &live, &people, &updated)
+	var people, hosts, updated string
+	err := row.Scan(&s.AppID, &s.State, &want, &s.Message, &s.ClientID, &s.Issuer, &s.Secret, &live, &people, &hosts, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, ErrNotFound
 	}
@@ -43,6 +63,11 @@ func scanAppSignin(row interface{ Scan(...any) error }) (AppSignin, error) {
 	s.People = map[int64]string{}
 	if people != "" {
 		if err := json.Unmarshal([]byte(people), &s.People); err != nil {
+			return s, err
+		}
+	}
+	if hosts != "" {
+		if err := json.Unmarshal([]byte(hosts), &s.Hosts); err != nil {
 			return s, err
 		}
 	}
@@ -75,16 +100,7 @@ func (s *Store) AppSignins() ([]AppSignin, error) {
 }
 
 // PutAppSignin saves an app's personal sign-in, replacing what it had.
-func (s *Store) PutAppSignin(a AppSignin) error {
-	people := ""
-	if len(a.People) > 0 {
-		b, _ := json.Marshal(a.People)
-		people = string(b)
-	}
-	_, err := s.db.Exec(`INSERT OR REPLACE INTO app_signin (`+appSigninCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.AppID, a.State, boolInt(a.WantOn), a.Message, a.ClientID, a.Issuer, a.Secret, boolInt(a.ClientLive), people, fmtTime(a.UpdatedAt))
-	return err
-}
+func (s *Store) PutAppSignin(a AppSignin) error { return putAppSignin(s.db, a) }
 
 // UpdateAppSignin reads app id's personal sign-in (a new one, state off,
 // when it has none), lets change edit it and saves it, in one
@@ -105,13 +121,7 @@ func (s *Store) UpdateAppSignin(id string, change func(*AppSignin) error) (AppSi
 	if err := change(&a); err != nil {
 		return a, err
 	}
-	people := ""
-	if len(a.People) > 0 {
-		b, _ := json.Marshal(a.People)
-		people = string(b)
-	}
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO app_signin (`+appSigninCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.AppID, a.State, boolInt(a.WantOn), a.Message, a.ClientID, a.Issuer, a.Secret, boolInt(a.ClientLive), people, fmtTime(a.UpdatedAt)); err != nil {
+	if err := putAppSignin(tx, a); err != nil {
 		return a, err
 	}
 	return a, tx.Commit()

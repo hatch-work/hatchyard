@@ -119,6 +119,8 @@ type fakeAccounts struct {
 	stale []byte
 	// staleWant is the body that push must be.
 	staleWant []byte
+	// refuse are hosts the console says don't belong to the team.
+	refuse []string
 }
 
 func (h *doorHarness) fakeAccounts(t *testing.T) *fakeAccounts {
@@ -136,7 +138,9 @@ func (h *doorHarness) fakeAccounts(t *testing.T) *fakeAccounts {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.clientPUT = append(f.clientPUT, b)
-		out := map[string]any{"client_id": "a10", "issuer": f.issuer, "hosts": in.Hosts, "refused": []string{}}
+		hosts := slices.DeleteFunc(slices.Clone(in.Hosts), func(h string) bool { return slices.Contains(f.refuse, h) })
+		refused := slices.DeleteFunc(slices.Clone(in.Hosts), func(h string) bool { return !slices.Contains(f.refuse, h) })
+		out := map[string]any{"client_id": "a10", "issuer": f.issuer, "hosts": hosts, "refused": refused}
 		if !f.made || in.NewSecret {
 			out["client_secret"] = f.secret
 		}
@@ -189,6 +193,7 @@ func (h *doorHarness) fakeAccounts(t *testing.T) *fakeAccounts {
 	}
 	h.console.mu.Unlock()
 	h.g.door.members.reset()
+	t.Cleanup(h.g.accts.dropsWG.Wait) // a switch-off run started by a tick
 	return f
 }
 
@@ -560,6 +565,8 @@ type fakeWebUI struct {
 	calls []string
 	fail  bool
 	users []map[string]any
+	// hang, when set, holds every call until it is closed.
+	hang chan struct{}
 }
 
 func (h *doorHarness) fakeWebUI(t *testing.T) *fakeWebUI {
@@ -570,6 +577,12 @@ func (h *doorHarness) fakeWebUI(t *testing.T) *fakeWebUI {
 		{"id": "u-33", "email": "cy@example.com.evil.test", "role": "user"},
 	}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		hang := f.hang
+		f.mu.Unlock()
+		if hang != nil {
+			<-hang
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.calls = append(f.calls, r.Method+" "+r.URL.RequestURI())

@@ -243,6 +243,13 @@ func (g *Gateway) apiListApps(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "the apps could not be read")
 		return
 	}
+	// An observer key reads no one's email address: its answer leaves the
+	// people's own roles out.
+	if key, _ := keyFrom(r.Context()); !key.IsOperator() {
+		for i := range apps {
+			apps[i].Roles = map[string]string{}
+		}
+	}
 	writeJSON(w, http.StatusOK, apps)
 }
 

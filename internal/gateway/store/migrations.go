@@ -428,8 +428,10 @@ CREATE INDEX door_sessions_expires ON door_sessions(expires_at);
 -- console with the secret sealed, client_live while the console's client
 -- is on (so a DELETE is owed once sign-in is off), and people_json, the
 -- people who could sign in to it at the last push ({"<account id>":
--- "<email>"}), to find who came off. people_version is the last version
--- of the people list sent to the console. app_account_drops are the people to switch off inside an app, with the
+-- "<email>"}), to find who came off, and hosts_json, the hosts the
+-- console's client was last given (a JSON list). people_version is the
+-- last version of the people list sent to the console.
+-- app_account_drops are the people to switch off inside an app, with the
 -- same back-off and 7-day give-up as the console's door_member_drops.
 CREATE TABLE app_signin (
   app_id      TEXT PRIMARY KEY,
@@ -441,6 +443,7 @@ CREATE TABLE app_signin (
   secret      BLOB,
   client_live INTEGER NOT NULL DEFAULT 0,
   people_json TEXT NOT NULL DEFAULT '',
+  hosts_json  TEXT NOT NULL DEFAULT '',
   updated_at  TEXT NOT NULL
 );
 CREATE TABLE people_version (
