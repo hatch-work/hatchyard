@@ -183,11 +183,7 @@ func (k *envKeeper) check(ctx context.Context, key []byte, it gateway.EnvWorkIte
 	mac := model.EnvMAC(key, vars)
 	clear(vars)
 	if found && mac == it.WrittenMAC {
-		readOK, err := k.env.loaded(ctx, it.Namespace, it.Component)
-		if err != nil {
-			return false
-		}
-		return k.env.report(ctx, it.App, gateway.EnvReport{Component: it.Component, WrittenVersion: it.WrittenVersion, MAC: mac, ReadOK: readOK}) == nil
+		return k.env.report(ctx, it.App, k.withRead(ctx, it, gateway.EnvReport{Component: it.Component, WrittenVersion: it.WrittenVersion, MAC: mac})) == nil
 	}
 	what := "were changed on the server"
 	if !found {
@@ -215,12 +211,25 @@ func (k *envKeeper) write(ctx context.Context, key []byte, it gateway.EnvWorkIte
 		k.fail(ctx, it, version, err)
 		return false
 	}
-	readOK, _ := k.env.loaded(ctx, it.Namespace, it.Component)
-	if err := k.env.report(ctx, it.App, gateway.EnvReport{Component: it.Component, WrittenVersion: version, MAC: v.MAC, ReadOK: readOK, Rewrote: rewrote}); err != nil {
+	if err := k.env.report(ctx, it.App, k.withRead(ctx, it, gateway.EnvReport{Component: it.Component, WrittenVersion: version, MAC: v.MAC, Rewrote: rewrote})); err != nil {
 		return false
 	}
 	k.logf(ctx, slog.LevelInfo, "wrote version %d of the environment settings of app %s (%s)", version, it.App, it.Component)
 	return true
+}
+
+// withRead is r with whether the app's pod template loads the part's
+// Secret, or, when the cluster could not say, why (ReadProblem): an
+// unknown is never reported as not read.
+func (k *envKeeper) withRead(ctx context.Context, it gateway.EnvWorkItem, r gateway.EnvReport) gateway.EnvReport {
+	readOK, err := k.env.loaded(ctx, it.Namespace, it.Component)
+	if err != nil {
+		r.ReadProblem = sentence(err)
+		k.logf(ctx, slog.LevelWarn, "could not read whether app %s (%s) loads its environment settings: %s", it.App, it.Component, r.ReadProblem)
+		return r
+	}
+	r.ReadOK = readOK
+	return r
 }
 
 func (k *envKeeper) fail(ctx context.Context, it gateway.EnvWorkItem, version int, err error) {

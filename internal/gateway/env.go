@@ -19,9 +19,10 @@ package gateway
 //   - Nothing here restarts the app: a running app takes the new set at
 //     its next restart, which only a person (or their AI) asks for
 //     (RestartApp records the version that restart used).
-//   - The first variable of a component makes the gateway put the line
-//     that loads the Secret into the team's deploy file (env_wire.go),
-//     once the Secret is written.
+//   - A save never touches the team's deploy files: new installs load the
+//     Secret already (optional). An older install's file gets the line
+//     only when a person asks (env_wire.go), as deploying it restarts
+//     the app.
 //
 // A secret's value is never answered, logged, audited or put in an
 // error: only its name.
@@ -56,6 +57,9 @@ const (
 	EnvUseTool      = "env.use"
 	// envWireAudit is the audit name of the deploy-file commit.
 	envWireAudit = "env.wire"
+	// teamSettingsAudit is the audit name of a change to the team's
+	// settings.
+	teamSettingsAudit = "team-settings.put"
 	// envSealPurpose is the purpose a version's set is sealed under
 	// (Secrets.SealInternal), with <app>/<component>/<version> as its id.
 	envSealPurpose = "app-env"
@@ -69,19 +73,14 @@ const (
 const EnvAISecretRefusal = "Your team keeps secret values out of AI chats; paste it in the console under Environment."
 
 // envRuntime is the environment's in-memory part: the agent's wake-up
-// when there is something to write, and the signal that a write was
-// reported (for the first variable's deploy-file line).
+// when there is something to write.
 type envRuntime struct {
 	mu sync.Mutex
 	// work is closed and replaced when a save waits to be written.
 	work chan struct{}
-	// written is closed and replaced when the agent reports a write.
-	written chan struct{}
 	// saveMu makes the saves of the environment one at a time, teamMu
 	// those of the team's settings.
 	saveMu, teamMu sync.Mutex
-	// firstWriteWait is model.EnvFirstWriteWait; tests set it shorter.
-	firstWriteWait time.Duration
 }
 
 // signal closes *ch, waking its waiters, and makes a new one.
@@ -130,11 +129,26 @@ type envNames struct {
 	Removed []string           `json:"removed,omitempty"`
 }
 
-// envStaleError is a save made from an older version than the last.
-type envStaleError struct{ have int }
+// envStaleError is a change made from an older version than the last:
+// the answer is 409 {"error": "stale", "have": N} (env_api.go), and what
+// says it in words.
+type envStaleError struct {
+	have int
+	what string
+}
 
-func (e *envStaleError) Error() string {
-	return fmt.Sprintf("stale: the environment was changed since; it is at version %d now. Read it again and make the change from there (base_version %d).", e.have, e.have)
+func (e *envStaleError) Error() string { return "stale: " + e.what }
+
+// staleEnv is a save of a component's environment made from an older
+// saved version than have.
+func staleEnv(have int) *envStaleError {
+	return &envStaleError{have: have, what: fmt.Sprintf("the environment was changed since; it is at version %d now. Read it again and make the change from there (base_version %d).", have, have)}
+}
+
+// staleTeamSettings is the team's settings sent with an older version
+// than have, or with other content at the same one.
+func staleTeamSettings(have int) *envStaleError {
+	return &envStaleError{have: have, what: fmt.Sprintf("the team's settings here are at version %d, newer than or different from the ones sent. Send the console's current settings with a higher version.", have)}
 }
 
 // envTarget is one built component of an app, with the names its plan
@@ -264,7 +278,9 @@ func envStateOf(st store.EnvState, vars int, now time.Time) (string, string) {
 		// The line that loads them is committed and on its way.
 		return model.EnvStateWriting, ""
 	}
-	return model.EnvStateNotRead, "This app's deploy file doesn't load its settings, so it starts without them."
+	// An older install whose deploy file has no line for them: adding it
+	// is the person's call (env/wire), as it restarts the app.
+	return model.EnvStateNotRead, "This app's deploy file doesn't load these settings, so it starts without them. Add the line that loads them under Environment. " + EnvWireNotice
 }
 
 // envAnswer is the component's environment as read: never a secret's
@@ -324,9 +340,7 @@ func envBy(key Key, requestedBy string) string {
 }
 
 // PatchAppEnv saves a change to a component's environment as a new
-// version and wakes the agent to write it. The first variable of a
-// component also puts the line that loads it into the deploy file, once
-// the agent has written it.
+// version and wakes the agent to write it.
 func (g *Gateway) PatchAppEnv(ctx context.Context, who envChanger, id, component string, p EnvPatch) (AppEnv, error) {
 	if err := g.needSecrets(); err != nil {
 		return AppEnv{}, err
@@ -338,25 +352,25 @@ func (g *Gateway) PatchAppEnv(ctx context.Context, who envChanger, id, component
 	if len(p.Set) == 0 && len(p.Remove) == 0 {
 		return AppEnv{}, refuse(http.StatusBadRequest, "Nothing to change: give variables to set or names to remove.")
 	}
+	if len(p.Set) > model.EnvMaxVars || len(p.Remove) > model.EnvMaxVars {
+		return AppEnv{}, refuse(http.StatusBadRequest, "A change may set or remove at most %d variables; a part has no more than that.", model.EnvMaxVars)
+	}
 	if err := checkEnvNote(p.Note); err != nil {
 		return AppEnv{}, err
 	}
 	aiKeepsOut := who.ai && !g.teamSetting(model.TeamSettingAISecretValues)
-	first, saved, err := g.saveEnvChange(ctx, who, t, func(st store.EnvState, cur map[string]envEntry, names envNames) (map[string]envEntry, envNames, string, error) {
+	err = g.saveEnvChange(ctx, who, t, func(st store.EnvState, cur map[string]envEntry, names envNames) (map[string]envEntry, envNames, string, error) {
 		if aiKeepsOut && aiSendsSecret(p, cur) {
 			return nil, envNames{}, "", refuse(http.StatusBadRequest, "%s", EnvAISecretRefusal)
 		}
 		if p.BaseVersion != st.SavedVersion {
-			return nil, envNames{}, "", &envStaleError{have: st.SavedVersion}
+			return nil, envNames{}, "", staleEnv(st.SavedVersion)
 		}
 		next, nextNames, err := applyEnvPatch(t, cur, names, p, who.by, g.now())
 		return next, nextNames, p.Note, err
 	})
 	if err != nil {
 		return AppEnv{}, err
-	}
-	if first {
-		g.wireFirst(ctx, who, t, saved)
 	}
 	return g.readEnv(t, true)
 }
@@ -366,24 +380,20 @@ func (g *Gateway) PatchAppEnv(ctx context.Context, who envChanger, id, component
 type envChange func(st store.EnvState, cur map[string]envEntry, names envNames) (map[string]envEntry, envNames, string, error)
 
 // saveEnvChange saves the set change makes from the saved one, one save
-// at a time. first says it is the component's first variable before its
-// deploy file was ever given the line that loads it.
-func (g *Gateway) saveEnvChange(ctx context.Context, who envChanger, t envTarget, change envChange) (first bool, version int, err error) {
+// at a time. A save never touches the deploy files (env_wire.go).
+func (g *Gateway) saveEnvChange(ctx context.Context, who envChanger, t envTarget, change envChange) error {
 	g.env.saveMu.Lock()
 	defer g.env.saveMu.Unlock()
 	st, cur, names, err := g.savedEnv(t)
 	if err != nil {
-		return false, 0, asServerError("the settings of "+t.app.Name+" could not be read", err)
+		return asServerError("the settings of "+t.app.Name+" could not be read", err)
 	}
 	next, nextNames, note, err := change(st, cur, names)
 	if err != nil {
-		return false, 0, err
+		return err
 	}
-	version, err = g.saveEnv(ctx, who, t, st.SavedVersion, next, nextNames, note)
-	if err != nil {
-		return false, 0, err
-	}
-	return len(cur) == 0 && len(next) > 0 && st.WiredAt.IsZero(), version, nil
+	_, err = g.saveEnv(ctx, who, t, st.SavedVersion, next, nextNames, note)
+	return err
 }
 
 // aiSendsSecret says p, from an AI while the team keeps secret values out
@@ -424,22 +434,13 @@ func checkEnvNote(note string) error {
 	return nil
 }
 
-// shownEnvName is name as a refusal shows it: at most
-// model.EnvShownNameLen characters, then "…", as model.EnvNameTexts do.
-func shownEnvName(name string) string {
-	if r := []rune(name); len(r) > model.EnvShownNameLen {
-		return string(r[:model.EnvShownNameLen]) + "…"
-	}
-	return name
-}
-
 // checkEnvValue refuses a value a variable may not have, naming it.
 func checkEnvValue(name, v string) error {
 	switch {
 	case len(v) > model.EnvMaxValueBytes:
-		return refuse(http.StatusBadRequest, "%s's value is too long: a value is at most %d KiB.", shownEnvName(name), model.EnvMaxValueBytes>>10)
+		return refuse(http.StatusBadRequest, "%s's value is too long: a value is at most %d KiB.", model.EnvShownName(name), model.EnvMaxValueBytes>>10)
 	case !utf8.ValidString(v) || strings.ContainsRune(v, 0):
-		return refuse(http.StatusBadRequest, "%s's value holds characters a setting can't (a NUL, or text that isn't UTF-8).", shownEnvName(name))
+		return refuse(http.StatusBadRequest, "%s's value holds characters a setting can't (a NUL, or text that isn't UTF-8).", model.EnvShownName(name))
 	}
 	return nil
 }
@@ -452,13 +453,17 @@ func applyEnvPatch(t envTarget, cur map[string]envEntry, names envNames, p EnvPa
 	if out.Vars == nil {
 		out.Vars = map[string]envName{}
 	}
+	remove := map[string]bool{}
+	for _, n := range p.Remove {
+		remove[n] = true
+	}
 	for _, n := range slices.Sorted(maps.Keys(p.Set)) {
 		ch := p.Set[n]
 		if problem := model.EnvNameProblem(n, t.reserved); problem != "" {
 			return nil, envNames{}, refuse(http.StatusBadRequest, "%s", problem)
 		}
-		if slices.Contains(p.Remove, n) {
-			return nil, envNames{}, refuse(http.StatusBadRequest, "%s is both set and removed; give it once.", shownEnvName(n))
+		if remove[n] {
+			return nil, envNames{}, refuse(http.StatusBadRequest, "%s is both set and removed; give it once.", model.EnvShownName(n))
 		}
 		old, had := cur[n]
 		secret := envSecretAfter(n, ch, cur)
@@ -470,11 +475,11 @@ func applyEnvPatch(t envTarget, cur map[string]envEntry, names envNames, p EnvPa
 			}
 			e.Value, e.HasValue = *ch.Value, true
 		case had && old.Secret && !secret:
-			return nil, envNames{}, refuse(http.StatusBadRequest, "%s is secret; to make it plain, give its value too.", shownEnvName(n))
+			return nil, envNames{}, refuse(http.StatusBadRequest, "%s is secret; to make it plain, give its value too.", model.EnvShownName(n))
 		case had:
 			e.Value, e.HasValue = old.Value, old.HasValue
 		case !secret:
-			return nil, envNames{}, refuse(http.StatusBadRequest, "Give %s a value.", shownEnvName(n))
+			return nil, envNames{}, refuse(http.StatusBadRequest, "Give %s a value.", model.EnvShownName(n))
 		}
 		if had && old == e {
 			continue
@@ -491,12 +496,9 @@ func applyEnvPatch(t envTarget, cur map[string]envEntry, names envNames, p EnvPa
 			out.Added = append(out.Added, n)
 		}
 	}
-	for _, n := range p.Remove {
+	for _, n := range slices.Sorted(maps.Keys(remove)) {
 		if _, ok := cur[n]; !ok {
-			return nil, envNames{}, refuse(http.StatusBadRequest, "%s isn't set, so it can't be removed.", shownEnvName(n))
-		}
-		if _, ok := next[n]; !ok {
-			continue
+			return nil, envNames{}, refuse(http.StatusBadRequest, "%s isn't set, so it can't be removed.", model.EnvShownName(n))
 		}
 		delete(next, n)
 		delete(out.Vars, n)
@@ -540,7 +542,7 @@ func (g *Gateway) saveEnv(ctx context.Context, who envChanger, t envTarget, base
 	err = g.store.AppendEnvVersion(v, base, model.EnvKeepVersions)
 	var stale *store.StaleError
 	if errors.As(err, &stale) {
-		return 0, &envStaleError{have: stale.Have}
+		return 0, staleEnv(stale.Have)
 	}
 	if err != nil {
 		return 0, asServerError("the settings of "+t.app.Name+" could not be saved", err)
@@ -585,7 +587,7 @@ func (g *Gateway) UseAppEnvVersion(ctx context.Context, who envChanger, id, comp
 	if err != nil {
 		return AppEnv{}, err
 	}
-	first, saved, err := g.saveEnvChange(ctx, who, t, func(st store.EnvState, cur map[string]envEntry, names envNames) (map[string]envEntry, envNames, string, error) {
+	err = g.saveEnvChange(ctx, who, t, func(st store.EnvState, cur map[string]envEntry, names envNames) (map[string]envEntry, envNames, string, error) {
 		if version == st.SavedVersion {
 			return nil, envNames{}, "", refuse(http.StatusBadRequest, "Version %d is the one in use already.", version)
 		}
@@ -599,6 +601,13 @@ func (g *Gateway) UseAppEnvVersion(ctx context.Context, who envChanger, id, comp
 		set, oldNames, err := g.openEnv(old)
 		if err != nil {
 			return nil, envNames{}, "", asServerError("the settings of "+t.app.Name+" could not be read", err)
+		}
+		// A name the template's plan, or Hatchyard, has taken since that
+		// version can't come back.
+		for _, n := range slices.Sorted(maps.Keys(set)) {
+			if problem := model.EnvNameProblem(n, t.reserved); problem != "" {
+				return nil, envNames{}, "", refuse(http.StatusBadRequest, "Version %d can't be used again: %s", version, problem)
+			}
 		}
 		next := envNames{Vars: map[string]envName{}}
 		for n, e := range set {
@@ -628,41 +637,7 @@ func (g *Gateway) UseAppEnvVersion(ctx context.Context, who envChanger, id, comp
 	if err != nil {
 		return AppEnv{}, err
 	}
-	if first {
-		g.wireFirst(ctx, who, t, saved)
-	}
 	return g.readEnv(t, true)
-}
-
-// wireFirst puts the line that loads the Secret into the deploy file
-// after the first variable: once the agent has written version (a pod
-// must never wait for the Secret), within the first-write wait. A wire
-// that cannot be done now is left for the person's Add it back.
-func (g *Gateway) wireFirst(ctx context.Context, who envChanger, t envTarget, version int) {
-	wait := g.env.firstWriteWait
-	if wait <= 0 {
-		wait = model.EnvFirstWriteWait
-	}
-	deadline := time.NewTimer(wait)
-	defer deadline.Stop()
-	for {
-		written := g.env.waiter(&g.env.written)
-		st, err := g.store.GetEnvState(t.app.ID, t.component)
-		if err == nil && st.WrittenVersion >= version {
-			break
-		}
-		select {
-		case <-written:
-		case <-deadline.C:
-			g.appLog(g.sleepLog(), "env", t.app).WarnContext(ctx, "env: the first settings were not written in time, so the deploy file is left for Add it back", "component", t.component)
-			return
-		case <-ctx.Done():
-			return
-		}
-	}
-	if err := g.wireEnv(ctx, who, t); err != nil {
-		g.appLog(g.sleepLog(), "env", t.app).WarnContext(ctx, "env: the deploy file could not be given the line that loads the settings", "component", t.component, "err", err.Error())
-	}
 }
 
 // --- the agent's side ---
@@ -770,6 +745,10 @@ func (g *Gateway) ReportAppEnv(ctx context.Context, keyName, id string, r EnvRep
 		// A report older than one already taken: the later one stands.
 		return nil
 	case r.WrittenVersion == st.WrittenVersion && !r.Rewrote:
+		if r.ReadProblem != "" {
+			log.WarnContext(ctx, "env: the agent could not read whether the app loads its settings", "component", r.Component, "problem", capText(r.ReadProblem, maxMessage))
+			return nil
+		}
 		if err := g.store.SetEnvRead(a.ID, r.Component, r.ReadOK); err != nil {
 			return asServerError("the report could not be saved", err)
 		}
@@ -778,7 +757,12 @@ func (g *Gateway) ReportAppEnv(ctx context.Context, keyName, id string, r EnvRep
 		if err != nil || v.MAC != r.MAC {
 			return refuse(http.StatusBadRequest, "the report names a version of %s's settings this gateway did not save", r.Component)
 		}
-		if err := g.store.SetEnvWritten(a.ID, r.Component, r.WrittenVersion, r.MAC, g.now(), r.ReadOK); err != nil {
+		readOK := &r.ReadOK
+		if r.ReadProblem != "" {
+			readOK = nil
+			log.WarnContext(ctx, "env: the agent could not read whether the app loads its settings", "component", r.Component, "problem", capText(r.ReadProblem, maxMessage))
+		}
+		if err := g.store.SetEnvWritten(a.ID, r.Component, r.WrittenVersion, r.MAC, g.now(), readOK); err != nil {
 			return asServerError("the report could not be saved", err)
 		}
 		if r.Rewrote {
@@ -786,7 +770,6 @@ func (g *Gateway) ReportAppEnv(ctx context.Context, keyName, id string, r EnvRep
 		} else {
 			log.InfoContext(ctx, "env: the agent wrote the settings", "component", r.Component, "version", r.WrittenVersion)
 		}
-		g.env.signal(&g.env.written)
 	}
 	return nil
 }
@@ -864,7 +847,7 @@ func (g *Gateway) PutTeamSettings(ctx context.Context, keyName string, in TeamSe
 		case in.Version == cur.Version && in.ContentHash == cur.ContentHash:
 			return cur, nil
 		case in.Version <= cur.Version:
-			return TeamSettings{}, &envStaleError{have: cur.Version}
+			return TeamSettings{}, staleTeamSettings(cur.Version)
 		}
 	}
 	full := maps.Clone(model.TeamSettingDefaults)
@@ -877,6 +860,6 @@ func (g *Gateway) PutTeamSettings(ctx context.Context, keyName string, in TeamSe
 		return TeamSettings{}, asServerError("the team's settings could not be saved", err)
 	}
 	summary, _ := json.Marshal(map[string]any{"version": in.Version, "settings": full})
-	g.audit(ctx, keyName, "team-settings.put", string(summary), StatusOK, "")
+	g.audit(ctx, keyName, teamSettingsAudit, string(summary), StatusOK, "")
 	return TeamSettings{Version: in.Version, ContentHash: in.ContentHash, Settings: full}, nil
 }

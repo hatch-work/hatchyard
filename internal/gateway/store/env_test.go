@@ -45,16 +45,17 @@ func TestEnvVersionsAppendAndStale(t *testing.T) {
 // Only keep versions stay, but never the written or the restarted one.
 func TestEnvVersionsKeepWrittenAndRestarted(t *testing.T) {
 	s := open(t)
+	yes := true
 	for base := range 2 {
 		appendEnv(t, s, base, 3)
 	}
-	if err := s.SetEnvWritten("a1", "web", 1, "mac1", time.Now(), true); err != nil {
+	if err := s.SetEnvWritten("a1", "web", 1, "mac1", time.Now(), &yes); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetEnvRestarted("a1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetEnvWritten("a1", "web", 2, "mac2", time.Now(), true); err != nil {
+	if err := s.SetEnvWritten("a1", "web", 2, "mac2", time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	for base := 2; base < 8; base++ {
@@ -69,6 +70,7 @@ func TestEnvVersionsKeepWrittenAndRestarted(t *testing.T) {
 		t.Fatalf("kept %v", got)
 	}
 	st, _ := s.GetEnvState("a1", "web")
+	// A write whose read is not known keeps what was known.
 	if st.SavedVersion != 8 || st.WrittenVersion != 2 || st.RestartedVersion != 1 || st.WrittenMAC != "mac2" || !st.ReadOK {
 		t.Fatalf("state %+v", st)
 	}

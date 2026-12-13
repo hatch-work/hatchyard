@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // registerEnvRoutes adds the environment's routes to the operator API
@@ -129,11 +128,16 @@ func (g *Gateway) apiWireAppEnv(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if err := g.WireAppEnv(r.Context(), apiChanger(r, in.RequestedBy), r.PathValue("id"), r.URL.Query().Get("component")); err != nil {
+	changed, err := g.WireAppEnv(r.Context(), apiChanger(r, in.RequestedBy), r.PathValue("id"), r.URL.Query().Get("component"))
+	if err != nil {
 		writeEnvError(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	msg := "The deploy file loads these settings already; nothing was changed."
+	if changed {
+		msg = "Added the line that loads these settings. " + EnvWireNotice
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"changed": changed, "message": msg})
 }
 
 func (g *Gateway) apiPutTeamSettings(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +169,8 @@ func (g *Gateway) apiEnvWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	work, err := g.EnvWork(r.Context(), min(wait, maxEnvWait))
+	// EnvWork holds at most model.EnvAgentWait.
+	work, err := g.EnvWork(r.Context(), wait)
 	if err != nil {
 		writeEnvError(w, err)
 		return
@@ -173,9 +178,6 @@ func (g *Gateway) apiEnvWork(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, work)
 }
-
-// maxEnvWait is the longest GET /api/env/work holds.
-const maxEnvWait = time.Minute
 
 func (g *Gateway) apiAppEnvValues(w http.ResponseWriter, r *http.Request) {
 	version, err := strconv.Atoi(r.URL.Query().Get("version"))

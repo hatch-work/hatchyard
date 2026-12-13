@@ -81,25 +81,27 @@ func TestPruneKeepsEnvVars(t *testing.T) {
 	}
 }
 
-func envFromDeployment(name string, optional *bool) *appsv1.Deployment {
+func envFromDeployment(name, container string, optional *bool) *appsv1.Deployment {
 	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "app-status"}}
-	d.Spec.Template.Spec.Containers = []corev1.Container{{Name: "web", EnvFrom: []corev1.EnvFromSource{
+	d.Spec.Template.Spec.Containers = []corev1.Container{{Name: container, EnvFrom: []corev1.EnvFromSource{
 		{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "web-env"}, Optional: ptr(true)}},
 		{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "web-vars"}, Optional: optional}},
 	}}}
 	return d
 }
 
-// The live pod template reads the Secret only with optional false (or
-// unset); a Rollout counts as a Deployment does.
+// The component's own container reads the Secret when its envFrom names
+// it, optional or not; another container's line does not count; a
+// Rollout counts as a Deployment does.
 func TestEnvVarsRead(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
-		name     string
-		optional *bool
-		want     bool
-	}{{"optional", ptr(true), false}, {"required", ptr(false), true}, {"unset", nil, true}} {
-		k, _ := appKube(envFromDeployment("site", c.optional))
+		name      string
+		container string
+		optional  *bool
+		want      bool
+	}{{"optional", "web", ptr(true), true}, {"required", "web", ptr(false), true}, {"unset", "web", nil, true}, {"another container", "side", nil, false}} {
+		k, _ := appKube(envFromDeployment("site", c.container, c.optional))
 		if got, err := k.EnvVarsRead(ctx, "app-status", "web"); err != nil || got != c.want {
 			t.Fatalf("%s: %v %v", c.name, got, err)
 		}
@@ -112,7 +114,7 @@ func TestEnvVarsRead(t *testing.T) {
 	ro := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
 		"metadata": map[string]any{"name": "site", "namespace": "app-status"},
 		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{
-			map[string]any{"name": "web", "envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "web-vars", "optional": false}}}},
+			map[string]any{"name": "web", "envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "web-vars", "optional": true}}}},
 		}}}}}}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{rolloutGVR: "RolloutList", middlewareGVR: "MiddlewareList"}, ro)

@@ -81,7 +81,7 @@ const tmpLimit = "256Mi"
 // and liveness checks. It reads its settings from the Secret
 // <component>-env, written on the box (optional, so a component with
 // nothing wired still starts), then the team's own variables from
-// <component>-vars (optional until the first is saved).
+// <component>-vars (optional, so it starts before any is saved).
 func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, error) {
 	if !c.Built() {
 		return nil, fmt.Errorf("component %s is not built", c.Name)
@@ -150,9 +150,9 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 				Ports: ports,
 				EnvFrom: []corev1.EnvFromSource{
 					{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: c.Name + "-env"}, Optional: ptr.To(true)}},
-					// The team's own variables (Environment): optional
-					// until the first one is saved, when Hatchyard
-					// commits optional: false here.
+					// The team's own variables (Environment): optional,
+					// so the app starts before any is saved; a restart
+					// loads what was saved. Hatchyard never changes it.
 					{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: model.EnvSecretName(c.Name)}, Optional: ptr.To(true)}},
 				},
 				SecurityContext: &corev1.SecurityContext{

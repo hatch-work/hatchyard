@@ -53,43 +53,45 @@ var toolSecretArgs = map[string][]string{
 	"templates.install": {"inputs"},
 }
 
-// toolSecretFlagArgs names, per built-in tool, the argument that maps
-// variable names to {"value", "secret"} entries (env.set): each value is
-// redacted unless its entry says secret false and its name is not secret
-// by default (model.IsSecretName). An entry with no flag may be a secret
-// already, so it is redacted too.
-var toolSecretFlagArgs = map[string]string{
+// toolEntryArgs names, per built-in tool, the argument that maps variable
+// names to {"value", "secret"} entries (env.set). The records keep each
+// name and its secret flag, never a value, plain or secret: an observer
+// reads the records, and may never read a value.
+var toolEntryArgs = map[string]string{
 	EnvSetTool: "set",
 }
 
 // SummarizeCall is Summarize for a call of tool: its secret arguments
-// (toolSecretArgs, toolSecretFlagArgs) are redacted too. Every audit row
-// of a tool call is made with it, also for a call that is refused before
-// the tool runs.
+// (toolSecretArgs) and its entries' values (toolEntryArgs) are redacted
+// too. Every audit row of a tool call is made with it, also for a call
+// that is refused before the tool runs.
 func SummarizeCall(tool string, args json.RawMessage) string {
-	return summarize(args, toolSecretArgs[tool], toolSecretFlagArgs[tool])
+	return summarize(args, toolSecretArgs[tool], toolEntryArgs[tool])
 }
 
-// redactByFlag redacts the values of the entries under m[arg] that are,
-// or may be, secret.
-func redactByFlag(m map[string]any, arg string) {
+// redactEntries keeps of each entry under m[arg] its secret flag (as
+// kind) and whether it had a value.
+func redactEntries(m map[string]any, arg string) {
 	entries, _ := m[arg].(map[string]any)
 	for name, x := range entries {
-		e, ok := x.(map[string]any)
-		if !ok {
-			entries[name] = "[redacted]"
-			continue
+		e, _ := x.(map[string]any)
+		kept := map[string]any{}
+		// The flag is kept as "kind": a key named secret is redacted
+		// whatever it holds.
+		if secret, ok := e["secret"].(bool); ok {
+			kept["kind"] = "plain"
+			if secret {
+				kept["kind"] = "secret"
+			}
 		}
-		if _, has := e["value"]; !has {
-			continue
+		if _, has := e["value"]; has {
+			kept["value"] = "[redacted]"
 		}
-		if secret, flagged := e["secret"].(bool); !flagged || secret || model.IsSecretName(name) {
-			e["value"] = "[redacted]"
-		}
+		entries[name] = kept
 	}
 }
 
-func summarize(args json.RawMessage, secret []string, flagged ...string) string {
+func summarize(args json.RawMessage, secret []string, entries ...string) string {
 	if len(bytes.TrimSpace(args)) == 0 {
 		return ""
 	}
@@ -98,9 +100,9 @@ func summarize(args json.RawMessage, secret []string, flagged ...string) string 
 		return "[invalid json]"
 	}
 	if m, ok := v.(map[string]any); ok {
-		for _, arg := range flagged {
+		for _, arg := range entries {
 			if arg != "" {
-				redactByFlag(m, arg)
+				redactEntries(m, arg)
 			}
 		}
 		for _, k := range secret {

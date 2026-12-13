@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
@@ -31,7 +31,6 @@ func newEnvHarness(t *testing.T) envHarness {
 	if err := h.g.RegisterBundle(context.Background(), EnvBundle(h.g)); err != nil {
 		t.Fatal(err)
 	}
-	h.g.env.firstWriteWait = 2 * time.Second
 	a, err := h.g.AppByName(context.Background(), "acme")
 	if err != nil {
 		t.Fatal(err)
@@ -265,23 +264,24 @@ func TestEnvMACIsKeyed(t *testing.T) {
 	}
 }
 
-// The audit and the tool-call records redact env.set's values by the
-// secret flag: a value is kept only with secret false on a name that is
-// not secret by default. DATABASE_URL marked secret is redacted.
+// The audit and the tool-call records of env.set keep names and flags,
+// never a value, plain or secret: observers read them.
 func TestEnvSetRedaction(t *testing.T) {
 	args := json.RawMessage(`{"app":"acme","base_version":0,"set":{` +
 		`"DATABASE_URL":{"value":"postgres://db/x","secret":true},` +
 		`"SITE_TITLE":{"value":"Acme","secret":false},` +
 		`"SOMETHING":{"value":"maybe-secret"},` +
-		`"API_KEY":{"value":"k-123","secret":false}}}`)
+		`"LATER_TOKEN":{}},"remove":["OLD"]}`)
 	got := SummarizeCall(EnvSetTool, args)
-	for _, v := range []string{"postgres://db/x", "maybe-secret", "k-123"} {
+	for _, v := range []string{"postgres://db/x", "maybe-secret", "Acme"} {
 		if strings.Contains(got, v) {
 			t.Fatalf("%s kept: %s", v, got)
 		}
 	}
-	if !strings.Contains(got, `"Acme"`) || !strings.Contains(got, "DATABASE_URL") {
-		t.Fatalf("summary: %s", got)
+	for _, want := range []string{`"DATABASE_URL":{"kind":"secret","value":"[redacted]"}`, `"SITE_TITLE":{"kind":"plain","value":"[redacted]"}`, `"LATER_TOKEN":{}`, `"OLD"`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("summary lacks %s: %s", want, got)
+		}
 	}
 	for _, w := range []string{"dsn", "private", "credential"} {
 		if !secretKey("my_"+w) || !model.IsSecretName("MY_"+strings.ToUpper(w)) {
@@ -349,11 +349,11 @@ func TestTeamSettingsVersioning(t *testing.T) {
 	if s, err = h.c.PutTeamSettings(ctx, model.TeamSettings{Version: 2, ContentHash: "h2", Settings: on}); err != nil || s.Version != 2 || !s.Settings[model.TeamSettingAISecretValues] {
 		t.Fatalf("put: %+v %v", s, err)
 	}
-	before := len(h.audited(t, "team-settings.put"))
+	before := len(h.audited(t, teamSettingsAudit))
 	if s, err = h.c.PutTeamSettings(ctx, model.TeamSettings{Version: 2, ContentHash: "h2", Settings: on}); err != nil || s.Version != 2 {
 		t.Fatalf("same again: %+v %v", s, err)
 	}
-	if after := len(h.audited(t, "team-settings.put")); after != before {
+	if after := len(h.audited(t, teamSettingsAudit)); after != before {
 		t.Fatal("the same settings were saved again")
 	}
 	for _, v := range []model.TeamSettings{{Version: 2, ContentHash: "other", Settings: map[string]bool{}}, {Version: 1, ContentHash: "h1", Settings: on}} {
@@ -406,86 +406,153 @@ func TestEnvKeysAndRoutes(t *testing.T) {
 	}
 }
 
-// The first variable puts the line that loads the Secret into the deploy
-// file, once the agent has written it: optional true becomes false.
-// Asking again commits nothing. A restart records the version it used.
-func TestEnvFirstSaveWiresTheDeployFile(t *testing.T) {
+// commitsOf is the fake forge's commits so far, and the deploy file.
+func (h envHarness) commitsOf(file string) (int, string) {
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	return h.f.commits, string(h.f.files["yard/site"][file])
+}
+
+// A save never commits to the deploy files, from the console or an AI:
+// a new install loads the Secret already (optional), and the app takes
+// the values at its next restart. A restart records the version it used.
+func TestEnvSaveNeverCommits(t *testing.T) {
 	h := newEnvHarness(t)
 	ctx := context.Background()
 	const file = "deploy/rollout.yaml"
-	h.f.mu.Lock()
-	before := string(h.f.files["yard/site"][file])
-	commits := h.f.commits
-	h.f.mu.Unlock()
-	if !strings.Contains(before, "name: web-vars") || !strings.Contains(before, "optional: true") {
-		t.Fatalf("a new install's deploy file: %s", before)
+	before, content := h.commitsOf(file)
+	if !regexp.MustCompile(`name: web-vars\n\s+optional: true\n`).MatchString(content) {
+		t.Fatalf("a new install's deploy file: %s", content)
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ac := h.api(h.agent)
-		w, err := ac.EnvWork(ctx, 5*time.Second)
-		if err != nil || !w.Pending {
-			return
-		}
-		v, err := ac.AppEnvValues(ctx, w.Items[0].App, "web", w.Items[0].SavedVersion)
-		if err != nil {
-			return
-		}
-		_ = ac.ReportAppEnv(ctx, w.Items[0].App, model.EnvReport{Component: "web", WrittenVersion: v.Version, MAC: v.MAC})
-	}()
-	env, err := h.c.PatchAppEnv(ctx, h.id, "", model.EnvPatch{Set: map[string]model.EnvChange{"SITE_TITLE": {Value: strp("Acme")}}})
-	<-done
-	if err != nil || env.WrittenVersion != 1 {
-		t.Fatalf("first save: %+v %v", env, err)
-	}
-	h.f.mu.Lock()
-	after := string(h.f.files["yard/site"][file])
-	wired := h.f.commits
-	h.f.mu.Unlock()
-	if wired != commits+1 {
-		t.Fatalf("%d commits", wired-commits)
-	}
-	if loaded, loads := workloadLoads([]byte(after), "web-vars"); !loaded || !loads || strings.Count(after, "web-vars") != 1 {
-		t.Fatalf("wired file: %s", after)
-	}
-	// The pods have not read it yet, but the line is on its way.
-	if env.State != model.EnvStateWriting {
-		t.Fatalf("state after wiring: %s", env.State)
-	}
-	if err := h.c.WireAppEnv(ctx, h.id, "web", "console:ana@example.com"); err != nil {
+	if _, err := h.c.PatchAppEnv(ctx, h.id, "", model.EnvPatch{Set: map[string]model.EnvChange{"SITE_TITLE": {Value: strp("Acme")}}}); err != nil {
 		t.Fatal(err)
 	}
-	if h.f.commits != wired {
-		t.Fatal("a wired file was committed again")
+	ai := appsSession(t, h.appsHarness, "env:write")
+	if text, isErr := callText(t, ai, EnvSetTool, map[string]any{"app": "acme", "base_version": 1, "set": map[string]any{"REGION": map[string]any{"value": "eu"}}}); isErr {
+		t.Fatal(text)
+	}
+	if _, err := h.c.UseAppEnvVersion(ctx, h.id, "", 1, "console:ana@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	h.agentWrites(t, true)
+	after, content2 := h.commitsOf(file)
+	if after != before || content2 != content {
+		t.Fatalf("a save committed %d times", after-before)
+	}
+	env, _ := h.c.AppEnv(ctx, h.id, "")
+	if env.State != model.EnvStateOK || !env.ReadOK || env.WrittenVersion != 3 {
+		t.Fatalf("state: %+v", env)
 	}
 	h.g.noteRestart(ctx, App{ID: h.id})
-	if env, _ := h.c.AppEnv(ctx, h.id, ""); env.RestartedVersion != 1 {
+	if env, _ := h.c.AppEnv(ctx, h.id, ""); env.RestartedVersion != 3 {
 		t.Fatalf("restarted %d", env.RestartedVersion)
+	}
+}
+
+// An older install's deploy file has no line for the Secret: its
+// environment reads "not read" with what to do, and the line is added
+// only when a person asks, optional true, and only once.
+func TestEnvWireOnlyOnRequest(t *testing.T) {
+	h := newEnvHarness(t)
+	ctx := context.Background()
+	const file = "deploy/rollout.yaml"
+	old := "apiVersion: argoproj.io/v1alpha1\nkind: Rollout\nmetadata:\n  name: acme\nspec:\n  template:\n    spec:\n      containers:\n        # the site\n        - name: web\n          image: x\n          envFrom:\n            - secretRef:\n                name: web-env\n                optional: true\n"
+	h.f.mu.Lock()
+	h.f.files["yard/site"][file] = []byte(old)
+	h.f.mu.Unlock()
+	before, _ := h.commitsOf(file)
+	if _, err := h.c.PatchAppEnv(ctx, h.id, "", model.EnvPatch{Set: map[string]model.EnvChange{"SITE_TITLE": {Value: strp("Acme")}}}); err != nil {
+		t.Fatal(err)
+	}
+	h.agentWrites(t, false)
+	env, _ := h.c.AppEnv(ctx, h.id, "")
+	if env.State != model.EnvStateNotRead || env.ReadOK || !strings.Contains(env.Problem, EnvWireNotice) {
+		t.Fatalf("not read: %+v", env)
+	}
+	if n, _ := h.commitsOf(file); n != before {
+		t.Fatal("the save committed")
+	}
+	var out struct {
+		Changed bool   `json:"changed"`
+		Message string `json:"message"`
+	}
+	if err := h.c.call(http.MethodPost, envAPIPath(h.id, "", "/wire"), map[string]any{"requested_by": "console:ana@example.com"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	n, wired := h.commitsOf(file)
+	if !out.Changed || !strings.Contains(out.Message, EnvWireNotice) || n != before+1 {
+		t.Fatalf("wire: %+v, %d commits", out, n-before)
+	}
+	want := strings.Replace(old, "          envFrom:\n", "          envFrom:\n            - secretRef:\n                name: web-vars\n                optional: true\n", 1)
+	if wired != want {
+		t.Fatalf("wired file:\n%s\nwant:\n%s", wired, want)
+	}
+	if err := h.c.call(http.MethodPost, envAPIPath(h.id, "", "/wire"), map[string]any{}, &out); err != nil || out.Changed {
+		t.Fatalf("again: %+v %v", out, err)
+	}
+	if n2, _ := h.commitsOf(file); n2 != n {
+		t.Fatal("a wired file was committed again")
 	}
 	if calls := h.audited(t, envWireAudit); len(calls) != 1 {
 		t.Fatalf("wire audited %d", len(calls))
 	}
+	// Wired, the pods are on their way to loading it.
+	if env, _ := h.c.AppEnv(ctx, h.id, ""); env.State != model.EnvStateWriting {
+		t.Fatalf("after the wire: %s", env.State)
+	}
 }
 
-// Add it back before the Secret is written is refused: a pod would wait.
-func TestEnvWireWaitsForTheSecret(t *testing.T) {
+// env.use refuses a version with a name that is reserved now.
+func TestEnvUseChecksReservedNames(t *testing.T) {
 	h := newEnvHarness(t)
-	h.g.env.firstWriteWait = 20 * time.Millisecond
 	ctx := context.Background()
 	if _, err := h.c.PatchAppEnv(ctx, h.id, "", model.EnvPatch{Set: map[string]model.EnvChange{"SITE_TITLE": {Value: strp("Acme")}}}); err != nil {
 		t.Fatal(err)
 	}
-	err := h.c.WireAppEnv(ctx, h.id, "", "console:ana@example.com")
-	if envStatus(err) != http.StatusConflict || !strings.Contains(err.Error(), "aren't on the server yet") {
-		t.Fatalf("wire before the write: %v", err)
+	if _, err := h.c.PatchAppEnv(ctx, h.id, "", model.EnvPatch{BaseVersion: 1, Set: map[string]model.EnvChange{"REGION": {Value: strp("eu")}}}); err != nil {
+		t.Fatal(err)
 	}
-	// Written, but the deploy file does not load it: not read, and the
-	// state says so once the wire's grace is over.
-	h.agentWrites(t, false)
-	env, _ := h.c.AppEnv(ctx, h.id, "")
-	if env.State != model.EnvStateNotRead || env.Problem == "" || env.ReadOK {
-		t.Fatalf("not read: %+v", env)
+	// Version 3 holds a name that is reserved now (as one the template's
+	// plan took after it was saved): it is saved as such directly.
+	tg, err := h.g.envTargetOf(ctx, h.id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := map[string]envEntry{"PATH": {Value: "/x", HasValue: true}}
+	names := envNames{Vars: map[string]envName{"PATH": {Value: "/x", HasValue: true}}}
+	if _, err := h.g.saveEnv(ctx, envChanger{key: "ops", by: "ops"}, tg, 2, set, names, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.c.PatchAppEnv(ctx, h.id, "", model.EnvPatch{BaseVersion: 3, Remove: []string{"PATH"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.c.UseAppEnvVersion(ctx, h.id, "", 3, "console:ana@example.com"); envStatus(err) != http.StatusBadRequest ||
+		!strings.Contains(err.Error(), "Version 3 can't be used again") || !strings.Contains(err.Error(), "PATH is set by Hatchyard") {
+		t.Fatalf("reserved: %v", err)
+	}
+	if _, err := h.c.UseAppEnvVersion(ctx, h.id, "", 1, "console:ana@example.com"); err != nil {
+		t.Fatalf("a clean version: %v", err)
+	}
+}
+
+// A change may set or remove at most EnvMaxVars names; a name removed
+// twice counts once.
+func TestEnvChangeSizeLimits(t *testing.T) {
+	h := newEnvHarness(t)
+	ctx := context.Background()
+	many := make([]string, model.EnvMaxVars+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("N_%d", i)
+	}
+	if _, err := h.c.PatchAppEnv(ctx, h.id, "", model.EnvPatch{Remove: many}); envStatus(err) != http.StatusBadRequest || !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("too many removes: %v", err)
+	}
+	if _, err := h.c.PatchAppEnv(ctx, h.id, "", model.EnvPatch{Set: map[string]model.EnvChange{"A": {Value: strp("1")}}}); err != nil {
+		t.Fatal(err)
+	}
+	env, err := h.c.PatchAppEnv(ctx, h.id, "", model.EnvPatch{BaseVersion: 1, Set: map[string]model.EnvChange{"B": {Value: strp("2")}}, Remove: []string{"A", "A"}})
+	if err != nil || len(env.Vars) != 1 {
+		t.Fatalf("twice: %+v %v", env, err)
 	}
 }
 
@@ -500,7 +567,7 @@ func TestPublishWarnsWhenTheSettingsLineGoes(t *testing.T) {
 	bare := "apiVersion: argoproj.io/v1alpha1\nkind: Rollout\nmetadata:\n  name: acme\nspec:\n  template:\n    spec:\n      containers:\n        - name: web\n          image: x\n"
 	pub := publisher(t, h.appsHarness)
 	ans, text, isErr := publish(t, pub, map[string]any{"name": "acme", "files": map[string]any{"deploy/rollout.yaml": bare}})
-	if isErr || len(ans.Warnings) != 1 || !strings.Contains(ans.Warnings[0], "web-vars") || !strings.Contains(ans.Message, "Add it back") {
+	if isErr || len(ans.Warnings) != 1 || !strings.Contains(ans.Warnings[0], "web-vars") || !strings.Contains(ans.Message, "Add it under Environment") {
 		t.Fatalf("publish: %s", text)
 	}
 	// With the line kept, no warning.
@@ -637,28 +704,40 @@ func TestEnvSetSizeIsTheWholeSet(t *testing.T) {
 	}
 }
 
-// The deploy-file edit keeps the rest of the file, adds the entry to the
-// component's container (or the only one), and flips optional.
+// The deploy-file edit inserts the entry into the container named for
+// the component, in every workload, and leaves every other byte; another
+// container is never taken for it, not even the only one.
 func TestWireEnvFromEdits(t *testing.T) {
-	two := "kind: Service\nmetadata:\n  name: s\n---\n# mine\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - name: side\n        - name: web\n          envFrom:\n            - secretRef:\n                name: web-env\n"
+	two := "kind: Service\nmetadata:\n  name: s\n---\n# mine\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - name: side\n          image: a   # keep\n        - name: web\n          image: b\n"
 	out, found, changed, err := wireEnvFrom([]byte(two), "web", "web-vars")
 	if err != nil || !found || !changed {
 		t.Fatalf("%v %v %v", found, changed, err)
 	}
-	s := string(out)
-	if !strings.Contains(s, "kind: Service") || !strings.Contains(s, "# mine") || !strings.Contains(s, "name: web-env") || strings.Count(s, "web-vars") != 1 {
-		t.Fatalf("edited: %s", s)
+	want := strings.Replace(two, "        - name: web\n", "        - name: web\n          envFrom:\n            - secretRef:\n                name: web-vars\n                optional: true\n", 1)
+	if string(out) != want {
+		t.Fatalf("edited:\n%s\nwant:\n%s", out, want)
 	}
-	if _, loads := workloadLoads(out, "web-vars"); !loads {
-		t.Fatalf("not loading: %s", s)
+	if _, loads := componentLoads(out, "web", "web-vars"); !loads {
+		t.Fatalf("not loading: %s", out)
 	}
 	if _, _, again, _ := wireEnvFrom(out, "web", "web-vars"); again {
 		t.Fatal("a wired file changed again")
 	}
-	if _, found, _, _ := wireEnvFrom([]byte("kind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - name: a\n        - name: b\n"), "web", "web-vars"); found {
-		t.Fatal("picked a container of two without the component's name")
+	if _, found, _, _ := wireEnvFrom([]byte("kind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - name: site\n"), "web", "web-vars"); found {
+		t.Fatal("took the only container though it is not the component's")
 	}
 	if _, _, _, err := wireEnvFrom([]byte("kind: [\n"), "web", "web-vars"); err == nil {
 		t.Fatal("bad YAML was taken")
+	}
+	if _, _, _, err := wireEnvFrom([]byte("kind: Deployment\nspec:\n  template:\n    spec:\n      containers: [{name: web, image: x}]\n"), "web", "web-vars"); err == nil {
+		t.Fatal("a one-line container was edited")
+	}
+	// No newline at the end, and the name not the first key.
+	out, _, changed, err = wireEnvFrom([]byte("kind: Rollout\nspec:\n  template:\n    spec:\n      containers:\n      -   image: x\n          name: web"), "web", "web-vars")
+	if err != nil || !changed {
+		t.Fatalf("no newline: %v", err)
+	}
+	if _, loads := componentLoads(out, "web", "web-vars"); !loads {
+		t.Fatalf("no newline: %s", out)
 	}
 }

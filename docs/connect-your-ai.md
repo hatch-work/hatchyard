@@ -249,7 +249,11 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
   {"value": "Acme"}}, "remove": []}`) saves a new version and `env.use`
   saves an earlier one again. A save is on the server at once; the running
   app takes it at its next restart (`apps.restart`), which is never done
-  for you. Unless a team admin allows it in the console, a secret's value
+  for you, and a save never changes the site's files. A site installed
+  before Environment existed may not load the variables yet: the console
+  says so, and offers to add the line to its deploy file. This changes
+  the app's deploy file; the app restarts once when the change is
+  deployed. Unless a team admin allows it in the console, a secret's value
   can't be sent from an AI chat: add the name alone, and paste the value in
   the console under Environment. Contributors have `env:read` only.
 - **Gateway:** `hatchyard.installed` lists the installed building blocks and your tools;

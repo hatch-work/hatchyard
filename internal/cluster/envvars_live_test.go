@@ -20,7 +20,7 @@ import (
 )
 
 // TestLiveEnvVars takes a built part's environment through a real
-// cluster: the Secret is written, a pod that loads it (optional: false)
+// cluster: the Secret is written, a pod that loads it (optional: true, as new installs do)
 // starts with its values, a new write does not touch the running pod, a
 // restart asked for gives the pod the new values, PruneApp keeps the
 // Secret, and a deleted Secret reads as missing. Run it against a
@@ -69,7 +69,7 @@ func TestLiveEnvVars(t *testing.T) {
 					Name: "web", Image: "busybox:1.36",
 					Command: []string{"sh", "-c", `echo "SITE=$SITE_TITLE"; sleep 3600`},
 					EnvFrom: []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{
-						LocalObjectReference: corev1.LocalObjectReference{Name: model.EnvSecretName("web")}, Optional: ptr(false)}}},
+						LocalObjectReference: corev1.LocalObjectReference{Name: model.EnvSecretName("web")}, Optional: ptr(true)}}},
 				}}},
 			},
 		},

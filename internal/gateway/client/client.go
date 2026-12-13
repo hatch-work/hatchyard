@@ -625,16 +625,26 @@ func (c *Client) MaxSize(ctx context.Context) (string, error) {
 	return out.MaxSize, nil
 }
 
+// longPollSlack is how much longer than a long poll's wait its request may
+// take: the gateway's answer and the way back.
+const longPollSlack = 15 * time.Second
+
+// longPollHTTP is the HTTP client for a long poll of wait: its own
+// timeout outlasts the wait.
+func (c *Client) longPollHTTP(wait time.Duration) *http.Client {
+	h := c.http
+	if h.Timeout != 0 && h.Timeout < wait+longPollSlack {
+		cp := *h
+		cp.Timeout = wait + longPollSlack
+		h = &cp
+	}
+	return h
+}
+
 // NextInstall takes the oldest pending request under a lease, waiting up to
 // wait (at most a minute) for one. False means none came in time.
 func (c *Client) NextInstall(ctx context.Context, wait time.Duration) (gateway.InstallRequest, bool, error) {
-	h := c.http
-	// the HTTP client's own timeout must outlast the long-poll
-	if h.Timeout != 0 && h.Timeout < wait+15*time.Second {
-		cp := *h
-		cp.Timeout = wait + 15*time.Second
-		h = &cp
-	}
+	h := c.longPollHTTP(wait)
 	path := "/api/installs/next"
 	if wait > 0 {
 		path += "?wait=" + url.QueryEscape(wait.String())

@@ -172,11 +172,15 @@ func (s *Store) ListEnvStates() ([]EnvState, error) {
 }
 
 // SetEnvWritten records that the agent wrote version (with its mac) to the
-// component's Secret at at, and whether the deploy file reads it. The
-// failures are cleared.
-func (s *Store) SetEnvWritten(app, component string, version int, mac string, at time.Time, readOK bool) error {
+// component's Secret at at, and whether the deploy file reads it (nil: not
+// known, so what was known stands). The failures are cleared.
+func (s *Store) SetEnvWritten(app, component string, version int, mac string, at time.Time, readOK *bool) error {
+	if readOK == nil {
+		return s.updateEnvState(`UPDATE app_env_state SET written_version = ?, written_mac = ?, written_at = ?, failures = 0, problem = ''
+			WHERE app_id = ? AND component = ?`, version, mac, at.UTC().Format(timeLayout), app, component)
+	}
 	return s.updateEnvState(`UPDATE app_env_state SET written_version = ?, written_mac = ?, written_at = ?, read_ok = ?, read_checked = 1, failures = 0, problem = ''
-		WHERE app_id = ? AND component = ?`, version, mac, at.UTC().Format(timeLayout), readOK, app, component)
+		WHERE app_id = ? AND component = ?`, version, mac, at.UTC().Format(timeLayout), *readOK, app, component)
 }
 
 // SetEnvRead records whether the deploy file reads the component's Secret,

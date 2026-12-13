@@ -268,8 +268,8 @@ func TestWebsitePlan(t *testing.T) {
 		}
 	}
 	// A new install loads the part's own environment Secret, optional
-	// until its first variable is saved (the gateway then commits
-	// optional: false).
+	// (it starts before any variable is saved; Hatchyard never changes
+	// it).
 	if !regexp.MustCompile(`name: web-vars\n\s+optional: true\n`).MatchString(rf) || strings.Count(rf, "optional: true") != 2 {
 		t.Errorf("rollout does not load web-vars as optional:\n%s", rf)
 	}

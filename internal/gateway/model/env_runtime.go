@@ -38,10 +38,6 @@ const (
 	// that loads it a component is not yet called "not read": the commit
 	// takes a build and a deploy to reach the cluster.
 	EnvWireGrace = 15 * time.Minute
-	// EnvFirstWriteWait is how long the save that adds a component's first
-	// variable waits for the agent to write its Secret before the deploy
-	// file is given the line that loads it: a pod must never wait for it.
-	EnvFirstWriteWait = 20 * time.Second
 	// EnvProblemAfter is how many failed writes in a row make a
 	// component's environment a problem (Needs your input).
 	EnvProblemAfter = 2
@@ -117,4 +113,7 @@ type EnvReport struct {
 	// wrote it again.
 	Rewrote bool   `json:"rewrote,omitempty"`
 	Problem string `json:"problem,omitempty"`
+	// ReadProblem says why the app's pod templates could not be read, so
+	// ReadOK says nothing: what the gateway knew of it stands.
+	ReadProblem string `json:"read_problem,omitempty"`
 }

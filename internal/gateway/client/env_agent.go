@@ -17,12 +17,7 @@ import (
 // macs are checked with, with GET /api/env/work. With wait, the gateway
 // holds the answer until a save waits to be written, or wait passes.
 func (c *Client) EnvWork(ctx context.Context, wait time.Duration) (gateway.EnvWork, error) {
-	h := c.http
-	if h.Timeout != 0 && h.Timeout < wait+15*time.Second {
-		cp := *h
-		cp.Timeout = wait + 15*time.Second
-		h = &cp
-	}
+	h := c.longPollHTTP(wait)
 	path := "/api/env/work"
 	if wait > 0 {
 		path += "?wait=" + url.QueryEscape(wait.String())

@@ -79,8 +79,9 @@ func IsSecretName(name string) bool {
 	return false
 }
 
-// envShownName is name as a sentence shows it: at most 40 characters.
-func envShownName(name string) string {
+// EnvShownName is name as a sentence shows it: at most EnvShownNameLen
+// characters, then "…".
+func EnvShownName(name string) string {
 	if r := []rune(name); len(r) > EnvShownNameLen {
 		return string(r[:EnvShownNameLen]) + "…"
 	}
@@ -105,8 +106,8 @@ var EnvNameTexts = map[string]string{
 
 // envNameText is the sentence of kind for name.
 func envNameText(kind, name, prefix string) string {
-	return strings.NewReplacer("{name}", envShownName(name), "{max}", strconv.Itoa(EnvMaxNameLen),
-		"{upper}", envShownName(strings.ToUpper(name)), "{prefix}", prefix).Replace(EnvNameTexts[kind])
+	return strings.NewReplacer("{name}", EnvShownName(name), "{max}", strconv.Itoa(EnvMaxNameLen),
+		"{upper}", EnvShownName(strings.ToUpper(name)), "{prefix}", prefix).Replace(EnvNameTexts[kind])
 }
 
 // EnvNameProblem is why name can't be a variable of a component whose plan

@@ -26,6 +26,7 @@ type fakeEnvBox struct {
 	loads    bool
 	down     bool // the gateway does not answer
 	writeErr error
+	loadErr  error
 	reads    int
 	writes   []int
 	reports  []gateway.EnvReport
@@ -79,7 +80,7 @@ func (f *fakeEnvBox) keeper() *envKeeper {
 			f.writes = append(f.writes, version)
 			return nil
 		},
-		loaded: func(context.Context, string, string) (bool, error) { return f.loads, nil },
+		loaded: func(context.Context, string, string) (bool, error) { return f.loads, f.loadErr },
 	}
 	return &envKeeper{env: env, now: time.Now, logf: func(_ context.Context, _ slog.Level, format string, args ...any) {
 		f.logs = append(f.logs, fmt.Sprintf(format, args...))
@@ -174,6 +175,25 @@ func TestEnvKeeperReportsAFailedWrite(t *testing.T) {
 		t.Fatalf("reports %+v", f.reports)
 	}
 	f.noValues(t)
+}
+
+// When the cluster can't say whether the app loads the Secret, the write
+// is reported with why, never as not read.
+func TestEnvKeeperReportsAnUnknownRead(t *testing.T) {
+	f := newFakeEnvBox()
+	f.saved, f.written, f.secret = 2, 1, maps.Clone(f.versions[1])
+	f.loadErr = errors.New("the Rollouts could not be listed")
+	k := f.keeper()
+	if err := k.round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.reports) != 1 || f.reports[0].ReadProblem == "" || f.reports[0].ReadOK || f.reports[0].WrittenVersion != 2 {
+		t.Fatalf("reports %+v", f.reports)
+	}
+	k.lastCheck = time.Now().Add(-model.EnvCheckInterval)
+	if err := k.round(context.Background()); err != nil || len(f.reports) != 2 || f.reports[1].ReadProblem == "" {
+		t.Fatalf("check: %v %+v", err, f.reports)
+	}
 }
 
 // noValues fails when a log line or a report holds a value.

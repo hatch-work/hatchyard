@@ -92,8 +92,10 @@ func (k *Kube) ReadEnvVars(ctx context.Context, ns, component string) (map[strin
 }
 
 // EnvVarsRead reports whether a Deployment or an Argo Rollout in ns loads
-// component's Secret: a container's envFrom names <component>-vars and is
-// not optional. It reads the live pod templates, whoever wrote them.
+// component's Secret: the container named component has an envFrom that
+// names <component>-vars, optional or not (new installs load it optional,
+// so a part with no variables yet still starts). It reads the live pod
+// templates, whoever wrote them.
 func (k *Kube) EnvVarsRead(ctx context.Context, ns, component string) (bool, error) {
 	name := model.EnvSecretName(component)
 	deps, err := k.typed.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{})
@@ -102,8 +104,11 @@ func (k *Kube) EnvVarsRead(ctx context.Context, ns, component string) (bool, err
 	}
 	for _, d := range deps.Items {
 		for _, c := range d.Spec.Template.Spec.Containers {
+			if c.Name != component {
+				continue
+			}
 			for _, e := range c.EnvFrom {
-				if e.SecretRef != nil && e.SecretRef.Name == name && (e.SecretRef.Optional == nil || !*e.SecretRef.Optional) {
+				if e.SecretRef != nil && e.SecretRef.Name == name {
 					return true, nil
 				}
 			}
@@ -117,27 +122,27 @@ func (k *Kube) EnvVarsRead(ctx context.Context, ns, component string) (bool, err
 		return false, nil
 	}
 	for _, ro := range ros.Items {
-		if rolloutLoads(ro, name) {
+		if rolloutLoads(ro, component, name) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// rolloutLoads reports whether a container of the Rollout's pod template
-// loads the Secret name, not optional.
-func rolloutLoads(ro unstructured.Unstructured, name string) bool {
+// rolloutLoads reports whether the Rollout's container named component
+// loads the Secret name, optional or not.
+func rolloutLoads(ro unstructured.Unstructured, component, name string) bool {
 	containers, _, _ := unstructured.NestedSlice(ro.Object, "spec", "template", "spec", "containers")
 	for _, c := range containers {
 		cm, _ := c.(map[string]any)
+		if n, _ := cm["name"].(string); n != component {
+			continue
+		}
 		from, _ := cm["envFrom"].([]any)
 		for _, e := range from {
 			em, _ := e.(map[string]any)
 			ref, _ := em["secretRef"].(map[string]any)
-			if n, _ := ref["name"].(string); n != name {
-				continue
-			}
-			if opt, _ := ref["optional"].(bool); !opt {
+			if n, _ := ref["name"].(string); n == name {
 				return true
 			}
 		}
