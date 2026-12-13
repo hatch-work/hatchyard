@@ -270,17 +270,21 @@ type accessStored struct {
 	Access      string  `json:"access"`
 	MemberScope string  `json:"member_scope,omitempty"`
 	Members     []int64 `json:"members"`
+	// Roles are the people's roles on the app that differ from their
+	// team role, by email (model.App.Roles).
+	Roles map[string]string `json:"roles,omitempty"`
 }
 
 // accessJSON is who may open the app as stored: an empty string for
-// anyone with no people listed and the team's scope, so a record from
-// before the door reads the same. The scope is always written out.
+// anyone with no people listed, the team's scope and no roles, so a
+// record from before the door reads the same. The scope is always
+// written out.
 func accessJSON(a model.App) string {
 	listed := a.MemberScope == model.MemberScopeListed
-	if a.Access != model.AccessMembers && len(a.Members) == 0 && !listed {
+	if a.Access != model.AccessMembers && len(a.Members) == 0 && !listed && len(a.Roles) == 0 {
 		return ""
 	}
-	v := accessStored{Access: model.AccessAnyone, MemberScope: model.MemberScopeTeam, Members: a.Members}
+	v := accessStored{Access: model.AccessAnyone, MemberScope: model.MemberScopeTeam, Members: a.Members, Roles: a.Roles}
 	if listed {
 		v.MemberScope = model.MemberScopeListed
 	}
@@ -297,7 +301,7 @@ func accessJSON(a model.App) string {
 // readAccess fills the app's Access, MemberScope and Members from
 // access_json, always with one of the choices and a list that is not nil.
 func readAccess(a *model.App, s string) error {
-	a.Access, a.MemberScope, a.Members = model.AccessAnyone, model.MemberScopeTeam, []int64{}
+	a.Access, a.MemberScope, a.Members, a.Roles = model.AccessAnyone, model.MemberScopeTeam, []int64{}, map[string]string{}
 	if s == "" {
 		return nil
 	}
@@ -321,6 +325,9 @@ func readAccess(a *model.App, s string) error {
 	}
 	if v.Members != nil {
 		a.Members = v.Members
+	}
+	for k, r := range v.Roles {
+		a.Roles[k] = r
 	}
 	return nil
 }

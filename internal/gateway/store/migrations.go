@@ -421,4 +421,40 @@ CREATE TABLE door_sessions (
 CREATE INDEX door_sessions_app ON door_sessions(app_id);
 CREATE INDEX door_sessions_expires ON door_sessions(expires_at);
 `,
+	`
+-- Per-member app accounts (gateway/appaccounts.go). app_signin is an
+-- app's personal sign-in: its state (off, turning_on, on, turning_off,
+-- failed), whether the app is to have it (want_on), its client at the
+-- console with the secret sealed, client_live while the console's client
+-- is on (so a DELETE is owed once sign-in is off), and people_json, the
+-- people who could sign in to it at the last push ({"<account id>":
+-- "<email>"}), to find who came off. people_version is the last version
+-- of the people list sent to the console. app_account_drops are the people to switch off inside an app, with the
+-- same back-off and 7-day give-up as the console's door_member_drops.
+CREATE TABLE app_signin (
+  app_id      TEXT PRIMARY KEY,
+  state       TEXT NOT NULL,
+  want_on     INTEGER NOT NULL DEFAULT 0,
+  message     TEXT NOT NULL DEFAULT '',
+  client_id   TEXT NOT NULL DEFAULT '',
+  issuer      TEXT NOT NULL DEFAULT '',
+  secret      BLOB,
+  client_live INTEGER NOT NULL DEFAULT 0,
+  people_json TEXT NOT NULL DEFAULT '',
+  updated_at  TEXT NOT NULL
+);
+CREATE TABLE people_version (
+  one     INTEGER PRIMARY KEY CHECK (one = 1),
+  version INTEGER NOT NULL
+);
+CREATE TABLE app_account_drops (
+  app_id      TEXT NOT NULL,
+  account_id  INTEGER NOT NULL,
+  email       TEXT NOT NULL DEFAULT '',
+  seen_at     TEXT,
+  next_try_at TEXT,
+  tries       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (app_id, account_id)
+);
+`,
 }

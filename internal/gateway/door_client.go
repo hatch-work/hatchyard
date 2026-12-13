@@ -182,6 +182,7 @@ func (g *Gateway) SetDoorClient(in *DoorClientInput) error {
 	if old == nil || old.Issuer != in.Issuer || old.TeamID != in.TeamID || old.ClientID != in.ClientID {
 		g.endDoorSessions()
 		g.door.resetConsoleCaches()
+		g.markPeopleDirty() // a new console takes the people list too
 	}
 	g.kickDoor()
 	return nil

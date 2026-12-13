@@ -63,6 +63,11 @@ func (g *Gateway) RunDoor(ctx context.Context) {
 	g.door.mu.Lock()
 	g.door.kick = k
 	g.door.mu.Unlock()
+	// The people list goes to the console once at start (appaccounts.go),
+	// then after each change.
+	g.accts.dirtyMu.Lock()
+	g.accts.ctx, g.accts.dirty = ctx, true
+	g.accts.dirtyMu.Unlock()
 	t := time.NewTicker(doorTick)
 	defer t.Stop()
 	for {
@@ -95,6 +100,7 @@ func (g *Gateway) DoorTick(ctx context.Context) {
 		g.prunePendingLocked()
 		g.door.mu.Unlock()
 	}
+	g.appAccountsTick(ctx)
 }
 
 // applyDoorHosts makes c route exactly want.

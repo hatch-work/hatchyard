@@ -185,6 +185,8 @@ type Gateway struct {
 	tmplRuns templateRunState
 	// The front door of private apps (door.go).
 	door doorState
+	// Per-member app accounts (appaccounts.go).
+	accts appAccountsState
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.

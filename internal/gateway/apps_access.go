@@ -243,6 +243,7 @@ func (g *Gateway) applyAccess(ctx context.Context, p accessPlan, deploy bool) (A
 		return AppAccessResult{}, err
 	}
 	g.kickDoor()
+	g.markPeopleDirty() // who may sign in to it, with personal sign-in
 	if p.deploy && deploy {
 		if err := g.deployAllow(ctx, allowPlan{cur: cur, applies: p.applies, work: p.work, keyName: p.keyName}); err != nil {
 			g.undoAccess(id, p)
@@ -285,6 +286,7 @@ func (g *Gateway) undoAccess(id string, p accessPlan) {
 		return nil
 	})
 	g.kickDoor()
+	g.markPeopleDirty()
 }
 
 // endAppDoorSessions ends every sign-in to app id: it is open to anyone

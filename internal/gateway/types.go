@@ -66,6 +66,7 @@ type (
 	App               = model.App
 	AppInput          = model.AppInput
 	AppWire           = model.AppWire
+	AppPersonalSignin = model.AppPersonalSignin
 	AppPeer           = model.AppPeer
 	AppDependency     = model.AppDependency
 	AppAsleep         = model.AppAsleep

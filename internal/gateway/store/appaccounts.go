@@ -1,0 +1,218 @@
+package store
+
+// Per-member app accounts (gateway/appaccounts.go): each app's personal
+// sign-in, the version of the people list sent to the console, and the
+// people to switch off inside an app.
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// AppSignin is an app's personal sign-in. Secret is the client secret,
+// sealed; People are who could sign in at the last push, by account id.
+type AppSignin struct {
+	AppID      string
+	State      string
+	WantOn     bool
+	Message    string
+	ClientID   string
+	Issuer     string
+	Secret     []byte
+	ClientLive bool
+	People     map[int64]string
+	UpdatedAt  time.Time
+}
+
+const appSigninCols = `app_id, state, want_on, message, client_id, issuer, secret, client_live, people_json, updated_at`
+
+func scanAppSignin(row interface{ Scan(...any) error }) (AppSignin, error) {
+	var s AppSignin
+	var want, live int
+	var people, updated string
+	err := row.Scan(&s.AppID, &s.State, &want, &s.Message, &s.ClientID, &s.Issuer, &s.Secret, &live, &people, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, ErrNotFound
+	}
+	if err != nil {
+		return s, err
+	}
+	s.WantOn, s.ClientLive = want == 1, live == 1
+	s.People = map[int64]string{}
+	if people != "" {
+		if err := json.Unmarshal([]byte(people), &s.People); err != nil {
+			return s, err
+		}
+	}
+	s.UpdatedAt, _ = time.Parse(timeLayout, updated)
+	return s, nil
+}
+
+// AppSignin reads app id's personal sign-in; ErrNotFound when it never
+// had one.
+func (s *Store) AppSignin(id string) (AppSignin, error) {
+	return scanAppSignin(s.db.QueryRow(`SELECT `+appSigninCols+` FROM app_signin WHERE app_id = ?`, id))
+}
+
+// AppSignins lists every app's personal sign-in, by app id.
+func (s *Store) AppSignins() ([]AppSignin, error) {
+	rows, err := s.db.Query(`SELECT ` + appSigninCols + ` FROM app_signin ORDER BY app_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AppSignin
+	for rows.Next() {
+		a, err := scanAppSignin(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// PutAppSignin saves an app's personal sign-in, replacing what it had.
+func (s *Store) PutAppSignin(a AppSignin) error {
+	people := ""
+	if len(a.People) > 0 {
+		b, _ := json.Marshal(a.People)
+		people = string(b)
+	}
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO app_signin (`+appSigninCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.AppID, a.State, boolInt(a.WantOn), a.Message, a.ClientID, a.Issuer, a.Secret, boolInt(a.ClientLive), people, fmtTime(a.UpdatedAt))
+	return err
+}
+
+// UpdateAppSignin reads app id's personal sign-in (a new one, state off,
+// when it has none), lets change edit it and saves it, in one
+// transaction. An error from change is returned and nothing is saved.
+func (s *Store) UpdateAppSignin(id string, change func(*AppSignin) error) (AppSignin, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return AppSignin{}, err
+	}
+	defer tx.Rollback()
+	a, err := scanAppSignin(tx.QueryRow(`SELECT `+appSigninCols+` FROM app_signin WHERE app_id = ?`, id))
+	if errors.Is(err, ErrNotFound) {
+		a, err = AppSignin{AppID: id, State: "off", People: map[int64]string{}}, nil
+	}
+	if err != nil {
+		return a, err
+	}
+	if err := change(&a); err != nil {
+		return a, err
+	}
+	people := ""
+	if len(a.People) > 0 {
+		b, _ := json.Marshal(a.People)
+		people = string(b)
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO app_signin (`+appSigninCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.AppID, a.State, boolInt(a.WantOn), a.Message, a.ClientID, a.Issuer, a.Secret, boolInt(a.ClientLive), people, fmtTime(a.UpdatedAt)); err != nil {
+		return a, err
+	}
+	return a, tx.Commit()
+}
+
+// DeleteAppSignin forgets app id's personal sign-in and its people to
+// switch off.
+func (s *Store) DeleteAppSignin(id string) error {
+	if _, err := s.db.Exec(`DELETE FROM app_account_drops WHERE app_id = ?`, id); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM app_signin WHERE app_id = ?`, id)
+	return err
+}
+
+// NextPeopleVersion saves and returns the next version of the people
+// list: one above the last, and at least least.
+func (s *Store) NextPeopleVersion(least int64) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var v int64
+	err = tx.QueryRow(`SELECT version FROM people_version WHERE one = 1`).Scan(&v)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	v = max(v+1, least)
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO people_version (one, version) VALUES (1, ?)`, v); err != nil {
+		return 0, err
+	}
+	return v, tx.Commit()
+}
+
+// AccountDrop is one person to switch off inside one app. SeenAt is when
+// a run first tried it (zero: never); Tries how many runs failed.
+type AccountDrop struct {
+	AppID     string
+	AccountID int64
+	Email     string
+	SeenAt    time.Time
+	NextTryAt time.Time
+	Tries     int
+}
+
+// AddAccountDrop queues a person to switch off inside an app. One
+// already queued keeps its tries; a known email is kept.
+func (s *Store) AddAccountDrop(appID string, account int64, email string) error {
+	_, err := s.db.Exec(`INSERT INTO app_account_drops (app_id, account_id, email) VALUES (?, ?, ?)
+		ON CONFLICT (app_id, account_id) DO UPDATE SET email = CASE WHEN excluded.email != '' THEN excluded.email ELSE email END`,
+		appID, account, email)
+	return err
+}
+
+// AccountDrops lists the people due to be switched off at now, at most
+// limit, those never tried first.
+func (s *Store) AccountDrops(now time.Time, limit int) ([]AccountDrop, error) {
+	rows, err := s.db.Query(`SELECT app_id, account_id, email, seen_at, next_try_at, tries FROM app_account_drops
+		WHERE next_try_at IS NULL OR next_try_at <= ? ORDER BY next_try_at IS NOT NULL, next_try_at, rowid LIMIT ?`, fmtTime(now), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AccountDrop
+	for rows.Next() {
+		var d AccountDrop
+		var seen, next sql.NullString
+		if err := rows.Scan(&d.AppID, &d.AccountID, &d.Email, &seen, &next, &d.Tries); err != nil {
+			return nil, err
+		}
+		if seen.Valid {
+			d.SeenAt, _ = time.Parse(timeLayout, seen.String)
+		}
+		if next.Valid {
+			d.NextTryAt, _ = time.Parse(timeLayout, next.String)
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// AllAccountDrops lists every queued person, due or not.
+func (s *Store) AllAccountDrops() ([]AccountDrop, error) {
+	return s.AccountDrops(time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC), 1<<20)
+}
+
+// AccountDropFailed records a failed try of d at now: the next one is at
+// next.
+func (s *Store) AccountDropFailed(d AccountDrop, now, next time.Time) error {
+	seen := d.SeenAt
+	if seen.IsZero() {
+		seen = now
+	}
+	_, err := s.db.Exec(`UPDATE app_account_drops SET seen_at = ?, tries = ?, next_try_at = ? WHERE app_id = ? AND account_id = ?`,
+		fmtTime(seen), d.Tries+1, fmtTime(next), d.AppID, d.AccountID)
+	return err
+}
+
+// DeleteAccountDrop forgets a queued person.
+func (s *Store) DeleteAccountDrop(appID string, account int64) error {
+	_, err := s.db.Exec(`DELETE FROM app_account_drops WHERE app_id = ? AND account_id = ?`, appID, account)
+	return err
+}

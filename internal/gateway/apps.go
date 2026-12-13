@@ -357,6 +357,7 @@ func (g *Gateway) ListApps(ctx context.Context) ([]App, error) {
 		apps[i].AllowFixed = g.ipMode()
 		apps[i].AccessFixed = g.accessFixed()
 	}
+	g.fillSigninAll(apps)
 	return apps, nil
 }
 
@@ -384,6 +385,7 @@ func (g *Gateway) peeredWithSleep(a App) (App, error) {
 		g.fillSleep(&a)
 		a.AllowFixed = g.ipMode()
 		a.AccessFixed = g.accessFixed()
+		g.fillSigninOne(&a)
 	}
 	return a, err
 }
@@ -617,6 +619,17 @@ func (g *Gateway) AppSecretsFor(ctx context.Context, keyName, id string) (AppSec
 	for _, w := range wiredNames(a) {
 		names = append(names, "wire."+w)
 	}
+	// The app's sign-in client while personal sign-in is on: for the
+	// app's Secret, through the agent only.
+	login, err := g.appSigninLogin(a)
+	if err != nil {
+		g.audit(ctx, keyName, "apps.secrets.get", fmt.Sprintf(`{"app":%q}`, id), StatusHandlerError, sentenceOf(err))
+		return AppSecrets{}, err
+	}
+	if login != nil {
+		out.Login = login
+		names = append(names, "login.client")
+	}
 	g.audit(ctx, keyName, "apps.secrets.get", fmt.Sprintf(`{"app":%q,"names":%q}`, id, strings.Join(names, ",")), StatusOK, "")
 	return out, nil
 }
@@ -741,6 +754,10 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 		}
 	}
 	g.audit(ctx, keyName, "apps.status", fmt.Sprintf(`{"app":%q,"state":%q,"purged":%t}`, id, st.State, st.Purged), StatusOK, "")
+	g.signinReported(ctx, id, st.State)
+	if st.State == "removed" {
+		g.kickDoor() // the app's sign-in client goes with it
+	}
 	return a, nil
 }
 

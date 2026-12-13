@@ -37,6 +37,9 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	// Upgrade to the newer revision of the app's recipe built into the
 	// gateway (apps_upgrade.go).
 	mux.HandleFunc("POST /api/apps/{id}/upgrade", g.apiUpgradeApp)
+	// Personal sign-in: each member signs in to the app as themselves
+	// (appaccounts.go). The person's click is the restart time.
+	mux.HandleFunc("POST /api/apps/{id}/personal-signin", g.apiPersonalSignin)
 	mux.HandleFunc("PUT /api/apps/{id}/secrets/{name}", g.apiPutAppCredential)
 	mux.HandleFunc("DELETE /api/apps/{id}/secrets/{name}", g.apiDeleteAppCredential)
 	mux.HandleFunc("POST /api/apps/{id}/login/reveal", g.apiRevealAppLogin)
@@ -106,6 +109,11 @@ type AppPatch struct {
 	// not with Members.
 	MembersAdd    *[]int64 `json:"members_add"`
 	MembersRemove *[]int64 `json:"members_remove"`
+	// Roles are people's roles on the app, by team member email: admin,
+	// developer, reader, or team to go back to their team role. A merge:
+	// people left out keep theirs. It applies at once and never restarts
+	// the app (appaccounts.go).
+	Roles *map[string]string `json:"roles"`
 }
 
 // AppPatched is the answer to PATCH /api/apps/{id}: the app, and with a
@@ -123,11 +131,21 @@ func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.Sleep == nil && in.AllowMode == nil && in.AllowFrom == nil && in.Access == nil && in.MemberScope == nil && in.Members == nil && in.MembersAdd == nil && in.MembersRemove == nil {
-		writeError(w, http.StatusBadRequest, "nothing to change: only sleep, allow_mode, allow_from, access, member_scope, members, members_add and members_remove may be set this way")
+	if in.Sleep == nil && in.AllowMode == nil && in.AllowFrom == nil && in.Access == nil && in.MemberScope == nil && in.Members == nil && in.MembersAdd == nil && in.MembersRemove == nil && in.Roles == nil {
+		writeError(w, http.StatusBadRequest, "nothing to change: only sleep, allow_mode, allow_from, access, member_scope, members, members_add, members_remove and roles may be set this way")
 		return
 	}
 	id := r.PathValue("id")
+	// Roles: checked first with the rest, saved last.
+	var roles *rolesPlan
+	if in.Roles != nil {
+		p, err := g.planRoles(r.Context(), id, *in.Roles)
+		if err != nil {
+			writeQueueError(w, err)
+			return
+		}
+		roles = &p
+	}
 	// Both are checked before either is made, so a request is never half
 	// done.
 	if in.Sleep != nil {
@@ -192,6 +210,14 @@ func (g *Gateway) apiPatchApp(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Sleep != nil {
 		a, err := g.SetAppSleep(r.Context(), key.Name, id, *in.Sleep)
+		if err != nil {
+			writeQueueError(w, err)
+			return
+		}
+		out.App = a
+	}
+	if roles != nil {
+		a, err := g.applyRoles(r.Context(), key.Name, *roles)
 		if err != nil {
 			writeQueueError(w, err)
 			return
