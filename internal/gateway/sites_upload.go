@@ -36,11 +36,11 @@ const SitesUploadTool = "sites.upload"
 // uploadFilesHelp is how files are sent, for the tools' descriptions.
 var uploadFilesHelp = fmt.Sprintf("files is a list of {path, content, encoding}: path is relative, with / between folders (no leading /, no .., at most %d bytes and %d levels deep); "+
 	"content is the file's text with encoding %s (the default), or its bytes in base64 with encoding %s, for images and other binary files. "+
-	"At most %d files, %d MB a file and %d MB in all; over MCP the whole call must also fit in one message of %d MB, so a larger site goes through the console's upload. "+
+	"At most %d files, %d MB a file and %d MB in all; one call must also fit in one MCP message of %d MB: under about %d KB of files as sent (base64 counts as sent), send them in one call; above that, send them in parts with "+SitesUploadBeginTool+". "+
 	"Archives (.zip, .tar.gz and the like) are never expanded: send the files inside them. %s are dropped, and secret files (%s, matched in any case; %s public keys are kept) "+
 	"are never committed: the answer lists what was skipped and the names, never the values, of a .env file's settings, to set as secrets.",
 	upload.MaxPathBytes, upload.MaxDepth, upload.EncodingUTF8, upload.EncodingBase64,
-	upload.MaxFiles, upload.MaxFileBytes>>20, upload.MaxTotalBytes>>20, MaxRequestBody>>20,
+	upload.MaxFiles, upload.MaxFileBytes>>20, upload.MaxTotalBytes>>20, MaxRequestBody>>20, uploadPartBytes>>10,
 	strings.Join(upload.IgnoredNames, ", "), strings.Join(upload.SecretPatterns(), ", "), upload.PublicKeySuffix)
 
 // uploadFilesSchema is the JSON schema of files.
@@ -75,30 +75,50 @@ func sitesUploadTool(g *Gateway) Tool {
 			}
 			c := ctxOf(ctx)
 			key, _ := keyFrom(c)
-			if !holdsGrants(key, siteGrants...) {
-				return nil, refuse(http.StatusForbidden, "sites.upload changes code, so this key needs %s as well as sites:publish. A team admin gives them, or use a developer's key", strings.Join(siteGrants, " and "))
+			if err := checkSiteGrants(key); err != nil {
+				return nil, err
 			}
 			set, err := upload.FromFiles(in.Files)
 			if err != nil {
 				return nil, refuse(http.StatusBadRequest, "%s", err.Error())
 			}
-			by := uploadByKey(key.Name)
-			if in.Message != "" {
-				if by.message, err = siteMessage(in.Message, nil); err != nil {
-					return nil, err
-				}
-			}
-			a, err := g.siteApp(c, in.App)
-			if err != nil {
-				return nil, err
-			}
-			res, err := g.replaceSiteFiles(c, key.Name, a, set, by)
+			res, err := g.uploadToSite(c, key, in.App, set, in.Message)
 			if err != nil {
 				return nil, err
 			}
 			return json.Marshal(res)
 		},
 	}
+}
+
+// checkSiteGrants refuses a key without the grants an upload to a site
+// needs besides its scope.
+func checkSiteGrants(key Key) error {
+	if !holdsGrants(key, siteGrants...) {
+		return refuse(http.StatusForbidden, "%s changes code, so this key needs %s as well as sites:publish. A team admin gives them, or use a developer's key", SitesUploadTool, strings.Join(siteGrants, " and "))
+	}
+	return nil
+}
+
+// uploadToSite commits set as the files of the site app (its name or
+// id) for key, with message or the plain one: what sites.upload and
+// sites.upload_finish both do.
+func (g *Gateway) uploadToSite(ctx context.Context, key Key, app string, set *upload.Set, message string) (UploadResult, error) {
+	if err := checkSiteGrants(key); err != nil {
+		return UploadResult{}, err
+	}
+	by := uploadByKey(key.Name)
+	if message != "" {
+		var err error
+		if by.message, err = siteMessage(message, nil); err != nil {
+			return UploadResult{}, err
+		}
+	}
+	a, err := g.siteApp(ctx, app)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	return g.replaceSiteFiles(ctx, key.Name, a, set, by)
 }
 
 // replaceSiteFiles commits set as the site's files, in one commit, as by.

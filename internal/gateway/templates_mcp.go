@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/templates"
@@ -48,7 +49,8 @@ func templateInstallTool(g *Gateway) Tool {
 			"To use a website's files the team has but no repository (someone without Git), give the website template files instead: " +
 			uploadFilesHelp + " " +
 			"They become the first commit of the install's new repository (its history starts there); build files are added only where missing, so a Dockerfile of the upload's own wins. " +
-			"files cannot go with source_repo. Like any install, one with files or source_repo needs only templates:deploy. Replace the files later with sites.upload, once the install runs. " +
+			"Under about " + strconv.Itoa(uploadPartBytes>>10) + " KB of files as sent, give them here; above that, send them in parts with " + SitesUploadBeginTool + " (without app) and " + SitesUploadPartTool +
+			", then give its upload_id here instead of files. files and upload_id cannot go with source_repo, nor with each other. Like any install, one with files or source_repo needs only templates:deploy. Replace the files later with sites.upload, once the install runs. " +
 			"A template that needs a credential from the team's vault, " +
 			"or a building block that is not installed, is refused with what a person must do first. Remove an install with apps.remove. " +
 			"Calling it again (without files) for an install that stopped on a failed step tries again from that step.",
@@ -56,7 +58,8 @@ func templateInstallTool(g *Gateway) Tool {
 			`"template":{"type":"string","description":"The template's name, such as website"},` +
 			`"name":{"type":"string","description":"The install's name: lower-case letters, digits and dashes. Its space on the server and its address are named after it."},` +
 			`"inputs":{"type":"object","additionalProperties":{"type":"string"},"description":"The template's inputs, by name. Write-only: never shown or logged."},` +
-			`"files":` + uploadFilesSchema +
+			`"files":` + uploadFilesSchema + `,` +
+			`"upload_id":{"type":"string","description":"Instead of files: an upload sent in parts, begun with ` + SitesUploadBeginTool + ` without app"}` +
 			`},"required":["template","name"],"additionalProperties":false}`),
 		Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 			var in struct {
@@ -64,25 +67,39 @@ func templateInstallTool(g *Gateway) Tool {
 				Name     string            `json:"name"`
 				Inputs   map[string]string `json:"inputs"`
 				Files    []upload.File     `json:"files"`
+				UploadID string            `json:"upload_id"`
 			}
 			if err := strictJSON(args, &in); err != nil {
-				return nil, errors.New("the arguments must be template, name, inputs (an object of strings) and files (a list of {path, content, encoding})")
+				return nil, errors.New("the arguments must be template, name, inputs (an object of strings), and files (a list of {path, content, encoding}) or upload_id")
 			}
 			defer clear(in.Inputs)
 			c := ctxOf(ctx)
 			keyName := mcpKeyName(c)
 			ask := installAsk{keyName: keyName, template: in.Template, name: in.Name, inputs: in.Inputs, createdBy: RequestedByMCP + keyName}
-			if in.Files != nil {
+			finished := func() {}
+			switch {
+			case in.Files != nil && in.UploadID != "":
+				return nil, refuse(http.StatusBadRequest, "give files or upload_id, not both")
+			case in.Files != nil:
 				set, err := upload.FromFiles(in.Files)
 				if err != nil {
 					return nil, refuse(http.StatusBadRequest, "%s", err.Error())
 				}
 				ask.upload, ask.by = set, uploadByKey(keyName)
+			case in.UploadID != "":
+				key, _ := keyFrom(c)
+				set, done, release, err := g.installUploadSet(c, key.Name, in.UploadID)
+				if err != nil {
+					return nil, err
+				}
+				defer release()
+				ask.upload, ask.by, finished = set, uploadByKey(keyName), done
 			}
 			st, err := g.startTemplateInstall(c, ask)
 			if err != nil {
 				return nil, err
 			}
+			finished()
 			return g.templateAnswer(c, st.app.ID, st.message, st.upload)
 		},
 	}

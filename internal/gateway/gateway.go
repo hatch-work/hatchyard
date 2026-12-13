@@ -75,6 +75,11 @@ type Options struct {
 	// RuntimeDocker (the Docker edition). GET /api/install reports it, so
 	// the console and tool words can say what this server has.
 	Runtime string
+	// UploadStagingDir is where upload sessions keep their files until they
+	// are finished (sites_upload_sessions.go): <data dir>/upload-staging
+	// (UploadStagingDirName), emptied when the gateway starts. Empty means
+	// no upload sessions: files go in one call.
+	UploadStagingDir string
 	// ArchiveDir is where Prune writes the rows it removes, as usage
 	// metadata (archive.go): <data dir>/archive. Empty means rows older
 	// than the retained days are deleted without an archive (tests and
@@ -188,6 +193,8 @@ type Gateway struct {
 	tmplImports importState
 	// Uploads of a website's files being committed now (templates_upload.go).
 	uploads uploadGate
+	// uploadSessions are the uploads sent in parts.
+	uploadSessions uploadSessions
 	// The front door of private apps (door.go).
 	door doorState
 	// Per-member app accounts (appaccounts.go).
@@ -247,6 +254,9 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 		return nil, err
 	}
 	if err := g.initTemplates(); err != nil {
+		return nil, err
+	}
+	if err := g.clearUploadStaging(); err != nil {
 		return nil, err
 	}
 	g.api = g.newAPI()

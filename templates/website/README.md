@@ -74,8 +74,11 @@ What to send: the site's files with their paths, such as `index.html` and
 `img/logo.png`. When you pick a folder, its name is taken off the paths, so
 `mysite/index.html` becomes `index.html`.
 
-- At most 2000 files, 5 MB a file and 25 MB in all. An AI's upload must also
-  fit in one MCP message of 1 MB; a larger site goes through the console.
+- At most 2000 files, 5 MB a file and 25 MB in all. One call from an AI must
+  fit in one MCP message of 1 MB: under about 700 KB of files your AI sends
+  them at once; above that it sends them in parts (`sites.upload_begin`,
+  `sites.upload_part`, then `sites.upload_finish` or `templates.install` with
+  the `upload_id`). The console takes the whole 25 MB at once.
 - Paths are relative, with `/` between folders: no leading `/`, no `..`, no
   drive letter or backslash, at most 255 bytes and 20 levels deep. Two
   paths that differ only by upper and lower case, or by how an accent is

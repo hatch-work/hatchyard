@@ -74,6 +74,26 @@ const (
 	uploadCheckWait = 30 * time.Second
 )
 
+// The limits of upload sessions (sites_upload_sessions.go).
+const (
+	// uploadSessionsPerKey is the most sessions one key holds open;
+	// uploadSessionsTotal the most the server does.
+	uploadSessionsPerKey = 2
+	uploadSessionsTotal  = 4
+	// uploadSessionIdle is how long a session lives after its last part.
+	uploadSessionIdle = 30 * time.Minute
+	// uploadPartBytes is what one part's files should hold as sent (base64
+	// counted), so a part fits in one MCP message (MaxRequestBody) with
+	// room for the rest of the call; below it, files go in one call.
+	uploadPartBytes = 700 << 10
+	// uploadIDBytes is the random bytes of an upload's id.
+	uploadIDBytes = 16
+)
+
+// UploadStagingDirName is the folder, in the gateway's data folder, where
+// upload sessions keep their files (Options.UploadStagingDir).
+const UploadStagingDirName = "upload-staging"
+
 // The limits of reading a repository's tree with gitea.get_tree: Gitea's
 // largest page, and the most pages read.
 const (

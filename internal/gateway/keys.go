@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -192,6 +193,11 @@ func (g *Gateway) allowed(key Key, tool string) bool {
 	// hatchyard.where shows only what the key's grants already see, so
 	// any grant lets it ask (where.go).
 	if tool == WhereTool && g.hasAnyGrant(key) {
+		return true
+	}
+	// A few tools serve another bundle's tool too (alsoGrantedBy): the
+	// upload sessions are templates.install's as well as sites.upload's.
+	if _, ok := g.tools[tool]; ok && slices.ContainsFunc(alsoGrantedBy[tool], func(gr string) bool { return slices.Contains(key.Grants, gr) }) {
 		return true
 	}
 	for _, gr := range key.Grants {

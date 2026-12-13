@@ -1,0 +1,396 @@
+package gateway
+
+// Upload sessions: an MCP message holds at most MaxRequestBody, so an AI
+// sends a larger site in parts. sites.upload_begin opens a session,
+// sites.upload_part adds files to it, each part checked at once as
+// sites.upload checks its files and the caps counted across the whole
+// session, and sites.upload_finish commits it as one commit, through
+// sites.upload's own code (uploadToSite). A session begun without app is
+// for templates.install, which takes its upload_id instead of files.
+//
+// A session belongs to the key that began it: another key is told there
+// is no such upload. Each key holds at most uploadSessionsPerKey open,
+// the server uploadSessionsTotal. A session ends uploadSessionIdle after
+// its last part. Its files wait on disk in a private folder under the
+// gateway's data folder (Options.UploadStagingDir, 0700), one 0600 file
+// each, named by a hash of the session and the path, never by the path.
+// They are deleted on finish, at expiry, and when the gateway starts.
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/upload"
+)
+
+// The upload session tools.
+const (
+	SitesUploadBeginTool  = "sites.upload_begin"
+	SitesUploadPartTool   = "sites.upload_part"
+	SitesUploadFinishTool = "sites.upload_finish"
+)
+
+// UploadSessionTools are the upload session tools: the sites tools'
+// publish scope gives them, and so does templatesDeployGrant
+// (alsoGrantedBy), as an upload can be for templates.install.
+var UploadSessionTools = []string{SitesUploadBeginTool, SitesUploadPartTool, SitesUploadFinishTool}
+
+// templatesDeployGrant is the grant templates.install needs.
+const templatesDeployGrant = "templates:deploy"
+
+// alsoGrantedBy are the grants of another bundle that also give a tool
+// (allowed): a scope lists only its own bundle's tools.
+var alsoGrantedBy = map[string][]string{
+	SitesUploadBeginTool:  {templatesDeployGrant},
+	SitesUploadPartTool:   {templatesDeployGrant},
+	SitesUploadFinishTool: {templatesDeployGrant},
+}
+
+// uploadSession is one upload sent in parts.
+type uploadSession struct {
+	id string
+	// key is the name of the key that began it; app the site's id, or ""
+	// for templates.install.
+	key, app string
+	dir      string
+	stream   *upload.Stream
+	last     time.Time
+	// busy is set while a part or the finish runs: one at a time.
+	busy bool
+}
+
+// uploadSessions are the open sessions, by id.
+type uploadSessions struct {
+	mu sync.Mutex
+	m  map[string]*uploadSession
+}
+
+// expires is when s ends unless a part comes.
+func (s *uploadSession) expires() time.Time { return s.last.Add(uploadSessionIdle) }
+
+// clearUploadStaging empties the staging folder, as the gateway starts:
+// no session outlives the process that held it.
+func (g *Gateway) clearUploadStaging() error {
+	dir := g.opts.UploadStagingDir
+	if dir == "" {
+		return nil
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("the upload staging folder could not be emptied: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("the upload staging folder could not be made: %w", err)
+	}
+	return os.Chmod(dir, 0o700)
+}
+
+// stagedName is the file a session keeps the file at p in: a hash, so no
+// part of the path reaches the disk.
+func stagedName(id, p string) string {
+	h := sha256.Sum256([]byte(id + "\x00" + p))
+	return hex.EncodeToString(h[:])
+}
+
+// sweepUploads ends every session idle for uploadSessionIdle. Callers
+// hold u.mu.
+func (g *Gateway) sweepUploads() {
+	u := &g.uploadSessions
+	now := g.now()
+	for id, s := range u.m {
+		if !s.busy && !now.Before(s.expires()) {
+			delete(u.m, id)
+			_ = os.RemoveAll(s.dir)
+		}
+	}
+}
+
+// SweepUploadSessions ends the sessions idle for uploadSessionIdle and
+// deletes their files; the template runner's tick calls it.
+func (g *Gateway) SweepUploadSessions() {
+	g.uploadSessions.mu.Lock()
+	defer g.uploadSessions.mu.Unlock()
+	g.sweepUploads()
+}
+
+// beginUpload opens a session for keyName: for the site app (its id), or
+// for templates.install when app is "".
+func (g *Gateway) beginUpload(keyName, app string) (*uploadSession, error) {
+	if g.opts.UploadStagingDir == "" {
+		return nil, refuse(http.StatusConflict, "this server keeps no upload parts; send the files in one call")
+	}
+	u := &g.uploadSessions
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	g.sweepUploads()
+	mine := 0
+	for _, s := range u.m {
+		if s.key == keyName {
+			mine++
+		}
+	}
+	if mine >= uploadSessionsPerKey {
+		return nil, refuse(http.StatusTooManyRequests, "this key has %d uploads open already; finish one, or wait until one ends %d minutes after its last part", mine, int(uploadSessionIdle/time.Minute))
+	}
+	if len(u.m) >= uploadSessionsTotal {
+		return nil, refuse(http.StatusServiceUnavailable, "the server has %d uploads open already; try again in a few minutes", len(u.m))
+	}
+	b := make([]byte, uploadIDBytes)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	id := hex.EncodeToString(b)
+	dir := filepath.Join(g.opts.UploadStagingDir, id)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return nil, asServerError("the upload could not be begun", err)
+	}
+	s := &uploadSession{id: id, key: keyName, app: app, dir: dir, stream: upload.NewStream(), last: g.now()}
+	if u.m == nil {
+		u.m = map[string]*uploadSession{}
+	}
+	u.m[id] = s
+	return s, nil
+}
+
+// takeUpload is keyName's session id, marked busy until release. Another
+// key's session is not there for it.
+func (g *Gateway) takeUpload(keyName, id string) (s *uploadSession, release func(), err error) {
+	u := &g.uploadSessions
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	g.sweepUploads()
+	s, ok := u.m[id]
+	if !ok || s.key != keyName {
+		return nil, nil, refuse(http.StatusNotFound, "there is no upload %s for this key; an upload ends %d minutes after its last part. Begin again with %s", upload.Show(id), int(uploadSessionIdle/time.Minute), SitesUploadBeginTool)
+	}
+	if s.busy {
+		return nil, nil, refuse(http.StatusConflict, "another part of upload %s is being saved; send the parts one at a time", id)
+	}
+	s.busy = true
+	return s, func() {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		s.busy = false
+		s.last = g.now()
+	}, nil
+}
+
+// endUpload ends s and deletes its files.
+func (g *Gateway) endUpload(s *uploadSession) {
+	u := &g.uploadSessions
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.m, s.id)
+	_ = os.RemoveAll(s.dir)
+}
+
+// addPart checks files and keeps them in s. A refused part keeps nothing.
+func (s *uploadSession) addPart(files []upload.File) error {
+	var written []string
+	err := s.stream.Add(files, func(p string, data []byte) error {
+		name := filepath.Join(s.dir, stagedName(s.id, p))
+		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		written = append(written, name)
+		if _, err := f.Write(data); err != nil {
+			f.Close()
+			return err
+		}
+		return f.Close()
+	})
+	if err != nil {
+		for _, name := range written {
+			_ = os.Remove(name)
+		}
+	}
+	return err
+}
+
+// set reads s's files back as one checked upload.
+func (s *uploadSession) set() (*upload.Set, error) {
+	return s.stream.Finish(func(p string) ([]byte, error) {
+		return os.ReadFile(filepath.Join(s.dir, stagedName(s.id, p)))
+	})
+}
+
+// sessionGrants refuses keyName's key a session for app (a site's name or
+// id; "" for templates.install) unless it may call the tool the session
+// ends in: sites.upload with its grants, or templates.install. It answers
+// the site.
+func (g *Gateway) sessionGrants(ctx context.Context, key Key, app string) (App, error) {
+	if app == "" {
+		if !g.Allowed(key, TemplatesInstallTool) {
+			return App{}, refuse(http.StatusForbidden, "an upload for templates.install needs the grant %s", templatesDeployGrant)
+		}
+		return App{}, nil
+	}
+	if !g.Allowed(key, SitesUploadTool) {
+		return App{}, refuse(http.StatusForbidden, "an upload to a site needs sites:publish, as %s does", SitesUploadTool)
+	}
+	if err := checkSiteGrants(key); err != nil {
+		return App{}, err
+	}
+	return g.siteApp(ctx, app)
+}
+
+// uploadSessionTools are the session tools.
+func uploadSessionTools(g *Gateway) []Tool {
+	limits := fmt.Sprintf("Each part must fit in one MCP message of %d MB: keep a part's files under about %d KB as sent (base64 counts as sent). "+
+		"The caps (%d files, %d MB a file, %d MB in all) count across the whole upload; a path sent twice, in any part, is refused. "+
+		"An upload belongs to the key that began it, and ends %d minutes after its last part.",
+		MaxRequestBody>>20, uploadPartBytes>>10, upload.MaxFiles, upload.MaxFileBytes>>20, upload.MaxTotalBytes>>20, int(uploadSessionIdle/time.Minute))
+	idSchema := `"upload_id":{"type":"string","description":"The id ` + SitesUploadBeginTool + ` answered"}`
+	return []Tool{
+		{
+			Name: SitesUploadBeginTool,
+			Description: "Begin an upload of a website's files in parts, for a site too big for one call: under about " + strconv.Itoa(uploadPartBytes>>10) + " KB, send the files directly with " +
+				SitesUploadTool + " or templates.install instead. With app (a site's name or id), the upload replaces that site's files when finished with " + SitesUploadFinishTool +
+				", and needs what " + SitesUploadTool + " needs. Without app, it is for a new site: give its upload_id to templates.install (it needs templates:deploy). " +
+				"Then send the files with " + SitesUploadPartTool + ". Answers upload_id, expires_at and max_part_bytes. " + limits,
+			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
+				`"app":{"type":"string","description":"The site's name, from apps.list or hatchyard.where, or its id; leave out for templates.install"}` +
+				`},"additionalProperties":false}`),
+			Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+				var in struct {
+					App string `json:"app"`
+				}
+				if err := strictJSON(args, &in); err != nil {
+					return nil, errors.New("the only argument is app, a site's name or id, or nothing for templates.install")
+				}
+				c := ctxOf(ctx)
+				key, _ := keyFrom(c)
+				a, err := g.sessionGrants(c, key, in.App)
+				if err != nil {
+					return nil, err
+				}
+				if a.ID != "" {
+					// Refused now, not after every part: a site this
+					// upload could not replace.
+					if _, err := g.siteOf(c, key.Name, a, uploadTools); err != nil {
+						return nil, err
+					}
+				}
+				s, err := g.beginUpload(key.Name, a.ID)
+				if err != nil {
+					return nil, err
+				}
+				return json.Marshal(UploadSessionBegun{UploadID: s.id, ExpiresAt: s.expires().UTC(), MaxPartBytes: uploadPartBytes})
+			},
+		},
+		{
+			Name: SitesUploadPartTool,
+			Description: "Add files to an upload begun with " + SitesUploadBeginTool + ". " + uploadFilesHelp + " " + limits +
+				" Each part is checked at once: a refused part adds nothing, and the upload stays as it was. Answers files_received, bytes_received and skipped, for the whole upload so far.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `,"files":` + uploadFilesSchema +
+				`},"required":["upload_id","files"],"additionalProperties":false}`),
+			Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+				var in struct {
+					UploadID string        `json:"upload_id"`
+					Files    []upload.File `json:"files"`
+				}
+				if err := strictJSON(args, &in); err != nil {
+					return nil, errors.New("the arguments must be upload_id and files (a list of {path, content, encoding})")
+				}
+				key, _ := keyFrom(ctxOf(ctx))
+				s, release, err := g.takeUpload(key.Name, in.UploadID)
+				if err != nil {
+					return nil, err
+				}
+				defer release()
+				if err := s.addPart(in.Files); err != nil {
+					var qe *queueError
+					if errors.As(err, &qe) {
+						return nil, err
+					}
+					return nil, refuse(http.StatusBadRequest, "%s; nothing of this part was added", err.Error())
+				}
+				return json.Marshal(UploadPartReceived{FilesReceived: s.stream.Files(), BytesReceived: s.stream.Bytes(), Skipped: s.stream.Skipped(), ExpiresAt: g.now().Add(uploadSessionIdle).UTC()})
+			},
+		},
+		{
+			Name: SitesUploadFinishTool,
+			Description: "Finish an upload begun with " + SitesUploadBeginTool + " for a site: its files replace the site's files in one commit, exactly as " + SitesUploadTool +
+				" does, with the same answer. An upload begun without app is finished by templates.install instead (its upload_id). message is the commit message; Uploaded by <you> when left out.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `,` +
+				`"message":{"type":"string","description":"The commit message; Uploaded by <you> when left out"}` +
+				`},"required":["upload_id"],"additionalProperties":false}`),
+			Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+				var in struct {
+					UploadID string `json:"upload_id"`
+					Message  string `json:"message"`
+				}
+				if err := strictJSON(args, &in); err != nil {
+					return nil, errors.New("the arguments must be upload_id and message")
+				}
+				c := ctxOf(ctx)
+				key, _ := keyFrom(c)
+				s, release, err := g.takeUpload(key.Name, in.UploadID)
+				if err != nil {
+					return nil, err
+				}
+				defer release()
+				if s.app == "" {
+					return nil, refuse(http.StatusConflict, "upload %s is for a new site: give its upload_id to templates.install", s.id)
+				}
+				// The grants are checked again: they may have changed
+				// since the upload began.
+				if _, err := g.sessionGrants(c, key, s.app); err != nil {
+					return nil, err
+				}
+				done, err := g.uploads.take(c)
+				if err != nil {
+					return nil, err
+				}
+				defer done()
+				set, err := s.set()
+				if err != nil {
+					return nil, refuse(http.StatusBadRequest, "%s", err.Error())
+				}
+				res, err := g.uploadToSite(c, key, s.app, set, in.Message)
+				if err != nil {
+					return nil, err
+				}
+				g.endUpload(s)
+				return json.Marshal(res)
+			},
+		},
+	}
+}
+
+// installUploadSet is the set of keyName's upload session id for
+// templates.install, with done to call once the install has it: it ends
+// the session. release gives the session back either way.
+func (g *Gateway) installUploadSet(ctx context.Context, keyName, id string) (set *upload.Set, done, release func(), err error) {
+	s, rel, err := g.takeUpload(keyName, id)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if s.app != "" {
+		rel()
+		return nil, nil, nil, refuse(http.StatusConflict, "upload %s is for an existing site: finish it with %s", s.id, SitesUploadFinishTool)
+	}
+	gate, err := g.uploads.take(ctx)
+	if err != nil {
+		rel()
+		return nil, nil, nil, err
+	}
+	set, err = s.set()
+	if err != nil {
+		gate()
+		rel()
+		return nil, nil, nil, refuse(http.StatusBadRequest, "%s", err.Error())
+	}
+	return set, func() { g.endUpload(s) }, func() { gate(); rel() }, nil
+}

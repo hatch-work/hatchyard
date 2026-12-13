@@ -880,6 +880,24 @@ const (
 	UploadMaxPathDepth = 20
 )
 
+// UploadSessionBegun answers sites.upload_begin: the upload's id, when it
+// ends unless a part comes, and how much a part's files should hold as
+// sent.
+type UploadSessionBegun struct {
+	UploadID     string    `json:"upload_id"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	MaxPartBytes int       `json:"max_part_bytes"`
+}
+
+// UploadPartReceived answers sites.upload_part: the whole upload so far.
+// Skipped is never null.
+type UploadPartReceived struct {
+	FilesReceived int             `json:"files_received"`
+	BytesReceived int             `json:"bytes_received"`
+	Skipped       []UploadSkipped `json:"skipped"`
+	ExpiresAt     time.Time       `json:"expires_at"`
+}
+
 // The prefixes of an app's CreatedBy and an install's RequestedBy: then a
 // key's name (an AI over MCP), or a console member.
 const (

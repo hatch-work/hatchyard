@@ -101,8 +101,8 @@ func (g *Gateway) siteTimes() siteTiming {
 func SitesBundle(g *Gateway) Bundle {
 	return Bundle{
 		Name:   "sites",
-		Tools:  []Tool{sitesPublishTool(g), sitesUploadTool(g)},
-		Scopes: map[string][]string{"publish": {SitesPublishTool, SitesUploadTool}},
+		Tools:  append([]Tool{sitesPublishTool(g), sitesUploadTool(g)}, uploadSessionTools(g)...),
+		Scopes: map[string][]string{"publish": append([]string{SitesPublishTool, SitesUploadTool}, UploadSessionTools...)},
 	}
 }
 

@@ -288,10 +288,13 @@ type builder struct {
 	// ignored are the ignored entries listed already.
 	ignored map[string]bool
 	total   int
+	// sizes are the kept files' sizes, by path, for a Stream, whose
+	// entries hold no bytes.
+	sizes map[string]int
 }
 
 func newBuilder() *builder {
-	return &builder{envKeys: map[string]bool{}, lower: map[string]string{}, ignored: map[string]bool{}}
+	return &builder{envKeys: map[string]bool{}, lower: map[string]string{}, ignored: map[string]bool{}, sizes: map[string]int{}}
 }
 
 // begin checks a new file's path before its content is read: the path
@@ -356,7 +359,7 @@ func (b *builder) finish(strip bool) (*Set, error) {
 		b.stripTop()
 	}
 	sort.Slice(b.files, func(i, j int) bool { return b.files[i].Path < b.files[j].Path })
-	sort.Slice(b.skipped, func(i, j int) bool { return b.skipped[i].Path < b.skipped[j].Path })
+	sortSkipped(b.skipped)
 	s := &Set{Files: b.files, Skipped: b.skipped, Bytes: b.total}
 	for _, f := range s.Files {
 		for dir := range Folders(f.Path) {

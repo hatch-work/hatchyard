@@ -152,6 +152,8 @@ func (g *Gateway) RunTemplates(ctx context.Context) {
 // TemplateTick moves every running run on by the steps that can finish
 // now. RunTemplates calls it; tests call it directly.
 func (g *Gateway) TemplateTick(ctx context.Context) {
+	// Upload sessions idle too long end here too, as well as on any call.
+	g.SweepUploadSessions()
 	g.tmplRuns.mu.Lock()
 	defer g.tmplRuns.mu.Unlock()
 	all, err := g.store.TemplateRuns()

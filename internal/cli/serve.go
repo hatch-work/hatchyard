@@ -172,7 +172,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if *setupListen != "" && *ipAddr == "" {
 		return fail(io, errors.New("--setup-listen is only for IP mode; set --ip (HATCHYARD_IP) too"))
 	}
-	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, AuditVisibleDays: *visible, CookieZone: *cookieZoneF, Version: Version, ArchiveDir: filepath.Join(filepath.Dir(*dbPath), "archive"), ArchiveKey: gateway.ArchiveKeyFrom(masterKey), MaxSize: *maxSize, ProblemAfter: *problemAfter, MaxApps: *maxApps, Runtime: *runtimeF, OnAuditError: func(err error) {
+	g, err := gateway.New(st, gateway.Options{Secrets: secrets, CallsPerMinute: *perMinute, Domain: *domain, IP: *ipAddr, SetupURL: *setupURL, AuditRetainDays: *retain, AuditVisibleDays: *visible, CookieZone: *cookieZoneF, Version: Version, ArchiveDir: filepath.Join(filepath.Dir(*dbPath), "archive"), UploadStagingDir: filepath.Join(filepath.Dir(*dbPath), gateway.UploadStagingDirName), ArchiveKey: gateway.ArchiveKeyFrom(masterKey), MaxSize: *maxSize, ProblemAfter: *problemAfter, MaxApps: *maxApps, Runtime: *runtimeF, OnAuditError: func(err error) {
 		logger.Error("the audit log could not be written", "kind", "audit", "err", err.Error())
 	}})
 	if err != nil {

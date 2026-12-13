@@ -382,9 +382,10 @@ Both answer with `repo`, `commit`, `files` (how many were committed),
 `skipped` (each `{path, reason}`) and, for a `.env` file, `env_keys`: the
 names of its settings, never their values.
 
-- At most 2000 files, 5 MB a file and 25 MB in all, and the call must fit in
-  one MCP message of 1 MB. A larger site goes through the console's upload,
-  which takes the same 25 MB.
+- At most 2000 files, 5 MB a file and 25 MB in all. One call must fit in one
+  MCP message of 1 MB: under about 700 KB of files as sent (base64 counts as
+  sent), send them directly; above that, send them in parts (below). The
+  console's upload takes the same 25 MB in one go.
 - Paths are relative with `/`: no leading `/`, `..`, drive letter, backslash
   or control character, at most 255 bytes and 20 levels deep, and no two that
   differ only by case or by how an accent is written. Git refuses names that
@@ -402,6 +403,29 @@ names of its settings, never their values.
   `.netrc`, `.git-credentials`, `.pgpass`, `.htpasswd`, `credentials.json`
   and `secrets.json`. Names are matched in any case.
 - A file in `deploy/` is checked as `sites.publish` checks it.
+
+### Sending a larger site in parts
+
+1. `sites.upload_begin` opens an upload. With `{"app": "acme"}` it is for
+   that site and needs what `sites.upload` needs; without `app` it is for a
+   new site and needs only `templates:deploy`. It answers `upload_id`,
+   `expires_at` and `max_part_bytes`.
+2. `sites.upload_part` with `{"upload_id": "...", "files": [...]}` adds
+   files, each part under `max_part_bytes`. Each part is checked at once,
+   as `sites.upload` checks its files: a refused part adds nothing. The caps
+   count across all parts, and a path sent twice is refused. It answers
+   `files_received`, `bytes_received`, `skipped` and `expires_at`, for the
+   whole upload so far.
+3. For a site, `sites.upload_finish` with `{"upload_id": "...", "message":
+   "..."}` makes the one commit `sites.upload` would make, with the same
+   answer. For a new site, give `upload_id` to `templates.install` instead
+   of `files`; `upload_id` does not go with `files` or `source_repo`.
+
+An upload belongs to the key that began it; another key is told there is no
+such upload. A key holds at most 2 open at once, the server 4. An upload
+ends 30 minutes after its last part. Until it is finished, its files wait
+in a private folder on the server, never under their own names, and are
+deleted when it is finished, when it ends, and when the gateway restarts.
 
 ## If the AI should lose access
 
