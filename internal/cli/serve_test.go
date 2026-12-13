@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/hex"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,15 +45,27 @@ func TestServeNeedsAMasterKeyPath(t *testing.T) {
 	}
 }
 
+// Test ports come from below the kernel's ephemeral range (Linux uses
+// 32768-60999), so an outgoing connection's source port cannot take the
+// port between freePort closing it and serve listening on it.
+const (
+	testPortLow  = 20000
+	testPortHigh = 32000
+)
+
 func freePort(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 200 {
+		addr := "127.0.0.1:" + strconv.Itoa(testPortLow+rand.IntN(testPortHigh-testPortLow))
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			continue
+		}
+		l.Close()
+		return addr
 	}
-	addr := l.Addr().String()
-	l.Close()
-	return addr
+	t.Fatal("no free test port")
+	return ""
 }
 
 func TestServeBootstrapsTheOperatorKeyFromTheHash(t *testing.T) {
