@@ -11,7 +11,14 @@
 // - A value field is a password field while its row is secret.
 // - Add a row makes one more empty row, up to the most variables a
 //   component may have.
-// Without this script the page works with its empty rows and its button.
+// - Paste a .env file turns its lines into rows: a name already listed
+//   gets the new value, any other a new row. The text itself is never
+//   sent (the box has no name); the rows go through the same Save.
+//   parseDotenv takes "export ", # comments, blank lines, single and
+//   double quotes, = inside values and CRLF; a value over several lines,
+//   or with \n in double quotes, is left for the person to add by hand.
+// Without this script the page works with its empty rows and its button,
+// and the paste box stays hidden.
 (function () {
   "use strict";
 
@@ -115,12 +122,133 @@
     return row;
   }
 
+  // parseDotenv reads a .env file: its rows as {name, value}, and the
+  // lines it could not take.
+  function parseDotenv(text) {
+    var rows = [];
+    var skipped = [];
+    var lines = text.replace(/\r\n?/g, "\n").split("\n");
+    var inside = ""; // the quote a value over several lines is open with
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (inside !== "") {
+        // The rest of a value over several lines, up to its closing quote.
+        if (line.indexOf(inside) >= 0) {
+          inside = "";
+        }
+        continue;
+      }
+      if (line === "" || line.charAt(0) === "#") {
+        continue;
+      }
+      if (/^export\s/.test(line)) {
+        line = line.replace(/^export\s+/, "");
+      }
+      var eq = line.indexOf("=");
+      if (eq <= 0) {
+        skipped.push("line " + (i + 1));
+        continue;
+      }
+      var name = line.slice(0, eq).trim();
+      var raw = line.slice(eq + 1).trim();
+      var q = raw.charAt(0);
+      var value;
+      if (q === '"' || q === "'") {
+        var end = raw.indexOf(q, 1);
+        while (q === '"' && end > 0 && raw.charAt(end - 1) === "\\") {
+          end = raw.indexOf(q, end + 1);
+        }
+        if (end < 0) {
+          skipped.push(name); // its value goes on over the next lines
+          inside = q;
+          continue;
+        }
+        value = raw.slice(1, end);
+        if (q === '"') {
+          if (/\\n/.test(value)) {
+            skipped.push(name);
+            continue;
+          }
+          value = value.replace(/\\(["\\$`])/g, "$1");
+        }
+      } else {
+        var hash = raw.search(/\s#/);
+        value = (hash >= 0 ? raw.slice(0, hash) : raw).trim();
+      }
+      rows.push({ name: name, value: value });
+    }
+    return { rows: rows, skipped: skipped };
+  }
+
+  // rowNamed is the row of form whose name is name, listed or new.
+  function rowNamed(form, name) {
+    var trs = form.querySelectorAll("tr");
+    for (var i = 0; i < trs.length; i++) {
+      var was = trs[i].querySelector("input[name^='was.']");
+      var typed = trs[i].querySelector("input[name^='name.']");
+      if ((was && was.value === name) || (typed && typed.value.trim() === name)) {
+        return trs[i];
+      }
+    }
+    return null;
+  }
+
+  // emptyRow is a new row with no name yet, made when there is none.
+  function emptyRow(form) {
+    var news = form.querySelectorAll("tr[data-env-new]");
+    for (var i = 0; i < news.length; i++) {
+      var n = news[i].querySelector("input[name^='name.']");
+      if (n && n.value.trim() === "") {
+        return news[i];
+      }
+    }
+    return addRow(form);
+  }
+
+  // paste puts the rows of a .env file into form and says what it did.
+  function paste(form, text, note) {
+    var got = parseDotenv(text);
+    var added = 0;
+    for (var i = 0; i < got.rows.length; i++) {
+      var r = got.rows[i];
+      var row = rowNamed(form, r.name);
+      if (!row) {
+        row = emptyRow(form);
+        if (!row) {
+          got.skipped.push(r.name);
+          continue;
+        }
+        var n = row.querySelector("input[name^='name.']");
+        n.value = r.name;
+        n.dispatchEvent(new Event("input"));
+      }
+      valueOf(row).value = r.value;
+      added++;
+    }
+    var msg = added + (added === 1 ? " row filled in." : " rows filled in.");
+    if (got.skipped.length > 0) {
+      msg += " Add these by hand: " + got.skipped.join(", ") + ".";
+    }
+    msg += " Check them, then press Save.";
+    note.textContent = msg;
+  }
+
   var forms = document.querySelectorAll("form.env-form");
   for (var f = 0; f < forms.length; f++) {
     (function (form) {
       var trs = form.querySelectorAll("tr");
       for (var r = 0; r < trs.length; r++) {
         wireRow(form, trs[r]);
+      }
+      var box = form.querySelector("[data-env-paste]");
+      if (box) {
+        box.hidden = false;
+        var text = box.querySelector("[data-env-paste-text]");
+        var note = box.querySelector("[data-env-paste-note]");
+        box.querySelector("[data-env-paste-go]").addEventListener("click", function () {
+          paste(form, text.value, note);
+          text.value = "";
+        });
       }
       var add = form.querySelector("[data-env-add]");
       if (add) {

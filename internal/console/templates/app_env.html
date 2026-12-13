@@ -28,15 +28,24 @@ words the script checks with come from the gateway model as data attributes. */}
     <div class="table-wrap"><table class="env-table">
       <tr><th>Name</th><th>Value</th><th>Secret</th><th>Remove</th></tr>
       {{range .Rows}}<tr{{if .New}} data-env-new{{end}}>
-        <td>{{if .New}}<label class="sr-only" for="env-{{$c.Component}}-n{{.Index}}">Name</label><input id="env-{{$c.Component}}-n{{.Index}}" name="name.{{.Index}}" type="text" maxlength="{{$v.MaxName}}" spellcheck="false" autocapitalize="characters" placeholder="NEW_NAME">{{else}}<code>{{.Name}}</code><input type="hidden" name="was.{{.Index}}" value="{{.Name}}">{{end}}</td>
+        <td>{{if .New}}<label class="sr-only" for="env-{{$c.Component}}-n{{.Index}}">Name</label><input id="env-{{$c.Component}}-n{{.Index}}" name="name.{{.Index}}" type="text" maxlength="{{$v.MaxName}}" spellcheck="false" autocapitalize="characters" placeholder="NEW_NAME"{{with .Name}} value="{{.}}"{{end}}>{{else}}<code>{{.Name}}</code><input type="hidden" name="was.{{.Index}}" value="{{.Name}}">{{end}}</td>
         <td>{{if .Secret}}{{with .Status}}<p class="l">{{.}}</p>{{end}}<input name="value.{{.Index}}" type="password" autocomplete="off" aria-label="New value for {{.Name}}" placeholder="Leave empty to keep it">{{else if .New}}<input name="value.{{.Index}}" type="text" aria-label="Value" spellcheck="false">{{else}}<input type="hidden" name="orig.{{.Index}}" value="{{.Value}}"><input name="value.{{.Index}}" type="text" value="{{.Value}}" aria-label="Value of {{.Name}}" spellcheck="false">{{end}}</td>
         <td><label class="check"><input type="checkbox" name="secret.{{.Index}}" value="on"{{if .Secret}} checked{{end}} data-env-secret> <span class="sr-only">Secret</span></label></td>
         <td>{{if not .New}}<label class="check"><input type="checkbox" name="remove.{{.Index}}" value="on"> <span class="sr-only">Remove {{.Name}}</span></label>{{end}}</td>
       </tr>
       {{end}}
     </table></div>
+    {{with .Dropped}}<p class="hint">{{.}}</p>{{end}}
     <p class="help">{{$v.Note}}</p>
     <div class="btn-row"><button type="submit" class="btn">Save</button><button type="button" class="btn btn-ghost btn-sm" data-env-add hidden>Add a row</button></div>
+    <details class="env-paste" data-env-paste hidden>
+      <summary>Paste a .env file</summary>
+      <label for="env-paste-{{.Component}}">Its lines become rows above. The file stays in this browser: nothing is sent until you press Save.</label>
+      <textarea id="env-paste-{{.Component}}" rows="6" spellcheck="false" autocomplete="off" data-env-paste-text></textarea>
+      <div class="btn-row"><button type="button" class="btn btn-secondary btn-sm" data-env-paste-go>Add these rows</button></div>
+      <p class="hint" data-env-paste-note aria-live="polite"></p>
+    </details>
+    <noscript><p class="hint">Pasting a .env file needs JavaScript. Without it, add the rows one by one.</p></noscript>
   </form>{{else}}
   {{if .Rows}}<div class="table-wrap"><table class="env-table">
     <tr><th>Name</th><th>Value</th></tr>
@@ -45,6 +54,18 @@ words the script checks with come from the gateway model as data attributes. */}
   </table></div>{{else}}<p class="calm">No variables yet.</p>{{end}}
   <p class="help">{{$v.Note}}</p>
   <p class="calm">Developers and admins of the team can change these.</p>{{end}}
+  <h3>History</h3>
+  {{if .Versions}}<ol class="env-hist">{{range .Versions}}<li>
+    <p><b>Version {{.Version}}</b>{{with .Who}} · {{.}}{{end}}{{with .When}} · {{.}}{{end}}{{if .Current}} · <span class="pill pill-neutral pill-plain">saved now</span>{{end}}</p>
+    {{with .Note}}<p class="l pre">{{.}}</p>{{end}}
+    <p class="l">{{with .Added}}Added {{.}}. {{end}}{{with .Changed}}Changed {{.}}. {{end}}{{with .Gone}}Removed {{.}}.{{end}}</p>
+    {{if and $v.CanEdit (not .Current)}}<form method="post" action="{{$v.Action}}/use" class="inline">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="component" value="{{$c.Component}}">
+      <input type="hidden" name="version" value="{{.Version}}">
+      <button type="submit" class="btn btn-ghost btn-sm">Use this version</button>
+    </form>{{end}}
+  </li>{{end}}</ol>{{else if .VersionsRead}}<p class="calm">No versions yet.</p>{{else}}<p class="calm">Not known right now.</p>{{end}}
   {{end}}
 </section>
 {{end}}

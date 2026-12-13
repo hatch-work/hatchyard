@@ -33,6 +33,8 @@ const (
 	envWhenStarts  = "It uses these when it starts."
 	envSavedText   = "Saved. Your app uses these from its next restart."
 	envWiredText   = "Added back. Your app loads its settings from its next deploy."
+	envUsedText    = "Saved as a new version. Your app uses it from its next restart."
+	envDroppedText = "Some names weren't added because they can't be used here."
 )
 
 // envBlankRows is how many empty rows the page has for new variables
@@ -71,6 +73,22 @@ type envCard struct {
 	// Reserved is the names the plan sets, for the script's early check.
 	Reserved string
 	State    envState
+	// Versions is the history, newest first; VersionsRead says it was
+	// read.
+	Versions     []envVersionRow
+	VersionsRead bool
+	// Dropped says names asked for in ?names= were left out.
+	Dropped string
+}
+
+// envVersionRow is one version in the history: who made it, when, its
+// note and the names it changed. Current is the saved version, which Use
+// this version does not offer.
+type envVersionRow struct {
+	Version              int
+	Who, When, Note      string
+	Added, Changed, Gone string
+	Current              bool
 }
 
 // envRow is one variable, or an empty row for a new one (New).
@@ -206,8 +224,9 @@ func envStateOf(env gateway.AppEnv, a gateway.App, canEdit bool) envState {
 // plainMinutes is a whole number of minutes in words.
 func plainMinutes(m float64) string { return plural(int(m), "minute", "minutes") }
 
-// envCardOf draws one component's environment.
-func (s *Server) envCardOf(env gateway.AppEnv, a gateway.App, canEdit bool) envCard {
+// envCardOf draws one component's environment, with new rows first for
+// the names in prefill (?names=) that may be added.
+func (s *Server) envCardOf(env gateway.AppEnv, a gateway.App, canEdit bool, prefill []string) envCard {
 	c := envCard{Component: env.Component, Base: env.SavedVersion, Reserved: strings.Join(env.Reserved, " "), State: envStateOf(env, a, canEdit)}
 	now := s.now()
 	for i, v := range env.Vars {
@@ -229,11 +248,71 @@ func (s *Server) envCardOf(env gateway.AppEnv, a gateway.App, canEdit bool) envC
 		c.Rows = append(c.Rows, row)
 	}
 	if canEdit {
-		for i := range envBlankRows {
-			c.Rows = append(c.Rows, envRow{Index: len(env.Vars) + i, New: true})
+		names, dropped := envPrefill(prefill, env)
+		for _, n := range names {
+			c.Rows = append(c.Rows, envRow{Index: len(c.Rows), Name: n, Secret: gateway.IsSecretName(n), New: true})
+		}
+		if dropped {
+			c.Dropped = envDroppedText
+		}
+		for range envBlankRows {
+			c.Rows = append(c.Rows, envRow{Index: len(c.Rows), New: true})
 		}
 	}
 	return c
+}
+
+// envPrefill are the names of ?names= that env may get as new rows: each
+// one the model takes for its plan, not there yet, once, and no more than
+// a component may have. dropped says some were left out.
+func envPrefill(names []string, env gateway.AppEnv) (keep []string, dropped bool) {
+	have := map[string]bool{}
+	for _, v := range env.Vars {
+		have[v.Name] = true
+	}
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		switch {
+		case n == "":
+		case have[n] || gateway.EnvNameProblem(n, env.Reserved) != "" || len(env.Vars)+len(keep) >= gateway.EnvMaxVars:
+			dropped = true
+		default:
+			have[n] = true
+			keep = append(keep, n)
+		}
+	}
+	return keep, dropped
+}
+
+// envPrefillOf is the names ?names= asks to add, comma separated, for the
+// component ?component= names, or the first one; nil for the others.
+func envPrefillOf(q url.Values, comps []string, comp string) []string {
+	want := q.Get("component")
+	if want == "" && len(comps) > 0 {
+		want = comps[0]
+	}
+	raw := q.Get("names")
+	if comp != want || raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	return parts[:min(len(parts), gateway.EnvMaxVars)]
+}
+
+// envVersionsOf is the history as the page draws it, at most
+// gateway.EnvKeepVersions versions.
+func (s *Server) envVersionsOf(vs []gateway.EnvVersion, saved int) []envVersionRow {
+	now := s.now()
+	var out []envVersionRow
+	for _, v := range vs[:min(len(vs), gateway.EnvKeepVersions)] {
+		row := envVersionRow{Version: v.Version, Who: envWho(v.CreatedBy), Note: shorten(v.Note), Current: v.Version == saved,
+			Added: strings.Join(v.Added, ", "), Changed: strings.Join(v.Changed, ", "), Gone: strings.Join(v.Removed, ", ")}
+		if !v.CreatedAt.IsZero() {
+			row.When = agoText(now, v.CreatedAt)
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 // envReadProblem is the card's sentence when a component could not be
@@ -269,6 +348,8 @@ func envNotice(done string) string {
 		return "Saved. " + envWhenStarts
 	case "wired":
 		return envWiredText
+	case "used":
+		return envUsedText
 	}
 	return ""
 }
@@ -291,11 +372,14 @@ func (s *Server) renderEnv(w http.ResponseWriter, r *http.Request, in *Install, 
 		MaxVars: gateway.EnvMaxVars, MaxValue: gateway.EnvMaxValueBytes, MaxName: gateway.EnvMaxNameLen}
 	envs := make([]gateway.AppEnv, len(comps))
 	errs := make([]error, len(comps))
+	versions := make([][]gateway.EnvVersion, len(comps))
+	verrs := make([]error, len(comps))
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
 	var wg sync.WaitGroup
 	for i, comp := range comps {
 		wg.Go(func() { envs[i], errs[i] = c.AppEnv(ctx, a.ID, comp) })
+		wg.Go(func() { versions[i], verrs[i] = c.AppEnvVersions(ctx, a.ID, comp) })
 	}
 	wg.Wait()
 	for i, comp := range comps {
@@ -304,8 +388,11 @@ func (s *Server) renderEnv(w http.ResponseWriter, r *http.Request, in *Install, 
 			s.logFrom(r.Context()).InfoContext(r.Context(), "an app's environment could not be read", "install_id", in.ID, "err", errText(errs[i]))
 			card.Problem = envReadProblem(errs[i])
 		} else {
-			card = s.envCardOf(envs[i], a, canEdit)
+			card = s.envCardOf(envs[i], a, canEdit, envPrefillOf(r.URL.Query(), comps, comp))
 			card.Component = comp
+			if verrs[i] == nil {
+				card.Versions, card.VersionsRead = s.envVersionsOf(versions[i], envs[i].SavedVersion), true
+			}
 		}
 		if len(comps) > 1 {
 			card.Heading = comp
@@ -528,4 +615,28 @@ func (s *Server) appEnvWire(w http.ResponseWriter, r *http.Request, in *Install)
 	}
 	s.audit(stateOf(r).account.ID, "app_env_wired", "stack "+in.InstallID+" app "+a.ID+" component "+comp)
 	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"/env?done=wired", http.StatusSeeOther)
+}
+
+// appEnvUse is POST /installs/{id}/apps/{app}/env/use: Use this version,
+// an earlier version's content saved again as a new version.
+func (s *Server) appEnvUse(w http.ResponseWriter, r *http.Request, in *Install) {
+	c, a, comp, ok := s.loadEnvChange(w, r, in)
+	if !ok {
+		return
+	}
+	version, err := strconv.Atoi(r.PostForm.Get("version"))
+	if err != nil || version < 1 {
+		s.appNotFound(w)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	saved, err := c.UseAppEnvVersion(ctx, a.ID, comp, version, envRequester(r))
+	if err != nil {
+		s.envChangeFailed(w, r, in, c, a, err)
+		return
+	}
+	s.audit(stateOf(r).account.ID, "app_env_used", "stack "+in.InstallID+" app "+a.ID+" component "+comp+
+		" version "+strconv.Itoa(version)+" saved as "+strconv.Itoa(saved.SavedVersion))
+	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"/env?done=used", http.StatusSeeOther)
 }
