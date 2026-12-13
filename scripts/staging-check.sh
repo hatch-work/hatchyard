@@ -14,6 +14,12 @@
 #                              also asks the gateway which release it runs.
 #   STAGING_EXPECTED_VERSION   the release the server should run, such as
 #                              v1.2.3. Needed with STAGING_OPERATOR_KEY_FILE.
+#   STAGING_APPACCOUNTS        optional: 1 also checks that the gateway's personal
+#                              sign-in endpoints (Gitea, Jenkins and the apps)
+#                              answer with the expected shapes. Needs
+#                              STAGING_GATEWAY_URL and STAGING_OPERATOR_KEY_FILE.
+#                              It changes nothing and signs nobody in; the full
+#                              check is the live test TestLiveAppAccounts.
 #
 # It prints one line per check and exits 1 if any check failed.
 
@@ -135,6 +141,79 @@ else
 		fi
 	else
 		printf 'skip  gateway release check (set STAGING_OPERATOR_KEY_FILE and STAGING_EXPECTED_VERSION to run it)\n'
+	fi
+fi
+
+# Personal sign-in (app accounts): the endpoints answer, with the shapes
+# the console reads. Nothing is turned on or off: a POST without "on" is
+# refused with 400 before anything changes.
+if [ "${STAGING_APPACCOUNTS:-}" = 1 ]; then
+	if [ -z "$gateway" ] || [ -z "${STAGING_OPERATOR_KEY_FILE:-}" ]; then
+		bad "personal sign-in checks need STAGING_GATEWAY_URL and STAGING_OPERATOR_KEY_FILE"
+	elif [ ! -r "$STAGING_OPERATOR_KEY_FILE" ]; then
+		bad "cannot read the operator key file $STAGING_OPERATOR_KEY_FILE"
+	else
+		(umask 077 && printf 'Authorization: Bearer %s\n' "$(tr -d ' \r\n' <"$STAGING_OPERATOR_KEY_FILE")" >"$tmp/auth")
+		# state: the personal_signin state in $body, or nothing.
+		state() {
+			tr -d '\n' <"$body" | sed -n 's/.*"personal_signin"[[:space:]]*:[[:space:]]*{[^}]*"state"[[:space:]]*:[[:space:]]*"\([a-z_]*\)".*/\1/p'
+		}
+		for block in gitea jenkins; do
+			code=$(fetch "$gateway/api/bundles/$block" -H "@$tmp/auth")
+			if [ "$code" = 404 ]; then
+				printf 'skip  %s personal sign-in (%s is not installed on this server)\n' "$block" "$block"
+				continue
+			fi
+			if [ "$code" != 200 ]; then
+				expect "gateway /api/bundles/$block" 200 "$code"
+				continue
+			fi
+			st=$(state)
+			case "$st" in
+			off | turning_on | on | turning_off | failed) ok "gateway /api/bundles/$block shows personal sign-in $st" ;;
+			*) bad "gateway /api/bundles/$block answers 200 but has no personal_signin state" ;;
+			esac
+			code=$(fetch "$gateway/api/bundles/$block/signin-settings" -H "@$tmp/auth")
+			if [ "$code" = 200 ] && grep -Eq '"on"[[:space:]]*:[[:space:]]*(true|false)' "$body"; then
+				ok "gateway /api/bundles/$block/signin-settings answers 200 with on"
+			elif [ "$code" = 200 ]; then
+				bad "gateway /api/bundles/$block/signin-settings answers 200 but has no on"
+			else
+				expect "gateway /api/bundles/$block/signin-settings" 200 "$code"
+			fi
+			code=$(fetch "$gateway/api/bundles/$block/personal-signin" -H "@$tmp/auth" -H 'Content-Type: application/json' -X POST -d '{}')
+			if [ "$code" = 400 ] && grep -q '"on"' "$body"; then
+				ok "gateway /api/bundles/$block/personal-signin answers 400 asking for on"
+			else
+				expect "gateway /api/bundles/$block/personal-signin without on" 400 "$code"
+			fi
+		done
+		code=$(fetch "$gateway/api/apps" -H "@$tmp/auth")
+		if [ "$code" != 200 ]; then
+			expect "gateway /api/apps" 200 "$code"
+		else
+			id=$(tr -d '\n' <"$body" | sed -n 's/^[[:space:]]*\[[[:space:]]*{[^[]*"id"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{32\}\)".*/\1/p')
+			if [ -z "$id" ]; then
+				printf 'skip  app personal sign-in (this server has no app)\n'
+			else
+				code=$(fetch "$gateway/api/apps/$id" -H "@$tmp/auth")
+				st=$(state)
+				if [ "$code" = 200 ] && [ -n "$st" ]; then
+					ok "gateway /api/apps/<id> shows personal sign-in $st"
+				elif [ "$code" = 200 ]; then
+					bad "gateway /api/apps/<id> answers 200 but has no personal_signin state"
+				else
+					expect "gateway /api/apps/<id>" 200 "$code"
+				fi
+				code=$(fetch "$gateway/api/apps/$id/personal-signin" -H "@$tmp/auth" -H 'Content-Type: application/json' -X POST -d '{}')
+				if [ "$code" = 400 ] && grep -q '"on"' "$body"; then
+					ok "gateway /api/apps/<id>/personal-signin answers 400 asking for on"
+				else
+					expect "gateway /api/apps/<id>/personal-signin without on" 400 "$code"
+				fi
+			fi
+		fi
+		rm -f "$tmp/auth"
 	fi
 fi
 

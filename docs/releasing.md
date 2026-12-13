@@ -80,8 +80,13 @@ below name them by environment variable.
    metadata) and that `/api/needs` refuses a caller with no sign-in. Without
    `STAGING_GATEWAY_URL` it says "gateway checks skipped"; set it (and
    `STAGING_OPERATOR_KEY_FILE` with `STAGING_EXPECTED_VERSION`) to check a
-   server's gateway too. Every check prints one line; it exits non-zero when
-   any fails. Do not go on until it says "Staging passed every check."
+   server's gateway too. With those two set, `STAGING_APPACCOUNTS=1` also
+   checks that the personal sign-in endpoints answer with the shapes the
+   console reads (`/api/bundles/gitea` and `/api/bundles/jenkins`, their
+   `signin-settings` and `personal-signin`, and one app's); it changes
+   nothing and signs nobody in. Every check prints one line; it exits
+   non-zero when any fails. Do not go on until it says "Staging passed
+   every check."
 4. **Deploy the production console** with the same export and `VERSION`.
    It now pins `vX.Y.Z` for the servers it makes and upgrades.
 5. **Run a test run on production.** As a site admin, open **Test runs** on
@@ -131,6 +136,45 @@ Jenkins controller and the node's container runtime get its CA, and the node
 is pointed at the in-cluster registry by the same code `hatchyard add
 registry` uses on k3s. None of that is needed on a real install. Backups are
 not covered: they need an S3 endpoint over HTTPS that the backup pods trust.
+
+### The live test of personal sign-in
+
+Before a release that touches personal sign-in ("Sign in with Hatchyard"
+inside Open WebUI, Gitea or Jenkins), and after any version bump of those
+apps, run `TestLiveAppAccounts`. It signs real people in to the real apps
+through a real console, the way a browser does, so it needs a throwaway
+server (with a domain, sign-in turned on in the console, and Gitea and
+Jenkins installed) and four console accounts on example.test addresses:
+a team admin, a developer, a contributor, and one person on another team.
+The console has no API to make people, so their ids, emails and passwords
+go in a JSON file outside the repository (its form is at the top of
+`internal/livetest/appaccounts_live_test.go`).
+
+```sh
+HATCHYARD_APPACCT_GATEWAY=https://yard.example.test \
+HATCHYARD_APPACCT_CONSOLE=https://console.example.test \
+HATCHYARD_APPACCT_KEY_FILE=$HOME/.hatch/appacct-key \
+HATCHYARD_APPACCT_PEOPLE=$HOME/.hatch/appacct-people.json \
+  go test -tags live -timeout 90m -run TestLiveAppAccounts ./internal/livetest/ -v
+```
+
+`HATCHYARD_APPACCT_KEY_FILE` holds the server's operator key;
+`HATCHYARD_APPACCT_CA_FILE` optionally names a certificate authority to
+trust as well. Without `HATCHYARD_APPACCT_GATEWAY` the test is skipped.
+
+It installs Open WebUI, turns personal sign-in on for it, Gitea and Jenkins,
+and makes a throwaway repository in `yard`, a throwaway Jenkins job and a
+client key. Then for each app it checks that the admin lands as admin, the
+developer can push (Gitea) and build (Jenkins), the contributor cannot, the
+person from another team is refused, the emergency admin login still works,
+and a role lowered with PATCH roles shows at the next sign-in; for Open
+WebUI also that someone taken off its list is refused and switched off
+inside the app within five minutes. Last it calls the server's own Gitea
+and Jenkins tools, a read and a build. Whatever fails, it then turns
+sign-in off again where it turned it on, puts roles and lists back, deletes
+the app accounts the test people did not have before, the repository, the
+job and the key, and removes Open WebUI with its data. It takes about 30 to
+40 minutes, most of it waiting for installs and restarts.
 
 ## What the workflow publishes
 
