@@ -143,6 +143,9 @@ func CheckClient(c NewClient) error {
 	if strings.HasPrefix(c.ID, doorClientPrefix) {
 		return errors.New("Client ids starting gw- are kept for the front doors of servers, which the console makes itself. Choose another")
 	}
+	if keptAppIDRE.MatchString(c.ID) {
+		return errors.New("Client ids that are a or b followed by digits are kept for the apps on servers, which the console makes itself. Choose another")
+	}
 	if len(c.Name) > maxClientName || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 {
 		return fmt.Errorf("The client name must be plain text of at most %d characters", maxClientName)
 	}
@@ -216,6 +219,15 @@ func NewClientSecret(st *Store, id string, now time.Time) (string, error) {
 	if isDoorClientID(id) {
 		return "", errors.New("A server's front door gets a new secret by itself, with its operator key. Nothing was changed")
 	}
+	if isAppClientID(id) {
+		return "", errors.New("An app's sign-in client gets a new secret only when a team admin asks for one on the app's server. Nothing was changed")
+	}
+	return newClientSecret(st, id, now)
+}
+
+// newClientSecret is NewClientSecret for any client, the console's own
+// included.
+func newClientSecret(st *Store, id string, now time.Time) (string, error) {
 	secret, err := randomToken()
 	if err != nil {
 		return "", err

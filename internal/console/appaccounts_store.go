@@ -1,0 +1,180 @@
+package console
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Per-member app accounts (design: app accounts, phase 1): each app or
+// bundle on a server that turned on personal sign-in has its own sign-in
+// client, and the console keeps the copy of each app's list of people the
+// server last sent, which it checks at every sign-in and refresh.
+
+// appAccountsMigration is migration 54. It comes after doorMigration.
+const appAccountsMigration = `
+-- App sign-in clients (appaccounts_*.go). Each row is the client of one app
+-- (app: its 32-hex id) or one bundle (app: bundle:gitea or bundle:jenkins)
+-- on the server whose gateway is gateway_id, the n of ?install=<n> its door
+-- client calls with. client_id is the row in oauth_clients: a<n> for an
+-- app, n taken from app_client_seq (never used twice, and from 10 on, as a
+-- client id has at least 3 characters), and b<gateway_id>-<bundle> for a
+-- bundle.
+CREATE TABLE app_client_seq (n INTEGER PRIMARY KEY AUTOINCREMENT);
+INSERT INTO sqlite_sequence (name, seq) VALUES ('app_client_seq', 9);
+CREATE TABLE app_clients (
+  client_id  TEXT PRIMARY KEY,
+  gateway_id INTEGER NOT NULL REFERENCES mcp_gateways(id) ON DELETE CASCADE,
+  app        TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (gateway_id, app));
+CREATE TRIGGER app_clients_gone AFTER DELETE ON app_clients
+BEGIN DELETE FROM oauth_clients WHERE id = OLD.client_id; END;
+-- The server's latest copy of who may sign in to each of its apps (PUT
+-- /api/door/people). member_scope is team (every member) or listed (the
+-- members in members_json, a JSON array of account ids, and the team's
+-- admins). roles_json is a JSON object of account id to admin, developer
+-- or reader: a person's role on this app when it is not their team role.
+-- An app with no row here signs nobody in.
+CREATE TABLE app_people (
+  gateway_id   INTEGER NOT NULL REFERENCES mcp_gateways(id) ON DELETE CASCADE,
+  app          TEXT NOT NULL,
+  member_scope TEXT NOT NULL CHECK (member_scope IN ('team','listed')),
+  members_json TEXT NOT NULL DEFAULT '[]',
+  roles_json   TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY (gateway_id, app));
+-- The version of the copy last taken from each server; an older one is
+-- refused.
+CREATE TABLE app_people_version (
+  gateway_id INTEGER PRIMARY KEY REFERENCES mcp_gateways(id) ON DELETE CASCADE,
+  version    INTEGER NOT NULL);
+`
+
+const (
+	// bundlePrefix starts the app value of a bundle: bundle:gitea.
+	bundlePrefix = "bundle:"
+	// appClientName is the name an app's sign-in client is stored with.
+	appClientName = "An app on your team's server"
+)
+
+// appBundles are the bundles that may have a sign-in client.
+var appBundles = []string{"gitea", "jenkins"}
+
+var (
+	// appClientRE is an app's or a bundle's sign-in client id.
+	appClientRE = regexp.MustCompile(`^(a[1-9][0-9]{0,17}|b[1-9][0-9]{0,17}-(gitea|jenkins))$`)
+	// appIDRE is an app's id on its server.
+	appIDRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	// keptAppIDRE is every id `client add` may not take, as an app's or a
+	// bundle's client might one day have it.
+	keptAppIDRE = regexp.MustCompile(`^(a[0-9]+|b[0-9]+-.*)$`)
+)
+
+// isAppClientID says whether id is an app's or a bundle's sign-in client.
+func isAppClientID(id string) bool { return appClientRE.MatchString(id) }
+
+// isFirstPartyClientID says whether id is a client the console makes for
+// a team's server: its front door, or one of its apps.
+func isFirstPartyClientID(id string) bool { return isDoorClientID(id) || isAppClientID(id) }
+
+// appValueOK says whether app names an app (32 lower-case hex) or a bundle
+// that may have a sign-in client.
+func appValueOK(app string) bool {
+	if appIDRE.MatchString(app) {
+		return true
+	}
+	b, ok := strings.CutPrefix(app, bundlePrefix)
+	return ok && slices.Contains(appBundles, b)
+}
+
+// bundleClientID is the client id of bundle app (bundle:<name>) on gateway
+// gatewayID, or "" for an app.
+func bundleClientID(gatewayID int64, app string) string {
+	b, ok := strings.CutPrefix(app, bundlePrefix)
+	if !ok {
+		return ""
+	}
+	return "b" + strconv.FormatInt(gatewayID, 10) + "-" + b
+}
+
+// appClientRow is one row of app_clients.
+type appClientRow struct {
+	ClientID  string
+	GatewayID int64
+	App       string
+	CreatedAt time.Time
+}
+
+// appClientOf is the client of app on gateway gatewayID, or ErrNotFound.
+func (s *Store) appClientOf(gatewayID int64, app string) (appClientRow, error) {
+	var r appClientRow
+	var created string
+	err := s.db.QueryRow(`SELECT client_id, gateway_id, app, created_at FROM app_clients WHERE gateway_id = ? AND app = ?`, gatewayID, app).
+		Scan(&r.ClientID, &r.GatewayID, &r.App, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return appClientRow{}, ErrNotFound
+	}
+	if err != nil {
+		return appClientRow{}, err
+	}
+	r.CreatedAt = parseTS(created)
+	return r, nil
+}
+
+// errBadAppClientID is an app client id that would not be one.
+var errBadAppClientID = errors.New("the app's sign-in client id would not be valid")
+
+// putAppClient makes the sign-in client of app on gateway gatewayID with
+// the secret whose hash is secretHash and the redirect addresses uris, or,
+// when it already exists, sets its redirect addresses and turns it on,
+// keeping its id and secret. It reports the id and whether it was made now.
+func (s *Store) putAppClient(gatewayID int64, app, secretHash string, uris []string, now time.Time) (string, bool, error) {
+	b, err := json.Marshal(nonNil(uris))
+	if err != nil {
+		return "", false, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", false, err
+	}
+	defer tx.Rollback()
+	var id string
+	err = tx.QueryRow(`SELECT client_id FROM app_clients WHERE gateway_id = ? AND app = ?`, gatewayID, app).Scan(&id)
+	switch {
+	case err == nil:
+		if err := oneRow(tx.Exec(`UPDATE oauth_clients SET redirect_uris = ?, disabled = 0 WHERE id = ?`, string(b), id)); err != nil {
+			return "", false, err
+		}
+		return id, false, tx.Commit()
+	case !errors.Is(err, sql.ErrNoRows):
+		return "", false, err
+	}
+	id = bundleClientID(gatewayID, app)
+	if id == "" {
+		res, err := tx.Exec(`INSERT INTO app_client_seq DEFAULT VALUES`)
+		if err != nil {
+			return "", false, err
+		}
+		n, err := res.LastInsertId()
+		if err != nil {
+			return "", false, err
+		}
+		id = "a" + strconv.FormatInt(n, 10)
+	}
+	if !isAppClientID(id) || !slugRE.MatchString(id) {
+		return "", false, errBadAppClientID
+	}
+	if _, err := tx.Exec(`INSERT INTO oauth_clients (id, name, secret_hash, redirect_uris, logout_uris, after_signup_uri, dev, created_at)
+		VALUES (?, ?, ?, ?, '[]', '', 0, ?)`, id, appClientName, secretHash, string(b), ts(now)); err != nil {
+		return "", false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO app_clients (client_id, gateway_id, app, created_at) VALUES (?, ?, ?, ?)`, id, gatewayID, app, ts(now)); err != nil {
+		return "", false, err
+	}
+	return id, true, tx.Commit()
+}
