@@ -157,6 +157,8 @@ func (g *Gateway) RestartApp(ctx context.Context, keyName, id string) error {
 	g.appControlAudit(ctx, keyName, "apps.restart", a, err)
 	if err == nil {
 		g.appLog(g.sleepLog(), "restart", a).InfoContext(ctx, "restart: restarting an app", "by", keyName)
+		// Its new pods take the settings written now (env.go).
+		g.noteRestart(ctx, a)
 	}
 	return err
 }

@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
@@ -21,8 +23,8 @@ const (
 )
 
 var (
-	// secretKeyWords are the words in a key name that mark its value secret.
-	secretKeyWords     = map[string]bool{"token": true, "secret": true, "password": true, "passwd": true, "authorization": true, "cookie": true, "key": true, "apikey": true, "auth": true, "credential": true, "credentials": true, "secrets": true}
+	// The words in a key name that mark its value secret are
+	// model.SecretKeyWords, the list environment variables share.
 	secretValuePattern = regexp.MustCompile(`^(hy_|ghp_|github_pat_|sk-|sk_live_|sk_test_|rk_live_|xox[abps]-|eyJ[A-Za-z0-9_-]{10,}\.)`)
 	// urlUserinfo is the user name and password a URL may carry, as in
 	// https://ana:secret@git.example.com/: everything from the scheme's
@@ -51,14 +53,43 @@ var toolSecretArgs = map[string][]string{
 	"templates.install": {"inputs"},
 }
 
-// SummarizeCall is Summarize for a call of tool: its secret arguments
-// (toolSecretArgs) are redacted too. Every audit row of a tool call is
-// made with it, also for a call that is refused before the tool runs.
-func SummarizeCall(tool string, args json.RawMessage) string {
-	return summarize(args, toolSecretArgs[tool])
+// toolSecretFlagArgs names, per built-in tool, the argument that maps
+// variable names to {"value", "secret"} entries (env.set): each value is
+// redacted unless its entry says secret false and its name is not secret
+// by default (model.IsSecretName). An entry with no flag may be a secret
+// already, so it is redacted too.
+var toolSecretFlagArgs = map[string]string{
+	EnvSetTool: "set",
 }
 
-func summarize(args json.RawMessage, secret []string) string {
+// SummarizeCall is Summarize for a call of tool: its secret arguments
+// (toolSecretArgs, toolSecretFlagArgs) are redacted too. Every audit row
+// of a tool call is made with it, also for a call that is refused before
+// the tool runs.
+func SummarizeCall(tool string, args json.RawMessage) string {
+	return summarize(args, toolSecretArgs[tool], toolSecretFlagArgs[tool])
+}
+
+// redactByFlag redacts the values of the entries under m[arg] that are,
+// or may be, secret.
+func redactByFlag(m map[string]any, arg string) {
+	entries, _ := m[arg].(map[string]any)
+	for name, x := range entries {
+		e, ok := x.(map[string]any)
+		if !ok {
+			entries[name] = "[redacted]"
+			continue
+		}
+		if _, has := e["value"]; !has {
+			continue
+		}
+		if secret, flagged := e["secret"].(bool); !flagged || secret || model.IsSecretName(name) {
+			e["value"] = "[redacted]"
+		}
+	}
+}
+
+func summarize(args json.RawMessage, secret []string, flagged ...string) string {
 	if len(bytes.TrimSpace(args)) == 0 {
 		return ""
 	}
@@ -67,6 +98,11 @@ func summarize(args json.RawMessage, secret []string) string {
 		return "[invalid json]"
 	}
 	if m, ok := v.(map[string]any); ok {
+		for _, arg := range flagged {
+			if arg != "" {
+				redactByFlag(m, arg)
+			}
+		}
 		for _, k := range secret {
 			switch x := m[k].(type) {
 			case nil:
@@ -123,7 +159,7 @@ func secretKey(key string) bool {
 	}
 	flush()
 	for _, p := range parts {
-		if secretKeyWords[p] {
+		if slices.Contains(model.SecretKeyWords, p) {
 			return true
 		}
 	}

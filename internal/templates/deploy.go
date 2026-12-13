@@ -14,6 +14,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/ingress"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
@@ -57,6 +58,12 @@ func BuiltRequest(size string) (cpu, memory string, ok bool) {
 	return sz.request, sz.memRequest, ok
 }
 
+// The workload's file in a built component's deploy folder.
+const (
+	DeploymentFile = "deployment.yaml"
+	RolloutFile    = "rollout.yaml"
+)
+
 // tmpLimit caps each writable empty folder, so a pod cannot fill the
 // node's disk through one.
 const tmpLimit = "256Mi"
@@ -73,7 +80,8 @@ const tmpLimit = "256Mi"
 // capability dropped, sized ephemeral storage and empty folders, readiness
 // and liveness checks. It reads its settings from the Secret
 // <component>-env, written on the box (optional, so a component with
-// nothing wired still starts).
+// nothing wired still starts), then the team's own variables from
+// <component>-vars (optional until the first is saved).
 func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, error) {
 	if !c.Built() {
 		return nil, fmt.Errorf("component %s is not built", c.Name)
@@ -137,10 +145,16 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 			EnableServiceLinks:           ptr.To(false),
 			SecurityContext:              podSec,
 			Containers: []corev1.Container{{
-				Name:    c.Name,
-				Image:   in.Image,
-				Ports:   ports,
-				EnvFrom: []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: c.Name + "-env"}, Optional: ptr.To(true)}}},
+				Name:  c.Name,
+				Image: in.Image,
+				Ports: ports,
+				EnvFrom: []corev1.EnvFromSource{
+					{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: c.Name + "-env"}, Optional: ptr.To(true)}},
+					// The team's own variables (Environment): optional
+					// until the first one is saved, when Hatchyard
+					// commits optional: false here.
+					{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: model.EnvSecretName(c.Name)}, Optional: ptr.To(true)}},
+				},
 				SecurityContext: &corev1.SecurityContext{
 					Privileged:               ptr.To(false),
 					AllowPrivilegeEscalation: ptr.To(false),
@@ -187,12 +201,12 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 	md := map[string]any{"name": app, "labels": anyMap(labels)}
 	strategy := t.Pipeline.StrategyOrDefault()
 	spec := map[string]any{"replicas": replicas, "revisionHistoryLimit": 3, "selector": map[string]any{"matchLabels": sel}, "template": tm}
-	workload := "deployment.yaml"
+	workload := DeploymentFile
 	obj := map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": md, "spec": spec}
 	switch {
 	case worker:
 	case strategy == "bluegreen":
-		workload = "rollout.yaml"
+		workload = RolloutFile
 		obj["apiVersion"], obj["kind"] = "argoproj.io/v1alpha1", "Rollout"
 		spec["strategy"] = map[string]any{"blueGreen": map[string]any{
 			"activeService": app, "previewService": app + "-preview",

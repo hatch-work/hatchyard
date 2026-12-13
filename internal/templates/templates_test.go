@@ -2,6 +2,7 @@ package templates_test
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -266,6 +267,12 @@ func TestWebsitePlan(t *testing.T) {
 			t.Errorf("rollout lacks %q:\n%s", s, rf)
 		}
 	}
+	// A new install loads the part's own environment Secret, optional
+	// until its first variable is saved (the gateway then commits
+	// optional: false).
+	if !regexp.MustCompile(`name: web-vars\n\s+optional: true\n`).MatchString(rf) || strings.Count(rf, "optional: true") != 2 {
+		t.Errorf("rollout does not load web-vars as optional:\n%s", rf)
+	}
 	hs := p.Steps[6].Hosts
 	if hs == nil || hs.Service != "acme" || hs.Namespace != "app-acme" || len(hs.Hosts) != 1 || hs.Hosts[0] != "www.acme.example" ||
 		!strings.Contains(hs.Ingresses, "host: www.acme.example") || !strings.Contains(hs.Ingresses, "kind: Ingress") {
@@ -300,6 +307,13 @@ func TestWebAppPostgresPlan(t *testing.T) {
 	env := cs.Env[0]
 	if env.Secret != "web-env" || env.Env["DATABASE_URL"] != "${dep.db.url}" || env.Env["PUBLIC_URL"] != "https://guests.d.example" {
 		t.Fatalf("env %+v", env)
+	}
+	// The names the plan sets are the part's reserved names.
+	if got := strings.Join(tp.WiredEnvNames("web"), " "); !strings.Contains(got, "DATABASE_URL") || !strings.Contains(got, "PUBLIC_URL") {
+		t.Fatalf("wired names %s", got)
+	}
+	if bc := tp.BuiltComponents(); len(bc) != 1 || bc[0].Name != "web" || tp.DeployDir("web") != "deploy" {
+		t.Fatalf("built %+v dir %s", bc, tp.DeployDir("web"))
 	}
 }
 

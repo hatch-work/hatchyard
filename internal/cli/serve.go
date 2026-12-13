@@ -237,6 +237,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if err := g.RegisterBundle(ctx, gateway.TemplatesBundle(g)); err != nil {
 		return fail(io, fmt.Errorf("the built-in templates tools could not be registered: %v", err))
 	}
+	if err := g.RegisterBundle(ctx, gateway.EnvBundle(g)); err != nil {
+		return fail(io, fmt.Errorf("the built-in env tools could not be registered: %v", err))
+	}
 	if *devFake {
 		if err := g.RegisterBundle(ctx, fake.Bundle()); err != nil {
 			return fail(io, err)

@@ -243,10 +243,11 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 			return map[string]any{"commit": map[string]any{"id": h[0], "message": h[1]}}, nil
 		}),
 		f.tool("gitea.repo_get_contents", func(a map[string]any) (any, error) {
-			if _, ok := f.files[str(a, "owner")+"/"+str(a, "repo")][str(a, "filepath")]; !ok {
+			data, ok := f.files[str(a, "owner")+"/"+str(a, "repo")][str(a, "filepath")]
+			if !ok {
 				return nil, &UpstreamError{Status: 404, Body: "not found"}
 			}
-			return map[string]any{"type": "file", "sha": strings.Repeat("c", 40)}, nil
+			return map[string]any{"type": "file", "sha": strings.Repeat("c", 40), "content": base64.StdEncoding.EncodeToString(data)}, nil
 		}),
 		f.tool("gitea.repo_change_files", func(a map[string]any) (any, error) {
 			full := str(a, "owner") + "/" + str(a, "repo")

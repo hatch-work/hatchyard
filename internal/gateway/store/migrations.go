@@ -497,4 +497,48 @@ CREATE TABLE bundle_accounts (
 ALTER TABLE scans ADD COLUMN vulns_json TEXT;
 ALTER TABLE scans ADD COLUMN vulns_truncated INTEGER NOT NULL DEFAULT 0;
 `,
+	`
+-- Environment of built components (gateway/env.go). Every save is a new,
+-- immutable version: vars_sealed is the whole set sealed under the master
+-- key, bound to app, component and version; names_json the names, secret
+-- flags, plain values and who set each when (never a secret's value); mac
+-- the set's keyed HMAC (model.EnvMAC). app_env_state is where each
+-- component stands: saved, written to its Secret by the agent, used by
+-- the last restart, and whether its deploy file reads it.
+CREATE TABLE app_env_versions (
+  app_id      TEXT NOT NULL,
+  component   TEXT NOT NULL,
+  version     INTEGER NOT NULL,
+  created_at  TEXT NOT NULL,
+  created_by  TEXT NOT NULL DEFAULT '',
+  note        TEXT NOT NULL DEFAULT '',
+  vars_sealed BLOB NOT NULL,
+  names_json  TEXT NOT NULL,
+  mac         TEXT NOT NULL,
+  PRIMARY KEY (app_id, component, version)
+);
+CREATE TABLE app_env_state (
+  app_id            TEXT NOT NULL,
+  component         TEXT NOT NULL,
+  saved_version     INTEGER NOT NULL DEFAULT 0,
+  written_version   INTEGER NOT NULL DEFAULT 0,
+  written_mac       TEXT NOT NULL DEFAULT '',
+  written_at        TEXT NOT NULL DEFAULT '',
+  restarted_version INTEGER NOT NULL DEFAULT 0,
+  read_ok           INTEGER NOT NULL DEFAULT 0,
+  read_checked      INTEGER NOT NULL DEFAULT 0,
+  wired_at          TEXT NOT NULL DEFAULT '',
+  failures          INTEGER NOT NULL DEFAULT 0,
+  problem           TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (app_id, component)
+);
+-- The team's settings the console sends (PUT /api/team-settings), whole.
+CREATE TABLE team_settings (
+  one           INTEGER PRIMARY KEY CHECK (one = 1),
+  version       INTEGER NOT NULL,
+  content_hash  TEXT NOT NULL,
+  settings_json TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
+);
+`,
 }

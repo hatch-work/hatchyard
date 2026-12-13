@@ -170,7 +170,17 @@ func runAgent(args []string, io IO) int {
 		return 0
 	}
 	a.ensureNoSSHPasswords(ctx)
+	// The apps' environment Secrets are kept beside the install loop
+	// (agent_env.go), so a save is written while an install runs.
+	envCtx, stopEnv := context.WithCancel(ctx)
+	envDone := make(chan struct{})
+	go func() {
+		defer close(envDone)
+		a.runEnv(envCtx)
+	}()
 	a.loop(ctx)
+	stopEnv()
+	<-envDone
 	a.afterLoop(ctx)
 	if a.restartInto != "" && ctx.Err() == nil {
 		return a.restart(io, args, stop, shutdown)

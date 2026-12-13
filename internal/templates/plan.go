@@ -847,6 +847,47 @@ func sortPlatform(names []string) {
 
 var strategyTitle = map[string]string{"bluegreen": "blue/green", "recreate": "replace in place"}
 
+// BuiltComponents are the template's built components, in its order:
+// the ones with an environment of their own (Environment).
+func (t *Template) BuiltComponents() []Component { return t.builtComponents() }
+
+// DeployDir is the folder of the built component's deploy files in the
+// install's repository, as the plan writes it.
+func (t *Template) DeployDir(component string) string {
+	built := t.builtComponents()
+	for _, c := range built {
+		if c.Name == component {
+			return deployDir(c, len(built))
+		}
+	}
+	return ""
+}
+
+// WiredEnvNames are the names the plan writes into component's Secret
+// <component>-env, sorted: its wiring and its credentials' variables. No
+// variable of the team's may take one.
+func (t *Template) WiredEnvNames(component string) []string {
+	set := map[string]bool{}
+	for _, key := range t.WiringOrder {
+		if parts := strings.SplitN(key, ".", 3); len(parts) == 3 && parts[0] == component && parts[1] == "env" {
+			set[parts[2]] = true
+		}
+	}
+	for _, cr := range t.Credentials {
+		if cr.For == component {
+			for v := range cr.Env {
+				set[v] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for n := range set {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (t *Template) builtComponents() []Component {
 	var out []Component
 	for _, c := range t.Components {

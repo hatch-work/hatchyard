@@ -204,6 +204,8 @@ type Gateway struct {
 	// bg counts the goroutines the gateway starts on its own
 	// (goBackground); WaitBackground waits for them.
 	bg sync.WaitGroup
+	// The environment of built components (env.go).
+	env envRuntime
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.

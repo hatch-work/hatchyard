@@ -7,9 +7,9 @@ package model
 // sides check lives here, once.
 
 import (
-	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -81,32 +81,53 @@ func IsSecretName(name string) bool {
 
 // envShownName is name as a sentence shows it: at most 40 characters.
 func envShownName(name string) string {
-	if r := []rune(name); len(r) > 40 {
-		return string(r[:40]) + "…"
+	if r := []rune(name); len(r) > EnvShownNameLen {
+		return string(r[:EnvShownNameLen]) + "…"
 	}
 	return name
+}
+
+// EnvShownNameLen is how much of a name a sentence shows before "…".
+const EnvShownNameLen = 40
+
+// EnvNameTexts are EnvNameProblem's sentences by kind, with {name} (the
+// name as shown), {max} (EnvMaxNameLen), {upper} (the name in capitals)
+// and {prefix} (the reserved prefix) to fill in. A page's script that
+// checks names before a save uses these same sentences.
+var EnvNameTexts = map[string]string{
+	"empty":    "Give each variable a name.",
+	"long":     "{name} is too long: a name has at most {max} characters.",
+	"lower":    "{name} has lower-case letters. Names use capital letters, digits and _, for example {upper}.",
+	"bad":      "{name} can't be a name. Names use capital letters, digits and _, and don't start with a digit.",
+	"reserved": "{name} is set by Hatchyard for this app, so it can't be set here.",
+	"prefix":   "{name} starts with {prefix}, which Hatchyard keeps for itself.",
+}
+
+// envNameText is the sentence of kind for name.
+func envNameText(kind, name, prefix string) string {
+	return strings.NewReplacer("{name}", envShownName(name), "{max}", strconv.Itoa(EnvMaxNameLen),
+		"{upper}", envShownName(strings.ToUpper(name)), "{prefix}", prefix).Replace(EnvNameTexts[kind])
 }
 
 // EnvNameProblem is why name can't be a variable of a component whose plan
 // reserves the names in reserved, as a plain sentence naming it, or "" when
 // it can. EnvReservedNames and EnvReservedPrefixes always count.
 func EnvNameProblem(name string, reserved []string) string {
-	shown := envShownName(name)
 	switch {
 	case name == "":
-		return "Give each variable a name."
+		return envNameText("empty", name, "")
 	case len(name) > EnvMaxNameLen:
-		return fmt.Sprintf("%s is too long: a name has at most %d characters.", shown, EnvMaxNameLen)
+		return envNameText("long", name, "")
 	case !envNameRE.MatchString(name) && envNameRE.MatchString(strings.ToUpper(name)):
-		return fmt.Sprintf("%s has lower-case letters. Names use capital letters, digits and _, for example %s.", shown, envShownName(strings.ToUpper(name)))
+		return envNameText("lower", name, "")
 	case !envNameRE.MatchString(name):
-		return fmt.Sprintf("%s can't be a name. Names use capital letters, digits and _, and don't start with a digit.", shown)
+		return envNameText("bad", name, "")
 	case slices.Contains(EnvReservedNames, name) || slices.Contains(reserved, name):
-		return fmt.Sprintf("%s is set by Hatchyard for this app, so it can't be set here.", shown)
+		return envNameText("reserved", name, "")
 	}
 	for _, p := range EnvReservedPrefixes {
 		if strings.HasPrefix(name, p) {
-			return fmt.Sprintf("%s starts with %s, which Hatchyard keeps for itself.", shown, p)
+			return envNameText("prefix", name, p)
 		}
 	}
 	return ""

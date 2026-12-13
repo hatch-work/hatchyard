@@ -182,3 +182,12 @@ func IsSecretName(name string) bool { return model.IsSecretName(name) }
 func EnvNameProblem(name string, reserved []string) string {
 	return model.EnvNameProblem(name, reserved)
 }
+
+// The environment on the box: what the gateway and the agent send each
+// other (model/env_runtime.go).
+type (
+	EnvWorkItem = model.EnvWorkItem
+	EnvWork     = model.EnvWork
+	EnvValues   = model.EnvValues
+	EnvReport   = model.EnvReport
+)

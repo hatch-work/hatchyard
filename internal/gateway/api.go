@@ -59,6 +59,7 @@ func (g *Gateway) newAPI() http.Handler {
 	mux.HandleFunc("GET /api/installs/next", g.apiNextInstall)
 	mux.HandleFunc("PATCH /api/installs/{id}", g.apiReportInstall)
 	g.registerAppRoutes(mux)
+	g.registerEnvRoutes(mux)
 	g.registerTemplateRoutes(mux)
 	g.registerBackupAPI(mux)
 	// Operator keys only: not observer routes.
@@ -95,9 +96,15 @@ var observerRoutes = map[string]bool{
 	"GET /api/install":      true,
 }
 
+// observerAppReads are the reads of one app an observer key may make, by
+// what follows /api/apps/<32 hex>: its traffic (counts and times only),
+// and its environment's names and history (env.go answers an observer no
+// value, plain or secret). An app's log is not: it can hold customer
+// data.
+var observerAppReads = []string{"/traffic", "/env", "/env/versions"}
+
 // observerAllowed says an observer key may make r: one of observerRoutes,
-// or an app's traffic (GET /api/apps/<32 hex>/traffic), which is counts
-// and times only. An app's log is not: it can hold customer data.
+// or one of observerAppReads.
 func observerAllowed(r *http.Request) bool {
 	if observerRoutes[r.Method+" "+r.URL.Path] || signinBundleRead(r) {
 		return true
@@ -105,12 +112,16 @@ func observerAllowed(r *http.Request) bool {
 	if r.Method != http.MethodGet {
 		return false
 	}
-	id, ok := strings.CutPrefix(r.URL.Path, "/api/apps/")
+	rest, ok := strings.CutPrefix(r.URL.Path, "/api/apps/")
 	if !ok {
 		return false
 	}
-	id, ok = strings.CutSuffix(id, "/traffic")
-	return ok && appIDRe.MatchString(id)
+	for _, read := range observerAppReads {
+		if id, ok := strings.CutSuffix(rest, read); ok && appIDRe.MatchString(id) {
+			return true
+		}
+	}
+	return false
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

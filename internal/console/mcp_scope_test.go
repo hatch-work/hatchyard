@@ -7,6 +7,18 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
+// env:read goes to every role; env:write, which saves an app's
+// environment, to admins and developers only.
+func TestEnvRoleGrants(t *testing.T) {
+	bundles := []gateway.Bundle{gateway.EnvBundle(nil)}
+	for role, write := range map[Role]bool{RoleAdmin: true, RoleDeveloper: true, RoleContributor: false} {
+		got := roleGrants(role, bundles)
+		if !slices.Contains(got, "env:read") || slices.Contains(got, "env:write") != write {
+			t.Errorf("%s: %v", role, got)
+		}
+	}
+}
+
 // sites:publish commits to a site's main branch and starts its build: an
 // admin's and a developer's token carry it, a contributor's never does.
 func TestSitesPublishRoleGrants(t *testing.T) {

@@ -2,8 +2,11 @@ package gateway
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"errors"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/seal"
 )
@@ -26,6 +29,9 @@ func LoadMasterKey(path string) ([]byte, error) { return seal.LoadMasterKey(path
 type Secrets struct {
 	store  *store.Store
 	sealer *seal.Sealer
+	// envMACKey is the key of every environment's model.EnvMAC, derived
+	// from the master key (model.EnvMACInfo).
+	envMACKey []byte
 }
 
 // NewSecrets wraps the store with a 32-byte master key.
@@ -34,7 +40,11 @@ func NewSecrets(s *store.Store, key []byte) (*Secrets, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Secrets{store: s, sealer: sealer}, nil
+	macKey, err := hkdf.Key(sha256.New, key, nil, model.EnvMACInfo, sha256.Size)
+	if err != nil {
+		return nil, err
+	}
+	return &Secrets{store: s, sealer: sealer, envMACKey: macKey}, nil
 }
 
 func aad(bundle, name string) []byte { return []byte(bundle + "/" + name) }

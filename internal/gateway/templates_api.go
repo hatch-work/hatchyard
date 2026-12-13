@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/templates"
 	"github.com/hatch-work/hatchyard/internal/upload"
 )
@@ -50,6 +51,9 @@ var uploadRoutes = map[string]bool{
 func bodyCap(r *http.Request) int64 {
 	if uploadRoutes[r.Method+" "+r.URL.Path] {
 		return upload.MaxBody
+	}
+	if envPatchRoute(r) {
+		return max(MaxRequestBody, model.EnvMaxPatchBody)
 	}
 	return MaxRequestBody
 }

@@ -7,6 +7,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // appKind is one kind of object the engine makes in an app namespace: how
@@ -157,12 +159,19 @@ func appSelector(appID string) string {
 	return ManagedByLabel + "=hatchyard," + AppIDLabel + "=" + appID
 }
 
-// deleteAppObjects deletes the app's objects of every kind, except those
-// keep names ("<Kind>/<name>"). It returns what it deleted.
-func (k *Kube) deleteAppObjects(ctx context.Context, ns, appID string, keep map[string]bool) ([]string, error) {
+// pruneSelector selects what a render may drop: the app's objects less
+// the team's own variables (model.EnvOwnerLabel), which only the agent's
+// environment write makes and a template run never renders.
+func pruneSelector(appID string) string {
+	return appSelector(appID) + "," + model.EnvOwnerLabel + "!=" + model.EnvOwnerValue
+}
+
+// deleteAppObjects deletes the app's objects of every kind sel selects,
+// except those keep names ("<Kind>/<name>"). It returns what it deleted.
+func (k *Kube) deleteAppObjects(ctx context.Context, ns, sel string, keep map[string]bool) ([]string, error) {
 	var gone []string
 	for _, kind := range k.appKinds() {
-		names, err := kind.list(ctx, ns, appSelector(appID))
+		names, err := kind.list(ctx, ns, sel)
 		if err != nil {
 			return gone, fmt.Errorf("could not list the app's %s objects in namespace %s: %w", kind.kind, ns, err)
 		}
@@ -195,7 +204,7 @@ func (k *Kube) RemoveApp(ctx context.Context, ns, appID string, purge bool) (kep
 	if purge {
 		return false, k.DeleteNamespace(ctx, ns)
 	}
-	if _, err := k.deleteAppObjects(ctx, ns, appID, nil); err != nil {
+	if _, err := k.deleteAppObjects(ctx, ns, appSelector(appID), nil); err != nil {
 		return false, err
 	}
 	return true, k.markKept(ctx, ns, appID)
@@ -203,13 +212,14 @@ func (k *Kube) RemoveApp(ctx context.Context, ns, appID string, purge bool) (kep
 
 // PruneApp deletes the app's objects an upgrade no longer renders. keep
 // names every rendered object as "<Kind>/<name>". Only objects labelled
-// with this app id are looked at, and volumes are never pruned.
+// with this app id are looked at; volumes and the team's own variables
+// (<component>-vars) are never pruned.
 func (k *Kube) PruneApp(ctx context.Context, ns, appID string, keep map[string]bool) ([]string, error) {
 	found, err := k.ownedNamespace(ctx, ns, appID)
 	if err != nil || !found {
 		return nil, err
 	}
-	return k.deleteAppObjects(ctx, ns, appID, keep)
+	return k.deleteAppObjects(ctx, ns, pruneSelector(appID), keep)
 }
 
 // markKept labels the app's volumes and its namespace as kept data. It

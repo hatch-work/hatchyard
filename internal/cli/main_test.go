@@ -40,6 +40,9 @@ func TestMain(m *testing.M) {
 	newConnsEnv = func(string) (*connsEnv, error) {
 		return nil, errors.New("connection counts do not run in tests")
 	}
+	newEnvAgentEnv = func(string) (*envAgentEnv, error) {
+		return nil, errors.New("environment settings are not kept in tests")
+	}
 	newRetireEnv = func(string, string, string) (*retireEnv, error) {
 		return nil, errors.New("shared databases are not retired in tests")
 	}

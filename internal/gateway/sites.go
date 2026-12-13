@@ -360,6 +360,10 @@ type siteAnswer struct {
 	URLs    []string    `json:"urls"`
 	Done    bool        `json:"done"`
 	Message string      `json:"message"`
+	// Warnings are what the change may break but was not refused for,
+	// such as a deploy file that no longer loads the site's settings
+	// (env_wire.go).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // holdsGrants reports whether key holds every one of grants.
@@ -411,11 +415,14 @@ func (g *Gateway) sitesPublish(ctx context.Context, name string, changes []siteC
 	start := time.Now()
 	g.audit(ctx, keyName, SitesPublishTool, fmt.Sprintf(`{"app":%q,"name":%q,"repo":%q,"commit":%q,"files":%d}`, a.ID, a.Name, tg.full(), sha, len(changes)), StatusOK, "")
 	ans := siteAnswer{App: a.Name, Repo: tg.full(), Branch: branch, Commit: sha, URLs: a.URLs(),
-		Deploy: siteDeploy{State: "waiting", Applications: tg.apps}}
+		Deploy: siteDeploy{State: "waiting", Applications: tg.apps}, Warnings: g.envDeployWarnings(a, s.tmpl, changes)}
 	if ans.URLs == nil {
 		ans.URLs = []string{}
 	}
 	g.followPublish(ctx, keyName, tg, branch, start, &ans)
+	for _, w := range ans.Warnings {
+		ans.Message += " " + w
+	}
 	return json.Marshal(ans)
 }
 

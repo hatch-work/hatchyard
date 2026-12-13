@@ -241,6 +241,17 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
   addresses open for things that cannot sign in, such as a status page's
   badges or a form's webhooks.
 - **Scans:** read the newest scan of a repository and its findings.
+- **Environment** (`env:read`, `env:write`): the variables a website's
+  built app reads when it runs. `env.list` (`{"app": "acme"}`) shows their
+  names, plain values and which are secret (a secret's value is never
+  shown), and `env.versions` the history of saves. With `env:write`,
+  `env.set` (`{"app": "acme", "base_version": 3, "set": {"SITE_TITLE":
+  {"value": "Acme"}}, "remove": []}`) saves a new version and `env.use`
+  saves an earlier one again. A save is on the server at once; the running
+  app takes it at its next restart (`apps.restart`), which is never done
+  for you. Unless a team admin allows it in the console, a secret's value
+  can't be sent from an AI chat: add the name alone, and paste the value in
+  the console under Environment. Contributors have `env:read` only.
 - **Gateway:** `hatchyard.installed` lists the installed building blocks and your tools;
   `hatchyard.where` says where things live (see above).
 - **Sites** (`sites:publish`): `sites.publish` commits a change to a website,
