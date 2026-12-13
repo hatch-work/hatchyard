@@ -79,7 +79,7 @@ func TestAPITemplateInstallFilesAndUpload(t *testing.T) {
 		t.Fatalf("app: %+v %v", a, err)
 	}
 	f.mu.Lock()
-	if msg := str(f.changes[0], "message"); msg != uploadedFromConsoleBy+"Ana Example" {
+	if msg := uploadMessage(str(f.changes[0], "message")); msg != uploadedFromConsoleBy+"Ana Example" {
 		t.Fatalf("message %q", msg)
 	}
 	if f.files["yard/site"]["index.html"] == nil {
@@ -98,7 +98,7 @@ func TestAPITemplateInstallFilesAndUpload(t *testing.T) {
 	}
 	f.mu.Lock()
 	files := f.files["yard/site"]
-	msg := str(f.lastChange, "message")
+	msg := uploadMessage(str(f.lastChange, "message"))
 	f.mu.Unlock()
 	if files["index.html"] != nil || files["about.html"] == nil || files[templates.DockerfileName] == nil {
 		t.Fatalf("files: %v", keysOf(files))
@@ -125,8 +125,19 @@ func TestAPIUploadRoutesAuthAndCaps(t *testing.T) {
 		if code, _ := post(t, h, reader, p, ct, bytes.NewReader(body.Bytes())); code != http.StatusForbidden {
 			t.Errorf("%s as a reader: %d", p, code)
 		}
-		if code, raw := post(t, h, h.operator, p, "application/json", strings.NewReader("{}")); code != http.StatusBadRequest || !strings.Contains(raw, "multipart/form-data") {
-			t.Errorf("%s as JSON: %d %s", p, code, raw)
+	}
+	if code, raw := post(t, h, h.operator, installFilesPath("acme"), "application/json", strings.NewReader("{}")); code != http.StatusBadRequest || !strings.Contains(raw, "multipart/form-data") {
+		t.Errorf("as JSON: %d %s", code, raw)
+	}
+	// The site, the template and the name are checked before the body is
+	// read or takes an upload slot.
+	for p, want := range map[string]string{
+		SitesUploadFilesPath + "?app=" + strings.Repeat("a", 32):                      "there is no app",
+		TemplatesInstallFilesPath + "?" + QueryTemplate + "=nope&" + QueryName + "=x": "nope",
+		installFilesPath("Not A Name"):                                                "the app name must be",
+	} {
+		if code, raw := post(t, h, h.operator, p, ct, bytes.NewReader(body.Bytes())); code < 400 || !strings.Contains(raw, want) {
+			t.Errorf("%s: %d %s", p, code, raw)
 		}
 	}
 	// A body that says it is over the cap is refused before it is read.

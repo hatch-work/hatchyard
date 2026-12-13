@@ -72,6 +72,11 @@ const (
 	// uploadCheckWait bounds reading the branch back when Gitea's answer
 	// to an upload's commit was lost.
 	uploadCheckWait = 30 * time.Second
+	// uploadIDTrailer names the trailer each upload commit's message ends
+	// with: a random id of the call (uploadMarkerBytes), so reading the
+	// branch back finds this call's commit and no other.
+	uploadIDTrailer   = "Upload-Id"
+	uploadMarkerBytes = 8
 )
 
 // The limits of upload sessions (sites_upload_sessions.go).
@@ -82,6 +87,8 @@ const (
 	uploadSessionsTotal  = 4
 	// uploadSessionIdle is how long a session lives after its last part.
 	uploadSessionIdle = 30 * time.Minute
+	// uploadSessionMaxLife is the longest a session lives, parts or not.
+	uploadSessionMaxLife = 2 * time.Hour
 	// uploadPartBytes is what one part's files should hold as sent (base64
 	// counted), so a part fits in one MCP message (MaxRequestBody) with
 	// room for the rest of the call; below it, files go in one call.

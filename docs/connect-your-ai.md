@@ -398,9 +398,10 @@ names of its settings, never their values.
   `node_modules`, `__MACOSX`, `.DS_Store` (the console does not even send
   them). With reason `secret`, never committed: `.env`, `.envrc`, `.env.*`,
   `.env-*`, `.env_*` and `*.env`; `*.pem`, `*.key`, `*.p12`, `*.pfx`,
-  `*.ppk`, `*.jks`, `*.keystore`, `*.kdbx`; `id_rsa*`, `id_dsa*`,
+  `*.ppk`, `*.jks`, `*.keystore`, `*.kdbx`, `*.tfvars`; `id_rsa*`, `id_dsa*`,
   `id_ecdsa*`, `id_ed25519*` (but not `.pub` public keys); `.npmrc`,
-  `.netrc`, `.git-credentials`, `.pgpass`, `.htpasswd`, `credentials.json`
+  `.netrc`, `.git-credentials`, `.pgpass`, `.htpasswd`, `.pypirc`, `credentials` (as in
+  `.aws/credentials`), `credentials.json`, `.docker/config.json`
   and `secrets.json`. Names are matched in any case.
 - A file in `deploy/` is checked as `sites.publish` checks it.
 
@@ -408,8 +409,8 @@ names of its settings, never their values.
 
 1. `sites.upload_begin` opens an upload. With `{"app": "acme"}` it is for
    that site and needs what `sites.upload` needs; without `app` it is for a
-   new site and needs only `templates:deploy`. It answers `upload_id`,
-   `expires_at` and `max_part_bytes`.
+   new site and needs what `templates.install` needs (`templates:deploy`).
+   It answers `upload_id`, `expires_at` and `max_part_bytes`.
 2. `sites.upload_part` with `{"upload_id": "...", "files": [...]}` adds
    files, each part under `max_part_bytes`. Each part is checked at once,
    as `sites.upload` checks its files: a refused part adds nothing. The caps
@@ -420,12 +421,22 @@ names of its settings, never their values.
    "..."}` makes the one commit `sites.upload` would make, with the same
    answer. For a new site, give `upload_id` to `templates.install` instead
    of `files`; `upload_id` does not go with `files` or `source_repo`.
+4. To start over, `sites.upload_cancel` with `{"upload_id": "..."}` ends the
+   upload at once and deletes its files; nothing is committed.
 
 An upload belongs to the key that began it; another key is told there is no
 such upload. A key holds at most 2 open at once, the server 4. An upload
-ends 30 minutes after its last part. Until it is finished, its files wait
-in a private folder on the server, never under their own names, and are
-deleted when it is finished, when it ends, and when the gateway restarts.
+ends 30 minutes after its last accepted part (a refused part does not keep
+it open), 2 hours after it began whatever comes, or when cancelled. Every
+token of one console member shares that member's uploads. Until it is
+finished, its files wait in a private folder on the server, never under
+their own names, and are deleted when it is finished, when it ends, and
+when the gateway restarts.
+
+Changes to one site's files are saved one at a time. If Gitea's answer to
+an upload's commit is lost and the site's branch does not show it, the
+upload is refused with "Gitea did not confirm the upload": look at the
+site's latest commit (`builds.list` or `apps.get`) before uploading again.
 
 ## If the AI should lose access
 

@@ -110,6 +110,7 @@ type (
 	TemplateInstallStarted = model.TemplateInstallStarted
 	UploadSessionBegun     = model.UploadSessionBegun
 	UploadPartReceived     = model.UploadPartReceived
+	UploadCancelled        = model.UploadCancelled
 )
 
 const (

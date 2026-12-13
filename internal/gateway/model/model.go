@@ -898,6 +898,13 @@ type UploadPartReceived struct {
 	ExpiresAt     time.Time       `json:"expires_at"`
 }
 
+// UploadCancelled answers sites.upload_cancel: the upload ended and its
+// files were deleted.
+type UploadCancelled struct {
+	UploadID  string `json:"upload_id"`
+	Cancelled bool   `json:"cancelled"`
+}
+
 // The prefixes of an app's CreatedBy and an install's RequestedBy: then a
 // key's name (an AI over MCP), or a console member.
 const (

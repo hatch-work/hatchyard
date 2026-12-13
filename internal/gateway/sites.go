@@ -33,6 +33,7 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -388,6 +389,11 @@ func (g *Gateway) sitesPublish(ctx context.Context, name string, changes []siteC
 		return nil, err
 	}
 	tg, branch := s.target, s.branch
+	unlock, err := g.repoLock(ctx, tg.org, tg.repo)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	ops, err := g.siteOps(ctx, keyName, tg, branch, changes)
 	if err != nil {
 		return nil, err
@@ -473,6 +479,10 @@ func (g *Gateway) siteOf(ctx context.Context, keyName string, a App, need []stri
 	run, err := g.loadRun(a.ID)
 	if err != nil {
 		return site{}, asServerError("the setup of "+a.Name+" could not be read", err)
+	}
+	if run != nil && run.Action == runInstall && run.State == runFailed {
+		return site{}, refuse(http.StatusConflict, "the site's setup stopped: %s; retry it with templates.install using the same name, or remove it with apps.remove",
+			strings.TrimSuffix(cmp.Or(run.Detail, "no reason was recorded"), "."))
 	}
 	if run != nil && run.Action == runInstall && run.State != runDone {
 		return site{}, refuse(http.StatusConflict, "the site is still being set up; try again when apps.get shows it running")

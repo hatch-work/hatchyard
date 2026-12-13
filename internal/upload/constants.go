@@ -99,12 +99,16 @@ var (
 // SecretNames, SecretPrefixes and SecretSuffixes match (any case) the
 // names of files that are never committed, besides the .env files. A
 // name SecretPrefixes matches is not secret when it ends in
-// PublicKeySuffix: id_rsa is, id_rsa.pub is not.
+// PublicKeySuffix: id_rsa is, id_rsa.pub is not. SecretFolderFiles are
+// secret only in a folder of that name: .docker/config.json is, a
+// site's own config.json is not. The bare name credentials covers
+// .aws/credentials.
 var (
-	SecretNames = []string{".npmrc", ".netrc", ".git-credentials", ".pgpass", ".htpasswd",
-		"credentials.json", "secrets.json"}
-	SecretPrefixes = []string{"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
-	SecretSuffixes = []string{".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore", ".kdbx"}
+	SecretNames = []string{".npmrc", ".netrc", ".git-credentials", ".pgpass", ".htpasswd", ".pypirc",
+		"credentials", "credentials.json", "secrets.json"}
+	SecretPrefixes    = []string{"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
+	SecretSuffixes    = []string{".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore", ".kdbx", ".tfvars"}
+	SecretFolderFiles = []string{".docker/config.json"}
 )
 
 // PublicKeySuffix ends a public key's name, which is not secret.

@@ -116,14 +116,16 @@ func TestIsSecret(t *testing.T) {
 	secret := []string{".env", "a/.ENV", ".envrc", ".env.local", ".env-prod", ".env_dev", "prod.env", "Config/Staging.ENV",
 		"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "keys/ID_ED25519_sk", "server.pem", "tls.KEY", "c.p12", "c.pfx",
 		"putty.ppk", "app.jks", "release.keystore", "vault.kdbx", ".npmrc", ".netrc", ".git-credentials", ".pgpass",
-		"admin/.htpasswd", "credentials.json", "config/Secrets.json"}
+		"admin/.htpasswd", "credentials.json", "config/Secrets.json", ".aws/credentials", "home/.AWS/Credentials", "credentials",
+		".pypirc", "infra/prod.tfvars", "Main.TFVARS", ".docker/config.json", "ci/.Docker/Config.json"}
 	for _, p := range secret {
 		if !IsSecret(p) {
 			t.Errorf("%s is not secret", p)
 		}
 	}
 	kept := []string{"index.html", "id_rsa.pub", "id_ed25519.pub", "environment.html", "env.js", ".gitignore", "keys.html",
-		"credentials.html", "my-secrets.md", "id.html", "keyboard.js", "dotenv.txt"}
+		"credentials.html", "my-secrets.md", "id.html", "keyboard.js", "dotenv.txt", "config.json", "src/config.json",
+		"docker/config.json", "my.docker/config.json", ".aws/config", "tfvars.md"}
 	for _, p := range kept {
 		if IsSecret(p) {
 			t.Errorf("%s is secret", p)

@@ -84,7 +84,7 @@ func TestTemplatesInstallUploadWithoutDockerfile(t *testing.T) {
 		t.Fatalf("%d commits", len(f.changes))
 	}
 	first := f.changes[0]
-	if str(first, "message") != uploadedBy+uploadKey || str(first["author"].(map[string]any), "name") != uploadKey || str(first, "branch") != templates.SiteBranch {
+	if uploadMessage(str(first, "message")) != uploadedBy+uploadKey || str(first["author"].(map[string]any), "name") != uploadKey || str(first, "branch") != templates.SiteBranch {
 		t.Fatalf("first commit: %v", first)
 	}
 	if ops := first["files"].([]any); len(ops) != 2 {
@@ -253,7 +253,7 @@ func TestSitesUploadReplacesFiles(t *testing.T) {
 			deploys++
 		}
 	}
-	if deploys == 0 || str(f.lastChange, "message") != uploadedBy+"ai-sites-publish-gitea-write-builds-build" || r.Commit != f.head["yard/site"][0] {
+	if deploys == 0 || uploadMessage(str(f.lastChange, "message")) != uploadedBy+"ai-sites-publish-gitea-write-builds-build" || r.Commit != f.head["yard/site"][0] {
 		t.Fatalf("deploy files %d, commit %v", deploys, f.lastChange["message"])
 	}
 	commits := f.commits
@@ -272,7 +272,7 @@ func TestSitesUploadReplacesFiles(t *testing.T) {
 	_, text, isErr = upload1([]map[string]any{{"path": "Dockerfile", "content": "FROM ours"}, {"path": "index.html", "content": "x"}}, map[string]any{"message": "Our own build"})
 	f.mu.Lock()
 	files = f.files["yard/site"]
-	if isErr || string(files["Dockerfile"]) != "FROM ours" || files[".dockerignore"] != nil || files["about.html"] != nil || files[".hatchyard/pipeline.yaml"] == nil || str(f.lastChange, "message") != "Our own build" {
+	if isErr || string(files["Dockerfile"]) != "FROM ours" || files[".dockerignore"] != nil || files["about.html"] != nil || files[".hatchyard/pipeline.yaml"] == nil || uploadMessage(str(f.lastChange, "message")) != "Our own build" {
 		f.mu.Unlock()
 		t.Fatalf("own Dockerfile: %s %v", text, keysOf(files))
 	}

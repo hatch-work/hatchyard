@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -195,10 +194,13 @@ func (g *Gateway) allowed(key Key, tool string) bool {
 	if tool == WhereTool && g.hasAnyGrant(key) {
 		return true
 	}
-	// A few tools serve another bundle's tool too (alsoGrantedBy): the
-	// upload sessions are templates.install's as well as sites.upload's.
-	if _, ok := g.tools[tool]; ok && slices.ContainsFunc(alsoGrantedBy[tool], func(gr string) bool { return slices.Contains(key.Grants, gr) }) {
-		return true
+	// A few tools serve another bundle's tool too (alsoAllowedWith): the
+	// upload sessions are templates.install's as well as sites.upload's,
+	// so a key that may call templates.install may call them.
+	if other, ok := alsoAllowedWith[tool]; ok {
+		if _, has := g.tools[tool]; has && g.allowed(key, other) {
+			return true
+		}
 	}
 	for _, gr := range key.Grants {
 		bundle, scope, err := ParseGrant(gr)

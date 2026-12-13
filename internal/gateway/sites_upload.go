@@ -131,6 +131,11 @@ func (g *Gateway) replaceSiteFiles(ctx context.Context, keyName string, a App, s
 		return UploadResult{}, err
 	}
 	tg := s.target
+	unlock, err := g.repoLock(ctx, tg.org, tg.repo)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	defer unlock()
 	base, _, err := g.branchHead(ctx, keyName, &templates.RepoStep{Org: tg.org, Name: tg.repo}, s.branch)
 	if err != nil || base == "" {
 		return UploadResult{}, refuse(http.StatusBadGateway, "the branch %s of %s could not be read, so nothing was changed: %s", s.branch, tg.full(), sentenceOf(orNoHead(err)))
@@ -150,7 +155,7 @@ func (g *Gateway) replaceSiteFiles(ctx context.Context, keyName string, a App, s
 	sha := base // the site holds these files already: nothing to commit
 	if len(ops) > 0 {
 		if sha, err = g.commitFiles(ctx, keyName, tg.org, tg.repo, s.branch, base, ops, by); err != nil {
-			return UploadResult{}, refuse(http.StatusBadGateway, "Gitea did not take the upload, so the site's files are as they were: %s", sentenceOf(err))
+			return UploadResult{}, uploadFailure(err, "Gitea did not take the upload, so the site's files are as they were")
 		}
 	}
 	g.audit(ctx, keyName, SitesUploadTool, fmt.Sprintf(`{"app":%q,"name":%q,"repo":%q,"commit":%q,"files":%d,"changes":%d}`, a.ID, a.Name, tg.full(), sha, len(set.Files), len(ops)), StatusOK, "")

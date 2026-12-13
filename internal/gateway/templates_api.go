@@ -154,6 +154,10 @@ func siteField(name string) bool { return name == upload.PartRequestedBy }
 
 func (g *Gateway) apiTemplateInstallFiles(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	if err := g.checkUploadAsk(r.Context(), q.Get(QueryTemplate), q.Get(QueryName)); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	form, done, ok := g.readUpload(w, r, installField)
 	if !ok {
 		return
@@ -178,16 +182,17 @@ func (g *Gateway) apiSiteUploadFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "app must be the site's id")
 		return
 	}
-	form, done, ok := g.readUpload(w, r, siteField)
-	if !ok {
-		return
-	}
-	defer done()
+	// The site is found before the upload takes a slot or is read.
 	a, err := g.siteApp(r.Context(), id)
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
+	form, done, ok := g.readUpload(w, r, siteField)
+	if !ok {
+		return
+	}
+	defer done()
 	ask := consoleAsk(r, "", "", form.Fields[upload.PartRequestedBy], nil)
 	res, err := g.replaceSiteFiles(r.Context(), ask.keyName, a, form.Set, ask.by)
 	if err != nil {

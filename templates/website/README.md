@@ -91,9 +91,10 @@ What to send: the site's files with their paths, such as `index.html` and
   console does not even send them.
 - Secret files are never committed (names in any case): `.env`, `.envrc`,
   `.env.*`, `.env-*`, `.env_*` and `*.env`; `*.pem`, `*.key`, `*.p12`,
-  `*.pfx`, `*.ppk`, `*.jks`, `*.keystore` and `*.kdbx`; `id_rsa*`,
+  `*.pfx`, `*.ppk`, `*.jks`, `*.keystore`, `*.kdbx` and `*.tfvars`; `id_rsa*`,
   `id_dsa*`, `id_ecdsa*` and `id_ed25519*`, but not their `.pub` public
-  keys; `.npmrc`, `.netrc`, `.git-credentials`, `.pgpass`, `.htpasswd`,
+  keys; `.npmrc`, `.netrc`, `.git-credentials`, `.pgpass`, `.htpasswd`, `.pypirc`,
+  `credentials` (as in `.aws/credentials`), `.docker/config.json`,
   `credentials.json` and `secrets.json`. For a `.env` file the answer lists
   the names of its settings, never the values, so you can set them as
   secrets.

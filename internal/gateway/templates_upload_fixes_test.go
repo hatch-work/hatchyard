@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +16,21 @@ import (
 	"github.com/hatch-work/hatchyard/internal/upload"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// uploadMessage is msg, an upload commit's message, without its
+// Upload-Id trailer; it says so when the trailer is missing or wrong.
+func uploadMessage(msg string) string {
+	sep := "\n\n" + uploadIDTrailer + ": "
+	i := strings.LastIndex(msg, sep)
+	if i < 0 {
+		return "no trailer in " + msg
+	}
+	id := msg[i+len(sep):]
+	if len(id) != 2*uploadMarkerBytes || strings.Trim(id, "0123456789abcdef") != "" {
+		return "a wrong trailer in " + msg
+	}
+	return msg[:i]
+}
 
 // sitesHarness is templateHarness with the builds and sites tools.
 func sitesHarness(t *testing.T) (appsHarness, *fakeForge) {
@@ -80,6 +97,112 @@ func TestUploadCommitAnswerLost(t *testing.T) {
 	}
 }
 
+// runningSite installs acme from files and runs its install to the end.
+func runningSite(t *testing.T, h appsHarness) {
+	t.Helper()
+	if text, isErr := startUpload(t, installer(t, h), []map[string]any{{"path": "index.html", "content": "<h1>x</h1>"}}); isErr {
+		t.Fatal(text)
+	}
+	a, err := h.g.AppByName(context.Background(), "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.g.TemplateTick(context.Background())
+	h.agentRuns(t, "add", "running", map[string]any{"placed": true, "hosts": []string{"www.d.example"}})
+	h.ticksUntil(t, a.ID, runDone)
+}
+
+// Two uploads to one site at once, by the same key with the same
+// message, and Gitea fails the second commit: the repository lock keeps
+// them apart and the Upload-Id trailer tells the commits apart, so
+// exactly one succeeds and the other is told its upload was not
+// confirmed, not handed the first one's commit.
+func TestConcurrentUploadsOneFails(t *testing.T) {
+	h, f := sitesHarness(t)
+	runningSite(t, h)
+	f.mu.Lock()
+	f.failCall = f.calls + 2
+	commits := f.commits
+	f.mu.Unlock()
+	pub := publisher(t, h)
+	type result struct {
+		text  string
+		isErr bool
+	}
+	results := make([]result, 2)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Go(func() {
+			res, err := pub.CallTool(context.Background(), &mcp.CallToolParams{Name: SitesUploadTool, Arguments: map[string]any{"app": "acme",
+				"files": []map[string]any{{"path": "index.html", "content": fmt.Sprintf("<h1>%d</h1>", i)}}, "message": "Same message"}})
+			if err != nil {
+				results[i] = result{err.Error(), true}
+				return
+			}
+			results[i] = result{res.Content[0].(*mcp.TextContent).Text, res.IsError}
+		})
+	}
+	wg.Wait()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var ok []UploadResult
+	for _, r := range results {
+		if !r.isErr {
+			var u UploadResult
+			if err := json.Unmarshal([]byte(r.text), &u); err != nil {
+				t.Fatal(r.text)
+			}
+			ok = append(ok, u)
+		} else if !strings.Contains(r.text, "Gitea did not confirm the upload") {
+			t.Errorf("the failed upload: %s", r.text)
+		}
+	}
+	if len(ok) != 1 || f.commits != commits+1 || ok[0].Commit != f.head["yard/site"][0] {
+		t.Fatalf("successes %+v, commits %d (before %d), head %s", ok, f.commits, commits, f.head["yard/site"][0])
+	}
+}
+
+// Gitea makes the install's repository but its answer is lost: the
+// repository carries this install's marks and is empty, so it is this
+// call's, and the upload goes on into it.
+func TestInstallUploadCreateAnswerLost(t *testing.T) {
+	h, f := templateHarness(t)
+	f.mu.Lock()
+	f.lostCreate = true
+	f.mu.Unlock()
+	if text, isErr := startUpload(t, installer(t, h), []map[string]any{{"path": "index.html", "content": "x"}}); isErr {
+		t.Fatalf("install: %s", text)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if string(f.files["yard/site"]["index.html"]) != "x" || len(f.removed) != 0 {
+		t.Fatalf("files %v, removed %v", f.files["yard/site"], f.removed)
+	}
+}
+
+// A repository of that name made since the plan, and not this
+// install's, is still refused and left alone.
+func TestInstallUploadNameTakenInGitea(t *testing.T) {
+	h, f := templateHarness(t)
+	f.mu.Lock()
+	f.repos["yard/site"] = uploadDescription("website", strings.Repeat("b", 32), true)
+	f.empty["yard/site"] = true
+	f.mu.Unlock()
+	set, err := upload.FromFiles([]upload.File{{Path: "index.html", Content: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := &templates.RepoStep{Org: "yard", Name: "site"}
+	if _, err := h.g.commitInstallUpload(context.Background(), "k", rs, "website", strings.Repeat("a", 32), set, uploadByKey("k")); err == nil || !strings.Contains(err.Error(), "choose another name") {
+		t.Fatalf("commit: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.commits != 0 || len(f.removed) != 0 {
+		t.Fatalf("commits %d, removed %v", f.commits, f.removed)
+	}
+}
+
 // committedOnto counts only the commit asked for: the right message on
 // top of the right parent.
 func TestCommittedOnto(t *testing.T) {
@@ -92,6 +215,7 @@ func TestCommittedOnto(t *testing.T) {
 	f.parents[c2] = c1
 	f.head["yard/y"] = [2]string{f1, "Uploaded by ai"}
 	f.parents[f1] = ""
+	f.head["yard/w"] = [2]string{c2, "Uploaded by ai\n\nUpload-Id: 1111111111111111"}
 	f.mu.Unlock()
 	cases := []struct {
 		repo, base, msg string
@@ -100,10 +224,12 @@ func TestCommittedOnto(t *testing.T) {
 		{"x", c1, "Uploaded by ai", true},
 		{"x", c0, "Uploaded by ai", false}, // another parent
 		{"x", c1, "Uploaded by someone", false},
-		{"x", c2, "Uploaded by ai", false}, // nothing on top of base
-		{"y", "", "Uploaded by ai", true},  // a first commit
-		{"x", "", "Uploaded by ai", false}, // not a first commit
-		{"z", "", "Uploaded by ai", false}, // no branch
+		{"x", c2, "Uploaded by ai", false},                                // nothing on top of base
+		{"y", "", "Uploaded by ai", true},                                 // a first commit
+		{"x", "", "Uploaded by ai", false},                                // not a first commit
+		{"z", "", "Uploaded by ai", false},                                // no branch
+		{"w", c1, "Uploaded by ai\n\nUpload-Id: 2222222222222222", false}, // another call's commit
+		{"w", c1, "Uploaded by ai\n\nUpload-Id: 1111111111111111", true},
 	}
 	for _, c := range cases {
 		if _, ok := h.g.committedOnto(ctx, "k", "yard", c.repo, templates.SiteBranch, c.base, c.msg); ok != c.ok {
@@ -173,6 +299,23 @@ func TestSiteChangesWaitForTheInstall(t *testing.T) {
 	}
 	if _, text, isErr := publish(t, pub, map[string]any{"name": "acme", "files": map[string]any{"index.html": "y"}}); !isErr || !strings.Contains(text, "still being set up") {
 		t.Fatalf("sites.publish: %s", text)
+	}
+	// A setup that stopped says why and what to do, not "still".
+	a, err := h.g.AppByName(context.Background(), "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := h.g.loadRun(a.ID)
+	if err != nil || run == nil {
+		t.Fatal(run, err)
+	}
+	run.State, run.Detail = runFailed, "The build failed."
+	if err := h.g.saveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr := callText(t, pub, SitesUploadTool, map[string]any{"app": "acme", "files": one})
+	if !isErr || !strings.Contains(text, "the site's setup stopped: The build failed; retry it with templates.install") {
+		t.Fatalf("after a failed setup: %s", text)
 	}
 }
 

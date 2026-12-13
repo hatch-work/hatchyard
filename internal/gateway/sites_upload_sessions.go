@@ -11,7 +11,8 @@ package gateway
 // A session belongs to the key that began it: another key is told there
 // is no such upload. Each key holds at most uploadSessionsPerKey open,
 // the server uploadSessionsTotal. A session ends uploadSessionIdle after
-// its last part. Its files wait on disk in a private folder under the
+// its last accepted part, uploadSessionMaxLife after it began, or when
+// sites.upload_cancel ends it. Its files wait on disk in a private folder under the
 // gateway's data folder (Options.UploadStagingDir, 0700), one 0600 file
 // each, named by a hash of the session and the path, never by the path.
 // They are deleted on finish, at expiry, and when the gateway starts.
@@ -39,22 +40,22 @@ const (
 	SitesUploadBeginTool  = "sites.upload_begin"
 	SitesUploadPartTool   = "sites.upload_part"
 	SitesUploadFinishTool = "sites.upload_finish"
+	SitesUploadCancelTool = "sites.upload_cancel"
 )
 
 // UploadSessionTools are the upload session tools: the sites tools'
-// publish scope gives them, and so does templatesDeployGrant
-// (alsoGrantedBy), as an upload can be for templates.install.
-var UploadSessionTools = []string{SitesUploadBeginTool, SitesUploadPartTool, SitesUploadFinishTool}
+// publish scope gives them, and so does any grant that gives
+// templates.install (alsoAllowedWith), as an upload can be for it.
+var UploadSessionTools = []string{SitesUploadBeginTool, SitesUploadPartTool, SitesUploadFinishTool, SitesUploadCancelTool}
 
-// templatesDeployGrant is the grant templates.install needs.
-const templatesDeployGrant = "templates:deploy"
-
-// alsoGrantedBy are the grants of another bundle that also give a tool
-// (allowed): a scope lists only its own bundle's tools.
-var alsoGrantedBy = map[string][]string{
-	SitesUploadBeginTool:  {templatesDeployGrant},
-	SitesUploadPartTool:   {templatesDeployGrant},
-	SitesUploadFinishTool: {templatesDeployGrant},
+// alsoAllowedWith gives a tool to every key that may call another
+// bundle's tool (allowed), as a scope lists only its own bundle's tools.
+// It is the one rule both the tool check and sessionGrants go by.
+var alsoAllowedWith = map[string]string{
+	SitesUploadBeginTool:  TemplatesInstallTool,
+	SitesUploadPartTool:   TemplatesInstallTool,
+	SitesUploadFinishTool: TemplatesInstallTool,
+	SitesUploadCancelTool: TemplatesInstallTool,
 }
 
 // uploadSession is one upload sent in parts.
@@ -65,7 +66,8 @@ type uploadSession struct {
 	key, app string
 	dir      string
 	stream   *upload.Stream
-	last     time.Time
+	// begun is when it began; last when it began or last took a part.
+	begun, last time.Time
 	// busy is set while a part or the finish runs: one at a time.
 	busy bool
 }
@@ -77,7 +79,21 @@ type uploadSessions struct {
 }
 
 // expires is when s ends unless a part comes.
-func (s *uploadSession) expires() time.Time { return s.last.Add(uploadSessionIdle) }
+func (s *uploadSession) expires() time.Time { return s.expiresAfter(s.last) }
+
+// expiresAfter is when s ends after a part accepted at t: idle, or at
+// its life's end, whichever comes first.
+func (s *uploadSession) expiresAfter(t time.Time) time.Time {
+	end := s.begun.Add(uploadSessionMaxLife)
+	if idle := t.Add(uploadSessionIdle); idle.Before(end) {
+		return idle
+	}
+	return end
+}
+
+// uploadGoneMessage says why an upload id is not there.
+var uploadGoneMessage = fmt.Sprintf("an upload ends %d minutes after its last part, %d hours after it began, or when cancelled",
+	int(uploadSessionIdle/time.Minute), int(uploadSessionMaxLife/time.Hour))
 
 // clearUploadStaging empties the staging folder, as the gateway starts:
 // no session outlives the process that held it.
@@ -102,7 +118,7 @@ func stagedName(id, p string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// sweepUploads ends every session idle for uploadSessionIdle. Callers
+// sweepUploads ends every session past its end (expires). Callers
 // hold u.mu.
 func (g *Gateway) sweepUploads() {
 	u := &g.uploadSessions
@@ -115,7 +131,7 @@ func (g *Gateway) sweepUploads() {
 	}
 }
 
-// SweepUploadSessions ends the sessions idle for uploadSessionIdle and
+// SweepUploadSessions ends the sessions past their end and
 // deletes their files; the template runner's tick calls it.
 func (g *Gateway) SweepUploadSessions() {
 	g.uploadSessions.mu.Lock()
@@ -154,7 +170,8 @@ func (g *Gateway) beginUpload(keyName, app string) (*uploadSession, error) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return nil, asServerError("the upload could not be begun", err)
 	}
-	s := &uploadSession{id: id, key: keyName, app: app, dir: dir, stream: upload.NewStream(), last: g.now()}
+	now := g.now()
+	s := &uploadSession{id: id, key: keyName, app: app, dir: dir, stream: upload.NewStream(), begun: now, last: now}
 	if u.m == nil {
 		u.m = map[string]*uploadSession{}
 	}
@@ -163,25 +180,33 @@ func (g *Gateway) beginUpload(keyName, app string) (*uploadSession, error) {
 }
 
 // takeUpload is keyName's session id, marked busy until release. Another
-// key's session is not there for it.
-func (g *Gateway) takeUpload(keyName, id string) (s *uploadSession, release func(), err error) {
+// key's session is not there for it. Sessions go by the key's name, and
+// a member token's name is MemberKeyPrefix and the member's sub: every
+// token of one member (each AI tool they connect) shares that member's
+// sessions and their per-key limit. That is meant: the tokens act as the
+// same person, with the same grants. release with
+// accepted true, after a part was taken, restarts the idle clock; a
+// refused part or a failed finish does not.
+func (g *Gateway) takeUpload(keyName, id string) (s *uploadSession, release func(accepted bool), err error) {
 	u := &g.uploadSessions
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	g.sweepUploads()
 	s, ok := u.m[id]
 	if !ok || s.key != keyName {
-		return nil, nil, refuse(http.StatusNotFound, "there is no upload %s for this key; an upload ends %d minutes after its last part. Begin again with %s", upload.Show(id), int(uploadSessionIdle/time.Minute), SitesUploadBeginTool)
+		return nil, nil, refuse(http.StatusNotFound, "there is no upload %s for this key; %s. Begin again with %s", upload.Show(id), uploadGoneMessage, SitesUploadBeginTool)
 	}
 	if s.busy {
 		return nil, nil, refuse(http.StatusConflict, "another part of upload %s is being saved; send the parts one at a time", id)
 	}
 	s.busy = true
-	return s, func() {
+	return s, func(accepted bool) {
 		u.mu.Lock()
 		defer u.mu.Unlock()
 		s.busy = false
-		s.last = g.now()
+		if accepted {
+			s.last = g.now()
+		}
 	}, nil
 }
 
@@ -232,7 +257,7 @@ func (s *uploadSession) set() (*upload.Set, error) {
 func (g *Gateway) sessionGrants(ctx context.Context, key Key, app string) (App, error) {
 	if app == "" {
 		if !g.Allowed(key, TemplatesInstallTool) {
-			return App{}, refuse(http.StatusForbidden, "an upload for templates.install needs the grant %s", templatesDeployGrant)
+			return App{}, refuse(http.StatusForbidden, "an upload for templates.install needs what %s needs: the grant templates:deploy", TemplatesInstallTool)
 		}
 		return App{}, nil
 	}
@@ -249,8 +274,8 @@ func (g *Gateway) sessionGrants(ctx context.Context, key Key, app string) (App, 
 func uploadSessionTools(g *Gateway) []Tool {
 	limits := fmt.Sprintf("Each part must fit in one MCP message of %d MB: keep a part's files under about %d KB as sent (base64 counts as sent). "+
 		"The caps (%d files, %d MB a file, %d MB in all) count across the whole upload; a path sent twice, in any part, is refused. "+
-		"An upload belongs to the key that began it, and ends %d minutes after its last part.",
-		MaxRequestBody>>20, uploadPartBytes>>10, upload.MaxFiles, upload.MaxFileBytes>>20, upload.MaxTotalBytes>>20, int(uploadSessionIdle/time.Minute))
+		"An upload belongs to the key that began it; %s (%s).",
+		MaxRequestBody>>20, uploadPartBytes>>10, upload.MaxFiles, upload.MaxFileBytes>>20, upload.MaxTotalBytes>>20, uploadGoneMessage, SitesUploadCancelTool)
 	idSchema := `"upload_id":{"type":"string","description":"The id ` + SitesUploadBeginTool + ` answered"}`
 	return []Tool{
 		{
@@ -308,15 +333,17 @@ func uploadSessionTools(g *Gateway) []Tool {
 				if err != nil {
 					return nil, err
 				}
-				defer release()
 				if err := s.addPart(in.Files); err != nil {
+					release(false)
 					var qe *queueError
 					if errors.As(err, &qe) {
 						return nil, err
 					}
 					return nil, refuse(http.StatusBadRequest, "%s; nothing of this part was added", err.Error())
 				}
-				return json.Marshal(UploadPartReceived{FilesReceived: s.stream.Files(), BytesReceived: s.stream.Bytes(), Skipped: s.stream.Skipped(), ExpiresAt: g.now().Add(uploadSessionIdle).UTC()})
+				ans := UploadPartReceived{FilesReceived: s.stream.Files(), BytesReceived: s.stream.Bytes(), Skipped: s.stream.Skipped(), ExpiresAt: s.expiresAfter(g.now()).UTC()}
+				release(true)
+				return json.Marshal(ans)
 			},
 		},
 		{
@@ -340,7 +367,7 @@ func uploadSessionTools(g *Gateway) []Tool {
 				if err != nil {
 					return nil, err
 				}
-				defer release()
+				defer release(false)
 				if s.app == "" {
 					return nil, refuse(http.StatusConflict, "upload %s is for a new site: give its upload_id to templates.install", s.id)
 				}
@@ -366,6 +393,28 @@ func uploadSessionTools(g *Gateway) []Tool {
 				return json.Marshal(res)
 			},
 		},
+		{
+			Name: SitesUploadCancelTool,
+			Description: "Cancel an upload begun with " + SitesUploadBeginTool + ": it ends at once and the files sent so far are deleted; nothing is committed. " +
+				"Use it to start over, or to free one of this key's " + strconv.Itoa(uploadSessionsPerKey) + " open uploads.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `},"required":["upload_id"],"additionalProperties":false}`),
+			Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
+				var in struct {
+					UploadID string `json:"upload_id"`
+				}
+				if err := strictJSON(args, &in); err != nil {
+					return nil, errors.New("the only argument is upload_id")
+				}
+				key, _ := keyFrom(ctxOf(ctx))
+				s, release, err := g.takeUpload(key.Name, in.UploadID)
+				if err != nil {
+					return nil, err
+				}
+				g.endUpload(s)
+				release(false)
+				return json.Marshal(UploadCancelled{UploadID: s.id, Cancelled: true})
+			},
+		},
 	}
 }
 
@@ -373,10 +422,11 @@ func uploadSessionTools(g *Gateway) []Tool {
 // templates.install, with done to call once the install has it: it ends
 // the session. release gives the session back either way.
 func (g *Gateway) installUploadSet(ctx context.Context, keyName, id string) (set *upload.Set, done, release func(), err error) {
-	s, rel, err := g.takeUpload(keyName, id)
+	s, take, err := g.takeUpload(keyName, id)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	rel := func() { take(false) }
 	if s.app != "" {
 		rel()
 		return nil, nil, nil, refuse(http.StatusConflict, "upload %s is for an existing site: finish it with %s", s.id, SitesUploadFinishTool)

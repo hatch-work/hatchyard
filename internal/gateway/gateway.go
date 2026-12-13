@@ -195,6 +195,8 @@ type Gateway struct {
 	uploads uploadGate
 	// uploadSessions are the uploads sent in parts.
 	uploadSessions uploadSessions
+	// repoLocks serialise the gateway's commits per repository (repoLock).
+	repoLocks repoLocks
 	// The front door of private apps (door.go).
 	door doorState
 	// Per-member app accounts (appaccounts.go).

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,7 +102,7 @@ func TestUploadSessionFinishIsSitesUpload(t *testing.T) {
 		t.Fatalf("finish: %s", text)
 	}
 	f.mu.Lock()
-	files, head, msg := f.files["yard/site"], f.head["yard/site"][0], str(f.lastChange, "message")
+	files, head, msg := f.files["yard/site"], f.head["yard/site"][0], uploadMessage(str(f.lastChange, "message"))
 	f.mu.Unlock()
 	if r.Commit != head || r.Files != 2 || msg != "In parts" || string(files["about/index.html"]) != "about" || files["img/logo.png"] != nil {
 		t.Fatalf("finish: %+v %q %v", r, msg, keysOf(files))
@@ -212,6 +213,67 @@ func TestUploadSessionExpires(t *testing.T) {
 	}
 }
 
+// Only an accepted part keeps an upload open; refused ones do not, and no
+// upload outlives uploadSessionMaxLife, parts or not.
+func TestUploadSessionRefusedPartsAndMaxLife(t *testing.T) {
+	h, _, clock := sessionHarness(t)
+	ai := appsSession(t, h, "templates:deploy")
+	b := begin(t, ai, "")
+	bad := []map[string]any{{"path": "../x", "content": "x"}}
+	clock.add(uploadSessionIdle - time.Minute)
+	if _, isErr := call(t, ai, SitesUploadPartTool, map[string]any{"upload_id": b.UploadID, "files": bad}, nil); !isErr {
+		t.Fatal("a bad path was taken")
+	}
+	clock.add(2 * time.Minute)
+	if text, isErr := call(t, ai, SitesUploadPartTool, map[string]any{"upload_id": b.UploadID, "files": []map[string]any{{"path": "a.html", "content": "x"}}}, nil); !isErr || !strings.Contains(text, "no upload") {
+		t.Fatalf("a refused part kept the upload open: %s", text)
+	}
+
+	b = begin(t, ai, "")
+	var last UploadPartReceived
+	for i := 0; ; i++ {
+		clock.add(uploadSessionIdle - time.Minute)
+		text, isErr := call(t, ai, SitesUploadPartTool, map[string]any{"upload_id": b.UploadID, "files": []map[string]any{{"path": fmt.Sprintf("p%d.html", i), "content": "x"}}}, &last)
+		if isErr {
+			if !strings.Contains(text, "2 hours after it began") || clock.Now().Before(b.ExpiresAt.Add(uploadSessionMaxLife-uploadSessionIdle)) {
+				t.Fatalf("part %d at %v: %s", i, clock.Now(), text)
+			}
+			break
+		}
+		if end := clock.Now().Add(uploadSessionMaxLife); last.ExpiresAt.After(end) {
+			t.Fatalf("expires_at %v past the life's end", last.ExpiresAt)
+		}
+		if i > 10 {
+			t.Fatal("the upload outlived its life")
+		}
+	}
+}
+
+// sites.upload_cancel ends an upload at once and deletes its files; only
+// the key that began it can.
+func TestUploadSessionCancel(t *testing.T) {
+	h, _, _ := sessionHarness(t)
+	ai := appsSession(t, h, "templates:deploy")
+	other := appsSession(t, h, "templates:deploy", "apps:read")
+	b := begin(t, ai, "")
+	if text, isErr := call(t, ai, SitesUploadPartTool, map[string]any{"upload_id": b.UploadID, "files": siteFiles()}, nil); isErr {
+		t.Fatal(text)
+	}
+	if text, isErr := call(t, other, SitesUploadCancelTool, map[string]any{"upload_id": b.UploadID}, nil); !isErr || !strings.Contains(text, "no upload") {
+		t.Fatalf("another key cancelled it: %s", text)
+	}
+	var c UploadCancelled
+	if text, isErr := call(t, ai, SitesUploadCancelTool, map[string]any{"upload_id": b.UploadID}, &c); isErr || !c.Cancelled || c.UploadID != b.UploadID {
+		t.Fatalf("cancel: %s", text)
+	}
+	if n := len(stagedFiles(t, h)); n != 0 {
+		t.Fatalf("%d files left", n)
+	}
+	if text, isErr := call(t, ai, SitesUploadPartTool, map[string]any{"upload_id": b.UploadID, "files": siteFiles()}, nil); !isErr || !strings.Contains(text, "no upload") {
+		t.Fatalf("after cancel: %s", text)
+	}
+}
+
 // templates.install takes an upload_id instead of files, by the same
 // install path; never with files or source_repo, nor another key's.
 func TestTemplatesInstallByUploadID(t *testing.T) {
@@ -247,7 +309,7 @@ func TestTemplatesInstallByUploadID(t *testing.T) {
 	f.mu.Lock()
 	first := f.changes[0]
 	f.mu.Unlock()
-	if str(first, "message") != uploadedBy+"ai-templates-deploy-apps-read" || len(first["files"].([]any)) != 2 {
+	if uploadMessage(str(first, "message")) != uploadedBy+"ai-templates-deploy-apps-read" || len(first["files"].([]any)) != 2 {
 		t.Fatalf("first commit: %v", first)
 	}
 	if len(stagedFiles(t, h)) != 0 {

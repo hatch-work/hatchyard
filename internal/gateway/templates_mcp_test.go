@@ -65,6 +65,11 @@ type fakeForge struct {
 	lostAnswer string
 	failCommit bool
 	removed    []string
+	// failCall, when set, makes that repo_change_files call (counted in
+	// calls from 1) fail with a 500 without committing. lostCreate makes
+	// create_org_repo make the repository, then answer with an error.
+	failCall, calls int
+	lostCreate      bool
 }
 
 // argoApp is an ArgoCD application as argocd.app_get answers it.
@@ -205,6 +210,9 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 				// Empty, as Gitea makes it: no branch until a first commit.
 				f.files[full] = map[string][]byte{}
 				f.empty[full] = true
+				if f.lostCreate {
+					return nil, context.DeadlineExceeded
+				}
 				return map[string]any{"name": str(body, "name")}, nil
 			}
 			f.files[full] = map[string][]byte{"README.md": []byte("# made by gitea")}
@@ -243,7 +251,8 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 		f.tool("gitea.repo_change_files", func(a map[string]any) (any, error) {
 			full := str(a, "owner") + "/" + str(a, "repo")
 			body, _ := a["body"].(map[string]any)
-			if f.failCommit {
+			f.calls++
+			if f.failCommit || f.calls == f.failCall {
 				return nil, &UpstreamError{Status: 500, Body: "Gitea broke"}
 			}
 			files, _ := body["files"].([]any)

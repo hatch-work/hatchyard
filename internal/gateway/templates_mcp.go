@@ -87,6 +87,9 @@ func templateInstallTool(g *Gateway) Tool {
 				}
 				ask.upload, ask.by = set, uploadByKey(keyName)
 			case in.UploadID != "":
+				if err := g.checkUploadAsk(c, in.Template, in.Name); err != nil {
+					return nil, err
+				}
 				key, _ := keyFrom(c)
 				set, done, release, err := g.installUploadSet(c, key.Name, in.UploadID)
 				if err != nil {
@@ -272,6 +275,30 @@ func (g *Gateway) startTemplateInstall(ctx context.Context, ask installAsk) (ins
 // checkUploadInstall refuses uploaded files for a template that does not
 // take the team's own code, or together with source_repo, or with deploy
 // files ArgoCD would refuse.
+// checkUploadAsk refuses an install with uploaded files before the upload
+// takes one of the server's upload slots (uploadGate) or is read: a
+// template that takes no files, a name an app may not have, and a name
+// already in use, which an upload can never retry. startTemplateInstall
+// checks all of it again.
+func (g *Gateway) checkUploadAsk(ctx context.Context, template, name string) error {
+	t, err := g.template(template)
+	if err != nil {
+		return err
+	}
+	if !t.TakesOwnRepo() {
+		return refuse(http.StatusBadRequest, "%s cannot take uploaded files: files are for templates such as website", t.Name)
+	}
+	if err := CheckAppName(name); err != nil {
+		return refuse(http.StatusBadRequest, "%s", err.Error())
+	}
+	if _, err := g.AppByName(ctx, name); err == nil {
+		return refuse(http.StatusConflict, "an app named %s already exists, so these files cannot make it; choose another name, or replace a running site's files with sites.upload", name)
+	} else if !isNotFound(err) {
+		return asServerError("the apps could not be read", err)
+	}
+	return nil
+}
+
 func checkUploadInstall(t *templates.Template, srcRepo string, set *upload.Set) error {
 	if !t.TakesOwnRepo() {
 		return refuse(http.StatusBadRequest, "%s cannot take uploaded files: files are for templates such as website", t.Name)

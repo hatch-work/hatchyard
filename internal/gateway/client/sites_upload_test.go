@@ -141,7 +141,7 @@ func TestUploadClientRefusals(t *testing.T) {
 	if client.StatusCode(err) != http.StatusNotFound || !strings.Contains(err.Error(), "no app with the id") {
 		t.Fatalf("an unknown site: %v (%d)", err, client.StatusCode(err))
 	}
-	_, err = c.UploadSiteFiles(ctx, strings.Repeat("a", 32), "Ana", filesOf(client.UploadFile{Path: "../x", Body: strings.NewReader("x")}))
+	_, err = c.StartTemplateInstallFiles(ctx, gateway.TemplateInstallStart{Template: "website", Name: "badpath"}, filesOf(client.UploadFile{Path: "../x", Body: strings.NewReader("x")}))
 	if client.StatusCode(err) != http.StatusBadRequest || !strings.Contains(err.Error(), "../x: ") {
 		t.Fatalf("a bad path: %v (%d)", err, client.StatusCode(err))
 	}

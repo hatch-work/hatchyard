@@ -218,7 +218,11 @@ func IsSecret(p string) bool {
 	name := strings.ToLower(baseName(p))
 	return isEnvFile(p) || hasFold(SecretNames, name) ||
 		hasPrefixFold(SecretPrefixes, name) && !strings.HasSuffix(name, PublicKeySuffix) ||
-		slices.ContainsFunc(SecretSuffixes, func(s string) bool { return strings.HasSuffix(name, strings.ToLower(s)) })
+		slices.ContainsFunc(SecretSuffixes, func(s string) bool { return strings.HasSuffix(name, strings.ToLower(s)) }) ||
+		slices.ContainsFunc(SecretFolderFiles, func(s string) bool {
+			lp, s := strings.ToLower(p), strings.ToLower(s)
+			return lp == s || strings.HasSuffix(lp, "/"+s)
+		})
 }
 
 // SecretPatterns are the names IsSecret matches, as the docs and the
@@ -235,7 +239,8 @@ func SecretPatterns() []string {
 	for _, s := range SecretSuffixes {
 		out = append(out, "*"+s)
 	}
-	return append(out, SecretNames...)
+	out = append(out, SecretNames...)
+	return append(out, SecretFolderFiles...)
 }
 
 // IsArchive reports whether data begins as an archive does
