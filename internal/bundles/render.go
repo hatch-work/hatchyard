@@ -14,6 +14,8 @@ import (
 	"text/template/parse"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // Data is what a bundle template is filled in with.
@@ -47,6 +49,14 @@ type Data struct {
 	// the gateway, for {{ .RegistryCert | quote }}. Nil when the gateway
 	// client cannot give it.
 	RegistryCert func() (string, error)
+	// Signin is the bundle's personal sign-in, for {{ if .Signin.On }}:
+	// whether it is on, the console's address and the client id, and the
+	// name of the Secret, in the bundle's namespace, that holds the client
+	// id and secret (the gateway writes it; no template ever sees the
+	// secret). Nil renders it off (tests and tools that only read the
+	// values); the installer always sets it, and there a bundle with no
+	// login block asking for it is an error.
+	Signin func() (model.BundleSigninSettings, error)
 }
 
 // DefaultIngressClass is the ingress class used when none is given: the
@@ -75,6 +85,15 @@ type view struct {
 	shared              func(string, string) (string, error)
 	policy              func(string) (string, error)
 	registryCert        func() (string, error)
+	signin              func() (model.BundleSigninSettings, error)
+}
+
+// Signin returns the bundle's personal sign-in settings (Data.Signin).
+func (v view) Signin() (model.BundleSigninSettings, error) {
+	if v.signin == nil {
+		return model.BundleSigninSettings{}, nil
+	}
+	return v.signin()
 }
 
 // Policy returns the policy setting at the dotted path.
@@ -170,7 +189,7 @@ func Render(name string, tmpl []byte, d Data) ([]byte, error) {
 	}
 	var buf bytes.Buffer
 	v := view{Domain: d.Domain, Host: d.Host, Email: d.Email, IngressClass: class, ExistingOutputs: d.ExistingOutputs,
-		set: d.Set, secrets: d.Secrets, shared: d.Shared, policy: d.Policy, registryCert: d.RegistryCert}
+		set: d.Set, secrets: d.Secrets, shared: d.Shared, policy: d.Policy, registryCert: d.RegistryCert, signin: d.Signin}
 	if err := t.Execute(&buf, v); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}

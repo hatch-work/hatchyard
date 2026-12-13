@@ -491,6 +491,10 @@ func (g *Gateway) ReportInstall(ctx context.Context, keyName, id string, u Insta
 	if u.State != "running" && r.Kind == "recipe" && r.RecipeSHA256 != "" {
 		g.finishUpgrade(ctx, keyName, r.App, r.RecipeSHA256, u.State == "done", u.Message)
 	}
+	if u.State != "running" && r.Kind == "bundle" && r.Bundle != "" {
+		// A building block applied again: its personal sign-in moves on.
+		g.bundleSigninReported(ctx, r.Bundle, u.State)
+	}
 	if u.State == "failed" {
 		g.logInstallFailure(ctx, r)
 	}

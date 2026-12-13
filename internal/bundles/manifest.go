@@ -65,6 +65,17 @@ type Manifest struct {
 	// same format as a recipe's). NewCatalog reads it; Parse leaves it
 	// empty.
 	Withdrawn []recipes.Withdrawal `yaml:"-"`
+	// Login is how the tool signs people in with Hatchyard (personal
+	// sign-in): the paths on its first host the console may send people
+	// back to, and where a sign-in starts. Only a bundle with one may use
+	// .Signin in its templates; nil means it cannot sign people in.
+	Login *LoginSpec `yaml:"login"`
+}
+
+// LoginSpec is a bundle's personal sign-in (Manifest.Login).
+type LoginSpec struct {
+	RedirectPaths []string `yaml:"redirect_paths"`
+	StartPath     string   `yaml:"start_path"`
 }
 
 // BackupSpec says how a platform tool's data is backed up: a dump from a

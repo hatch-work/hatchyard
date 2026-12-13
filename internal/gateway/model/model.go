@@ -526,6 +526,32 @@ type AppPersonalSignin struct {
 	Message   string `json:"message"`
 }
 
+// BundleView is GET /api/bundles/{name} for a building block that can
+// sign people in (gitea, jenkins): the registered block, its personal
+// sign-in, the people whose role in it differs from their team role (by
+// email; empty for an observer key), and where Open goes while sign-in is
+// on.
+type BundleView struct {
+	Bundle
+	PersonalSignin *AppPersonalSignin `json:"personal_signin"`
+	Roles          map[string]string  `json:"roles"`
+	SigninURL      string             `json:"signin_url,omitempty"`
+}
+
+// BundleSigninSettings is what a building block's templates render its
+// personal sign-in from (GET /api/bundles/{name}/signin-settings). It
+// holds no secret: the client id and secret are in the Kubernetes Secret
+// named Secret in the block's namespace, which the gateway writes, and
+// the templates only point at it. Revision changes when the secret does,
+// so the pods start again with the new one.
+type BundleSigninSettings struct {
+	On       bool   `json:"on"`
+	Issuer   string `json:"issuer,omitempty"`
+	ClientID string `json:"client_id,omitempty"`
+	Secret   string `json:"secret,omitempty"`
+	Revision string `json:"revision,omitempty"`
+}
+
 // AppWire is one value an app takes from another app on the same stack.
 type AppWire struct {
 	// To is where the value goes in this app: "<need>.<field>" of a

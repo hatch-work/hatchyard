@@ -311,6 +311,16 @@ func (c *Client) RegistryCert(ctx context.Context) (string, error) {
 	return out.Cert, nil
 }
 
+// BundleSigninSettings reads what bundle's templates render its personal
+// sign-in from. It holds no secret: the client secret is in a Secret the
+// gateway writes into the bundle's namespace. ErrNotFound when the bundle
+// cannot sign people in, or the gateway is older than personal sign-in.
+func (c *Client) BundleSigninSettings(ctx context.Context, bundle string) (gateway.BundleSigninSettings, error) {
+	var out gateway.BundleSigninSettings
+	err := c.do(ctx, "GET", "/api/bundles/"+url.PathEscape(bundle)+"/signin-settings", nil, &out)
+	return out, err
+}
+
 // DeleteSecret removes a bundle secret.
 func (c *Client) DeleteSecret(ctx context.Context, bundle, name string) error {
 	return c.do(ctx, "DELETE", "/api/secrets/"+url.PathEscape(bundle)+"/"+url.PathEscape(name), nil, nil)

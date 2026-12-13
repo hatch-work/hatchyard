@@ -22,6 +22,12 @@ func (g *Gateway) newAPI() http.Handler {
 	mux.HandleFunc("POST /api/bundles", g.apiRegisterBundle)
 	mux.HandleFunc("GET /api/bundles", g.apiListBundles)
 	mux.HandleFunc("DELETE /api/bundles/{name}", g.apiDeleteBundle)
+	// Personal sign-in for the building blocks Gitea and Jenkins
+	// (appaccounts_bundles.go).
+	mux.HandleFunc("GET /api/bundles/{name}", g.apiGetBundle)
+	mux.HandleFunc("PATCH /api/bundles/{name}", g.apiPatchBundle)
+	mux.HandleFunc("POST /api/bundles/{name}/personal-signin", g.apiBundleSignin)
+	mux.HandleFunc("GET /api/bundles/{name}/signin-settings", g.apiBundleSigninSettings)
 	mux.HandleFunc("PUT /api/secrets/{bundle}/{name}", bundleSecretRoute(g.apiPutSecret))
 	mux.HandleFunc("GET /api/secrets/{bundle}/{name}", bundleSecretRoute(g.apiGetSecret))
 	mux.HandleFunc("DELETE /api/secrets/{bundle}/{name}", bundleSecretRoute(g.apiDeleteSecret))
@@ -92,7 +98,7 @@ var observerRoutes = map[string]bool{
 // or an app's traffic (GET /api/apps/<32 hex>/traffic), which is counts
 // and times only. An app's log is not: it can hold customer data.
 func observerAllowed(r *http.Request) bool {
-	if observerRoutes[r.Method+" "+r.URL.Path] {
+	if observerRoutes[r.Method+" "+r.URL.Path] || signinBundleRead(r) {
 		return true
 	}
 	if r.Method != http.MethodGet {

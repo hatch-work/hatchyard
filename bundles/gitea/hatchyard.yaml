@@ -1,6 +1,6 @@
 name: gitea
 version: 1.22.6
-revision: 6
+revision: 7
 summary: Git hosting with pull requests, issues and a package registry.
 use_when: Your team needs a private place on its own server to keep code, review changes and track issues.
 tags: [git, code-hosting, code-review, issues]
@@ -20,7 +20,9 @@ install:
     # 1.22.3), and values.yaml pins the image to 1.22.6.
     version: 10.6.0
     values: values.yaml
-  manifests: []
+  # signin.yaml: the Secret personal sign-in's client goes in, and the
+  # Role that lets the gateway write that one Secret.
+  manifests: [signin.yaml]
   ingressClass: traefik
 
 secrets:
@@ -45,6 +47,13 @@ hosts:
   - name: gitea
     service: gitea-http
     port: 3000
+
+# Personal sign-in (Sign in with Hatchyard), turned on in the console. The
+# callback is Gitea's for the OpenID Connect source named hatchyard
+# (values.yaml).
+login:
+  redirect_paths: [/user/oauth2/hatchyard/callback]
+  start_path: /user/oauth2/hatchyard
 
 tools:
   openapi:

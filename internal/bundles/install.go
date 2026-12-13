@@ -463,6 +463,46 @@ func (in *Installer) data(ctx context.Context, m *Manifest, t Target, seen func(
 			}
 			return rc.RegistryCert(ctx)
 		},
+		Signin: in.signinFor(ctx, m),
+	}
+}
+
+// SigninSources is a gateway that says whether a bundle's personal
+// sign-in is on (Data.Signin). client.ErrNotFound means off: the bundle
+// cannot sign people in, or the gateway predates personal sign-in.
+type SigninSources interface {
+	BundleSigninSettings(ctx context.Context, bundle string) (model.BundleSigninSettings, error)
+}
+
+// signinFor is Data.Signin for m: read once per run, so every file of one
+// run sees the same answer. Any error but "not found" fails the run, so
+// sign-in never goes off by accident.
+func (in *Installer) signinFor(ctx context.Context, m *Manifest) func() (model.BundleSigninSettings, error) {
+	var (
+		done bool
+		s    model.BundleSigninSettings
+		err  error
+	)
+	return func() (model.BundleSigninSettings, error) {
+		if m.Login == nil {
+			return model.BundleSigninSettings{}, fmt.Errorf("%s has no login block, so it cannot use .Signin", m.Name)
+		}
+		if done {
+			return s, err
+		}
+		done = true
+		src, ok := in.GW.(SigninSources)
+		if !ok {
+			return s, nil
+		}
+		s, err = src.BundleSigninSettings(ctx, m.Name)
+		if errors.Is(err, client.ErrNotFound) {
+			s, err = model.BundleSigninSettings{}, nil
+		}
+		if err != nil {
+			err = fmt.Errorf("whether personal sign-in is on for %s could not be read from the gateway: %w", m.Name, err)
+		}
+		return s, err
 	}
 }
 
@@ -1286,6 +1326,7 @@ func (in *Installer) uninstall(ctx context.Context, m *Manifest, files fs.FS) er
 		Domain: "removed.invalid", Host: m.Name + ".removed.invalid", IngressClass: m.Install.IngressClass,
 		Secrets: stub, Shared: func(string, string) (string, error) { return "removed", nil }, Policy: stub,
 		RegistryCert: func() (string, error) { return "removed", nil },
+		Signin:       func() (model.BundleSigninSettings, error) { return model.BundleSigninSettings{}, nil },
 	}
 	for _, f := range m.Install.Manifests {
 		b, err := renderBundleFile(m, files, f, d)

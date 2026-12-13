@@ -460,4 +460,15 @@ CREATE TABLE app_account_drops (
   PRIMARY KEY (app_id, account_id)
 );
 `,
+	`
+-- Personal sign-in for the building blocks Gitea and Jenkins
+-- (gateway/appaccounts_bundles.go). Their sign-in is an app_signin row
+-- under the id "bundle:<name>". bundle_roles are the people whose role
+-- in the block differs from their team role, as JSON {"<email>":
+-- "<role>"}; kept while sign-in is off, so turning it on again keeps them.
+CREATE TABLE bundle_roles (
+  bundle     TEXT PRIMARY KEY,
+  roles_json TEXT NOT NULL DEFAULT ''
+);
+`,
 }

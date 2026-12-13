@@ -226,3 +226,61 @@ func (s *Store) DeleteAccountDrop(appID string, account int64) error {
 	_, err := s.db.Exec(`DELETE FROM app_account_drops WHERE app_id = ? AND account_id = ?`, appID, account)
 	return err
 }
+
+// BundleRoles reads the people's own roles in a building block, by email;
+// empty when none was ever set.
+func (s *Store) BundleRoles(bundle string) (map[string]string, error) {
+	var raw string
+	err := s.db.QueryRow(`SELECT roles_json FROM bundle_roles WHERE bundle = ?`, bundle).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeRoles(raw)
+}
+
+func decodeRoles(raw string) (map[string]string, error) {
+	out := map[string]string{}
+	if raw == "" {
+		return out, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UpdateBundleRoles reads a building block's roles, lets change make the
+// new ones and saves them, in one transaction. An error from change is
+// returned and nothing is saved.
+func (s *Store) UpdateBundleRoles(bundle string, change func(cur map[string]string) (map[string]string, error)) (map[string]string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var raw string
+	err = tx.QueryRow(`SELECT roles_json FROM bundle_roles WHERE bundle = ?`, bundle).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	cur, err := decodeRoles(raw)
+	if err != nil {
+		return nil, err
+	}
+	next, err := change(cur)
+	if err != nil {
+		return nil, err
+	}
+	enc := ""
+	if len(next) > 0 {
+		b, _ := json.Marshal(next)
+		enc = string(b)
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO bundle_roles (bundle, roles_json) VALUES (?, ?)`, bundle, enc); err != nil {
+		return nil, err
+	}
+	return next, tx.Commit()
+}

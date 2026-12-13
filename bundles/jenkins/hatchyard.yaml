@@ -1,6 +1,6 @@
 name: jenkins
 version: 2.580.3
-revision: 8
+revision: 9
 # The build pipeline gives application namespaces a registry pull secret; the
 # installer grants exactly that (see clusterAccess in the bundle rules).
 clusterAccess: [app-pull-secrets]
@@ -22,7 +22,9 @@ install:
     chart: jenkins
     version: 5.8.44
     values: values.yaml
-  manifests: [secrets.yaml, network.yaml]
+  # signin.yaml: the Secret personal sign-in's client goes in, and the
+  # Role that lets the gateway write that one Secret.
+  manifests: [secrets.yaml, network.yaml, signin.yaml]
   ingressClass: traefik
 
 secrets:
@@ -35,14 +37,22 @@ setup:
   job: setup.yaml
   outputs: [admin-basic]
 
+# whoAmI answers without a sign-in whichever way people sign in; /login
+# sends them to the console while personal sign-in is on.
 health:
-  http: https://{{ .Host }}/login
+  http: https://{{ .Host }}/whoAmI/api/json
   timeout: 15m
 
 hosts:
   - name: jenkins
     service: jenkins
     port: 8080
+
+# Personal sign-in (Sign in with Hatchyard), turned on in the console. The
+# callback and start are the OpenID Connect plugin's (image/casc-signin).
+login:
+  redirect_paths: [/securityRealm/finishLogin]
+  start_path: /securityRealm/commenceLogin
 
 tools:
   custom: tools.yaml

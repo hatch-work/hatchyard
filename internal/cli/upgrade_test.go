@@ -18,7 +18,7 @@ import (
 func TestUpgradeNoop(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 6, Rendered: fakeRender(bundles.Target{})}})
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 7, Rendered: fakeRender(bundles.Target{})}})
 	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
 	if code != 0 || !strings.Contains(out, "gitea is already up to date") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
@@ -33,13 +33,13 @@ func TestUpgradeNewerRevision(t *testing.T) {
 	dir := t.TempDir()
 	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.21.0", Revision: 0}})
 	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
-	if code != 0 || !strings.Contains(out, "gitea upgraded to 1.22.6 (revision 6)") {
+	if code != 0 || !strings.Contains(out, "gitea upgraded to 1.22.6 (revision 7)") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
 	}
 	if strings.Join(f.ops.calls, ",") != "add gitea" {
 		t.Fatalf("calls %v", f.ops.calls)
 	}
-	if got := loadBundles(t, dir)["gitea"]; got.Version != "1.22.6" || got.Revision != 6 {
+	if got := loadBundles(t, dir)["gitea"]; got.Version != "1.22.6" || got.Revision != 7 {
 		t.Fatalf("record %+v", got)
 	}
 }
@@ -82,13 +82,13 @@ func TestUpgradeGateway(t *testing.T) {
 	}
 	// The platform upgrade then upgrades the building block with a newer
 	// version, and leaves the current one alone.
-	if !strings.Contains(out, "gitea upgraded to 1.22.6 (revision 6)") || strings.Contains(out, "argocd upgraded") {
+	if !strings.Contains(out, "gitea upgraded to 1.22.6 (revision 7)") || strings.Contains(out, "argocd upgraded") {
 		t.Fatalf("stdout %q", out)
 	}
 	if strings.Join(f.ops.calls, ",") != "add gitea" {
 		t.Fatalf("building block upgrades: %v", f.ops.calls)
 	}
-	if got := loadBundles(t, dir)["gitea"]; got.Version != "1.22.6" || got.Revision != 6 {
+	if got := loadBundles(t, dir)["gitea"]; got.Version != "1.22.6" || got.Revision != 7 {
 		t.Fatalf("record %+v", got)
 	}
 }
@@ -132,7 +132,7 @@ func TestUpgradeGatewayUpgradesBuildingBlocks(t *testing.T) {
 		t.Fatalf("stdout %q stderr %q", out, errOut)
 	}
 	rep := readBlockReport(t, dir)
-	if len(rep) != 2 || rep[0].Bundle != "gitea" || rep[0].State != "failed" || rep[0].From != "1.21.0 revision 1" || rep[0].To != "1.22.6 revision 6" ||
+	if len(rep) != 2 || rep[0].Bundle != "gitea" || rep[0].State != "failed" || rep[0].From != "1.21.0 revision 1" || rep[0].To != "1.22.6 revision 7" ||
 		!strings.Contains(rep[0].Message, "hatchyard upgrade gitea") || rep[1].Bundle != "jenkins" || rep[1].State != "upgraded" || rep[1].Message != "" {
 		t.Fatalf("report %+v", rep)
 	}
@@ -273,7 +273,7 @@ func TestUpgradeGatewayTraefikFailureStops(t *testing.T) {
 // installedAll is gitea, argocd and jenkins at the catalog's revisions.
 func installedAll() map[string]config.Installed {
 	return map[string]config.Installed{
-		"gitea":   {Version: "1.22.6", Revision: 6},
+		"gitea":   {Version: "1.22.6", Revision: 7},
 		"argocd":  {Version: "3.1.0", Revision: 3},
 		"jenkins": {Version: "2.580.3", Revision: 3, Set: map[string]string{"x": "y"}},
 	}
@@ -308,7 +308,7 @@ func TestUpgradeRotateRefreshesConsumers(t *testing.T) {
 	// Only installed consumers are refreshed.
 	f = installFakes(t)
 	dir = t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 6}, "argocd": {Version: "3.1.0", Revision: 3}})
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 7}, "argocd": {Version: "3.1.0", Revision: 3}})
 	code, out, errOut = run(t, "upgrade", "gitea", "--rotate", "--config-dir", dir)
 	if code != 0 || strings.Join(f.ops.calls, ",") != "add gitea,add argocd,restart argocd" || !strings.Contains(out, "Refreshed: argocd (restarted)\n") {
 		t.Fatalf("exit %d calls %v stdout %q stderr %q", code, f.ops.calls, out, errOut)
@@ -462,7 +462,7 @@ func TestUpgradeRotateNeedsToolName(t *testing.T) {
 func TestUpgradeSaysPlainlyWhenTheCheckFails(t *testing.T) {
 	f := installFakes(t)
 	dir := t.TempDir()
-	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 6, Rendered: "x"}})
+	writeInstall(t, dir, map[string]config.Installed{"gitea": {Version: "1.22.6", Revision: 7, Rendered: "x"}})
 	f.ops.renderErr = errors.New("could not read gitea/admin-password from the gateway")
 	code, out, errOut := run(t, "upgrade", "gitea", "--config-dir", dir)
 	if code != 1 || strings.Contains(out, "settings changed") || len(f.ops.calls) != 0 ||

@@ -6,6 +6,8 @@
 #   every yard repository) with user hatchyard-ci;
 # - team deploy (read code in every yard repository) with user
 #   hatchyard-deploy;
+# - teams developers (write) and readers (read) in every yard repository,
+#   where personal sign-in puts people by their role;
 # - tokens api-token (hatchyard-admin, for the gateway), ci-token
 #   (hatchyard-ci), argocd-token (hatchyard-deploy) and pull-token
 #   (hatchyard-deploy, read:package only), written to the Secret
@@ -352,6 +354,15 @@ spec:
               printf '{"name":"deploy","description":"Hatchyard deploy: read code","permission":"read","includes_all_repositories":true,"can_create_org_repo":false,"units":["repo.code"]}' > "$W/body"
               team deploy "$W/body"
               member "$TEAM_ID" hatchyard-deploy
+
+              # The teams personal sign-in puts people in by their role
+              # (values.yaml, groupTeamMap): developers write, readers read.
+              # Admins are Gitea admins. The gateway makes them too when
+              # sign-in is turned on, for Giteas set up before these.
+              printf '{"name":"developers","description":"Hatchyard sign-in: people with the Developer role. Write to every yard repository","permission":"write","includes_all_repositories":true,"can_create_org_repo":true,"units":["repo.code","repo.issues","repo.pulls","repo.releases","repo.wiki","repo.packages","repo.projects"]}' > "$W/body"
+              team developers "$W/body"
+              printf '{"name":"readers","description":"Hatchyard sign-in: people with the Reader role. Read every yard repository","permission":"read","includes_all_repositories":true,"can_create_org_repo":false,"units":["repo.code","repo.issues","repo.pulls","repo.releases","repo.wiki","repo.packages","repo.projects"]}' > "$W/body"
+              team readers "$W/body"
 
               token "$W/auth-hatchyard-admin" hatchyard-admin api-token \
                 '"write:repository","write:issue","write:organization","write:user","write:admin"'

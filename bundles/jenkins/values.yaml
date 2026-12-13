@@ -2,6 +2,12 @@
 # arrives as environment; the configuration-as-code files in the image read
 # it. Secrets are read from the Secret jenkins-env (secrets.yaml), never
 # written as literals into the pod spec.
+#
+# Personal sign-in (Sign in with Hatchyard): while .Signin is on, Jenkins
+# reads the image's casc-signin/ instead of casc/, and the sign-in client's
+# id and secret from the Secret hatchyard-signin (signin.yaml), which the
+# gateway writes; they never pass through here. Off, nothing changes.
+{{- $signin := .Signin }}
 fullnameOverride: jenkins
 controller:
   image:
@@ -16,12 +22,21 @@ controller:
     configScripts: {}
     # The chart owns CASC_JENKINS_CONFIG (setting it again is a duplicate
     # key the API refuses); this appends the image's own configuration.
+    {{- if $signin.On }}
+    configUrls: ["/usr/share/jenkins/ref/casc-signin"]
+    {{- else }}
     configUrls: ["/usr/share/jenkins/ref/casc"]
+    {{- end }}
   sidecars:
     configAutoReload:
       # The configuration is baked into the image; nothing to watch.
       enabled: false
   jenkinsUrl: https://{{ .Host }}/
+  {{- if $signin.On }}
+  # A new sign-in client restarts Jenkins, so it reads the new secret.
+  podAnnotations:
+    hatchyard.dev/signin: {{ $signin.Revision | quote }}
+  {{- end }}
   containerEnv:
     - name: JENKINS_ADMIN_USER
       value: admin
@@ -59,6 +74,14 @@ controller:
       valueFrom: { secretKeyRef: { name: jenkins-env, key: argocd-token } }
     - name: KUBERNETES_NAMESPACE
       value: jenkins
+    {{- if $signin.On }}
+    - name: HATCHYARD_SIGNIN_ISSUER
+      value: {{ $signin.Issuer | quote }}
+    - name: HATCHYARD_SIGNIN_CLIENT_ID
+      valueFrom: { secretKeyRef: { name: {{ $signin.Secret | quote }}, key: key } }
+    - name: HATCHYARD_SIGNIN_CLIENT_SECRET
+      valueFrom: { secretKeyRef: { name: {{ $signin.Secret | quote }}, key: secret } }
+    {{- end }}
   ingress:
     enabled: false
   resources:

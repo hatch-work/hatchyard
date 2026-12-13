@@ -253,6 +253,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		g.SetAppUsage(kube.Usage{E: kx})
 		// An app's own log, for its page in the console.
 		g.SetAppLogs(kube.AppLogs{E: kx})
+		// Gitea's and Jenkins' sign-in client, written into the one Secret
+		// each block's Role lets the gateway change.
+		g.SetSigninSecrets(kube.SigninSecrets{E: kx})
 		if err := g.RegisterBundle(ctx, kube.Bundle()); err != nil {
 			return fail(io, fmt.Errorf("the built-in kube tools could not be registered: %v", err))
 		}

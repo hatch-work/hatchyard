@@ -164,6 +164,14 @@ type appAccountsState struct {
 	// failSave, when set, makes the save after the console's PUT fail
 	// (tests).
 	failSave func() error
+
+	// The building blocks that can sign people in (appaccounts_bundles.go):
+	// what their hatchyard.yaml says, read once from the embedded catalog
+	// (tests set it), and where their sign-in Secret is written
+	// (SetSigninSecrets), nil outside a cluster.
+	blocksOnce sync.Once
+	blocks     map[string]bundleLogin
+	writer     atomic.Pointer[signinSecretsBox]
 }
 
 // appClientRequest is PUT /api/door/app-client's body.
@@ -351,41 +359,11 @@ func (g *Gateway) turnSigninOn(ctx context.Context, keyName string, a App, r *re
 		return refuse(http.StatusConflict, "this server keeps no secrets (it has no master key), so it cannot keep an app's sign-in secret")
 	}
 	req := appClientRequestFor(a, r, len(cur.Secret) == 0)
-	ans, err := g.putAppClient(ctx, c, req)
-	if err == nil && ans.ClientSecret == "" && (len(cur.Secret) == 0 || ans.ClientID != cur.ClientID) && !req.NewSecret {
-		// A client this gateway holds no secret for: ask for a new one.
-		req.NewSecret = true
-		ans, err = g.putAppClient(ctx, c, req)
-	}
+	ans, sealed, abandon, err := g.takeSigninClient(ctx, c, a.ID, a.Name, req, cur)
 	if err != nil {
 		return err
 	}
-	// From here the console's client is on: any failure before it is
-	// saved turns it off again, unless the app is to have it anyway.
-	abandon := func(err error) error {
-		if !cur.WantOn {
-			g.deleteAppClient(ctx, c, a.ID)
-		}
-		return err
-	}
-	if ans.Issuer != c.Issuer {
-		return abandon(refuse(http.StatusBadGateway, "the console answered for another address than its own, so personal sign-in was not turned on"))
-	}
-	if slices.Contains(ans.Refused, req.Hosts[0]) {
-		return abandon(refuse(http.StatusConflict, signinMainRefused, req.Hosts[0], a.Name))
-	}
-	sealed := cur.Secret
-	if ans.ClientSecret != "" {
-		if sealed, err = g.secrets.SealInternal(appSigninPurpose, a.ID+"/"+ans.ClientID, []byte(ans.ClientSecret)); err != nil {
-			return abandon(fmt.Errorf("the app's sign-in secret could not be sealed: %w", err))
-		}
-	} else if len(sealed) == 0 || ans.ClientID != cur.ClientID {
-		return abandon(refuse(http.StatusBadGateway, "the console sent no sign-in secret for the app, so personal sign-in was not turned on; try again"))
-	}
-	msg := ""
-	if len(ans.Refused) > 0 {
-		msg = "These addresses can't use personal sign-in because they don't belong to the team: " + strings.Join(ans.Refused, ", ") + "."
-	}
+	msg := refusedNote(ans.Refused)
 	now := g.now().UTC()
 	if _, err := g.store.UpdateAppSignin(a.ID, func(s *store.AppSignin) error {
 		if g.accts.failSave != nil {
@@ -442,6 +420,55 @@ func appClientRequestFor(a App, r *recipes.Recipe, newSecret bool) appClientRequ
 		hosts = hosts[:maxSigninHosts]
 	}
 	return appClientRequest{App: a.ID, RedirectPaths: slices.Clone(r.Login.RedirectPaths), Hosts: hosts, NewSecret: newSecret}
+}
+
+// takeSigninClient asks the console for the sign-in client of id (an app
+// id or bundleSigninID), named name in what people read, and checks the
+// answer: the console's own issuer, the main host not refused, and a
+// secret it sends sealed (or the one cur holds already). abandon turns
+// the console's client off again, unless cur is to have it anyway, and
+// returns its error: the caller uses it for any failure before the client
+// is saved.
+func (g *Gateway) takeSigninClient(ctx context.Context, c *doorClient, id, name string, req appClientRequest, cur store.AppSignin) (ans appClientAnswer, sealed []byte, abandon func(error) error, err error) {
+	ans, err = g.putAppClient(ctx, c, req)
+	if err == nil && ans.ClientSecret == "" && (len(cur.Secret) == 0 || ans.ClientID != cur.ClientID) && !req.NewSecret {
+		// A client this gateway holds no secret for: ask for a new one.
+		req.NewSecret = true
+		ans, err = g.putAppClient(ctx, c, req)
+	}
+	if err != nil {
+		return ans, nil, nil, err
+	}
+	// From here the console's client is on.
+	abandon = func(err error) error {
+		if !cur.WantOn {
+			g.deleteAppClient(ctx, c, id)
+		}
+		return err
+	}
+	if ans.Issuer != c.Issuer {
+		return ans, nil, nil, abandon(refuse(http.StatusBadGateway, "the console answered for another address than its own, so personal sign-in was not turned on"))
+	}
+	if slices.Contains(ans.Refused, req.Hosts[0]) {
+		return ans, nil, nil, abandon(refuse(http.StatusConflict, signinMainRefused, req.Hosts[0], name))
+	}
+	sealed = cur.Secret
+	if ans.ClientSecret != "" {
+		if sealed, err = g.secrets.SealInternal(appSigninPurpose, id+"/"+ans.ClientID, []byte(ans.ClientSecret)); err != nil {
+			return ans, nil, nil, abandon(fmt.Errorf("the sign-in secret could not be sealed: %w", err))
+		}
+	} else if len(sealed) == 0 || ans.ClientID != cur.ClientID {
+		return ans, nil, nil, abandon(refuse(http.StatusBadGateway, "the console sent no sign-in secret for %s, so personal sign-in was not turned on; try again", name))
+	}
+	return ans, sealed, abandon, nil
+}
+
+// refusedNote is the note about addresses the console refused, or "".
+func refusedNote(refused []string) string {
+	if len(refused) == 0 {
+		return ""
+	}
+	return "These addresses can't use personal sign-in because they don't belong to the team: " + strings.Join(refused, ", ") + "."
 }
 
 // signinReported moves an app's personal sign-in on when the agent
@@ -690,14 +717,19 @@ func peopleOf(apps []App, team []DoorMember) []peopleApp {
 	}
 	out := []peopleApp{}
 	for _, a := range apps {
-		members := sentMembers(a)
+		members, scope := sentMembers(a), curScope(a)
+		if _, ok := bundleOfSignin(a.ID); ok {
+			// A building block lets the whole team in: the console refuses
+			// one sent with a list.
+			members, scope = []int64{}, MemberScopeTeam
+		}
 		roles := map[string]string{}
 		for email, role := range a.Roles {
-			if m, ok := byEmail[email]; ok && len(roles) < maxAppRoles {
+			if m, ok := byEmail[strings.ToLower(email)]; ok && len(roles) < maxAppRoles {
 				roles[strconv.FormatInt(m.ID, 10)] = role
 			}
 		}
-		out = append(out, peopleApp{App: a.ID, MemberScope: curScope(a), Members: members, Roles: roles})
+		out = append(out, peopleApp{App: a.ID, MemberScope: scope, Members: members, Roles: roles})
 	}
 	return out
 }
@@ -719,6 +751,21 @@ func (g *Gateway) pushPeople(ctx context.Context) error {
 	roles := false
 	for _, row := range rows {
 		if !signinListed(row) {
+			continue
+		}
+		if name, ok := bundleOfSignin(row.AppID); ok {
+			// A building block: listed while it is installed, as the
+			// whole team with the people's own roles in it.
+			if _, installed := g.registeredBundle(name); !installed {
+				continue
+			}
+			a, err := g.bundleAsApp(name)
+			if err != nil {
+				return err
+			}
+			apps = append(apps, a)
+			byApp[a.ID] = row
+			roles = roles || len(a.Roles) > 0
 			continue
 		}
 		a, _, err := g.store.GetApp(row.AppID)
@@ -794,8 +841,9 @@ func (g *Gateway) pushPeople(ctx context.Context) error {
 func eligibleOn(a App, team []DoorMember) map[int64]string {
 	out := map[int64]string{}
 	listed := sentMembers(a)
+	_, block := bundleOfSignin(a.ID)
 	for _, m := range team {
-		if curScope(a) == MemberScopeTeam || m.Role == AppRoleAdmin || slices.Contains(listed, m.ID) {
+		if block || curScope(a) == MemberScopeTeam || m.Role == AppRoleAdmin || slices.Contains(listed, m.ID) {
 			out[m.ID] = strings.ToLower(m.Email)
 		}
 	}
@@ -874,6 +922,10 @@ func (g *Gateway) reconcileSignin(ctx context.Context, seen store.AppSignin) {
 	}
 	c := g.doorClientNow()
 	now := g.now().UTC()
+	if name, ok := bundleOfSignin(row.AppID); ok {
+		g.reconcileBundleSignin(ctx, c, name, row, now)
+		return
+	}
 	a, _, err := g.store.GetApp(row.AppID)
 	gone := errors.Is(err, store.ErrNotFound) || (err == nil && a.State == "removed")
 	if err != nil && !gone {
@@ -1042,6 +1094,9 @@ func (g *Gateway) runAccountDrops(ctx context.Context) {
 // switchOff runs the app's disable call for one person; nil when they
 // are off (or there is nothing to switch off).
 func (g *Gateway) switchOff(ctx context.Context, d store.AccountDrop) error {
+	if name, ok := bundleOfSignin(d.AppID); ok {
+		return g.switchOffInBundle(ctx, name, d)
+	}
 	a, _, err := g.store.GetApp(d.AppID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
@@ -1087,6 +1142,27 @@ func (g *Gateway) appCallHTTP() *http.Client {
 // appCall sends one JSON call to the app and decodes its JSON answer into
 // out (when not nil). Neither is ever logged.
 func (g *Gateway) appCall(ctx context.Context, method, u, token string, in any, out any) error {
+	auth := ""
+	if token != "" {
+		auth = "Bearer " + token
+	}
+	return g.appCallAuth(ctx, method, u, auth, in, out)
+}
+
+// appStatusError is an app's answer other than 2xx.
+type appStatusError struct{ status int }
+
+func (e *appStatusError) Error() string { return fmt.Sprintf("the app answered %d", e.status) }
+
+// appAnswered says err is an app's answer with status.
+func appAnswered(err error, status int) bool {
+	var se *appStatusError
+	return errors.As(err, &se) && se.status == status
+}
+
+// appCallAuth is appCall with the whole Authorization header (none when
+// auth is empty).
+func (g *Gateway) appCallAuth(ctx context.Context, method, u, auth string, in any, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -1105,8 +1181,8 @@ func (g *Gateway) appCall(ctx context.Context, method, u, token string, in any, 
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
 	}
 	resp, err := g.appCallHTTP().Do(req)
 	if err != nil {
@@ -1118,7 +1194,7 @@ func (g *Gateway) appCall(ctx context.Context, method, u, token string, in any, 
 		return errors.New("the app's answer could not be read")
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("the app answered %d", resp.StatusCode)
+		return &appStatusError{status: resp.StatusCode}
 	}
 	if out != nil {
 		dec := json.NewDecoder(bytes.NewReader(b))
@@ -1224,21 +1300,9 @@ func (g *Gateway) planRoles(ctx context.Context, id string, in map[string]string
 	if !appIDRe.MatchString(id) {
 		return rolesPlan{}, refuse(http.StatusNotFound, "there is no app %s", id)
 	}
-	if len(in) > maxAppRoles {
-		return rolesPlan{}, refuse(http.StatusBadRequest, "at most %d people may have their own role on an app", maxAppRoles)
-	}
-	p := rolesPlan{id: id, changes: map[string]string{}}
-	for k, v := range in {
-		e := strings.ToLower(strings.TrimSpace(k))
-		if e == "" || len(e) > 254 || !strings.Contains(e, "@") || strings.ContainsAny(e, " \t\r\n") {
-			return rolesPlan{}, refuse(http.StatusBadRequest, "%q is not an email address", capText(k, 100))
-		}
-		switch v {
-		case AppRoleAdmin, AppRoleDeveloper, AppRoleReader, AppRoleTeam:
-		default:
-			return rolesPlan{}, refuse(http.StatusBadRequest, "a role on an app is admin, developer, reader or team, not %q", capText(v, 40))
-		}
-		p.changes[e] = v
+	changes, err := parseRoleChanges(in)
+	if err != nil {
+		return rolesPlan{}, err
 	}
 	a, err := g.GetApp(ctx, id)
 	if err != nil {
@@ -1247,29 +1311,61 @@ func (g *Gateway) planRoles(ctx context.Context, id string, in map[string]string
 	if a.State == "removing" {
 		return rolesPlan{}, refuse(http.StatusConflict, "app %s is being removed", a.Name)
 	}
-	// The limit counts the roles as they will be once saved.
-	if n := len(mergeRoles(a.Roles, p.changes)); n > maxAppRoles {
-		return rolesPlan{}, refuse(http.StatusBadRequest, "at most %d people may have their own role on an app; this change would make %d", maxAppRoles, n)
+	if err := g.checkRoleChanges(ctx, a.Roles, changes); err != nil {
+		return rolesPlan{}, err
+	}
+	return rolesPlan{id: id, changes: changes}, nil
+}
+
+// parseRoleChanges checks the form of a change to roles: at most
+// maxAppRoles, each an email address with admin, developer, reader or
+// team (which removes it). The emails come back in lower case.
+func parseRoleChanges(in map[string]string) (map[string]string, error) {
+	if len(in) > maxAppRoles {
+		return nil, refuse(http.StatusBadRequest, "at most %d people may have their own role on an app", maxAppRoles)
+	}
+	changes := map[string]string{}
+	for k, v := range in {
+		e := strings.ToLower(strings.TrimSpace(k))
+		if e == "" || len(e) > 254 || !strings.Contains(e, "@") || strings.ContainsAny(e, " \t\r\n") {
+			return nil, refuse(http.StatusBadRequest, "%q is not an email address", capText(k, 100))
+		}
+		switch v {
+		case AppRoleAdmin, AppRoleDeveloper, AppRoleReader, AppRoleTeam:
+		default:
+			return nil, refuse(http.StatusBadRequest, "a role on an app is admin, developer, reader or team, not %q", capText(v, 40))
+		}
+		changes[e] = v
+	}
+	return changes, nil
+}
+
+// checkRoleChanges checks changes against the roles they change (cur):
+// the limit as they will be once saved, and everyone given a role on the
+// team.
+func (g *Gateway) checkRoleChanges(ctx context.Context, cur, changes map[string]string) error {
+	if n := len(mergeRoles(cur, changes)); n > maxAppRoles {
+		return refuse(http.StatusBadRequest, "at most %d people may have their own role on an app; this change would make %d", maxAppRoles, n)
 	}
 	team, err := g.DoorMembers(ctx)
 	if err != nil {
-		return rolesPlan{}, err
+		return err
 	}
 	onTeam := map[string]bool{}
 	for _, m := range team {
 		onTeam[strings.ToLower(m.Email)] = true
 	}
 	var notOn []string
-	for e, v := range p.changes {
+	for e, v := range changes {
 		if v != AppRoleTeam && !onTeam[e] {
 			notOn = append(notOn, e)
 		}
 	}
 	if len(notOn) > 0 {
 		sort.Strings(notOn)
-		return rolesPlan{}, refuse(http.StatusBadRequest, "%s is not on the team, so they can't have a role on this app. Invite them to the team first.", notOn[0])
+		return refuse(http.StatusBadRequest, "%s is not on the team, so they can't have a role on this app. Invite them to the team first.", notOn[0])
 	}
-	return p, nil
+	return nil
 }
 
 // mergeRoles is roles with changes made (team takes a person's own role

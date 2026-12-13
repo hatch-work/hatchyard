@@ -24,6 +24,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/hatch-work/hatchyard/internal/listing"
+	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/tools/openapi"
 	"github.com/hatch-work/hatchyard/internal/upstream"
 )
@@ -57,6 +58,9 @@ const (
 	// NewCatalog checks these two, because they need other files.
 	RuleGrantNotAllowed = "grant-not-allowed"
 	RuleSecretInTools   = "secret-in-tools"
+	// RuleLogin: a login block whose paths are not plain paths, or a
+	// bundle with one but no host to sign in on.
+	RuleLogin = "login"
 )
 
 //go:embed schema.json
@@ -227,6 +231,7 @@ func (p *parser) checkUpdate(m *Manifest) {
 }
 
 func (p *parser) checkRules(m *Manifest) {
+	p.checkLogin(m)
 	if _, _, ok := find(p.root, "name"); ok {
 		line := lineAt(p.root, []string{"name"})
 		if !nameRe.MatchString(m.Name) {
@@ -355,6 +360,29 @@ func sharedNotRequiredMsg(bundle string, r sharedRef) string {
 
 func sharedNotOfferedMsg(bundle string, r sharedRef) string {
 	return fmt.Sprintf("%s reads %s's %s, but %s does not share it", bundle, r.Bundle, r.Name, r.Bundle)
+}
+
+// checkLogin checks the login block: plain paths, as for a recipe's, and a
+// host to sign in on.
+func (p *parser) checkLogin(m *Manifest) {
+	l := m.Login
+	if l == nil {
+		return
+	}
+	if len(m.Hosts) == 0 {
+		p.add(lineAt(p.root, []string{"login"}), RuleLogin, "login needs a host to sign people in on")
+	}
+	seen := map[string]bool{}
+	for i, rp := range l.RedirectPaths {
+		if !recipes.LoginRedirectPathOK(rp) || seen[rp] {
+			p.add(lineAt(p.root, []string{"login", "redirect_paths", strconv.Itoa(i)}), RuleLogin,
+				"a login redirect path starts with /, is listed once, and has no spaces, .., /./, ?, #, % or \\")
+		}
+		seen[rp] = true
+	}
+	if l.StartPath != "" && !recipes.LoginRedirectPathOK(l.StartPath) {
+		p.add(lineAt(p.root, []string{"login", "start_path"}), RuleLogin, "login.start_path starts with / and has no spaces, .., ?, #, % or \\")
+	}
 }
 
 // checkPaths makes sure every file the manifest names stays inside the

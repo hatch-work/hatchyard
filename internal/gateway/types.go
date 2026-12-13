@@ -99,3 +99,9 @@ type (
 	AppTraffic        = model.AppTraffic
 	AppTrafficPoint   = model.AppTrafficPoint
 )
+
+// Personal sign-in for the building blocks (appaccounts_bundles.go).
+type (
+	BundleView           = model.BundleView
+	BundleSigninSettings = model.BundleSigninSettings
+)

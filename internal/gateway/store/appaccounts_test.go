@@ -1,10 +1,42 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+// A building block's roles: empty at first, replaced whole by the change,
+// and a refused change saves nothing.
+func TestBundleRoles(t *testing.T) {
+	s := openTestStore(t)
+	if r, err := s.BundleRoles("gitea"); err != nil || len(r) != 0 {
+		t.Fatalf("empty: %v %v", r, err)
+	}
+	set := func(next map[string]string, fail error) (map[string]string, error) {
+		return s.UpdateBundleRoles("gitea", func(map[string]string) (map[string]string, error) { return next, fail })
+	}
+	if _, err := set(map[string]string{"ana@example.com": "admin", "ben@example.com": "reader"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	refused := errors.New("refused")
+	if _, err := set(nil, refused); !errors.Is(err, refused) {
+		t.Fatalf("refused: %v", err)
+	}
+	if r, _ := s.BundleRoles("gitea"); len(r) != 2 || r["ben@example.com"] != "reader" {
+		t.Fatalf("after a refused change: %v", r)
+	}
+	if r, _ := s.BundleRoles("jenkins"); len(r) != 0 {
+		t.Fatalf("another block: %v", r)
+	}
+	if _, err := set(map[string]string{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := s.BundleRoles("gitea"); len(r) != 0 {
+		t.Fatalf("cleared: %v", r)
+	}
+}
 
 // The people version only goes up, and survives a restart.
 func TestPeopleVersionSurvivesRestart(t *testing.T) {

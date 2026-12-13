@@ -1,0 +1,35 @@
+# Personal sign-in (Sign in with Hatchyard). The gateway writes the sign-in
+# client's id ("key") and secret ("secret") into this Secret when a person
+# turns sign-in on, and takes them out when it is turned off; the installer
+# never sees the secret. The Secret is made here empty, so the installer
+# owns only its name and the gateway's fields are kept on every upgrade.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: hatchyard-signin
+type: Opaque
+---
+# The gateway's service account may read and change this one Secret, and
+# nothing else in this namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hatchyard-gateway-signin
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [hatchyard-signin]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hatchyard-gateway-signin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hatchyard-gateway-signin
+subjects:
+  - kind: ServiceAccount
+    name: hatchyard-gateway
+    namespace: hatchyard

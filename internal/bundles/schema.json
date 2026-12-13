@@ -211,6 +211,16 @@
       "description": "Defaults this bundle contributes to policy.yaml; checked against the policy format, not here.",
       "type": "object"
     },
+    "login": {
+      "description": "Personal sign-in (Sign in with Hatchyard): the paths on the first host the console may send people back to, and where a sign-in starts. The gateway turns it on and off; templates read it with .Signin.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["redirect_paths"],
+      "properties": {
+        "redirect_paths": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "type": "string", "minLength": 1, "maxLength": 200 } },
+        "start_path": { "type": "string", "minLength": 1, "maxLength": 200 }
+      }
+    },
     "backup": {
       "description": "How the tool's data is backed up (docs/specs/2026-12-05-hatchyard-backups.md): a dump from a command in its pod, or a file copy of one of its volumes.",
       "type": "object",
