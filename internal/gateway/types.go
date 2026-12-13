@@ -135,3 +135,11 @@ type (
 	BundleView           = model.BundleView
 	BundleSigninSettings = model.BundleSigninSettings
 )
+
+// Uploads and console-started template installs (sites_upload.go).
+type (
+	UploadSkipped          = model.UploadSkipped
+	UploadResult           = model.UploadResult
+	TemplateInstallStart   = model.TemplateInstallStart
+	TemplateInstallStarted = model.TemplateInstallStarted
+)
