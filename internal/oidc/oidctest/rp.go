@@ -39,6 +39,11 @@ type RP struct {
 	Scope string
 	// Now is the clock ID tokens are checked against; time.Now by default.
 	Now func() time.Time
+	// Redirect, when set, is the callback address registered for this
+	// client instead of the local callback server's (an app's own https
+	// address that the provider only allows on the app's hosts). Callback
+	// then reads the provider's answer from the address itself.
+	Redirect string
 
 	hc  *http.Client
 	srv *httptest.Server
@@ -64,7 +69,12 @@ func New(t testing.TB, issuer string, hc *http.Client, clientID, secret string) 
 }
 
 // RedirectURI is the callback address to register for this client.
-func (rp *RP) RedirectURI() string { return rp.srv.URL + "/callback" }
+func (rp *RP) RedirectURI() string {
+	if rp.Redirect != "" {
+		return rp.Redirect
+	}
+	return rp.srv.URL + "/callback"
+}
 
 func (rp *RP) serveCallback(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/callback" {
@@ -79,7 +89,8 @@ func (rp *RP) serveCallback(w http.ResponseWriter, r *http.Request) {
 
 // AuthorizeURL is the authorize address to send a browser to, with a new
 // PKCE verifier, state and nonce; extra parameters are set over the usual
-// ones. The state is remembered for Callback.
+// ones, and a parameter set to nil is left out (code_challenge, say). The
+// state is remembered for Callback.
 func (rp *RP) AuthorizeURL(extra url.Values) (u, verifier, state, nonce string) {
 	verifier, state, nonce = random(), random(), random()
 	sum := sha256.Sum256([]byte(verifier))
@@ -94,6 +105,10 @@ func (rp *RP) AuthorizeURL(extra url.Values) (u, verifier, state, nonce string) 
 		"code_challenge_method": {"S256"},
 	}
 	for k, vs := range extra {
+		if vs == nil {
+			delete(q, k)
+			continue
+		}
 		q[k] = vs
 	}
 	rp.mu.Lock()
@@ -108,13 +123,25 @@ func (rp *RP) Callback(location string) (code string, err error) {
 	if !strings.HasPrefix(location, rp.RedirectURI()+"?") {
 		return "", fmt.Errorf("the answer does not go to the callback: %q", location)
 	}
-	resp, err := rp.srv.Client().Get(location)
-	if err != nil {
-		return "", err
+	var q url.Values
+	if rp.Redirect != "" {
+		u, err := url.Parse(location)
+		if err != nil {
+			return "", err
+		}
+		q = u.Query()
+	} else {
+		resp, err := rp.srv.Client().Get(location)
+		if err != nil {
+			return "", err
+		}
+		resp.Body.Close()
+		rp.mu.Lock()
+		q = rp.callback
+		rp.mu.Unlock()
 	}
-	resp.Body.Close()
 	rp.mu.Lock()
-	q, state := rp.callback, rp.state
+	state := rp.state
 	rp.mu.Unlock()
 	if q == nil {
 		return "", errors.New("the callback was not reached")
