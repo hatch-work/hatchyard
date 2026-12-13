@@ -10,9 +10,10 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 )
 
-// Step-up: adding or changing a secret value needs a sign-in, or a
-// confirmed password, within SecretStepUpWindow. A session's confirmed
-// time starts as its sign-in time; Confirm it's you moves it forward.
+// Step-up: a change that touches a secret needs a sign-in within
+// SecretStepUpWindow. Confirm it's you is a sign-in again: the password,
+// then a new session (new id, CSRF token and sign-in time) in place of
+// the old one, so a session cookie taken earlier gains nothing from it.
 //
 // Every member of the console signs in with a password (imported accounts
 // set theirs from a reset mail), so confirming is re-entering it.
@@ -25,19 +26,6 @@ const (
 	stepUpText = "Confirm it's you to change secret values."
 )
 
-// sessionConfirmedMigration adds the time a session last proved its
-// password; empty means its sign-in.
-const sessionConfirmedMigration = `
-ALTER TABLE sessions ADD COLUMN confirmed_at TEXT;
-`
-
-// ConfirmSession records that the session's account proved its password
-// at at.
-func (s *Store) ConfirmSession(idHash string, accountID int64, at time.Time) error {
-	_, err := s.db.Exec(`UPDATE sessions SET confirmed_at = ? WHERE id_hash = ? AND account_id = ?`, ts(at), idHash, accountID)
-	return err
-}
-
 // recentlyConfirmed says the request's session signed in or confirmed its
 // password within SecretStepUpWindow. A site admin viewing an account
 // never is.
@@ -46,7 +34,7 @@ func (s *Server) recentlyConfirmed(r *http.Request) bool {
 	if st.session == nil || st.viewAs != nil {
 		return false
 	}
-	return s.now().Sub(st.session.ConfirmedAt) <= SecretStepUpWindow
+	return s.now().Sub(st.session.CreatedAt) <= SecretStepUpWindow
 }
 
 // stepUpHref is the Confirm it's you page, coming back to next.
@@ -127,7 +115,7 @@ func (s *Server) confirmSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limits.release(res)
-	if err := s.store.ConfirmSession(st.session.IDHash, acct.ID, s.now()); err != nil {
+	if err := s.startSession(w, r, acct.ID, st.session.ReturnClient); err != nil {
 		panic(err)
 	}
 	s.audit(acct.ID, "session_confirmed", "")

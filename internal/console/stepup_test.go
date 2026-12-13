@@ -122,6 +122,7 @@ func TestStepUpUseVersion(t *testing.T) {
 		t.Fatal("a version was used before confirming")
 	}
 	f.admin.do("POST", stepUpPath, url.Values{"csrf": {f.admin.csrf(stepUpPath)}, "password": {"a long test password"}})
+	use.Set("csrf", f.admin.csrf(path)) // confirming is a new session
 	if r := f.admin.do("POST", path+"/use", use); r.Code != http.StatusSeeOther {
 		t.Fatalf("use, confirmed: %d", r.Code)
 	}
@@ -150,6 +151,7 @@ func TestStepUpConfirmRoundTrip(t *testing.T) {
 		t.Fatalf("off-site next: %d %q", good.Code, good.Header().Get("Location"))
 	}
 	f.e.clock.Advance(2 * time.Hour)
+	csrf = f.admin.csrf(confirm) // confirming is a new session
 	good = f.admin.do("POST", stepUpPath, url.Values{"csrf": {csrf}, "next": {path}, "password": {"a long test password"}})
 	if good.Code != http.StatusSeeOther || good.Header().Get("Location") != path {
 		t.Fatalf("confirm: %d %q", good.Code, good.Header().Get("Location"))
@@ -183,5 +185,51 @@ func TestStepUpConfirmIsLimited(t *testing.T) {
 	}
 	if rec := f.admin.do("POST", stepUpPath, url.Values{"csrf": {csrf}, "password": {"a long test password"}}); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("the right password inside the limit: %d", rec.Code)
+	}
+}
+
+// Confirming signs in again: a new session id and CSRF token, and the old
+// session cookie no longer works.
+func TestStepUpConfirmRotatesSession(t *testing.T) {
+	f := newAppTeam(t)
+	f.e.clock.Advance(2 * time.Hour)
+	oldCookie := *f.admin.cookies[sessionCookie]
+	oldCSRF := f.admin.csrf(stepUpPath)
+	rec := f.admin.do("POST", stepUpPath, url.Values{"csrf": {oldCSRF}, "password": {"a long test password"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("confirm: %d", rec.Code)
+	}
+	if c := f.admin.cookies[sessionCookie]; c == nil || c.Value == oldCookie.Value {
+		t.Fatal("the session id did not change")
+	}
+	if f.admin.csrf("/account") == oldCSRF {
+		t.Fatal("the CSRF token did not change")
+	}
+	if rec := f.admin.do("GET", "/account", nil); rec.Code != http.StatusOK {
+		t.Fatalf("the new session: %d", rec.Code)
+	}
+	thief := f.e.browser("192.0.2.150")
+	thief.cookies[sessionCookie] = &oldCookie
+	if rec := thief.do("GET", "/account", nil); rec.Code == http.StatusOK {
+		t.Fatal("the old session still works")
+	}
+}
+
+// Before confirming, a page opened with ?names= for a secret draws that
+// row but doesn't post it, so plain changes still save.
+func TestStepUpPrefilledSecretDoesNotBlockPlainSave(t *testing.T) {
+	f := newAppTeam(t)
+	_, path := envApp(t, f)
+	f.e.clock.Advance(2 * time.Hour)
+	page := f.admin.do("GET", path+"?names=API_TOKEN", nil).Body.String()
+	if !strings.Contains(page, `value="API_TOKEN" disabled`) {
+		t.Fatal("the prefilled secret row can be posted before confirming")
+	}
+	form := keptForm(t, page, url.Values{"value.0": {"Plain change"}})
+	if form.Get("name.3") != "" || form.Get("secret.3") != "" {
+		t.Fatalf("the row posts: %v", form)
+	}
+	if rec := f.admin.do("POST", path, form); rec.Code != http.StatusSeeOther {
+		t.Fatalf("plain save: %d", rec.Code)
 	}
 }

@@ -27,18 +27,18 @@ import (
 
 // The page's fixed sentences.
 const (
-	envGatewayDown = "This server can't take changes right now. Your app keeps running with its current settings."
-	envStaleText   = "Someone else saved changes. Here is the current list; make your change again."
-	envNote        = "These are read when your app runs. Settings your code reads while it is built aren't supported yet."
-	envNotReadText = "This app's deploy file doesn't load its settings, so it starts without them."
-	envWhenStarts  = "It uses these when it starts."
-	envSavedText   = "Saved. Your app uses these from its next restart."
-	envWiredText   = "Added back. Your app loads its settings from its next deploy."
-	envUsedText    = "Saved as a new version. Your app uses it from its next restart."
-	envDroppedText = "Some names weren't added because they can't be used here."
-	envRetypeText  = "Type the secret values again."
-	envNowText     = "The list as saved now"
-	envNotOursText = "Not shown here"
+	envGatewayDown   = "This server can't take changes right now. Your app keeps running with its current settings."
+	envStaleText     = "Someone else saved changes. Here is the current list; make your change again."
+	envNote          = "These are read when your app runs. Settings your code reads while it is built aren't supported yet."
+	envNotReadText   = "This app's deploy file doesn't load its settings, so it starts without them."
+	envWhenStarts    = "It uses these when it starts."
+	envSavedText     = "Saved. Your app uses these from its next restart."
+	envWiredText     = "Added back. Your app loads its settings from its next deploy."
+	envUsedText      = "Saved as a new version. Your app uses it from its next restart."
+	envDroppedText   = "Some names weren't added because they can't be used here."
+	envRetypeText    = "Type the secret values again."
+	envStaleKeptText = "Someone else saved changes while you were editing. Your new rows are kept; make your other changes again."
+	envNotOursText   = "Not shown here"
 )
 
 // envSavePath is the Environment page, and the address a save posts to.
@@ -91,8 +91,6 @@ type envView struct {
 	// script's name check; ShownLen how much of a name they show.
 	NameTexts string
 	ShownLen  int
-	// NowText heads the list on the server beside kept rows.
-	NowText string
 }
 
 // envCard is one built component's environment.
@@ -115,9 +113,6 @@ type envCard struct {
 	Dropped string
 	// Retype says secret values typed in a refused save were not kept.
 	Retype string
-	// Now is the list on the server, read only, beside the rows kept
-	// from a save refused as stale.
-	Now []envRow
 }
 
 // envVersionRow is one version in the history: who made it, when, its
@@ -421,7 +416,7 @@ func (s *Server) renderEnv(w http.ResponseWriter, r *http.Request, in *Install, 
 		CanEdit: canEdit, CanRestart: canEdit && shownState(a.State) == shownRunning, Note: envNote,
 		Words: strings.Join(gateway.SecretKeyWords, " "), Prefixes: strings.Join(gateway.EnvReservedPrefixes, " "), NamePattern: gateway.EnvNamePattern,
 		MaxVars: gateway.EnvMaxVars, MaxName: gateway.EnvMaxNameLen,
-		NameTexts: envNameTextsJSON, ShownLen: gateway.EnvShownNameLen, NowText: envNowText}
+		NameTexts: envNameTextsJSON, ShownLen: gateway.EnvShownNameLen}
 	if canEdit && !s.recentlyConfirmed(r) {
 		v.StepUp, v.StepUpHref = stepUpText, stepUpHref(v.Action)
 	}
@@ -487,27 +482,43 @@ func (s *Server) loadEnvChange(w http.ResponseWriter, r *http.Request, in *Insta
 	return c, a, comp, true
 }
 
-// envKept is a refused save of one component, drawn again (renderEnv).
+// envKept is a refused save of one component, drawn again (renderEnv):
+// its rows, and Base, the version the page they came from showed.
 type envKept struct {
 	Component string
+	Base      int
 	Rows      []envPosted
-	// Stale says the list changed since the page was drawn: the list on
-	// the server is shown beside the kept rows.
-	Stale bool
 }
 
 // keepRows draws card's rows from a refused save, against env, the list
-// read now: a kept row is New when env has no such name, a secret when it
-// was posted or is one now, and a secret's value is never kept.
+// read now. A secret's value is never kept.
+//
+// When env is still the version the save was made from, every posted row
+// is kept: listed ones with what was typed in them, new ones as typed.
+// When it has moved on (someone else saved), the listed rows are env's,
+// as they are now, and only the posted new rows are kept, less names env
+// now lists: keeping a listed row as the old page had it would undo the
+// other person's change, or bring back a name they removed, at the next
+// save.
 func (s *Server) keepRows(card *envCard, env gateway.AppEnv, a gateway.App, kept envKept) {
-	now := s.envCardOf(env, a, false, nil)
+	now := s.envCardOf(env, a, true, nil)
 	listed := map[string]envRow{}
-	for _, row := range now.Rows {
-		listed[row.Name] = row
-	}
 	var rows []envRow
+	for _, row := range now.Rows {
+		if row.New {
+			continue
+		}
+		listed[row.Name] = row
+		if kept.Base != env.SavedVersion {
+			row.Index = len(rows)
+			rows = append(rows, row)
+		}
+	}
 	for _, k := range kept.Rows {
 		cur, isListed := listed[k.Name]
+		if kept.Base != env.SavedVersion && (k.Listed || isListed) {
+			continue
+		}
 		row := envRow{Index: len(rows), Name: k.Name, Secret: k.Secret || cur.Secret, New: !isListed || k.Name == "", Remove: k.Remove && isListed}
 		switch {
 		case row.Secret:
@@ -524,9 +535,6 @@ func (s *Server) keepRows(card *envCard, env gateway.AppEnv, a gateway.App, kept
 		rows = append(rows, envRow{Index: len(rows), New: true})
 	}
 	card.Rows = rows
-	if kept.Stale {
-		card.Now = now.Rows
-	}
 }
 
 // envChangeFailed draws the page again after the gateway refused or did
@@ -536,10 +544,11 @@ func (s *Server) keepRows(card *envCard, env gateway.AppEnv, a gateway.App, kept
 // the page after a refusal; nil for other changes.
 func (s *Server) envChangeFailed(w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, err error, kept *envKept) {
 	if _, stale := client.StaleHave(err); stale {
+		msg := envStaleText
 		if kept != nil {
-			kept.Stale = true
+			msg = envStaleKeptText
 		}
-		s.renderEnv(w, r, in, c, a, http.StatusConflict, envStaleText, "", kept)
+		s.renderEnv(w, r, in, c, a, http.StatusConflict, msg, "", kept)
 		return
 	}
 	switch code := client.StatusCode(err); code {
@@ -563,8 +572,13 @@ func (s *Server) appEnvSave(w http.ResponseWriter, r *http.Request, in *Install)
 	if !ok {
 		return
 	}
-	base, rows, problem := envPostedOf(r.PostForm)
-	kept := &envKept{Component: comp, Rows: rows}
+	base, rows, ok := envPostedOf(r.PostForm)
+	if !ok {
+		// Not a form this page draws: the page again, as it is now.
+		s.renderEnv(w, r, in, c, a, http.StatusBadRequest, envStaleText, "", nil)
+		return
+	}
+	kept := &envKept{Component: comp, Base: base, Rows: rows}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
 	cur, err := c.AppEnv(ctx, a.ID, comp)
@@ -574,15 +588,11 @@ func (s *Server) appEnvSave(w http.ResponseWriter, r *http.Request, in *Install)
 	}
 	if base != cur.SavedVersion {
 		// Changed since the page was drawn: what was posted is compared
-		// with nothing older.
-		kept.Stale = true
-		s.renderEnv(w, r, in, c, a, http.StatusConflict, envStaleText, "", kept)
+		// with nothing older, and keepRows keeps only the new rows.
+		s.renderEnv(w, r, in, c, a, http.StatusConflict, envStaleKeptText, "", kept)
 		return
 	}
-	var p gateway.EnvPatch
-	if problem == "" {
-		p, problem = envPatchOf(rows, cur)
-	}
+	p, problem := envPatchOf(rows, cur)
 	if problem != "" {
 		s.renderEnv(w, r, in, c, a, http.StatusBadRequest, problem, "", kept)
 		return
@@ -634,14 +644,14 @@ type envPosted struct {
 
 // envPostedOf reads the Environment form: base, the version the page
 // showed, and rows i from 0 to rows-1, each was.i (a listed row's name)
-// or name.i (a new row's), value.i, secret.i and remove.i. Empty new rows
-// are left out. problem is a plain sentence when the form can't be read;
-// the rows read are kept even then.
-func envPostedOf(form url.Values) (base int, rows []envPosted, problem string) {
+// or name.i (a new row's), value.i, secret.i and remove.i. was.i marks a
+// row the page drew from the gateway's list, by name only. Empty new rows
+// are left out. ok is false when the form isn't one the page draws.
+func envPostedOf(form url.Values) (base int, rows []envPosted, ok bool) {
 	base, err := strconv.Atoi(form.Get("base"))
 	n, err2 := strconv.Atoi(form.Get("rows"))
 	if err != nil || err2 != nil || base < 0 || n < 0 || n > envMaxRows {
-		return -1, nil, envStaleText
+		return 0, nil, false
 	}
 	for i := range n {
 		k := strconv.Itoa(i)
@@ -656,7 +666,7 @@ func envPostedOf(form url.Values) (base int, rows []envPosted, problem string) {
 		}
 		rows = append(rows, row)
 	}
-	return base, rows, ""
+	return base, rows, true
 }
 
 // envPatchOf is the change rows ask of cur, the list at the version the

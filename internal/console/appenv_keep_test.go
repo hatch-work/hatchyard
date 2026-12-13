@@ -2,11 +2,14 @@ package console
 
 import (
 	"encoding/json"
+	"html"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -227,4 +230,105 @@ func TestEnvOtherConnectionShowsNoValues(t *testing.T) {
 	if strings.Contains(page, "&lt;b&gt;Hi") || strings.Contains(page, `class="form env-form"`) {
 		t.Fatal("another connection's app shows a value or a form")
 	}
+}
+
+// keptForm is the Environment form as the page in body would post it:
+// every input with a name and its value (ticked boxes only), with change
+// laid over it.
+func keptForm(t *testing.T, body string, change url.Values) url.Values {
+	t.Helper()
+	form := url.Values{}
+	tag := regexp.MustCompile(`<input [^>]*>`)
+	attr := func(in, name string) (string, bool) {
+		m := regexp.MustCompile(` ` + name + `="([^"]*)"`).FindStringSubmatch(in)
+		if m == nil {
+			return "", false
+		}
+		return html.UnescapeString(m[1]), true
+	}
+	for _, in := range tag.FindAllString(between(body, `class="form env-form"`, "</form>"), -1) {
+		name, ok := attr(in, "name")
+		if !ok || strings.Contains(in, " disabled") {
+			continue
+		}
+		if strings.Contains(in, `type="checkbox"`) && !strings.Contains(in, " checked") {
+			continue
+		}
+		v, _ := attr(in, "value")
+		form.Set(name, v)
+	}
+	if form.Get("csrf") == "" {
+		t.Fatal("no form on the page")
+	}
+	for k, v := range change {
+		form[k] = v
+	}
+	return form
+}
+
+// A and B change different rows from the same page: B's save is stale,
+// and saving B's page again as drawn does not undo A's change.
+func TestEnvStaleKeepsOthersChanges(t *testing.T) {
+	f := newAppTeam(t)
+	id, path := envApp(t, f)
+	f.g.mu.Lock()
+	env := f.g.env.envs[id+" web"]
+	env.Vars = append(env.Vars, gateway.EnvVar{Name: "PUBLIC_URL", Value: "https://old.example.com", HasValue: true})
+	f.g.mu.Unlock()
+	if r := envPost(f.dev, path, url.Values{"rows": {"7"}, "was.3": {"PUBLIC_URL"}, "value.3": {"https://old.example.com"}, "value.0": {"Set by A"}}); r.code != http.StatusSeeOther {
+		t.Fatalf("A: %d %s", r.code, r.body)
+	}
+	r := envPost(f.admin, path, url.Values{"rows": {"7"}, "was.3": {"PUBLIC_URL"}, "value.3": {"https://new.example.com"}, "name.4": {"B_NEW"}, "value.4": {"b"}})
+	if r.code != http.StatusConflict || strings.Contains(r.body, "https://new.example.com") || !strings.Contains(r.body, `value="Set by A"`) {
+		t.Fatalf("B stale: %d", r.code)
+	}
+	again := envPost2(f.admin, path, keptForm(t, r.body, nil))
+	if again.Code != http.StatusSeeOther {
+		t.Fatalf("B again: %d %s", again.Code, between(again.Body.String(), "<main", "</main>"))
+	}
+	p := f.g.envPatches()
+	last := p[len(p)-1].Patch
+	if _, touched := last.Set["SITE_TITLE"]; touched || len(last.Set) != 1 || last.Set["B_NEW"].Value == nil {
+		t.Fatalf("B's second save: %+v", last)
+	}
+}
+
+// A teammate removes a secret while another page is open: the stale page
+// doesn't bring it back, as a row or at the next save.
+func TestEnvStaleDoesNotBringBackRemoved(t *testing.T) {
+	f := newAppTeam(t)
+	_, path := envApp(t, f)
+	if r := envPost(f.dev, path, url.Values{"remove.1": {"on"}}); r.code != http.StatusSeeOther {
+		t.Fatalf("remove: %d %s", r.code, r.body)
+	}
+	r := envPost(f.admin, path, url.Values{"value.0": {"Other title"}})
+	form := between(r.body, `class="form env-form"`, "</form>")
+	if r.code != http.StatusConflict || strings.Contains(form, "STRIPE_SECRET_KEY") {
+		t.Fatalf("stale: %d, the form still lists the removed secret: %v", r.code, strings.Contains(form, "STRIPE_SECRET_KEY"))
+	}
+	again := envPost2(f.admin, path, keptForm(t, r.body, url.Values{"value.0": {"Other title"}}))
+	if again.Code != http.StatusSeeOther {
+		t.Fatalf("again: %d", again.Code)
+	}
+	p := f.g.envPatches()
+	if last := p[len(p)-1].Patch; len(last.Set) != 1 || last.Set["SITE_TITLE"].Value == nil {
+		t.Fatalf("second save: %+v", last)
+	}
+}
+
+// A refused save with the version unchanged keeps a secret being made
+// plain as a secret, with no value kept.
+func TestEnvKeptSecretMadePlainKeepsNoValue(t *testing.T) {
+	f := newAppTeam(t)
+	_, path := envApp(t, f)
+	r := envPost(f.admin, path, url.Values{"secret.1": nil, "value.1": {"plain-attempt-value"}, "name.3": {"lower"}})
+	if r.code != http.StatusBadRequest || strings.Contains(r.body, "plain-attempt-value") || !strings.Contains(r.body, `<input type="hidden" name="was.1" value="STRIPE_SECRET_KEY">`) {
+		t.Fatalf("refused: %d", r.code)
+	}
+	assertCustomerPage(t, "kept", r.body, envRetypeText)
+}
+
+// envPost2 posts form to path as b.
+func envPost2(b *browser, path string, form url.Values) *httptest.ResponseRecorder {
+	return b.do("POST", path, form)
 }

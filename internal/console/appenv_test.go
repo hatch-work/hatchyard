@@ -217,29 +217,30 @@ func TestEnvSaveRefusedEarly(t *testing.T) {
 	}
 }
 
-// Two people save from the same version: the second is refused as stale
-// and sees its own rows kept (never a secret's value) beside the list as
-// saved now, with the sentence; the kept form saves against the new
-// version.
+// Two people save from the same version and change the same row: the
+// second is refused as stale and sees the list as it is now (the first
+// person's value), with only its new rows kept and never a secret's value.
 func TestEnvSaveStale(t *testing.T) {
 	f := newAppTeam(t)
 	_, path := envApp(t, f)
 	if res := envPost(f.dev, path, url.Values{"value.0": {"First"}}); res.code != http.StatusSeeOther {
 		t.Fatalf("first: %d %s", res.code, res.body)
 	}
-	res := envPost(f.admin, path, url.Values{"value.0": {"Second"}, "value.1": {"sk_typed"}})
+	res := envPost(f.admin, path, url.Values{"value.0": {"Second"}, "value.1": {"sk_typed"},
+		"name.3": {"NEW_ONE"}, "value.3": {"kept"}, "name.4": {"NEW_KEY"}, "value.4": {"sk_new_typed"}, "secret.4": {"on"}})
 	if res.code != http.StatusConflict {
 		t.Fatalf("second: %d", res.code)
 	}
-	assertCustomerPage(t, "stale", res.body, envStaleText, "Saved version 4", envNowText, "First", envRetypeText)
-	if !strings.Contains(res.body, `value="Second"`) || !strings.Contains(res.body, `name="base" value="4"`) {
-		t.Fatal("the refused page does not keep the typed value against the current version")
+	assertCustomerPage(t, "stale", res.body, envStaleKeptText, "Saved version 4", envRetypeText)
+	for _, want := range []string{`value="First"`, `name="base" value="4"`, `value="NEW_ONE"`, `value="kept"`, `value="NEW_KEY"`} {
+		if !strings.Contains(res.body, want) {
+			t.Errorf("the stale page lacks %s", want)
+		}
 	}
-	if strings.Contains(res.body, "sk_typed") {
-		t.Fatal("the refused page echoes a secret value")
-	}
-	if res := envPost(f.admin, path, url.Values{"base": {"4"}, "value.0": {"Second"}}); res.code != http.StatusSeeOther {
-		t.Fatalf("saving the kept rows: %d", res.code)
+	for _, bad := range []string{"Second", "sk_typed", "sk_new_typed"} {
+		if strings.Contains(res.body, bad) {
+			t.Errorf("the stale page keeps %s", bad)
+		}
 	}
 }
 
