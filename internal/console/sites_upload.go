@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -33,14 +34,28 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 	"github.com/hatch-work/hatchyard/internal/templates"
+	"github.com/hatch-work/hatchyard/internal/upload"
 )
 
 const (
-	// uploadBodyMargin is what an upload's body may hold beyond its files'
-	// bytes: the multipart headers, the paths and the form's fields.
-	uploadBodyMargin = 2 << 20
 	// maxUploadBody caps an upload's whole request body.
-	maxUploadBody = gateway.UploadMaxTotalBytes + uploadBodyMargin
+	maxUploadBody = gateway.UploadMaxTotalBytes + gateway.UploadBodyMargin
+	// uploadReadTimeout is how long an upload's body may take to arrive,
+	// and uploadAnswerTimeout how long the gateway may then take to
+	// answer. They replace the server's short deadlines for an upload.
+	uploadReadTimeout   = 10 * time.Minute
+	uploadAnswerTimeout = 10 * time.Minute
+	// maxUploadResults caps the results kept for their pages; the oldest
+	// goes first. maxResultPaths and maxResultEnvKeys cap one result's
+	// lists.
+	maxUploadResults = 200
+	maxResultPaths   = 500
+	maxResultEnvKeys = 200
+	// maxLeftCount caps the count of left-out files console.js reports.
+	maxLeftCount = 1 << 24
+	// ignoredField is the form field in which console.js says how many
+	// files it left out (upload.Ignored) and did not send.
+	ignoredField = "ignored"
 	// maxUploadPath caps one file's path.
 	maxUploadPath = 1024
 	// maxUploadFields caps the form fields before the first file.
@@ -57,6 +72,28 @@ const (
 	startRepo    = "repo"
 	startUpload  = "upload"
 )
+
+// startOption is one choice of Start from: its value, words, whether it
+// is chosen, and which fields follow it (Repo: the repository's address
+// and branch; Upload: the upload control). The page's CSS shows the
+// chosen one's fields.
+type startOption struct {
+	Value, Label          string
+	Checked, Repo, Upload bool
+}
+
+// startOptions are Start from's choices, with chosen checked.
+func startOptions(chosen string) []startOption {
+	out := []startOption{
+		{Value: startStarter, Label: "Starter site: a simple page to change later"},
+		{Value: startRepo, Label: "My repository: a public Git repository, such as one on GitHub", Repo: true},
+		{Value: startUpload, Label: "Upload my project: a folder or files from this computer", Upload: true},
+	}
+	for i := range out {
+		out[i].Checked = out[i].Value == chosen
+	}
+	return out
+}
 
 // startFromOf is the form's start_from, startStarter when it is not one
 // of the others.
@@ -88,14 +125,20 @@ func uploadCaps() string {
 // uploadBox is the upload control: where it posts, its CSRF token, its
 // button, and the caps the script checks before it sends, in words and as
 // numbers (data attributes).
+//
+// Ignored is upload.IgnoredNames, space-separated, which the script leaves
+// out before it checks or sends, and IgnoredField the field it counts
+// them in. NeedsJS is the note shown without the script.
 type uploadBox struct {
 	Action, CSRF, Label, Caps             string
 	MaxFiles, MaxFileBytes, MaxTotalBytes int64
+	Ignored, IgnoredField, NeedsJS        string
 }
 
 func newUploadBox(action, csrf, label string) *uploadBox {
 	return &uploadBox{Action: action, CSRF: csrf, Label: label, Caps: uploadCaps(),
-		MaxFiles: gateway.UploadMaxFiles, MaxFileBytes: gateway.UploadMaxFileBytes, MaxTotalBytes: gateway.UploadMaxTotalBytes}
+		MaxFiles: gateway.UploadMaxFiles, MaxFileBytes: gateway.UploadMaxFileBytes, MaxTotalBytes: gateway.UploadMaxTotalBytes,
+		Ignored: strings.Join(upload.IgnoredNames, " "), IgnoredField: ignoredField, NeedsJS: uploadNeedsJS}
 }
 
 // --- reading the browser's upload ---
@@ -158,6 +201,8 @@ type uploadReader struct {
 	first   *client.UploadFile
 	files   int
 	total   int64
+	// dropped counts the files left out (upload.Ignored) on the way.
+	dropped int
 }
 
 // start reads the fields and the first file's path, so an upload with no
@@ -222,45 +267,56 @@ func readText(p *multipart.Part, max int) (string, error) {
 	return string(b), nil
 }
 
-// nextPart reads the next file: a path part, then its file part.
+// nextPart reads the next file: a path part, then its file part. A file
+// upload.Ignored leaves out is read past, not sent and not counted
+// against the caps (dropped), as the gateway does.
 func (u *uploadReader) nextPart() (client.UploadFile, error) {
-	p := u.pending
-	u.pending = nil
-	if p == nil {
-		var err error
-		if p, err = u.mr.NextPart(); errors.Is(err, io.EOF) {
-			if u.files == 0 {
-				return client.UploadFile{}, refuseUpload(http.StatusBadRequest, "Choose a folder or files to upload first.")
+	for {
+		p := u.pending
+		u.pending = nil
+		if p == nil {
+			var err error
+			if p, err = u.mr.NextPart(); errors.Is(err, io.EOF) {
+				if u.files == 0 {
+					return client.UploadFile{}, refuseUpload(http.StatusBadRequest, "Choose a folder or files to upload first. Folders such as node_modules and .git are left out.")
+				}
+				return client.UploadFile{}, io.EOF
+			} else if err != nil {
+				return client.UploadFile{}, readErr(err)
 			}
-			return client.UploadFile{}, io.EOF
-		} else if err != nil {
-			return client.UploadFile{}, readErr(err)
 		}
-	}
-	if p.FormName() != "path" {
-		return client.UploadFile{}, refuseUpload(http.StatusBadRequest, "The files were not sent the way this page sends them. Reload the page and try again.")
-	}
-	path, err := readText(p, maxUploadPath)
-	if err != nil {
-		return client.UploadFile{}, err
-	}
-	if bad := badUploadPath(path); bad != "" {
-		return client.UploadFile{}, refuseUpload(http.StatusBadRequest, "%s Nothing was uploaded.", bad)
-	}
-	if u.files++; u.files > gateway.UploadMaxFiles {
-		return client.UploadFile{}, refuseUpload(http.StatusRequestEntityTooLarge, "The upload has more than %d files; an upload may have at most %d. Nothing was uploaded.", gateway.UploadMaxFiles, gateway.UploadMaxFiles)
-	}
-	f, err := u.mr.NextPart()
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			err = refuseUpload(http.StatusBadRequest, "The upload ended before %s. Nothing was uploaded; try again.", path)
+		if p.FormName() != "path" {
+			return client.UploadFile{}, refuseUpload(http.StatusBadRequest, "The files were not sent the way this page sends them. Reload the page and try again.")
 		}
-		return client.UploadFile{}, readErrOr(err)
+		path, err := readText(p, maxUploadPath)
+		if err != nil {
+			return client.UploadFile{}, err
+		}
+		if bad := badUploadPath(path); bad != "" {
+			return client.UploadFile{}, refuseUpload(http.StatusBadRequest, "%s Nothing was uploaded.", bad)
+		}
+		f, err := u.mr.NextPart()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				err = refuseUpload(http.StatusBadRequest, "The upload ended before %s. Nothing was uploaded; try again.", path)
+			}
+			return client.UploadFile{}, readErrOr(err)
+		}
+		if f.FormName() != "file" {
+			return client.UploadFile{}, refuseUpload(http.StatusBadRequest, "The files were not sent the way this page sends them. Reload the page and try again.")
+		}
+		if upload.Ignored(path) {
+			if _, err := io.Copy(io.Discard, f); err != nil {
+				return client.UploadFile{}, readErr(err)
+			}
+			u.dropped++
+			continue
+		}
+		if u.files++; u.files > gateway.UploadMaxFiles {
+			return client.UploadFile{}, refuseUpload(http.StatusRequestEntityTooLarge, "The upload has more than %d files; an upload may have at most %d. Nothing was uploaded.", gateway.UploadMaxFiles, gateway.UploadMaxFiles)
+		}
+		return client.UploadFile{Path: path, Body: &capReader{u: u, path: path, r: f}}, nil
 	}
-	if f.FormName() != "file" {
-		return client.UploadFile{}, refuseUpload(http.StatusBadRequest, "The files were not sent the way this page sends them. Reload the page and try again.")
-	}
-	return client.UploadFile{Path: path, Body: &capReader{u: u, path: path, r: f}}, nil
 }
 
 // readErrOr keeps an uploadError, and makes any other error readErr.
@@ -277,7 +333,7 @@ func badUploadPath(p string) string {
 	switch {
 	case p == "":
 		return "A file has no name."
-	case strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\\\x00") || !utf8.ValidString(p):
+	case strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\\") || strings.ContainsFunc(p, isControl) || !utf8.ValidString(p):
 		return fmt.Sprintf("%q is not a path inside your project.", p)
 	}
 	for _, seg := range strings.Split(p, "/") {
@@ -287,6 +343,9 @@ func badUploadPath(p string) string {
 	}
 	return ""
 }
+
+// isControl is a C0 control character or DEL: never in a path.
+func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
 
 // capReader is one file's bytes, counted against the caps.
 type capReader struct {
@@ -382,6 +441,8 @@ func (s *Server) templateUpload(w http.ResponseWriter, r *http.Request, in *Inst
 		writeUploadText(w, http.StatusBadRequest, uploadNeedsJS)
 		return
 	}
+	ctx, cancel := s.uploadTime(w, r)
+	defer cancel()
 	u := &uploadReader{mr: stateOf(r).upload}
 	form, err := u.start()
 	if err != nil {
@@ -403,7 +464,7 @@ func (s *Server) templateUpload(w http.ResponseWriter, r *http.Request, in *Inst
 		writeUploadText(w, http.StatusInternalServerError, s.keyUnreadableText(r, in))
 		return
 	}
-	started, err := c.StartTemplateInstallFiles(r.Context(), gateway.TemplateInstallStart{Template: t.Name, Name: name, Inputs: inputs, RequestedBy: requestedBy(r)}, u.next)
+	started, err := c.StartTemplateInstallFiles(ctx, gateway.TemplateInstallStart{Template: t.Name, Name: name, Inputs: inputs, RequestedBy: requestedBy(r)}, u.next)
 	clear(inputs)
 	if err != nil {
 		s.uploadFailed(w, r, in, err)
@@ -411,7 +472,7 @@ func (s *Server) templateUpload(w http.ResponseWriter, r *http.Request, in *Inst
 	}
 	follow := s.recordWorkspaceInstall(r, in, t, name, started.App)
 	s.audit(member(r).AccountID, "template_install_uploaded", "stack "+in.InstallID+" template "+t.Name+" app "+shorten(started.App))
-	uploadDone(w, s.keepUpload(r, in, uploadRecord{Title: name, Upload: started.Upload, Install: true, NextHref: follow}))
+	uploadDone(w, s.keepUpload(r, in, uploadRecord{Title: name, Upload: started.Upload, Install: true, NextHref: follow, Dropped: u.left(form)}))
 }
 
 // appUpload uploads files as a new version of a site app.
@@ -441,18 +502,47 @@ func (s *Server) appUpload(w http.ResponseWriter, r *http.Request, in *Install) 
 		writeUploadText(w, http.StatusBadRequest, uploadNeedsJS)
 		return
 	}
+	ctx, cancel = s.uploadTime(w, r)
+	defer cancel()
 	u := &uploadReader{mr: stateOf(r).upload}
-	if _, err := u.start(); err != nil {
+	form, err := u.start()
+	if err != nil {
 		s.uploadFailed(w, r, in, err)
 		return
 	}
-	res, err := c.UploadSiteFiles(r.Context(), a.ID, requestedBy(r), u.next)
+	res, err := c.UploadSiteFiles(ctx, a.ID, requestedBy(r), u.next)
 	if err != nil {
 		s.uploadFailed(w, r, in, err)
 		return
 	}
 	s.audit(member(r).AccountID, "site_uploaded", "stack "+in.InstallID+" app "+a.ID)
-	uploadDone(w, s.keepUpload(r, in, uploadRecord{Title: a.Name, Upload: &res, NextHref: "/installs/" + in.ID + "/apps/" + a.ID}))
+	uploadDone(w, s.keepUpload(r, in, uploadRecord{Title: a.Name, Upload: &res, NextHref: "/installs/" + in.ID + "/apps/" + a.ID, Dropped: u.left(form)}))
+}
+
+// uploadTime gives an upload its own time: the server's read and write
+// deadlines, which are for small forms, are moved out to
+// uploadReadTimeout for the body and uploadAnswerTimeout more for the
+// gateway's answer, and the gateway call gets the same time.
+func (s *Server) uploadTime(w http.ResponseWriter, r *http.Request) (context.Context, context.CancelFunc) {
+	rc := http.NewResponseController(w)
+	now := time.Now()
+	if err := rc.SetReadDeadline(now.Add(uploadReadTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		s.log.WarnContext(r.Context(), "an upload's read deadline could not be moved", "err", err)
+	}
+	if err := rc.SetWriteDeadline(now.Add(uploadReadTimeout + uploadAnswerTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		s.log.WarnContext(r.Context(), "an upload's write deadline could not be moved", "err", err)
+	}
+	return context.WithTimeout(r.Context(), uploadReadTimeout+uploadAnswerTimeout)
+}
+
+// left is how many files were left out and not sent: those console.js
+// counted in ignoredField and those dropped on the way.
+func (u *uploadReader) left(form url.Values) int {
+	n, err := strconv.Atoi(form.Get(ignoredField))
+	if err != nil || n < 0 || n > maxLeftCount {
+		n = 0
+	}
+	return n + u.dropped
 }
 
 // isSiteApp says a is an install of a template that may start from the
@@ -550,21 +640,37 @@ type uploadRecord struct {
 	Install  bool
 	NextHref string
 	Upload   *gateway.UploadResult
+	// Dropped is how many files upload.Ignored left out before they
+	// reached the gateway.
+	Dropped int
 }
 
 // keepUpload keeps rec for its result page and returns the page.
 func (s *Server) keepUpload(r *http.Request, in *Install, rec uploadRecord) string {
 	rec.TeamID, rec.InstallRow, rec.At = member(r).TeamID, in.ID, s.now()
+	if u := rec.Upload; u != nil {
+		// Only what the page shows is kept.
+		c := *u
+		c.Skipped = c.Skipped[:min(len(c.Skipped), maxResultPaths):min(len(c.Skipped), maxResultPaths)]
+		c.EnvKeys = c.EnvKeys[:min(len(c.EnvKeys), maxResultEnvKeys):min(len(c.EnvKeys), maxResultEnvKeys)]
+		rec.Upload = &c
+	}
 	id := newTemplateID()
 	s.uploadsMu.Lock()
 	defer s.uploadsMu.Unlock()
 	if s.uploads == nil {
 		s.uploads = map[string]uploadRecord{}
 	}
+	oldest := ""
 	for k, v := range s.uploads {
 		if s.now().Sub(v.At) > uploadKeptFor {
 			delete(s.uploads, k)
+		} else if oldest == "" || v.At.Before(s.uploads[oldest].At) {
+			oldest = k
 		}
+	}
+	if len(s.uploads) >= maxUploadResults {
+		delete(s.uploads, oldest)
 	}
 	s.uploads[id] = rec
 	return "/installs/" + in.ID + "/uploads/" + id
@@ -584,16 +690,18 @@ var skipGroupOrder = []string{gateway.UploadSkipIgnored, gateway.UploadSkipSecre
 // skipCollapseAt is how many files a group shows before it folds them away.
 const skipCollapseAt = 10
 
-// skipGroup is one group of left-out files.
+// skipGroup is one group of left-out files. Note counts the ignored files
+// that were not sent at all.
 type skipGroup struct {
-	Heading, Hint string
-	Paths         []string
-	Folded        bool
+	Heading, Hint, Note string
+	Paths               []string
+	Folded              bool
 }
 
 // skipGroups groups the left-out files by reason, in skipGroupOrder; a
-// reason the console does not know joins a plain "Left out" group.
-func skipGroups(skipped []gateway.UploadSkipped) []skipGroup {
+// reason the console does not know joins a plain "Left out" group. The
+// dropped files, left out before they were sent, are ignored files too.
+func skipGroups(skipped []gateway.UploadSkipped, dropped int) []skipGroup {
 	by := map[string][]string{}
 	for _, sk := range skipped {
 		reason := sk.Reason
@@ -605,14 +713,18 @@ func skipGroups(skipped []gateway.UploadSkipped) []skipGroup {
 	var out []skipGroup
 	for _, reason := range append(slices.Clone(skipGroupOrder), "") {
 		paths := by[reason]
-		if len(paths) == 0 {
+		note := ""
+		if reason == gateway.UploadSkipIgnored && dropped > 0 {
+			note = fmt.Sprintf("%d files in %s were not sent.", dropped, strings.Join(upload.IgnoredNames, ", "))
+		}
+		if len(paths) == 0 && note == "" {
 			continue
 		}
 		words, ok := skipGroupWords[reason]
 		if !ok {
 			words.Heading = "Left out"
 		}
-		out = append(out, skipGroup{Heading: words.Heading, Hint: words.Hint, Paths: paths, Folded: len(paths) > skipCollapseAt})
+		out = append(out, skipGroup{Heading: words.Heading, Hint: words.Hint, Note: note, Paths: paths, Folded: len(paths) > skipCollapseAt})
 	}
 	return out
 }
@@ -646,7 +758,7 @@ func (s *Server) uploadResultPage(w http.ResponseWriter, r *http.Request, in *In
 		if rec.Install {
 			v.Line = fmt.Sprintf("Uploaded %d files. The install has started, and builds them.", u.Files)
 		}
-		v.Groups, v.EnvKeys = skipGroups(u.Skipped), u.EnvKeys
+		v.Groups, v.EnvKeys = skipGroups(u.Skipped, rec.Dropped), u.EnvKeys
 		if len(v.EnvKeys) > 0 {
 			v.EnvNote = envKeysWords
 		}

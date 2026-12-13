@@ -68,10 +68,11 @@ type templateView struct {
 	Workspace, AI bool
 	AppHref       string
 	// OwnSource: the template may start from the team's own code, so the
-	// form asks where to start from: StartFrom is startStarter, startRepo
-	// or startUpload, with the repository's address and branch.
-	OwnSource                        bool
-	StartFrom, SourceRepo, SourceRef string
+	// form asks where to start from (Starts), with the repository's
+	// address and branch.
+	OwnSource             bool
+	Starts                []startOption
+	SourceRepo, SourceRef string
 	// Upload is the upload control: the form's "Upload my project", or on
 	// a finished site install's page "Upload a new version". nil hides it.
 	Upload *uploadBox
@@ -288,9 +289,9 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 	v := templateView{Template: t.Name, Title: templateItem{t: t}.Title(), Summary: t.Summary, InstallName: name,
 		Action: base + "/install"}
 	if t.TakesOwnRepo() {
-		v.OwnSource, v.StartFrom = true, startStarter
+		v.OwnSource, v.Starts = true, startOptions(startStarter)
 		if form != nil {
-			v.StartFrom = startFromOf(form)
+			v.Starts = startOptions(startFromOf(form))
 			v.SourceRepo, v.SourceRef = strings.TrimSpace(form.Get("source_repo")), strings.TrimSpace(form.Get("source_ref"))
 		}
 		v.Upload = newUploadBox(base+"/upload", st.session.CSRF, "Upload and install")

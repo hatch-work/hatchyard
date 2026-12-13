@@ -291,7 +291,7 @@ its own head and has a freshness line (the app page), that line instead. */}}
     </form>{{else}}<ul class="reach-people">{{range .Roles}}<li>{{.Name}} <span class="em">{{.Email}} · {{.Word}}</span></li>{{end}}</ul>
     <p class="l">Only team admins can change roles.</p>{{end}}{{end}}
 {{/* The upload control (sites_upload.go): a folder, files, or both dropped on it. console.js sends them as path and file pairs; the caps come from the gateway's constants. */}}
-{{define "upload"}}<div class="upload" data-upload data-action="{{.Action}}" data-csrf="{{.CSRF}}" data-max-files="{{.MaxFiles}}" data-max-file-bytes="{{.MaxFileBytes}}" data-max-total-bytes="{{.MaxTotalBytes}}">
+{{define "upload"}}<div class="upload" data-upload data-action="{{.Action}}" data-csrf="{{.CSRF}}" data-max-files="{{.MaxFiles}}" data-max-file-bytes="{{.MaxFileBytes}}" data-max-total-bytes="{{.MaxTotalBytes}}" data-ignored="{{.Ignored}}" data-ignored-field="{{.IgnoredField}}">
       <div class="drop" data-drop>
         <p>Drop your project's folder or files here, or choose them.</p>
         <div class="btn-row">
@@ -302,6 +302,6 @@ its own head and has a freshness line (the app page), that line instead. */}}
       </div>
       <p class="hint" data-chosen aria-live="polite"></p>
       <p class="callout callout-warn" data-upload-error role="alert" hidden></p>
-      <noscript><p class="callout callout-warn">Uploading your project needs JavaScript in this browser. Turn it on for this site, or start from your repository instead.</p></noscript>
+      <noscript><p class="callout callout-warn">{{.NeedsJS}}</p></noscript>
       <div class="btn-row"><button type="button" data-upload-go disabled>{{.Label}}</button></div>
     </div>{{end}}

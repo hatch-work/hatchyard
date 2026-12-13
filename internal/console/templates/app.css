@@ -2528,10 +2528,9 @@ table.tools tr:has(td):hover { background: none; }
 .ap .reach-hist .l { margin: 0; }
 
 /* Start from and the upload control (sites_upload.go). The chosen start shows its own fields; an upload has its own button. */
-.startfrom .sf { display: none; }
-.startfrom:has(input[value="repo"]:checked) .sf-repo,
-.startfrom:has(input[value="upload"]:checked) .sf-upload { display: grid; }
-form:has(.startfrom input[value="upload"]:checked) .install-go { display: none; }
+.startfrom .sf { display: none; margin: 0.5rem 0 0 1.5rem; }
+.sf-opt:has(.sf-pick:checked) > .sf { display: grid; }
+form:has(.sf-opt:has(.sf-pick:checked) [data-upload]) .install-go { display: none; }
 .upload .drop { border: 1.5px dashed var(--border); border-radius: var(--radius-lg); padding: 1rem 1.25rem; }
 .upload .drop p { margin: 0; }
 .upload .drop.over { border-color: var(--primary); background: color-mix(in oklab, var(--primary) 6%, transparent); }

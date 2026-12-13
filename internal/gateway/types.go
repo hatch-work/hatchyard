@@ -148,9 +148,15 @@ const (
 	UploadMaxFiles      = model.UploadMaxFiles
 	UploadMaxFileBytes  = model.UploadMaxFileBytes
 	UploadMaxTotalBytes = model.UploadMaxTotalBytes
+	UploadBodyMargin    = model.UploadBodyMargin
 	UploadSkipIgnored   = model.UploadSkipIgnored
 	UploadSkipSecret    = model.UploadSkipSecret
 	UploadSkipArchive   = model.UploadSkipArchive
+	SeverityCritical    = model.SeverityCritical
+	SeverityHigh        = model.SeverityHigh
+	SeverityMedium      = model.SeverityMedium
+	SeverityLow         = model.SeverityLow
+	SeverityUnknown     = model.SeverityUnknown
 )
 
 // VulnerabilitySeverities are a scan's severities, worst first.

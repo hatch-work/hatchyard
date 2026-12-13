@@ -111,6 +111,10 @@ func (s *Server) syncTemplateRows(ctx context.Context, in *Install, apps []gatew
 				}
 			}
 			_ = s.store.SetAppCreds(ti.TeamID, ti.StackID, ti.AppID, nil)
+		}
+		if ti.MadeBy != madeByAI {
+			// The console recorded the app as the team's (an install it
+			// started for the workspace has no credentials).
 			_ = s.store.DeleteStackApp(ti.TeamID, ti.StackID, ti.AppID)
 		}
 		s.audit(0, "template_install_cleared", "stack "+ti.StackID+" install "+ti.ID+": the workspace no longer has it")

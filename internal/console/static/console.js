@@ -22,10 +22,13 @@
 // to the button that opened them. Opening one closes the other. Without
 // this script they still open and close as <details>.
 // [data-upload] sends a project's files (sites_upload.go): a folder or files
-// picked, or dropped on [data-drop] (folders are walked). It checks the caps
-// the page gives in data-max-*, names the file that is over, and posts the
-// csrf field first, then the form's fields, then a path and a file part for
-// each file. The answer's next page is opened; a refusal's sentence is shown.
+// picked, or dropped on [data-drop] (folders are walked). It leaves out the
+// paths with a segment named in data-ignored (counted in the field
+// data-ignored-field), checks the caps the page gives in data-max-*, names
+// the file that is over, and posts the csrf field first, then the form's
+// fields, then a path and a file part for each file. The answer's next page
+// is opened; a refusal's plain-text sentence is shown. Submitting the form
+// while its upload is the chosen start starts the upload instead.
 (function () {
   "use strict";
 
@@ -563,6 +566,11 @@
     var maxFiles = Number(box.getAttribute("data-max-files"));
     var maxFile = Number(box.getAttribute("data-max-file-bytes"));
     var maxTotal = Number(box.getAttribute("data-max-total-bytes"));
+    var ignoredNames = (box.getAttribute("data-ignored") || "").split(" ");
+    var ignoredField = box.getAttribute("data-ignored-field");
+    var SEP = String.fromCharCode(47);
+    var left = 0;
+    var busy = false;
     var drop = box.querySelector("[data-drop]");
     var chosenLine = box.querySelector("[data-chosen]");
     var errLine = box.querySelector("[data-upload-error]");
@@ -593,11 +601,21 @@
       return "";
     }
 
-    function choose(files) {
+    function ignored(path) {
+      return path.split(SEP).some(function (seg) { return ignoredNames.indexOf(seg) >= 0; });
+    }
+
+    function choose(all) {
+      var files = all.filter(function (f) { return !ignored(f.path); });
+      left = all.length - files.length;
       chosen = files;
       var bad = files.length ? check(files) : "";
       fail(bad);
-      chosenLine.textContent = files.length ? files.length.toLocaleString() + " files chosen." : "";
+      var line = files.length ? files.length.toLocaleString() + " files chosen." : "";
+      if (left) {
+        line += " " + left.toLocaleString() + " files in " + ignoredNames.join(", ") + " are left out: they are not needed to run the site.";
+      }
+      chosenLine.textContent = line;
       go.disabled = !files.length || bad !== "";
     }
 
@@ -666,7 +684,10 @@
       });
     });
 
-    go.addEventListener("click", function () {
+    function send() {
+      if (busy) {
+        return;
+      }
       var bad = check(chosen);
       if (bad || !chosen.length) {
         fail(bad || "Choose a folder or files to upload first.");
@@ -685,10 +706,12 @@
           fd.append(el.name, el.value);
         }
       }
+      fd.append(ignoredField, String(left));
       for (var n = 0; n < chosen.length; n++) {
         fd.append("path", chosen[n].path);
         fd.append("file", chosen[n].file, chosen[n].path);
       }
+      busy = true;
       go.disabled = true;
       fail("");
       chosenLine.textContent = "Uploading " + chosen.length.toLocaleString() + " files. Keep this page open.";
@@ -699,17 +722,31 @@
             window.location.assign(j.next);
           });
         }
+        var plain = (res.headers.get("Content-Type") || "").indexOf("text/plain") === 0;
         return res.text().then(function (t) {
-          var refusal = new Error(res.ok ? "Your session may have ended. Reload the page and try again." : t);
+          var refusal = new Error(res.ok ? "Your session may have ended. Reload the page and try again." : plain && t ? t : "The upload was refused. Reload the page and try again.");
           refusal.refused = true;
           throw refusal;
         });
       }).catch(function (err) {
+        busy = false;
         go.disabled = false;
         chosenLine.textContent = "";
         fail(err && err.refused && err.message ? err.message : "The upload did not go through. Check your connection and try again.");
       });
-    });
+    }
+
+    go.addEventListener("click", send);
+    var opt = box.closest(".sf-opt");
+    var owner = box.closest("form");
+    if (owner && opt) {
+      owner.addEventListener("submit", function (e) {
+        if (opt.querySelector(".sf-pick:checked")) {
+          e.preventDefault();
+          send();
+        }
+      });
+    }
   }
 
   var boxes = document.querySelectorAll("[data-upload]");

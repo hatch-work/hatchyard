@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 )
@@ -273,7 +274,7 @@ func TestUploadCapsAndPaths(t *testing.T) {
 		body, ct := uploadBody(tok, fields, files)
 		return f.admin.postUpload(websiteUpload(f.adminIn), ct, body)
 	}
-	for _, bad := range []string{"", "/etc/passwd", "../up.txt", "a/../../b", `a\b.txt`, "a\x00b", "a//b"} {
+	for _, bad := range []string{"", "/etc/passwd", "../up.txt", "a/../../b", `a\b.txt`, "a\x00b", "a//b", "a\r\nb", "a\tb", "a\x7fb"} {
 		rec := post([]upFile{{bad, []byte("x")}})
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%q: %d %s", bad, rec.Code, rec.Body.String())
@@ -423,6 +424,9 @@ func TestUploadNewVersion(t *testing.T) {
 	if strings.Contains(f.admin.do("GET", base+hex32("2"), nil).Body.String(), "Upload a new version") {
 		t.Error("an app that is not a site offers an upload")
 	}
+	if strings.Contains(f.admin.do("GET", base+hex32("3"), nil).Body.String(), "Upload a new version") {
+		t.Error("a site the team did not install offers an upload")
+	}
 	if strings.Contains(f.con.do("GET", base+siteApp, nil).Body.String(), "Upload a new version") {
 		t.Error("a contributor is offered an upload")
 	}
@@ -461,12 +465,168 @@ func TestSkipGroups(t *testing.T) {
 	}
 	skipped = append(skipped, gateway.UploadSkipped{Path: "x.tar", Reason: gateway.UploadSkipArchive}, gateway.UploadSkipped{Path: ".env", Reason: gateway.UploadSkipSecret},
 		gateway.UploadSkipped{Path: "odd", Reason: "something new"})
-	g := skipGroups(skipped)
+	g := skipGroups(skipped, 3)
+	if !strings.HasPrefix(g[0].Note, "3 files in .git, node_modules") {
+		t.Errorf("note %q", g[0].Note)
+	}
+	if len(skipGroups(nil, 2)) != 1 || len(skipGroups(nil, 0)) != 0 {
+		t.Error("dropped files alone make the left-out group")
+	}
 	if len(g) != 4 || g[0].Heading != skipGroupWords[gateway.UploadSkipIgnored].Heading || !g[0].Folded || g[1].Paths[0] != ".env" ||
 		g[2].Hint != "Upload the files inside it instead." || g[3].Heading != "Left out" || g[3].Folded {
 		t.Fatalf("%+v", g)
 	}
 	if uploadCaps() != "Up to 2000 files, 5 MB each, 25 MB in total." {
 		t.Error(uploadCaps())
+	}
+}
+
+// Files upload.Ignored leaves out are dropped on the way, not sent and
+// not counted against the caps; the result counts them with those
+// console.js did not send.
+func TestUploadDropsIgnored(t *testing.T) {
+	f, sg := newSiteTeam(t)
+	sg.answer = `{"install_id":"run1","app":"` + siteApp + `","upload":{"repo":"yard/acme","commit":"abc","files":1,"skipped":[]}}`
+	tok := f.admin.csrf(websiteForm(f.adminIn))
+	huge := bytes.Repeat([]byte("n"), gateway.UploadMaxFileBytes+1)
+	body, ct := uploadBody(tok, [][2]string{{"name", "acme"}, {ignoredField, "5"}},
+		[]upFile{{"node_modules/big.bin", huge}, {"index.html", []byte("hi")}, {"site/.git/config", []byte("x")}})
+	rec := f.admin.postUpload(websiteUpload(f.adminIn), ct, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body.String())
+	}
+	calls := sg.all()
+	if len(calls) != 1 || len(calls[0].parts) != 3 || calls[0].parts[1] != [2]string{"path", "index.html"} {
+		t.Fatalf("calls %+v", calls)
+	}
+	var ans struct{ Next string }
+	json.Unmarshal(rec.Body.Bytes(), &ans)
+	page := f.admin.do("GET", ans.Next, nil).Body.String()
+	if !strings.Contains(page, skipGroupWords[gateway.UploadSkipIgnored].Heading) || !strings.Contains(page, "7 files in .git, node_modules") {
+		t.Errorf("the result does not count the left-out files: %s", between(page, "<main", "</main>"))
+	}
+	// Only left-out files is no upload.
+	body, ct = uploadBody(tok, [][2]string{{"name", "acme"}}, []upFile{{".git/HEAD", []byte("x")}})
+	if rec := f.admin.postUpload(websiteUpload(f.adminIn), ct, body); rec.Code != http.StatusBadRequest {
+		t.Errorf("only left-out files: %d", rec.Code)
+	}
+	// The page gives the script the names from the one list.
+	form := f.admin.do("GET", websiteForm(f.adminIn), nil).Body.String()
+	if !strings.Contains(form, `data-ignored=".git node_modules __MACOSX .DS_Store"`) || !strings.Contains(form, `data-ignored-field="`+ignoredField+`"`) {
+		t.Error("the form lacks the left-out names")
+	}
+}
+
+// Parts out of order are refused.
+func TestUploadSmuggledParts(t *testing.T) {
+	f, sg := newSiteTeam(t)
+	sg.answer = `{"install_id":"run1","app":"` + siteApp + `"}`
+	tok := f.admin.csrf(websiteForm(f.adminIn))
+	build := func(write func(mw *multipart.Writer)) (*bytes.Buffer, string) {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		mw.WriteField("csrf", tok)
+		mw.WriteField("name", "acme")
+		write(mw)
+		mw.Close()
+		return &b, mw.FormDataContentType()
+	}
+	file := func(mw *multipart.Writer, name string) {
+		fw, _ := mw.CreateFormFile("file", name)
+		fw.Write([]byte("x"))
+	}
+	for name, write := range map[string]func(*multipart.Writer){
+		"a text part after the files": func(mw *multipart.Writer) {
+			mw.WriteField("path", "a.txt")
+			file(mw, "a.txt")
+			mw.WriteField("name", "other")
+		},
+		"a file before the first path": func(mw *multipart.Writer) { file(mw, "a.txt") },
+		"a part between path and file": func(mw *multipart.Writer) {
+			mw.WriteField("path", "a.txt")
+			mw.WriteField("name", "x")
+			file(mw, "a.txt")
+		},
+		"a path with no file": func(mw *multipart.Writer) { mw.WriteField("path", "a.txt") },
+	} {
+		body, ct := build(write)
+		if rec := f.admin.postUpload(websiteUpload(f.adminIn), ct, body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
+		}
+	}
+	// A second csrf part does not stand in for a wrong first one.
+	var b bytes.Buffer
+	mw := multipart.NewWriter(&b)
+	mw.WriteField("csrf", "wrong")
+	mw.WriteField("csrf", tok)
+	mw.Close()
+	if rec := f.admin.postUpload(websiteUpload(f.adminIn), mw.FormDataContentType(), &b); rec.Code != http.StatusForbidden {
+		t.Errorf("second csrf: %d", rec.Code)
+	}
+	if n := len(sg.all()); n != 0 {
+		t.Errorf("%d uploads arrived whole", n)
+	}
+}
+
+// deadlineWriter records the deadlines an upload's handler sets.
+type deadlineWriter struct {
+	*httptest.ResponseRecorder
+	read, write time.Time
+}
+
+func (d *deadlineWriter) SetReadDeadline(t time.Time) error  { d.read = t; return nil }
+func (d *deadlineWriter) SetWriteDeadline(t time.Time) error { d.write = t; return nil }
+
+// An upload moves the server's short deadlines out for its body and the
+// gateway's answer.
+func TestUploadDeadlines(t *testing.T) {
+	f, sg := newSiteTeam(t)
+	sg.answer = `{"install_id":"run1","app":"` + siteApp + `"}`
+	tok := f.admin.csrf(websiteForm(f.adminIn))
+	body, ct := uploadBody(tok, [][2]string{{"name", "acme"}}, []upFile{{"index.html", []byte("hi")}})
+	req := httptest.NewRequest("POST", testPublicURL+websiteUpload(f.adminIn), body)
+	req.RemoteAddr = f.admin.ip + ":40000"
+	req.Header.Set("Content-Type", ct)
+	req.Header.Set("Origin", testPublicURL)
+	for _, c := range f.admin.cookies {
+		req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+	}
+	dw := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+	start := time.Now()
+	f.e.h.ServeHTTP(dw, req)
+	if dw.Code != http.StatusOK {
+		t.Fatalf("upload: %d %s", dw.Code, dw.Body.String())
+	}
+	if d := dw.read.Sub(start); d < uploadReadTimeout-time.Minute || d > uploadReadTimeout+time.Minute {
+		t.Errorf("read deadline in %v", d)
+	}
+	if d := dw.write.Sub(start); d < uploadReadTimeout+uploadAnswerTimeout-time.Minute || d > uploadReadTimeout+uploadAnswerTimeout+time.Minute {
+		t.Errorf("write deadline in %v", d)
+	}
+}
+
+// A result is shown only on the workspace it was uploaded to, and a
+// finished site install the console ran offers a new version.
+func TestUploadResultScopeAndRunPage(t *testing.T) {
+	f, sg := newSiteTeam(t)
+	sg.answer = `{"install_id":"run1","app":"` + siteApp + `"}`
+	tok := f.admin.csrf(websiteForm(f.adminIn))
+	body, ct := uploadBody(tok, [][2]string{{"name", "shop"}}, []upFile{{"index.html", []byte("hi")}})
+	rec := f.admin.postUpload(websiteUpload(f.adminIn), ct, body)
+	var ans struct{ Next string }
+	json.Unmarshal(rec.Body.Bytes(), &ans)
+	if rec.Code != http.StatusOK || f.admin.do("GET", ans.Next, nil).Code != http.StatusOK {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body.String())
+	}
+	g2 := newFakeGateway(t, gwKeyB, strings.Repeat("e", 32))
+	second := f.admin.mustAddInstall("Plain box", g2.URL(), gwKeyB)
+	other := strings.Replace(ans.Next, "/installs/"+f.adminIn+"/", "/installs/"+second+"/", 1)
+	if rec := f.admin.do("GET", other, nil); rec.Code != http.StatusNotFound {
+		t.Errorf("the result on another workspace: %d", rec.Code)
+	}
+	tinst := addTemplateInstallRow(t, f.e, f.adminID, f.adminIn, hex32("4"))
+	page := f.admin.do("GET", "/installs/"+f.adminIn+"/templates/"+tinst, nil).Body.String()
+	if !strings.Contains(page, `data-action="/installs/`+f.adminIn+`/apps/`+hex32("4")+`/upload"`) {
+		t.Error("a finished site install's page offers no new version")
 	}
 }

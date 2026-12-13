@@ -49,12 +49,9 @@ func (t vulnTally) TotalText() string {
 	return strconv.Itoa(t.Total)
 }
 
-// severityUnrated is the severity of a vulnerability no one rated.
-const severityUnrated = "unknown"
-
 // severityWords are the words a page uses for a severity of
 // gateway.VulnerabilitySeverities, where they differ from its name.
-var severityWords = map[string]string{severityUnrated: "unrated"}
+var severityWords = map[string]string{gateway.SeverityUnknown: "unrated"}
 
 // severityWord is a severity in a page's words.
 func severityWord(sev string) string {
@@ -66,7 +63,8 @@ func severityWord(sev string) string {
 
 // count is the tally's count of one severity.
 func (t vulnTally) count(sev string) int {
-	return map[string]int{"critical": t.Critical, "high": t.High, "medium": t.Medium, "low": t.Low, severityUnrated: t.Unknown}[sev]
+	return map[string]int{gateway.SeverityCritical: t.Critical, gateway.SeverityHigh: t.High, gateway.SeverityMedium: t.Medium,
+		gateway.SeverityLow: t.Low, gateway.SeverityUnknown: t.Unknown}[sev]
 }
 
 // severityCount is one severity's row: its word, capitalised, and count.
@@ -81,7 +79,7 @@ func (t vulnTally) Severities() []severityCount {
 	var out []severityCount
 	for _, sev := range gateway.VulnerabilitySeverities {
 		n := t.count(sev)
-		if sev == severityUnrated && n == 0 {
+		if sev == gateway.SeverityUnknown && n == 0 {
 			continue
 		}
 		w := severityWord(sev)
@@ -112,7 +110,7 @@ func vulnRows(list []gateway.Vulnerability) []vulnRow {
 	for _, v := range list {
 		sev := strings.ToLower(v.Severity)
 		if !slices.Contains(gateway.VulnerabilitySeverities, sev) {
-			sev = severityUnrated
+			sev = gateway.SeverityUnknown
 		}
 		out = append(out, vulnRow{ID: shorten(v.ID), URL: advisoryURL(v.URL), Package: shorten(v.Package), Target: shorten(v.Target),
 			Installed: shorten(v.Installed), Fixed: shorten(v.Fixed), Severity: severityWord(sev)})

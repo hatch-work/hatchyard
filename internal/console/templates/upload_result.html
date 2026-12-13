@@ -4,6 +4,7 @@
   <p class="callout callout-ok">{{.Line}}</p>
   {{range .Groups}}<h3>{{.Heading}}</h3>
   {{with .Hint}}<p class="hint">{{.}}</p>{{end}}
+  {{with .Note}}<p class="hint">{{.}}</p>{{end}}
   {{if .Folded}}<details class="tech"><summary>{{len .Paths}} files</summary>{{end}}<ul class="mono-list">{{range .Paths}}<li><code>{{.}}</code></li>{{end}}</ul>{{if .Folded}}</details>{{end}}
   {{end}}
   {{if .EnvKeys}}<h3>Save these as the site's secrets</h3>
