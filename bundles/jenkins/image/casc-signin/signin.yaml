@@ -1,0 +1,63 @@
+# Personal sign-in (Sign in with Hatchyard). The Dockerfile puts this next
+# to casc/jenkins.yaml without its local sign-in, in casc-signin/; the
+# bundle's values.yaml points Configuration as Code there only while
+# personal sign-in is on. With it off, Jenkins runs exactly as before.
+#
+# From the container's environment (values.yaml):
+#   HATCHYARD_SIGNIN_ISSUER                                 the console's address
+#   HATCHYARD_SIGNIN_CLIENT_ID / HATCHYARD_SIGNIN_CLIENT_SECRET   from the Secret hatchyard-signin, which the gateway writes
+#   JENKINS_ADMIN_USER / JENKINS_ADMIN_PASSWORD             the emergency admin login
+#
+# People sign in at the console and come back with their role in the groups
+# claim. A person's Jenkins user is their email address, so it can never be
+# the admin's. The admin keeps signing in with the password through the
+# escape hatch, and the gateway's API token (setup output admin-basic) keeps
+# working: it belongs to the admin user, which the matrix below names, and
+# the plugin checks the console session only of users who signed in there.
+jenkins:
+  securityRealm:
+    oic:
+      clientId: "${HATCHYARD_SIGNIN_CLIENT_ID}"
+      clientSecret: "${HATCHYARD_SIGNIN_CLIENT_SECRET}"
+      serverConfiguration:
+        wellKnown:
+          wellKnownOpenIDConfigurationUrl: "${HATCHYARD_SIGNIN_ISSUER}/.well-known/openid-configuration"
+          scopesOverride: "openid email profile hatchyard:app"
+      userNameField: "email"
+      emailFieldName: "email"
+      fullNameFieldName: "name"
+      groupsFieldName: "groups"
+      # Signing out of Jenkins signs out at the console too.
+      logoutFromOpenidProvider: true
+      properties:
+        - pkce
+        - escapeHatch:
+            username: "${JENKINS_ADMIN_USER:-admin}"
+            secret: "${JENKINS_ADMIN_PASSWORD}"
+            group: "admin"
+  # Roles: admin administers; developer reads, builds and cancels jobs and
+  # reads their workspaces; reader reads jobs. No one else gets anything.
+  authorizationStrategy:
+    globalMatrix:
+      entries:
+        - user:
+            name: "${JENKINS_ADMIN_USER:-admin}"
+            permissions:
+              - "Overall/Administer"
+        - group:
+            name: "admin"
+            permissions:
+              - "Overall/Administer"
+        - group:
+            name: "developer"
+            permissions:
+              - "Overall/Read"
+              - "Job/Build"
+              - "Job/Cancel"
+              - "Job/Read"
+              - "Job/Workspace"
+        - group:
+            name: "reader"
+            permissions:
+              - "Overall/Read"
+              - "Job/Read"

@@ -46,6 +46,16 @@ USER jenkins
 COPY --chown=jenkins:jenkins plugins.txt /usr/share/jenkins/ref/plugins.txt
 RUN jenkins-plugin-cli --plugin-file /usr/share/jenkins/ref/plugins.txt
 COPY --chown=jenkins:jenkins casc/ /usr/share/jenkins/ref/casc/
+# Personal sign-in: casc-signin/ is casc/jenkins.yaml without its local
+# sign-in (the lines between the hatchyard:local-realm markers) plus
+# signin.yaml. values.yaml points Configuration as Code at it only while
+# sign-in is on; jenkins_signin_test.go checks the same cut.
+COPY --chown=jenkins:jenkins casc-signin/ /usr/share/jenkins/ref/casc-signin/
+RUN test "$(grep -c '# hatchyard:local-realm:begin' /usr/share/jenkins/ref/casc/jenkins.yaml)" = 1 \
+ && test "$(grep -c '# hatchyard:local-realm:end' /usr/share/jenkins/ref/casc/jenkins.yaml)" = 1 \
+ && sed '/# hatchyard:local-realm:begin/,/# hatchyard:local-realm:end/d' /usr/share/jenkins/ref/casc/jenkins.yaml \
+      > /usr/share/jenkins/ref/casc-signin/jenkins.yaml \
+ && ! grep -q 'local:' /usr/share/jenkins/ref/casc-signin/jenkins.yaml
 COPY --chown=jenkins:jenkins init/ /usr/share/jenkins/ref/init.groovy.d/
 
 ENV CASC_JENKINS_CONFIG=/usr/share/jenkins/ref/casc \

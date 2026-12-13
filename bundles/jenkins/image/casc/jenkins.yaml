@@ -1,6 +1,6 @@
 # Hatchyard CI, configured as code. Every value that differs between installs
 # comes from the container's environment (set by the bundle's values.yaml):
-#   JENKINS_ADMIN_USER / JENKINS_ADMIN_PASSWORD   the one sign-in
+#   JENKINS_ADMIN_USER / JENKINS_ADMIN_PASSWORD   the one sign-in (with personal sign-in on: the emergency admin login)
 #   JENKINS_URL                                   the public address
 #   GITEA_URL                                     the Gitea to check (read by the pipelines)
 #   GITEA_USER / GITEA_TOKEN                      reads repositories and writes commit statuses; stays on the controller, never in a build pod
@@ -17,6 +17,9 @@ jenkins:
   systemMessage: "Hatchyard CI. Audits every push to a repository on the Gitea without running any of its code; builds images in the cluster and hands them to ArgoCD when the policy allows."
   numExecutors: 2
   mode: NORMAL
+  # hatchyard:local-realm:begin
+  # The one sign-in. With personal sign-in on, the image's casc-signin/
+  # is this file without these lines, plus signin.yaml (Dockerfile).
   securityRealm:
     local:
       allowsSignup: false
@@ -26,6 +29,7 @@ jenkins:
   authorizationStrategy:
     loggedInUsersCanDoAnything:
       allowAnonymousRead: false
+  # hatchyard:local-realm:end
   clouds:
     - kubernetes:
         name: "cluster"

@@ -8,3 +8,8 @@ timestamper
 ws-cleanup
 generic-webhook-trigger
 kubernetes
+# Personal sign-in (Sign in with Hatchyard), used only by casc-signin/.
+# Pinned: the newest releases the update center offers Jenkins 2.580.3
+# (update-center.actual.json?version=2.580.3).
+oic-auth:4.737.vb_3d1a_0e7cf0b_
+matrix-auth:3.3
