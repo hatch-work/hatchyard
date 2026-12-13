@@ -33,7 +33,8 @@ const (
 	envNotReadText   = "This app's deploy file doesn't load its settings, so it starts without them."
 	envWhenStarts    = "It uses these when it starts."
 	envSavedText     = "Saved. Your app uses these from its next restart."
-	envWiredText     = "Added back. Your app loads its settings from its next deploy."
+	envWiredText     = "Added back. Your app restarts once when the change is deployed, then loads its settings."
+	envWireNote      = "This changes the app's deploy file; the app restarts once when the change is deployed."
 	envUsedText      = "Saved as a new version. Your app uses it from its next restart."
 	envDroppedText   = "Some names weren't added because they can't be used here."
 	envRetypeText    = "Type the secret values again."
@@ -86,7 +87,9 @@ type envView struct {
 	// The limits and the secret words the page's script checks with, from
 	// the gateway model: never typed again in the script.
 	Words, Prefixes, NamePattern string
-	MaxVars, MaxName             int
+	// WireNote is said next to Add it back.
+	WireNote         string
+	MaxVars, MaxName int
 	// NameTexts is gateway.EnvNameTexts as JSON, the sentences of the
 	// script's name check; ShownLen how much of a name they show.
 	NameTexts string
@@ -234,8 +237,14 @@ func envRequester(r *http.Request) string {
 // envStateOf is the state line of env for app a.
 func envStateOf(env gateway.AppEnv, a gateway.App, canEdit bool) envState {
 	switch {
-	case env.State == gateway.EnvStateNotRead || (!env.ReadOK && env.SavedVersion > 0 && env.State != gateway.EnvStateWriting):
-		return envState{Shown: shownNeedsInput, Word: shownLabel(shownNeedsInput), Line: envNotReadText, Wire: canEdit}
+	case env.State == gateway.EnvStateNotRead:
+		// Only the gateway says when the deploy file lacks the line: a save
+		// never changes the deploy file, Add it back is the person's click.
+		line := envNotReadText
+		if env.Problem != "" {
+			line = env.Problem
+		}
+		return envState{Shown: shownNeedsInput, Word: shownLabel(shownNeedsInput), Line: line, Wire: canEdit}
 	case env.State == gateway.EnvStateProblem:
 		return envState{Shown: shownNeedsInput, Word: shownLabel(shownNeedsInput),
 			Line: "These settings couldn't be written to the server yet. Hatchyard tries again within " + plainMinutes(gateway.EnvCheckInterval.Minutes()) + "."}
@@ -414,7 +423,7 @@ func (s *Server) renderEnv(w http.ResponseWriter, r *http.Request, in *Install, 
 	canEdit := s.canDeploy(r) && ar.Ours
 	v := &envView{Action: "/installs/" + in.ID + "/apps/" + a.ID + "/env", AppHref: "/installs/" + in.ID + "/apps/" + a.ID,
 		CanEdit: canEdit, CanRestart: canEdit && shownState(a.State) == shownRunning, Note: envNote,
-		Words: strings.Join(gateway.SecretKeyWords, " "), Prefixes: strings.Join(gateway.EnvReservedPrefixes, " "), NamePattern: gateway.EnvNamePattern,
+		Words: strings.Join(gateway.SecretKeyWords, " "), Prefixes: strings.Join(gateway.EnvReservedPrefixes, " "), NamePattern: gateway.EnvNamePattern, WireNote: envWireNote,
 		MaxVars: gateway.EnvMaxVars, MaxName: gateway.EnvMaxNameLen,
 		NameTexts: envNameTextsJSON, ShownLen: gateway.EnvShownNameLen}
 	if canEdit && !s.recentlyConfirmed(r) {

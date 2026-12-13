@@ -16,6 +16,7 @@ words the script checks with come from the gateway model as data attributes. */}
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="component" value="{{.Component}}">
       <button type="submit" class="btn btn-secondary btn-sm">Add it back</button>
+      <span class="hint">{{$v.WireNote}}</span>
     </form>{{end}}
   </div>
   {{if $v.CanEdit}}<form method="post" action="{{$v.Action}}" class="form env-form" autocomplete="off"

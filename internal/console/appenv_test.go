@@ -295,6 +295,19 @@ func TestEnvContributorReadsOnly(t *testing.T) {
 	_ = id
 }
 
+// A save that is written but not yet read by running pods is not a
+// reason to touch the deploy file: only the gateway's not_read is.
+func TestEnvNoWireWithoutNotRead(t *testing.T) {
+	f := newAppTeam(t)
+	id, path := envApp(t, f)
+	env := f.g.envOf(id, "web")
+	env.ReadOK, env.State, env.SavedVersion = false, gateway.EnvStateOK, 3
+	f.g.setEnv(env, nil)
+	if page := f.admin.do("GET", path, nil).Body.String(); strings.Contains(page, "Add it back") {
+		t.Fatal("Add it back offered without not_read")
+	}
+}
+
 // not_read is Needs your input with Add it back, which asks the gateway
 // for the commit.
 func TestEnvAddItBack(t *testing.T) {
@@ -304,7 +317,11 @@ func TestEnvAddItBack(t *testing.T) {
 	env.ReadOK, env.State = false, gateway.EnvStateNotRead
 	f.g.setEnv(env, nil)
 	page := f.admin.do("GET", path, nil).Body.String()
-	assertCustomerPage(t, "not read", page, "Needs your input", envNotReadText, "Add it back")
+	assertCustomerPage(t, "not read", page, "Needs your input", envNotReadText, "Add it back", envWireNote)
+	// The gateway's own sentence wins when it gives one.
+	env.Problem = "The deploy file deploy/web.yaml doesn't load web-vars."
+	f.g.setEnv(env, nil)
+	assertCustomerPage(t, "problem", f.admin.do("GET", path, nil).Body.String(), "deploy/web.yaml", "Add it back")
 	rec := f.admin.do("POST", path+"/wire", url.Values{"csrf": {f.admin.csrf(path)}, "component": {"web"}})
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != path+"?done=wired" {
 		t.Fatalf("wire: %d %s", rec.Code, rec.Body.String())
