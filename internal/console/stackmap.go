@@ -377,7 +377,7 @@ func plural(n int, one, many string) string {
 }
 
 func scanWords(sc gateway.Scan) string {
-	v := shorten(sc.Verdict)
+	v, _ := scanVerdict(sc.Verdict)
 	if sc.Blocking {
 		v += ", deploy stopped"
 	}

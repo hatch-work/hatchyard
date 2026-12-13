@@ -358,7 +358,7 @@ func buildState(b *snapBuild) string {
 		return "running"
 	case b.Blocking:
 		return "blocked"
-	case b.State == "failed" || b.Verdict == "error":
+	case b.State == "failed":
 		return "failed"
 	case b.State == "stopped":
 		return "stopped"
@@ -538,7 +538,9 @@ func firstLine(s string) string {
 // own, so a stack without Jenkins reads still has a chart.
 func dailyBuilds(runs []buildRun, scans []gateway.Scan, now time.Time) []snapDay {
 	for _, sc := range scans {
-		bad := sc.Blocking || sc.Verdict == "error"
+		// A scan that did not finish stopped nothing: only a scan that
+		// stopped the deploy counts against the build.
+		bad := sc.Blocking
 		repo, commit, matched := shorten(sc.Repo), shortCommit(sc.Commit), false
 		for i := range runs {
 			if runs[i].Repo == repo && strings.EqualFold(runs[i].Commit, commit) {
@@ -546,7 +548,8 @@ func dailyBuilds(runs []buildRun, scans []gateway.Scan, now time.Time) []snapDay
 				runs[i].Failed = runs[i].Failed || bad
 			}
 		}
-		if !matched {
+		// A scan with no run counts as a build only when it finished.
+		if !matched && (bad || sc.Verdict != "error") {
 			runs = append(runs, buildRun{Repo: repo, Commit: commit, At: sc.ReceivedAt, Failed: bad})
 		}
 	}

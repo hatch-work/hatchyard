@@ -194,3 +194,36 @@ func TestClientSendsTraceparent(t *testing.T) {
 		t.Fatalf("a call without a trace ID sent traceparent %q", got[1])
 	}
 }
+
+// LatestScan asks for one repository, its name encoded in the query, and
+// reads its list; a repository with no scan is a 404.
+func TestClientLatestRepoScan(t *testing.T) {
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/scans/latest" {
+			http.NotFound(w, r)
+			return
+		}
+		queries = append(queries, r.URL.RawQuery)
+		if r.URL.Query().Get("repo") != "acme/site" {
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"error":"there is no scan for that repository yet"}`))
+			return
+		}
+		w.Write([]byte(`{"repo":"acme/site","verdict":"findings","vulnerabilities_known":true,"summary":{"high":1,"vulnerabilities":1},
+			"vulnerabilities":[{"id":"CVE-2026-1234","package":"openssl","installed":"3.0.1","fixed":"","severity":"high","url":"","target":"registry.example.com/acme/site"}],
+			"vulnerabilities_truncated":false,"scans":[{"id":1,"kind":"audit","verdict":"findings","blocking":false,"summary":{}}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := client.New(srv.URL, "op-key")
+	sc, err := c.LatestRepoScan(context.Background(), "acme/site")
+	if err != nil || sc.Repo != "acme/site" || !sc.VulnerabilitiesKnown || len(sc.Vulnerabilities) != 1 || sc.Vulnerabilities[0].Target != "registry.example.com/acme/site" || sc.Summary.Vulnerabilities != 1 || len(sc.Scans) != 1 {
+		t.Fatalf("scan %+v, %v", sc, err)
+	}
+	if _, err := c.LatestRepoScan(context.Background(), "acme/a b&x=1"); client.StatusCode(err) != http.StatusNotFound {
+		t.Fatalf("unknown repo: %v", err)
+	}
+	if len(queries) != 2 || queries[0] != "repo=acme%2Fsite" || queries[1] != "repo=acme%2Fa+b%26x%3D1" {
+		t.Fatalf("queries %q", queries)
+	}
+}

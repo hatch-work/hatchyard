@@ -79,6 +79,7 @@ type fakeGateway struct {
 	overviewTTLs []int
 	calls        []gateway.Call
 	scans        []gateway.Scan
+	scanQueries  []string // the query of each /api/scans/latest read
 	callsLimit   string
 	// retainDays is the RetainDays GET /api/calls/stats answers (default
 	// 7); statsFail, when set, is the status that route answers instead.
@@ -963,9 +964,28 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	mux.HandleFunc("GET /api/scans/latest", readable(func(w http.ResponseWriter, r *http.Request) {
-		out := g.scans
-		if out == nil {
-			out = []gateway.Scan{}
+		g.mu.Lock()
+		g.scanQueries = append(g.scanQueries, r.URL.RawQuery)
+		g.mu.Unlock()
+		// One repository's scan carries its list; the listing never does.
+		if repo := r.URL.Query().Get("repo"); repo != "" {
+			for _, sc := range g.scans {
+				if sc.Repo == repo {
+					if sc.VulnerabilitiesKnown && sc.Vulnerabilities == nil {
+						sc.Vulnerabilities = []gateway.Vulnerability{}
+					}
+					writeJSON(w, gateway.CommitScan{Scan: sc})
+					return
+				}
+			}
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(map[string]string{"error": "there is no scan for " + repo + " yet"})
+			return
+		}
+		out := []gateway.Scan{}
+		for _, sc := range g.scans {
+			sc.Vulnerabilities, sc.VulnerabilitiesTruncated = nil, false
+			out = append(out, sc)
 		}
 		writeJSON(w, out)
 	}))

@@ -139,7 +139,7 @@ func TestStackMapEdgesFromGatewayData(t *testing.T) {
 	if n := nodes["status"]; n.State != "Setting up" || len(n.Addresses) != 1 || n.Addresses[0] != "status (once it runs)" {
 		t.Errorf("status %+v", n)
 	}
-	if n := nodes["Jenkins"]; !strings.Contains(n.Scan, "1 repository scanned") || !strings.Contains(n.Scan, "clean") {
+	if n := nodes["Jenkins"]; !strings.Contains(n.Scan, "1 repository scanned") || !strings.Contains(n.Scan, "Clean") {
 		t.Errorf("jenkins scan %q", n.Scan)
 	}
 	// An app that waits for a credential says so, and so does what it brings.

@@ -1521,6 +1521,9 @@ type page struct {
 	Changes   []changeRow
 	Scans     []scanRow
 	ScansRead bool
+	// ScanDetail is one repository's scan with its vulnerabilities, on
+	// the scans page with ?repo=.
+	ScanDetail *scanDetail
 	// Ordered servers.
 	Orders      []orderRow
 	Order       *orderRow

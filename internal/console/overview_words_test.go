@@ -15,8 +15,8 @@ func TestTeamOverviewCustomerWords(t *testing.T) {
 	e := newInstallEnv(t)
 	now := e.clock.Now()
 	alpha := stackFixture(t, gwKeyA, "a0000000000000000000000000000001", "alpha", now)
-	// yard/alpha-docs's scan could not finish: its build reads as stopped
-	// by a check.
+	// yard/alpha-docs's scan could not finish: that stopped nothing, so it
+	// is not a build stopped by a check.
 	alpha.scans[1].Repo, alpha.scans[1].Verdict = "yard/alpha-docs", "error"
 	bravo := stackFixture(t, gwKeyB, "b0000000000000000000000000000002", "bravo", now)
 	e.addAccount("lead@example.test", "the lead's long password", false)
@@ -31,8 +31,11 @@ func TestTeamOverviewCustomerWords(t *testing.T) {
 			t.Fatalf("%s: %d", p, rec.Code)
 		}
 		body := rec.Body.String()
-		assertCustomerPage(t, p, body, "Needs attention", "The build of yard/alpha-docs was stopped by a check on Alpha.",
+		assertCustomerPage(t, p, body, "Needs attention", "A security scan stopped the deploy of yard/alpha-web on Alpha",
 			"what members and MCP clients did lately", "Members and MCP clients, newest first.")
+		if strings.Contains(body, "yard/alpha-docs was stopped") {
+			t.Errorf("%s: a scan that did not finish reads as a stopped build", p)
+		}
 		if m := stale.FindString(visibleText(body)); m != "" {
 			t.Errorf("%s says %q", p, m)
 		}

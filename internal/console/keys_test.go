@@ -252,7 +252,7 @@ func TestCallsAndScansRender(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("scans: %d", rec.Code)
 	}
-	for _, want := range []string{"acme/site", "acme/api", "Blocked", "Clean", "aaaaaaaaaaaa", "Secrets", "High"} {
+	for _, want := range []string{"acme/site", "acme/api", "Blocked", "Clean", "aaaaaaaaaaaa", "Secrets", "7 high, 2 critical with a fix"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("scans page lacks %q", want)
 		}

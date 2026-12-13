@@ -383,8 +383,8 @@ func mustAccount(t *testing.T, e *testEnv, email string) int64 {
 }
 
 // The build chart counts every finished run of the last 14 days: a run a
-// scan blocked counts as failed, a scan with no run counts on its own, and
-// stopped, running or older runs do not count.
+// scan blocked counts as failed, a scan with no run counts on its own
+// unless it did not finish, and stopped, running or older runs do not count.
 func TestDailyBuilds(t *testing.T) {
 	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
 	runs := []buildRun{
@@ -403,7 +403,7 @@ func TestDailyBuilds(t *testing.T) {
 	want := []snapDay{
 		{Day: "2026-11-21", Repo: "yard/api", Passed: 1},
 		{Day: "2026-12-03", Repo: "yard/web", Failed: 1},
-		{Day: "2026-12-04", Repo: "yard/api", Passed: 1, Failed: 1},
+		{Day: "2026-12-04", Repo: "yard/api", Passed: 1},
 		{Day: "2026-12-04", Repo: "yard/web", Passed: 1, Failed: 1},
 	}
 	if len(got) != len(want) {

@@ -2,6 +2,7 @@ package console
 
 import (
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -20,48 +21,29 @@ type vulnTally struct {
 	Low      int `json:"low,omitempty"`
 	Unknown  int `json:"unknown,omitempty"`
 	Total    int `json:"total,omitempty"`
-	// Exact is false when the scan's list was cut, so the counts are of
-	// its first part only.
-	Exact bool `json:"exact,omitempty"`
-	// Known: the scan reports vulnerabilities at all. Older scans do not.
+	// Known: the scan looked for vulnerabilities. Older scans did not, and
+	// show "—", never 0.
 	Known bool `json:"known,omitempty"`
 }
 
-// vulnCounts counts a scan's vulnerabilities by severity. It is the one
-// place that does: today it counts the list, which the gateway cuts at 500;
-// when the scan summary carries full counts it can read those instead.
-//
-// A scan whose list is empty and not cut is either older than the list or
-// found none; the gateway omits an empty list, so the two look the same and
-// both show as not known.
+// vulnCounts is a scan's vulnerabilities by severity. It is the one place
+// that reads the counts from the scan summary, never from a list, which
+// only one repository's scan carries and which is cut at 500. In a scan
+// with VulnerabilitiesKnown each vulnerability counts once, by its own
+// severity (older scans' High also held critical without a fix, which is
+// why they are not read here).
 func vulnCounts(sc gateway.Scan) vulnTally {
-	t := vulnTally{Known: sc.Vulns != nil || sc.VulnsTruncated, Exact: !sc.VulnsTruncated}
-	for _, v := range sc.Vulns {
-		switch strings.ToLower(v.Severity) {
-		case "critical":
-			t.Critical++
-		case "high":
-			t.High++
-		case "medium":
-			t.Medium++
-		case "low":
-			t.Low++
-		default:
-			t.Unknown++
-		}
+	if !sc.VulnerabilitiesKnown {
+		return vulnTally{}
 	}
-	t.Total = len(sc.Vulns)
-	return t
+	s := sc.Summary
+	return vulnTally{Critical: s.Critical, High: s.High, Medium: s.Medium, Low: s.Low, Unknown: s.Unknown, Total: s.Vulnerabilities, Known: true}
 }
 
-// TotalText is the total for a page: "—" when not known, "500+" when the
-// list was cut.
+// TotalText is the total for a page: "—" when not known.
 func (t vulnTally) TotalText() string {
-	switch {
-	case !t.Known:
+	if !t.Known {
 		return "—"
-	case !t.Exact:
-		return strconv.Itoa(t.Total) + "+"
 	}
 	return strconv.Itoa(t.Total)
 }
@@ -86,7 +68,7 @@ type vulnRow struct {
 	ID, URL, Package, Target, Installed, Fixed, Severity string
 }
 
-func vulnRows(list []gateway.Vuln) []vulnRow {
+func vulnRows(list []gateway.Vulnerability) []vulnRow {
 	out := make([]vulnRow, 0, len(list))
 	for _, v := range list {
 		sev := strings.ToLower(v.Severity)
@@ -100,6 +82,9 @@ func vulnRows(list []gateway.Vuln) []vulnRow {
 	}
 	return out
 }
+
+// scanRepoPattern is a repository name as the gateway takes it: org/name.
+var scanRepoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 // advisoryURL is the link to an advisory when it is a plain https address
 // with a host and no user name or password, else "" (and the id shows as
