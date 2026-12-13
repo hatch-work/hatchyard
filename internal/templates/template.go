@@ -145,6 +145,11 @@ type Source struct {
 	// RepoName is the repository in the team's yard organisation; empty
 	// means the install's name.
 	RepoName string `yaml:"repo_name"`
+	// OwnRepo says an install may bring the team's own public repository
+	// instead of the starter (templates.install's source_repo and
+	// source_ref): it is copied into Gitea and gets only the starter's
+	// build files and the deploy files it lacks. It needs Starter.
+	OwnRepo bool `yaml:"own_repo"`
 }
 
 // Input is a value asked for at install. A secret input is never shown

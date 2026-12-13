@@ -39,7 +39,11 @@ func templateInstallTool(g *Gateway) Tool {
 		Description: "Install a stack template (find one with templates.find) under a name of your choice: " +
 			"Hatchyard prepares its own space on the server, its ArgoCD applications and its Git repository with the starter code, " +
 			"whose push builds, scans and releases it. It takes a few minutes; follow it with apps.get (its progress) and builds.list. " +
-			"Give the template's inputs in inputs; secret ones are never shown or logged. A template that needs a credential from the team's vault, " +
+			"Give the template's inputs in inputs; secret ones are never shown or logged. " +
+			"To use a website the team already has in a public Git repository instead of the starter, give the website template the inputs " +
+			"source_repo (its https address, such as https://github.com/example/site) and, optionally, source_ref (the branch; default its default branch): " +
+			"Hatchyard copies it into Gitea and adds only the build and deploy files it lacks, never overwriting a file; with no Dockerfile of its own it is served as a static site. " +
+			"Public repositories only for now: no token is taken. A template that needs a credential from the team's vault, " +
 			"or a building block that is not installed, is refused with what a person must do first. Remove an install with apps.remove. " +
 			"Calling it again for an install that stopped on a failed step tries again from that step.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
@@ -88,6 +92,10 @@ func (g *Gateway) mcpTemplateInstall(ctx context.Context, tmpl, name string, inp
 			return nil, fmt.Errorf("%s needs a %s credential from the team's vault, which only a person can bind: install it from the console", t.Name, c.Type)
 		}
 	}
+	srcRepo, srcRef, inputs, err := sourceInputs(t, inputs)
+	if err != nil {
+		return nil, err
+	}
 	values, err := templateInputs(t, inputs)
 	if err != nil {
 		return nil, err
@@ -100,6 +108,11 @@ func (g *Gateway) mcpTemplateInstall(ctx context.Context, tmpl, name string, inp
 		}
 		if a.Template != t.Name || run == nil || run.Action != "install" || run.State != runFailed {
 			return nil, refuse(http.StatusConflict, "an app named %s already exists; choose another name", name)
+		}
+		if srcRepo != "" {
+			if rs := planStep(run.Plan, templates.StepRepo, 0); rs == nil || rs.Repo == nil || rs.Repo.Import != srcRepo || rs.Repo.ImportRef != srcRef {
+				return nil, refuse(http.StatusConflict, "the install %s was started with another source_repo or source_ref; call templates.install again without them to try it again, or remove it with apps.remove and install it again", name)
+			}
 		}
 		for _, n := range sortedKeys(values) {
 			if err := g.PutAppCredential(ctx, keyName, a.ID, TemplateInputNeed+"."+n, []byte(values[n])); err != nil {
@@ -116,7 +129,15 @@ func (g *Gateway) mcpTemplateInstall(ctx context.Context, tmpl, name string, inp
 	} else if !isNotFound(err) {
 		return nil, err
 	}
-	p, err := g.planTemplate(ctx, keyName, t, name)
+	if srcRepo != "" {
+		if _, ok := g.Tool("gitea.repo_migrate"); !ok {
+			return nil, refuse(http.StatusConflict, "this server's Gitea has no gitea.repo_migrate tool, so a repository cannot be copied into it; upgrade the server's building blocks, then call templates.install again")
+		}
+		if err := g.checkPublicHTTPS(ctx, templates.SourceRepoInput, srcRepo); err != nil {
+			return nil, refuse(http.StatusBadRequest, "%s", err.Error())
+		}
+	}
+	p, err := g.planTemplate(ctx, keyName, t, name, srcRepo, srcRef)
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +159,10 @@ func (g *Gateway) mcpTemplateInstall(ctx context.Context, tmpl, name string, inp
 	}
 	g.kickTemplates()
 	msg := "The install has started: it prepares the install's space on the server, then its ArgoCD application and its repository, whose push builds and releases it. It takes a few minutes; follow it with apps.get."
+	if srcRepo != "" {
+		msg = "The install has started: it prepares the install's space on the server and its ArgoCD application, then copies " + srcRepo +
+			" into Gitea and adds the build files it lacks, whose push builds, scans and releases it. It takes a few minutes; follow it with apps.get."
+	}
 	if len(p.Notes) > 0 {
 		msg += " " + strings.Join(p.Notes, " ")
 	}
@@ -153,16 +178,59 @@ func (g *Gateway) templateAnswer(ctx context.Context, id, msg string) (json.RawM
 	return json.Marshal(map[string]any{"app": g.viewOf(a), "message": msg})
 }
 
+// sourceInputs takes source_repo and source_ref out of an AI's inputs and
+// checks them: they choose where the install's code comes from, so they
+// go into its plan, not among the template's inputs. rest is the other
+// inputs. Its errors never quote a value.
+func sourceInputs(t *templates.Template, in map[string]string) (repo, ref string, rest map[string]string, err error) {
+	rest = map[string]string{}
+	for k, v := range in {
+		switch k {
+		case templates.SourceRepoInput:
+			repo = strings.TrimSpace(v)
+		case templates.SourceRefInput:
+			ref = strings.TrimSpace(v)
+		default:
+			rest[k] = v
+		}
+	}
+	if repo == "" && ref == "" {
+		return "", "", rest, nil
+	}
+	if !t.TakesOwnRepo() {
+		return "", "", nil, refuse(http.StatusBadRequest, "%s cannot use a repository of your own: source_repo and source_ref are for templates such as website", t.Name)
+	}
+	if repo == "" {
+		return "", "", nil, refuse(http.StatusBadRequest, "source_ref goes with source_repo: give the repository's https address too")
+	}
+	if err := templates.CheckSourceRepo(repo); err != nil {
+		return "", "", nil, refuse(http.StatusBadRequest, "%s", err.Error())
+	}
+	if ref != "" {
+		if err := templates.CheckSourceRef(ref); err != nil {
+			return "", "", nil, refuse(http.StatusBadRequest, "%s", err.Error())
+		}
+	}
+	return repo, ref, rest, nil
+}
+
 // templateInputs checks an AI's inputs against the template's, as the
 // console's form does, and fills nothing in: an input left out takes its
 // default on the box. Its errors never quote a value.
 func templateInputs(t *templates.Template, in map[string]string) (map[string]string, error) {
 	for n := range in {
 		if _, ok := t.Inputs[n]; !ok {
-			if len(t.InputOrder) == 0 {
-				return nil, fmt.Errorf("%s takes no inputs", t.Name)
+			names := slices.Clone(t.InputOrder)
+			if t.TakesOwnRepo() {
+				names = append(names, templates.SourceRepoInput, templates.SourceRefInput)
 			}
-			return nil, fmt.Errorf("%s has no input %q; its inputs: %s", t.Name, n, strings.Join(t.InputOrder, ", "))
+			switch {
+			case len(names) == 0:
+				return nil, fmt.Errorf("%s takes no inputs", t.Name)
+			case len(t.InputOrder) == 0:
+				return nil, fmt.Errorf("%s takes no inputs other than %s", t.Name, strings.Join(names, " and "))
+			}
+			return nil, fmt.Errorf("%s has no input %q; its inputs: %s", t.Name, n, strings.Join(names, ", "))
 		}
 	}
 	out := map[string]string{}
@@ -196,7 +264,7 @@ func templateInputs(t *templates.Template, in map[string]string) (map[string]str
 // it is now: its apps and hosts, its building blocks, and the
 // repositories and ArgoCD applications that exist. It refuses what the
 // install cannot do by itself, with what a person must do first.
-func (g *Gateway) planTemplate(ctx context.Context, keyName string, t *templates.Template, name string) (*templates.Plan, error) {
+func (g *Gateway) planTemplate(ctx context.Context, keyName string, t *templates.Template, name, srcRepo, srcRef string) (*templates.Plan, error) {
 	if err := CheckAppName(name); err != nil {
 		return nil, refuse(http.StatusBadRequest, "%s", err.Error())
 	}
@@ -207,7 +275,7 @@ func (g *Gateway) planTemplate(ctx context.Context, keyName string, t *templates
 	if err != nil {
 		return nil, fmt.Errorf("the apps could not be read: %w", err)
 	}
-	pin := templates.PlanInput{Name: name, Domain: g.opts.Domain, Catalog: g.recipes, Available: templates.Platform}
+	pin := templates.PlanInput{Name: name, Domain: g.opts.Domain, Catalog: g.recipes, Available: templates.Platform, SourceRepo: srcRepo, SourceRef: srcRef}
 	g.mu.RLock()
 	for b := range g.bundles {
 		pin.Installed = append(pin.Installed, b)

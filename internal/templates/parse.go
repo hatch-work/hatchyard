@@ -644,6 +644,9 @@ func (p *parser) checkSource(t *Template) {
 			p.at(RuleSource, "source.ref must be a commit, 40 hex characters; a branch or tag can change under the template", "source", "ref")
 		}
 	}
+	if s.OwnRepo && s.Starter == "" {
+		p.at(RuleSource, "source.own_repo needs starter: a repository the team brings gets the starter's build files", "source", "own_repo")
+	}
 	if s.RepoName != "" && !nameRe.MatchString(s.RepoName) {
 		p.at(RuleSource, "repo_name must be lower-case letters, digits and dashes", "source", "repo_name")
 	}

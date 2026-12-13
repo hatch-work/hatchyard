@@ -191,7 +191,7 @@ func (s *Service) KickHooks() {
 
 // repoCreatingTools are the gateway tools that make a repository in an
 // organisation the queue may watch.
-var repoCreatingTools = map[string]bool{"gitea.create_org_repo": true}
+var repoCreatingTools = map[string]bool{"gitea.create_org_repo": true, "gitea.repo_migrate": true}
 
 // ToolDone is told each tool call that succeeded (gateway.SetToolDone).
 // After one that made a repository, the hook keeper looks at once, so the

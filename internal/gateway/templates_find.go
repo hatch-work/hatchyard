@@ -36,7 +36,7 @@ func TemplatesBundle(g *Gateway) Bundle {
 			Description: "Find the stack template that fits a project. Describe the project in `query` (for example 'plain portfolio site' or 'React app with a login') " +
 				"and, if you like, require `tags` (all must match, such as [\"database\"] or [\"no-build\"]). " +
 				"Returns every template that matches, best first: its name, title, summary, use_when (when to pick it), tags, " +
-				"the platform tools it needs and which of those are already installed on this stack. " +
+				"the platform tools it needs and which of those are already installed on this stack, and own_repo when it can use a public repository the team already has (templates.install input source_repo) instead of its starter. " +
 				"With no query and no tags it lists every template. This tool never installs anything; " +
 				"tell the person which template fits and why, then install it with templates.install (it needs the grant templates:deploy).",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
@@ -88,6 +88,9 @@ type foundTemplate struct {
 	NeedsPlatform []string `json:"needs_platform"`
 	// Installed is the part of NeedsPlatform already on this stack.
 	Installed []string `json:"installed"`
+	// OwnRepo says templates.install may copy the team's own public
+	// repository (source_repo) instead of the starter.
+	OwnRepo bool `json:"own_repo,omitempty"`
 }
 
 // Field weights: what the template says it is for counts most, then its
@@ -257,7 +260,7 @@ func findTemplates(all map[string]*templates.Template, installed func(string) bo
 	out := make([]foundTemplate, 0, len(pool))
 	for _, t := range pool {
 		f := foundTemplate{Name: t.Name, Title: t.Title, Summary: t.Summary, UseWhen: t.UseWhen,
-			Tags: append([]string{}, t.Tags...), NeedsPlatform: append([]string{}, t.NeedsPlatform...), Installed: []string{}}
+			Tags: append([]string{}, t.Tags...), NeedsPlatform: append([]string{}, t.NeedsPlatform...), Installed: []string{}, OwnRepo: t.TakesOwnRepo()}
 		for _, p := range t.NeedsPlatform {
 			if installed(p) {
 				f.Installed = append(f.Installed, p)

@@ -23,6 +23,7 @@ platform_notes:           # short notes on the template's map
 source:
   starter: starter        # a static page served by nginx; edit index.html
   repo_name: site
+  own_repo: true          # templates.install may copy the team's own public repository instead (source_repo)
 
 components:
   - name: web

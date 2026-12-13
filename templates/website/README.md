@@ -21,6 +21,32 @@ use the Domains page of the console or ask your AI ("add shop.example.com
 to this app"). Hatchyard checks the name is free and gets its certificate.
 An Ingress committed to `deploy/` is refused.
 
+## Use the website you already have
+
+If your site is already in a public Git repository, your AI can install
+this template from it instead of the starter: `templates.install` with the
+inputs `source_repo` (the repository's https address, such as
+`https://github.com/example/site`) and, if you like, `source_ref` (the
+branch; by default the repository's default branch). Public repositories
+only for now: no token is asked for, and an address with a user name or
+password in it is refused.
+
+Hatchyard copies the repository into your Gitea as `yard/site`, a plain
+copy you can push to, not a mirror. Then it adds, in one commit, only the
+files it needs and the repository lacks, and never overwrites one of yours:
+
+- with a `Dockerfile` of your own at the top of the repository, that is
+  what is built, and no build files are added;
+- without one, the template's nginx `Dockerfile` and `.dockerignore` are
+  added, so the repository is served as a static site as it is;
+- `deploy/` and `.hatchyard/pipeline.yaml`, when they are not there.
+
+The site is built and released from the branch `main`, as a new one is.
+When the chosen branch has another name, `main` is made from it; when the
+repository has a `main` of its own as well, the install stops and says
+what to do. Every push after that, and every change made with
+`sites.publish`, is built, scanned and released the same way.
+
 Ask your AI: "Change the homepage headline to the name of my business and
 deploy it." It edits `index.html` in Gitea, waits for the build and scan,
 and deploys; if something looks wrong, "roll back the last deploy".

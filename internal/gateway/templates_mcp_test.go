@@ -29,6 +29,15 @@ type fakeForge struct {
 	lastChange map[string]any
 	// listFails makes the list tools fail, as Gitea or ArgoCD down does.
 	listFails bool
+	// sources are the public repositories repo_migrate can copy, by
+	// address; any other address is refused as Gitea refuses a private or
+	// missing one. migrated is each copy's body.
+	sources  map[string]fakeSource
+	migrated []map[string]any
+	// defaults is a repository's default branch (main when unset), and
+	// branches, when set for a repository, the branches it has.
+	defaults map[string]string
+	branches map[string]map[string]bool
 	// api is the fake ArgoCD REST API behind the http-kind tools.
 	api *httptest.Server
 }
@@ -44,7 +53,17 @@ func argoApp(name, project, ns, repoURL, sourceRepo string) map[string]any {
 }
 
 func newFakeForge() *fakeForge {
-	return &fakeForge{repos: map[string]string{}, files: map[string]map[string][]byte{}, head: map[string][2]string{}, argo: map[string]map[string]any{}, built: true}
+	return &fakeForge{repos: map[string]string{}, files: map[string]map[string][]byte{}, head: map[string][2]string{}, argo: map[string]map[string]any{}, built: true,
+		sources: map[string]fakeSource{}, defaults: map[string]string{}, branches: map[string]map[string]bool{}}
+}
+
+// fakeSource is a public repository repo_migrate copies: its files, and
+// its default branch (its only one) when not main.
+type fakeSource struct {
+	files  map[string]string
+	branch string
+	// otherMain gives the copy a branch main of its own besides branch.
+	otherMain bool
 }
 
 func (f *fakeForge) tool(name string, do func(args map[string]any) (any, error)) Tool {
@@ -156,12 +175,21 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 			if !ok {
 				return nil, &UpstreamError{Status: 404, Body: "not found"}
 			}
-			return map[string]any{"description": d, "default_branch": "main"}, nil
+			def := f.defaults[str(a, "owner")+"/"+str(a, "repo")]
+			if def == "" {
+				def = "main"
+			}
+			return map[string]any{"description": d, "default_branch": def}, nil
 		}),
 		f.tool("gitea.repo_get_branch", func(a map[string]any) (any, error) {
-			h, ok := f.head[str(a, "owner")+"/"+str(a, "repo")]
-			if !ok {
+			full := str(a, "owner") + "/" + str(a, "repo")
+			h, ok := f.head[full]
+			if bs := f.branches[full]; !ok || bs != nil && !bs[str(a, "branch")] {
 				return nil, &UpstreamError{Status: 404, Body: "not found"}
+			}
+			if str(a, "branch") == "main" && f.defaults[full] != "" && f.defaults[full] != "main" && h[1] == "Their last commit" {
+				// A main of the copy's own, not made from its default branch.
+				h = [2]string{strings.Repeat("b", 40), "Their main"}
 			}
 			return map[string]any{"commit": map[string]any{"id": h[0], "message": h[1]}}, nil
 		}),
@@ -187,11 +215,48 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 				}
 				f.files[full][str(op, "path")] = data
 			}
+			if nb := str(body, "new_branch"); nb != "" && f.branches[full] != nil {
+				if f.branches[full][nb] {
+					return nil, &UpstreamError{Status: 409, Body: "branch exists"}
+				}
+				f.branches[full][nb] = true
+			}
 			sha := strings.Repeat(string(rune('2'+f.commits%8)), 40)
 			f.commits++
 			f.lastChange = body
 			f.head[full] = [2]string{sha, str(body, "message")}
 			return map[string]any{"commit": map[string]any{"sha": sha}}, nil
+		}),
+		f.tool("gitea.repo_migrate", func(a map[string]any) (any, error) {
+			body, _ := a["body"].(map[string]any)
+			f.migrated = append(f.migrated, body)
+			full := str(body, "repo_owner") + "/" + str(body, "repo_name")
+			if _, ok := f.repos[full]; ok {
+				return nil, &UpstreamError{Status: 409, Body: "The repository with the same name already exists."}
+			}
+			src, ok := f.sources[str(body, "clone_addr")]
+			if !ok {
+				return nil, &UpstreamError{Status: 422, Body: "Authentication failed: fatal: could not read Username for 'https://github.com'"}
+			}
+			f.repos[full] = str(body, "description")
+			f.files[full] = map[string][]byte{}
+			for p, d := range src.files {
+				f.files[full][p] = []byte(d)
+			}
+			f.head[full] = [2]string{strings.Repeat("a", 40), "Their last commit"}
+			if src.branch != "" {
+				f.defaults[full] = src.branch
+				f.branches[full] = map[string]bool{src.branch: true, "main": src.otherMain}
+			}
+			return map[string]any{"name": str(body, "repo_name")}, nil
+		}),
+		f.tool("gitea.repo_create_branch", func(a map[string]any) (any, error) {
+			full := str(a, "owner") + "/" + str(a, "repo")
+			body, _ := a["body"].(map[string]any)
+			if bs := f.branches[full]; bs != nil {
+				bs[str(body, "new_branch_name")] = true
+			}
+			return map[string]any{"name": str(body, "new_branch_name")}, nil
 		}),
 		f.tool("gitea.repo_get_combined_status_by_ref", func(a map[string]any) (any, error) {
 			if !f.built {

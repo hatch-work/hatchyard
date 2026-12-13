@@ -115,6 +115,10 @@ type PlanInput struct {
 	// limit, which the gateway checks); 0 means no limit is checked. Only an app stack reads it: it adds an
 	// app per component.
 	MaxApps int
+	// SourceRepo and SourceRef are the team's own repository to copy
+	// instead of the starter, for a template whose source says own_repo
+	// (CheckSourceRepo, CheckSourceRef); empty means the starter.
+	SourceRepo, SourceRef string
 }
 
 // DefaultOrg is the Gitea organisation template repositories live in; the
@@ -250,6 +254,12 @@ type RepoStep struct {
 	// Starter is the template's starter folder, or Git and Ref.
 	Starter  string
 	Git, Ref string
+	// Import, when set, is the team's own public repository (an https
+	// address) copied into Org/Name instead of the starter, and ImportRef
+	// the branch to copy from (empty: the repository's default branch). It
+	// gets only the files it lacks (ImportFiles).
+	Import    string `json:",omitempty"`
+	ImportRef string `json:",omitempty"`
 	// Files are the files Hatchyard adds, by path: deploy/ per built
 	// component. The person owns them after the first push.
 	Files map[string]string
@@ -330,6 +340,9 @@ func CheckInstallName(name string) error {
 // nothing and changes nothing; it refuses names and hosts that are taken.
 func (t *Template) Plan(in PlanInput) (*Plan, error) {
 	if err := CheckInstallName(in.Name); err != nil {
+		return nil, err
+	}
+	if err := t.checkSourceInputs(in.SourceRepo, in.SourceRef); err != nil {
 		return nil, err
 	}
 	if t.AppStack() {
@@ -486,8 +499,13 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 				files[k] = v
 			}
 		}
-		p.Steps = append(p.Steps, Step{Kind: StepRepo, Title: fmt.Sprintf("Create repository %s/%s and push the starter code", org, repoName),
-			Repo: &RepoStep{Org: org, Name: repoName, Starter: t.Source.Starter, Git: t.Source.Git, Ref: t.Source.Ref, Files: files, CloneURL: cloneURL}})
+		rs := &RepoStep{Org: org, Name: repoName, Starter: t.Source.Starter, Git: t.Source.Git, Ref: t.Source.Ref, Files: files, CloneURL: cloneURL}
+		title := fmt.Sprintf("Create repository %s/%s and push the starter code", org, repoName)
+		if in.SourceRepo != "" {
+			rs.Import, rs.ImportRef = in.SourceRepo, in.SourceRef
+			title = fmt.Sprintf("Copy %s into %s/%s and add the build files it lacks", in.SourceRepo, org, repoName)
+		}
+		p.Steps = append(p.Steps, Step{Kind: StepRepo, Title: title, Repo: rs})
 	}
 
 	// 5. Recipe components and each built component's env.

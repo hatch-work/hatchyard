@@ -51,6 +51,10 @@ source:                          # exactly one of starter / git
                                      # cloned only with GitClient, which dials public addresses only
   # ref: <40-hex commit>             # never a branch
   repo_name: site                # default: the install's name
+  own_repo: true                 # optional, needs starter: templates.install may copy the team's own
+                                 # public repository instead (source_repo, source_ref); it gets only
+                                 # the starter's Dockerfile and .dockerignore (when it has no
+                                 # Dockerfile) and the deploy files it lacks
 
 inputs:                          # asked at install
   site_title: { default: "Guest book", describe: "The title on the page." }

@@ -10,7 +10,9 @@ package gateway
 //     recipe parts and the hosts), which the agent on the box runs; then
 //     each ArgoCD application (argocd.app_create); then the repository in
 //     Gitea with the starter code (gitea.create_org_repo and
-//     gitea.repo_change_files), whose push starts the build; then each
+//     gitea.repo_change_files; or, for a repository the team brought,
+//     gitea.repo_migrate and the build files it lacks, templates_import.go),
+//     whose push starts the build; then each
 //     first build is followed until ArgoCD runs it, Healthy and Synced.
 //   - remove: ArgoCD's applications of the install are deleted with
 //     cascade and waited for (only then may the namespace's limits and
@@ -344,6 +346,28 @@ func isNotThere(err error) bool {
 	return errors.As(err, &nt)
 }
 
+// toolStatusError is a tool's answer that the API behind it refused the
+// call with an HTTP status other than 404.
+type toolStatusError struct {
+	status int
+	msg    string
+}
+
+func (e *toolStatusError) Error() string { return e.msg }
+
+// toolStatus is the HTTP status the API behind a tool refused a call with,
+// or 0 when the call failed some other way.
+func toolStatus(err error) int {
+	var se *toolStatusError
+	if errors.As(err, &se) {
+		return se.status
+	}
+	if isNotThere(err) {
+		return http.StatusNotFound
+	}
+	return 0
+}
+
 // httpKind reports whether t passes an HTTP API's answer on as it is
 // (upstream kind http): its answer is {"status": <code>, "body": ...}.
 func httpKind(t Tool) bool {
@@ -369,7 +393,7 @@ func httpToolBody(name string, out json.RawMessage) (json.RawMessage, error) {
 	case *w.Status == http.StatusNotFound:
 		return nil, &notThereError{msg: fmt.Sprintf("the tool %s found nothing by that name (HTTP 404)", name)}
 	case *w.Status < 200 || *w.Status > 299:
-		return nil, fmt.Errorf("the tool %s was refused (HTTP %d)", name, *w.Status)
+		return nil, &toolStatusError{status: *w.Status, msg: fmt.Sprintf("the tool %s was refused (HTTP %d)", name, *w.Status)}
 	}
 	return w.Body, nil
 }
@@ -403,6 +427,7 @@ func (g *Gateway) runTool(ctx context.Context, keyName, name string, args map[st
 			if ue.Status == http.StatusNotFound {
 				return nil, &notThereError{msg: scrubError(err.Error())}
 			}
+			return nil, &toolStatusError{status: ue.Status, msg: scrubError(err.Error())}
 		default:
 			g.finish(ctx, id, StatusHandlerError, err.Error(), time.Since(start), 0, 0)
 		}
@@ -597,6 +622,9 @@ func (g *Gateway) stepStarterRepo(ctx context.Context, run *templateRun, sp *tem
 		return runResult{state: runFailed, detail: "The plan has no repository step; this is a bug in hatchyard."}
 	}
 	rs := st.Repo
+	if rs.Import != "" {
+		return g.stepImportRepo(ctx, run, sp, rs)
+	}
 	full := rs.Org + "/" + rs.Name
 	if sp.Ref == "" {
 		_, err := g.runTool(ctx, run.Key, "gitea.create_org_repo", map[string]any{"org": rs.Org,
@@ -687,7 +715,9 @@ func statusOf(out map[string]any, context string) (string, string) {
 }
 
 // stepFirstBuild follows the build the starter push started; no build is
-// started here. It reads the head of main once (ref "sha:<commit>"),
+// started here, except for a copied repository's commit that no push built
+// (startImportBuild, ref "started:<commit>"). It reads the head of main
+// once (ref "sha:<commit>"),
 // waits for that commit's build status in Gitea (hatchyard/build-<component>,
 // else hatchyard/build), then (ref "built:<commit>") for the ArgoCD
 // application to run a commit, Healthy and Synced.
@@ -706,8 +736,8 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 			return runResult{state: runRunning, detail: "Gitea could not be read just now; trying again."}
 		}
 		return runResult{state: runRunning, detail: "Waiting for the build to start.", ref: "sha:" + sha}
-	case strings.HasPrefix(sp.Ref, "sha:"):
-		sha := strings.TrimPrefix(sp.Ref, "sha:")
+	case strings.HasPrefix(sp.Ref, "sha:") || strings.HasPrefix(sp.Ref, "started:"):
+		sha := sp.Ref[strings.Index(sp.Ref, ":")+1:]
 		out, err := g.runTool(ctx, run.Key, "gitea.repo_get_combined_status_by_ref", map[string]any{"owner": owner, "repo": repo, "ref": sha})
 		if err != nil {
 			return runResult{state: runRunning, ref: sp.Ref, detail: "Gitea could not be read just now; trying again."}
@@ -728,6 +758,9 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 			return runResult{state: runRunning, ref: "built:" + sha, detail: "Built and scanned. Waiting for ArgoCD to run " + b.Component + "."}
 		case build != "":
 			return runResult{state: runRunning, ref: sp.Ref, detail: "Building, scanning and releasing."}
+		}
+		if g.startImportBuild(ctx, run, sp, b.Repo, sha) {
+			return runResult{state: runRunning, ref: "started:" + sha, detail: "No push started a build, so one was started. Waiting for it."}
 		}
 		return runResult{state: runRunning, ref: sp.Ref, detail: "Waiting for the build to start."}
 	case strings.HasPrefix(sp.Ref, "built:"):

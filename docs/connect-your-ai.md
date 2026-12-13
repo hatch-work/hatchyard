@@ -255,7 +255,15 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
   its ArgoCD applications, and its Git repository with the starter code, whose
   push builds, scans and releases it. The gateway runs those steps itself, as
   the AI's key, so the key needs no Gitea or ArgoCD grants for them; `apps.get`
-  shows how far it got. Inputs are write-only. A template that needs a
+  shows how far it got. Inputs are write-only. For a site the team already
+  has in a public Git repository, the website template takes the inputs
+  `source_repo` (its https address, such as `https://github.com/example/site`)
+  and, optionally, `source_ref` (the branch; default the repository's default
+  branch): the repository is copied into Gitea instead of the starter, and gets
+  only the build and deploy files it lacks (see
+  [templates/website/README.md](../templates/website/README.md)). Public
+  repositories only for now; an address with a user name, password or token,
+  or one that is not https to a public host, is refused. A template that needs a
   credential from the team's vault, or a building block that is not installed,
   is refused with what a person must do first; an app stack is installed app by
   app with `apps.install`. Calling `templates.install` again for an install that
