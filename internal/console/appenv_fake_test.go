@@ -33,14 +33,45 @@ type fakeEnvRoutes struct {
 	patches []fakeEnvPatch
 	uses    []string
 	wires   []string
-	// noEnv leaves the env routes out, like a gateway older than them.
-	noEnv bool
+	// noEnv leaves the env routes out, like a gateway older than them;
+	// envDown, when set, is the status they answer, as from a proxy in
+	// front of a gateway that is not up.
+	noEnv   bool
+	envDown int
 }
 
 // fakeEnvPatch is one PATCH the fake got.
 type fakeEnvPatch struct {
 	App, Component string
 	Patch          gateway.EnvPatch
+}
+
+// setEnv puts an environment on the fake, its secrets' values in
+// secrets by name.
+func (g *fakeGateway) setEnv(env gateway.AppEnv, secrets map[string]string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.env.envs == nil {
+		g.env.envs, g.env.secrets, g.env.versions = map[string]*gateway.AppEnv{}, map[string]string{}, map[string][]gateway.EnvVersion{}
+	}
+	k := env.App + " " + env.Component
+	g.env.envs[k] = &env
+	for n, v := range secrets {
+		g.env.secrets[k+" "+n] = v
+	}
+}
+
+// envOf is a copy of the fake's environment of app's component.
+func (g *fakeGateway) envOf(app, component string) gateway.AppEnv {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	e := g.env.envs[app+" "+component]
+	if e == nil {
+		return gateway.AppEnv{}
+	}
+	out := *e
+	out.Vars = slices.Clone(e.Vars)
+	return out
 }
 
 func (g *fakeGateway) envRoutes(mux *http.ServeMux, authed func(http.HandlerFunc) http.HandlerFunc) {
@@ -95,6 +126,10 @@ func (g *fakeGateway) envRoutes(mux *http.ServeMux, authed func(http.HandlerFunc
 			defer g.mu.Unlock()
 			k := r.PathValue("id") + " " + r.URL.Query().Get("component")
 			e := g.env.envs[k]
+			if g.env.envDown != 0 {
+				w.WriteHeader(g.env.envDown)
+				return
+			}
 			if g.env.noEnv || e == nil {
 				refuse(w, http.StatusNotFound, "there is no such component")
 				return

@@ -65,7 +65,7 @@ var faviconSVG []byte
 // scriptFS holds the console's first-party scripts. Pages link them as
 // /static/<name>?v=<hash of the bytes>; no other script is ever served.
 //
-//go:embed static/market.js static/field.js static/console.js
+//go:embed static/market.js static/field.js static/console.js static/env.js
 var scriptFS embed.FS
 
 // hashOf is the first 12 hex digits of the SHA-256 of body: the ?v= value
@@ -79,7 +79,7 @@ func hashOf(body []byte) string {
 // bytes, worked out once at start. It is the only list of scripts served.
 var scriptHashes = func() map[string]string {
 	m := map[string]string{}
-	for _, name := range []string{"market.js", "field.js", "console.js"} {
+	for _, name := range []string{"market.js", "field.js", "console.js", "env.js"} {
 		if body, err := scriptFS.ReadFile("static/" + name); err == nil {
 			m[name] = hashOf(body)
 		}
@@ -88,7 +88,7 @@ var scriptHashes = func() map[string]string {
 }()
 
 // scriptURL is a first-party script's address with a hash of its bytes, or ""
-// for any name but market.js, field.js and console.js.
+// for any name but market.js, field.js, console.js and env.js.
 func scriptURL(name string) string {
 	h, ok := scriptHashes[name]
 	if !ok {
@@ -697,7 +697,7 @@ func New(cfg Config) (*Server, error) {
 		"install_new", "install", "install_edit", "install_remove", "server_power", "market", "request", "keys", "key_created", "key_revoke", "calls", "scans",
 		"servers", "server_new", "server", "server_delete", "admin_servers", "admin_server", "ops_device", "health",
 		"ended", "oauth", "oauth_consent", "logout", "team", "credentials", "credential_new", "credential_edit", "credential_delete", "hub",
-		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains",
+		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains", "app_env",
 		"template_new", "template_run", "templates", "upload_result", "overview", "backups",
 		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing",
 		"domains", "domains_buy", "domain", "suggest", "admin_testruns", "admin_testrun", "access"} {
@@ -1634,6 +1634,8 @@ type page struct {
 	TmplRows []templateRow
 	// Domains is an app's domains page, or the stack's base domain.
 	Domains *domainsInfo
+	// Env is an app's Environment page (appenv.go).
+	Env *envView
 	// SignInSetting is the settings page's sign-in part (mcp_signin.go).
 	SignInSetting *signInSetting
 	// ToolSignIns are the settings page's personal sign-in sections for

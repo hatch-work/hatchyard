@@ -1,0 +1,52 @@
+{{/* An app's Environment (appenv.go): one card for each built component. A secret's value is never
+on this page: its input is empty, and what is typed goes only into the save. The limits and secret
+words the script checks with come from the gateway model as data attributes. */}}
+{{define "content"}}{{with .Env}}{{$v := .}}
+<p class="lead">Settings and secrets {{$.App.Name}} reads when it runs. Secret values can't be read back by anyone, here or by an AI.</p>
+{{range .Cards}}{{$c := .}}<section class="card env" aria-labelledby="h-env-{{.Component}}">
+  <div class="card-head"><div><h2 id="h-env-{{.Component}}">{{if .Heading}}{{.Heading}}{{else}}Environment{{end}}</h2></div></div>
+  {{if .Problem}}<p class="calm">{{.Problem}}</p>{{else}}
+  <div class="stl"><span class="st st-{{stClass .State.Shown}}"><span class="dot" aria-hidden="true"></span>{{.State.Word}}</span><span class="hint">{{.State.Line}}</span>
+    {{if .State.Restart}}<form method="post" action="{{$v.AppHref}}/restart" class="inline">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="from" value="env">
+      <button type="submit" class="btn btn-secondary btn-sm">Restart now</button>
+    </form>{{end}}
+    {{if .State.Wire}}<form method="post" action="{{$v.Action}}/wire" class="inline">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="component" value="{{.Component}}">
+      <button type="submit" class="btn btn-secondary btn-sm">Add it back</button>
+    </form>{{end}}
+  </div>
+  {{if $v.CanEdit}}<form method="post" action="{{$v.Action}}" class="form env-form" autocomplete="off"
+    data-env-words="{{$v.Words}}" data-env-prefixes="{{$v.Prefixes}}" data-env-reserved="{{.Reserved}}" data-env-pattern="{{$v.NamePattern}}"
+    data-env-max-vars="{{$v.MaxVars}}" data-env-max-value="{{$v.MaxValue}}" data-env-max-name="{{$v.MaxName}}">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="component" value="{{.Component}}">
+    <input type="hidden" name="base" value="{{.Base}}">
+    <input type="hidden" name="rows" value="{{len .Rows}}" data-env-rows>
+    <div class="table-wrap"><table class="env-table">
+      <tr><th>Name</th><th>Value</th><th>Secret</th><th>Remove</th></tr>
+      {{range .Rows}}<tr{{if .New}} data-env-new{{end}}>
+        <td>{{if .New}}<label class="sr-only" for="env-{{$c.Component}}-n{{.Index}}">Name</label><input id="env-{{$c.Component}}-n{{.Index}}" name="name.{{.Index}}" type="text" maxlength="{{$v.MaxName}}" spellcheck="false" autocapitalize="characters" placeholder="NEW_NAME">{{else}}<code>{{.Name}}</code><input type="hidden" name="was.{{.Index}}" value="{{.Name}}">{{end}}</td>
+        <td>{{if .Secret}}{{with .Status}}<p class="l">{{.}}</p>{{end}}<input name="value.{{.Index}}" type="password" autocomplete="off" aria-label="New value for {{.Name}}" placeholder="Leave empty to keep it">{{else if .New}}<input name="value.{{.Index}}" type="text" aria-label="Value" spellcheck="false">{{else}}<input type="hidden" name="orig.{{.Index}}" value="{{.Value}}"><input name="value.{{.Index}}" type="text" value="{{.Value}}" aria-label="Value of {{.Name}}" spellcheck="false">{{end}}</td>
+        <td><label class="check"><input type="checkbox" name="secret.{{.Index}}" value="on"{{if .Secret}} checked{{end}} data-env-secret> <span class="sr-only">Secret</span></label></td>
+        <td>{{if not .New}}<label class="check"><input type="checkbox" name="remove.{{.Index}}" value="on"> <span class="sr-only">Remove {{.Name}}</span></label>{{end}}</td>
+      </tr>
+      {{end}}
+    </table></div>
+    <p class="help">{{$v.Note}}</p>
+    <div class="btn-row"><button type="submit" class="btn">Save</button><button type="button" class="btn btn-ghost btn-sm" data-env-add hidden>Add a row</button></div>
+  </form>{{else}}
+  {{if .Rows}}<div class="table-wrap"><table class="env-table">
+    <tr><th>Name</th><th>Value</th></tr>
+    {{range .Rows}}<tr><td><code>{{.Name}}</code></td><td>{{if .Secret}}{{.Status}}{{else}}<span class="mono">{{.Value}}</span>{{end}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="calm">No variables yet.</p>{{end}}
+  <p class="help">{{$v.Note}}</p>
+  <p class="calm">Developers and admins of the team can change these.</p>{{end}}
+  {{end}}
+</section>
+{{end}}
+<div class="btn-row"><a class="btn btn-secondary" href="{{.AppHref}}">Back to {{$.App.Name}}</a></div>
+<script src="{{script "env.js"}}" defer></script>{{end}}{{end}}

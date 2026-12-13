@@ -245,6 +245,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"GET /static/market.js":           http.StatusOK,
 		"GET /static/field.js":            http.StatusOK,
 		"GET /static/console.js":          http.StatusOK,
+		"GET /static/env.js":              http.StatusOK,
 		"GET /static/geist.woff2":         http.StatusOK,
 		"GET /static/geist-mono.woff2":    http.StatusOK,
 		"GET /static/hatchyard-demo.webm": http.StatusOK,
@@ -344,7 +345,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 	// them on itself; the check is that the first account's rows stay put and
 	// nothing of the first account shows.
 	own := map[string]bool{
-		"GET /healthz": true, "GET /static/app.css": true, "GET /static/market.js": true, "GET /static/field.js": true, "GET /static/console.js": true, "GET /static/geist.woff2": true, "GET /static/geist-mono.woff2": true,
+		"GET /healthz": true, "GET /static/app.css": true, "GET /static/market.js": true, "GET /static/field.js": true, "GET /static/console.js": true, "GET /static/env.js": true, "GET /static/geist.woff2": true, "GET /static/geist-mono.woff2": true,
 		"GET /static/hatchyard-demo.webm": true, "GET /static/hatchyard-demo.jpg": true, "GET /favicon.svg": true, "GET /favicon.ico": true, "GET /setup": true, "POST /setup": true,
 		"GET /signin": true, "POST /signin": true, "GET /signup": true, "POST /signup": true, "GET /invite/{token}": true, "POST /invite/{token}": true,
 		"GET /password/forgot": true, "POST /password/forgot": true, "GET /password/reset/{token}": true, "GET /password/reset": true, "POST /password/reset": true,
@@ -402,11 +403,13 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 	// The paths are real: the first account reaches every GET page.
 	for _, p := range routes {
 		method, path := fill(p)
-		if method != "GET" || public[p] != 0 || p == "GET /installs" || p == "GET /map" || p == "GET /installs/{id}/map" || p == "GET /installs/{id}/open/{bundle}" || p == "GET /installs/{id}/apps/{app}/open" || p == "GET /avatars/{file}" || p == "GET /access/request" || w.sendsOn[p] {
+		if method != "GET" || public[p] != 0 || p == "GET /installs" || p == "GET /map" || p == "GET /installs/{id}/map" || p == "GET /installs/{id}/open/{bundle}" || p == "GET /installs/{id}/apps/{app}/open" || p == "GET /installs/{id}/apps/{app}/env" || p == "GET /installs/{id}/templates/{tinst}/env" || p == "GET /avatars/{file}" || p == "GET /access/request" || w.sendsOn[p] {
 			// (GET /map redirects to /apps and a workspace's /map to its Apps page; the sweep's stack has no domain and its app no address, so open
 			// answers 404; TestOpenToolRedirect and TestListingsOnIPStackShowNoIP cover them;
 			// the sweep's account has no photo, so its photo is 404: TestAvatarPhoto covers it;
-			// a request to open an app names a server and an app, none here: access_requests_test.go covers it)
+			// a request to open an app names a server and an app, none here: access_requests_test.go covers it;
+			// the sweep's app is made from no template, so it has no Environment, and a setup's Environment
+			// sends the browser to its app's: appenv_test.go covers them)
 			continue
 		}
 		rec := a.do("GET", path, nil)

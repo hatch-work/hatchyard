@@ -115,6 +115,10 @@ func (s *Server) appControlDo(w http.ResponseWriter, r *http.Request, in *Instal
 	defer cancel()
 	err := ctl.call(c, ctx, a.ID)
 	page := "/installs/" + in.ID + "/apps/" + a.ID
+	if r.PostForm.Get("from") == "env" && s.envHref(in, a) != "" {
+		// Restart now on the Environment page comes back to it.
+		page = s.envHref(in, a)
+	}
 	if ctl.action == "restart" && client.Reason(err) == reasonNotRunning && shownState(a.State) == shownRunning {
 		// Asleep: the customer sees it running, and its next visit starts
 		// it fresh, which is what a restart asks for.

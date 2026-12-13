@@ -80,6 +80,11 @@ a member types into are outside them. */}}
     </div>
   </section>
 
+  {{with $v.EnvHref}}<section class="sec" aria-labelledby="h-env">
+    <header><h2 id="h-env">Environment</h2><a class="lnk" href="{{.}}">Settings and secrets</a></header>
+    <p class="calm">The settings and secrets {{$.App.Name}} reads when it runs.</p>
+  </section>{{end}}
+
   {{with $v.Logs}}<section class="sec logs" id="logs" aria-labelledby="h-logs">
     <header><h2 id="h-logs">Logs</h2><a class="lnk" href="{{.DownloadHref}}" download>Download</a><p>{{$.App.Name}}'s own output, newest at the bottom. Passwords and keys show as [hidden].</p></header>
     <form class="lgbar" method="get" action="{{.Action}}#logs" role="search">

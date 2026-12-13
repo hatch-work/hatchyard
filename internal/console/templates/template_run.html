@@ -9,6 +9,7 @@
   {{with .Tmpl.AppHref}}<div class="btn-row"><a class="btn btn-secondary" href="{{.}}">Open the app's page</a></div>{{end}}{{end}}
   <ol class="steps">{{range .Tmpl.Steps}}<li><span class="pill pill-{{.Tone}}">{{.Label}}</span> <strong>{{.Title}}</strong>{{if .Detail}}<span class="sub">{{.Detail}}</span>{{end}}{{if .OpDetail}}<span class="sub">For site admins: {{.OpDetail}}</span>{{end}}{{if .Href}}<span class="sub"><a href="{{.Href}}">Open the app's page</a></span>{{end}}</li>
   {{end}}</ol>
+  {{with .Tmpl.EnvHref}}<div class="btn-row"><a class="btn btn-secondary" href="{{.}}">Settings and secrets</a></div>{{end}}
   {{if .Tmpl.Running}}<p class="hint">This page refreshes every 5 seconds. You can leave it: the steps go on without it.</p>{{end}}
   {{with .Tmpl.Upload}}<h3>Upload a new version</h3>
   {{template "upload" .}}{{end}}

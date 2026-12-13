@@ -2536,3 +2536,17 @@ form:has(.sf-opt:has(.sf-pick:checked) [data-upload]) .install-go { display: non
 .upload .drop.over { border-color: var(--primary); background: color-mix(in oklab, var(--primary) 6%, transparent); }
 .upload label:has(input:focus-visible) { box-shadow: var(--ring-focus); }
 .mono-list { margin: 0.5rem 0 1rem; padding-left: 1.25rem; font-size: 0.875rem; overflow-wrap: anywhere; }
+
+/* An app's Environment (app_env.html): the state line, the variables, the
+   paste box and the history. */
+.env .stl { display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem 0.625rem; margin: 0 0 1rem; font-size: 0.84375rem; }
+.env .stl form { margin: 0; }
+.env-table code { overflow-wrap: anywhere; }
+.env-table input[type="text"], .env-table input[type="password"] { width: 100%; min-width: 10rem; font-family: var(--font-mono); font-size: var(--text-compact); }
+.env-table .l { margin: 0 0 0.25rem; color: var(--muted-foreground); font-size: 0.78rem; }
+.env-paste { margin-top: 1rem; }
+.env-paste textarea { width: 100%; font-family: var(--font-mono); font-size: var(--text-compact); }
+.env-hist { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; gap: 0.75rem; font-size: 0.84375rem; }
+.env-hist p { margin: 0; }
+.env-hist .l { color: var(--muted-foreground); font-size: 0.78rem; }
+.env-hist .pre { white-space: pre-wrap; }

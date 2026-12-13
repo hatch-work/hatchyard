@@ -74,7 +74,7 @@ func TestVersionedFilesCacheOnlyOnCurrentHash(t *testing.T) {
 	for n, h := range scriptHashes {
 		files = append(files, file{"/static/" + n, h})
 	}
-	if len(files) != 4 {
+	if len(files) != 5 {
 		t.Fatalf("%d versioned files", len(files))
 	}
 	for _, f := range files {

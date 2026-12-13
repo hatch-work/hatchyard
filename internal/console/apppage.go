@@ -123,6 +123,9 @@ type appView struct {
 	// Upload is "Upload a new version" for a site a member may change
 	// (sites_upload.go); nil hides it.
 	Upload *uploadBox
+	// EnvHref is the app's Environment page (appenv.go), "" when it has
+	// no built component.
+	EnvHref string
 }
 
 // worksRow is one linked app: its tile's name, page, state and word, the
@@ -636,6 +639,7 @@ func (s *Server) appViewOf(r *http.Request, in *Install, a gateway.App, apps []g
 		v.Backup = backupBoxOf(*bst, a.ID, now)
 	}
 	v.Facts = s.appFactsOf(r, in, a, rec, title)
+	v.EnvHref = s.envHref(in, a)
 	for _, c := range s.workspaceChanges(r, in, apps, 200) {
 		if c.AppID == a.ID && len(v.Changes) < appChanges {
 			v.Changes = append(v.Changes, c)

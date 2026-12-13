@@ -76,6 +76,9 @@ type templateView struct {
 	// Upload is the upload control: the form's "Upload my project", or on
 	// a finished site install's page "Upload a new version". nil hides it.
 	Upload *uploadBox
+	// EnvHref is the app's Environment page (appenv.go), once it is
+	// installed and has a built component.
+	EnvHref string
 }
 
 type templateInput struct {
@@ -726,6 +729,10 @@ func (s *Server) renderTemplateRun(w http.ResponseWriter, r *http.Request, in *I
 	}
 	if t, ok := s.shippedTemplate(ti.Template); ok && t.TakesOwnRepo() && ti.State == "done" && isInstallID(ti.AppID) && s.canDeploy(r) {
 		v.Upload = newUploadBox("/installs/"+in.ID+"/apps/"+ti.AppID+"/upload", st.session.CSRF, "Upload a new version")
+	}
+	if ti.State == "done" && isInstallID(ti.AppID) && len(s.builtComponents(ti.Template)) > 0 {
+		// Through the setup's own address, so no app id is on this page.
+		v.EnvHref = "/installs/" + in.ID + "/templates/" + ti.ID + "/env"
 	}
 	switch {
 	case !reasonOurs:
