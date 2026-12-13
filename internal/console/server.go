@@ -235,6 +235,9 @@ type Server struct {
 	// freshMu guards the map.
 	freshMu sync.Mutex
 	fresh   map[string]*freshEntry
+	// signinBusy is each workspace's personal sign-in changes on their
+	// way, which the freshness poll also reads (appsignin.go).
+	signinBusy signinWatch
 	// logPing is how often the live log tail sends the browser a
 	// heartbeat (appLogPing; tests make it short).
 	logPing time.Duration

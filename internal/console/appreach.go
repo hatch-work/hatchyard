@@ -184,6 +184,10 @@ func reachNotice(done, name string) string {
 		return "Saved. It applies when " + name + " is installed."
 	case "people-saved":
 		return "Saved. It applies to " + name + " at once."
+	case "signin-on":
+		return "Personal sign-in is turning on. " + name + " restarts for about a minute."
+	case "signin-off":
+		return "Personal sign-in is turning off. " + name + " restarts for about a minute."
 	case "roles-saved":
 		return "Saved. A new role applies the next time that person signs in to " + name + "."
 	}

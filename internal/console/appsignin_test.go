@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
@@ -370,4 +371,199 @@ func (f *appTeam) conID(t *testing.T) int64 {
 func fakeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
+}
+
+// signinPart is the card's personal sign-in part.
+func signinPart(t *testing.T, page string) string {
+	t.Helper()
+	card := reachCard(t, page)
+	if !strings.Contains(card, `id="signin-app"`) {
+		t.Fatalf("no personal sign-in on the card: %s", card)
+	}
+	return between(card, `id="signin-app"`, "Roles in")
+}
+
+// signinPost posts the personal sign-in form of the app at path as b.
+func signinPost(b *browser, path string, form url.Values) *controlResult {
+	form.Set("csrf", b.csrf(path))
+	rec := b.do("POST", path+"/personal-signin", form)
+	return &controlResult{code: rec.Code, loc: rec.Header().Get("Location"), body: rec.Body.String()}
+}
+
+// Each state reads as its own line, with the button a team admin has.
+func TestPersonalSignInStates(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := signinApp(t, f, client.SignInOff)
+	for _, c := range []struct {
+		state, msg string
+		want       []string
+		banned     []string
+	}{
+		{client.SignInOff, "", []string{"Personal sign-in: Off", "Turns on personal sign-in. crm restarts for about a minute.",
+			`href="` + path + `?confirm=signin-app#signin-app">Turn on personal sign-in</a>`}, []string{"Needs your input", "<form"}},
+		{client.SignInTurningOn, "", []string{"Personal sign-in: Turning on…", "crm restarts while it changes."},
+			[]string{"confirm=signin", "<form", "Turn on personal sign-in", "Turn off"}},
+		{client.SignInOn, "", []string{"Personal sign-in: On", "Turns off personal sign-in. crm restarts for about a minute.",
+			">Turn off personal sign-in</a>"}, []string{"Needs your input"}},
+		{client.SignInTurningOff, "", []string{"Personal sign-in: Turning off…"}, []string{"confirm=signin", "<form", "Turn on", "Turn off personal"}},
+		{client.SignInFailed, "crm did not start again with personal sign-in", []string{"Needs your input",
+			"Crm did not start again with personal sign-in.", ">Try again</a>"}, []string{"Personal sign-in: "}},
+	} {
+		f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: c.state, Message: c.msg}})
+		part := signinPart(t, f.admin.do("GET", path, nil).Body.String())
+		for _, w := range c.want {
+			if !strings.Contains(part, w) {
+				t.Errorf("%s: lacks %q: %s", c.state, w, part)
+			}
+		}
+		for _, b := range c.banned {
+			if strings.Contains(part, b) {
+				t.Errorf("%s: says %q: %s", c.state, b, part)
+			}
+		}
+		for _, banned := range []string{"OIDC", "OAuth", "client", "bundle", "droplet", "failed", "turning_on"} {
+			if strings.Contains(visibleText(part), banned) {
+				t.Errorf("%s: says %q", c.state, banned)
+			}
+		}
+	}
+}
+
+// Turning it on asks first, on the page; the confirmed form sends
+// {"on": true}, and the card then says it is turning on.
+func TestPersonalSignInTurnOnAsksThenSends(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := signinApp(t, f, client.SignInOff)
+	part := signinPart(t, f.admin.do("GET", path+"?confirm=signin-app", nil).Body.String())
+	for _, want := range []string{"Turns on personal sign-in. crm restarts for about a minute. Go ahead?", `action="` + path + `/personal-signin"`,
+		`name="on" value="true"`, `name="confirm" value="yes"`, ">Turn on personal sign-in</button>", `href="` + path + `">Cancel</a>`} {
+		if !strings.Contains(part, want) {
+			t.Errorf("the second step lacks %q: %s", want, part)
+		}
+	}
+	// Without the second step nothing is sent.
+	if res := signinPost(f.admin, path, url.Values{"on": {"true"}}); res.code != http.StatusBadRequest || len(f.g.signInOf(appID).posts) != 0 {
+		t.Fatalf("unconfirmed: %d %v", res.code, f.g.signInOf(appID).posts)
+	}
+	res := signinPost(f.admin, path, url.Values{"on": {"true"}, "confirm": {"yes"}})
+	if res.code != http.StatusSeeOther || !strings.HasSuffix(res.loc, "?done=signin-on") {
+		t.Fatalf("turn on: %d %q %s", res.code, res.loc, res.body)
+	}
+	if got := f.g.signInOf(appID).posts; !slices.Equal(got, []bool{true}) {
+		t.Fatalf("posted %v", got)
+	}
+	after := f.admin.do("GET", res.loc, nil).Body.String()
+	if !strings.Contains(after, "Personal sign-in is turning on. crm restarts for about a minute.") || !strings.Contains(signinPart(t, after), "Personal sign-in: Turning on…") {
+		t.Fatalf("after: %s", signinPart(t, after))
+	}
+	if f.auditCount("app_personal_signin", "stack "+gwInstallID+" app "+appID+" on") != 1 {
+		t.Error("no audit row")
+	}
+	// A second click while it turns on: refused here, nothing sent.
+	res = signinPost(f.admin, path, url.Values{"on": {"true"}, "confirm": {"yes"}})
+	if res.code != http.StatusConflict || !strings.Contains(res.body, "Personal sign-in for crm is already turning on. Wait until it is done.") {
+		t.Fatalf("second click: %d %s", res.code, res.body)
+	}
+	if got := f.g.signInOf(appID).posts; len(got) != 1 {
+		t.Fatalf("a second click was sent: %v", got)
+	}
+}
+
+// Only a team admin may turn it on or off; everyone sees the state.
+func TestPersonalSignInAdminOnly(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := signinApp(t, f, client.SignInOff)
+	for name, b := range map[string]*browser{"developer": f.dev, "contributor": f.con} {
+		part := signinPart(t, b.do("GET", path+"?confirm=signin-app", nil).Body.String())
+		if !strings.Contains(part, "Personal sign-in: Off") || !strings.Contains(part, "Only team admins can turn personal sign-in on or off.") ||
+			strings.Contains(part, "<form") || strings.Contains(part, "confirm=") || strings.Contains(part, "Turn on") {
+			t.Errorf("%s sees: %s", name, part)
+		}
+		res := signinPost(b, path, url.Values{"on": {"true"}, "confirm": {"yes"}})
+		if res.code != http.StatusForbidden || !strings.Contains(res.body, "Only a team admin can turn personal sign-in on or off.") {
+			t.Errorf("%s posts: %d %s", name, res.code, res.body)
+		}
+	}
+	if got := f.g.signInOf(appID).posts; len(got) != 0 {
+		t.Fatalf("a non-admin's post reached the gateway: %v", got)
+	}
+}
+
+// The gateway's 409 shows its own reason.
+func TestPersonalSignInGatewayRefusal(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := signinApp(t, f, client.SignInOn)
+	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOn},
+		postRefuse: "crm is stopped; start it first"})
+	res := signinPost(f.admin, path, url.Values{"on": {"false"}, "confirm": {"yes"}})
+	if res.code != http.StatusConflict || !strings.Contains(res.body, "Crm is stopped; start it first. Nothing was changed.") {
+		t.Fatalf("refused: %d %s", res.code, res.body)
+	}
+	if got := f.g.signInOf(appID).posts; !slices.Equal(got, []bool{false}) {
+		t.Fatalf("posted %v", got)
+	}
+}
+
+// Try again sends the change asked before: here turning it off.
+func TestPersonalSignInTryAgainSendsTheSameChange(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := signinApp(t, f, client.SignInOn)
+	if res := signinPost(f.admin, path, url.Values{"on": {"false"}, "confirm": {"yes"}}); res.code != http.StatusSeeOther {
+		t.Fatalf("turn off: %d %s", res.code, res.body)
+	}
+	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInFailed, Message: "crm did not start"}})
+	part := signinPart(t, f.admin.do("GET", path+"?confirm=signin-app", nil).Body.String())
+	if !strings.Contains(part, `name="on" value="false"`) || !strings.Contains(part, ">Try again</button>") || !strings.Contains(part, "Crm did not start.") {
+		t.Fatalf("try again: %s", part)
+	}
+	if res := signinPost(f.admin, path, url.Values{"on": {"false"}, "confirm": {"yes"}}); res.code != http.StatusSeeOther {
+		t.Fatalf("again: %d %s", res.code, res.body)
+	}
+	if got := f.g.signInOf(appID).posts; !slices.Equal(got, []bool{false}) {
+		t.Fatalf("posted %v", got)
+	}
+}
+
+// While a change is on its way, the workspace's version keeps moving, so
+// the page refreshes; once it is done the version settles.
+func TestPersonalSignInRefreshesWhileBusy(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := signinApp(t, f, client.SignInOff)
+	if res := signinPost(f.admin, path, url.Values{"on": {"true"}, "confirm": {"yes"}}); res.code != http.StatusSeeOther {
+		t.Fatalf("turn on: %d %s", res.code, res.body)
+	}
+	in, err := f.e.store.Install(teamOf(t, f.e, f.adminID), f.adminIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok := f.e.srv.installClient(&in)
+	if !ok {
+		t.Fatal("no client")
+	}
+	ctx := t.Context()
+	if got := f.e.srv.signinBusy.list(in.ID, f.e.clock.Now()); !slices.Equal(got, []string{appID}) {
+		t.Fatalf("watched %v", got)
+	}
+	busy := f.e.srv.signinFresh(ctx, &in, c, "base")
+	if busy == "base" {
+		t.Fatal("the version does not move while it turns on")
+	}
+	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInOn}, URL: "https://crm.example.com/login"})
+	done := f.e.srv.signinFresh(ctx, &in, c, "base")
+	if done == "base" || done == busy {
+		t.Fatalf("the version did not show the change: %q %q", busy, done)
+	}
+	if got := f.e.srv.signinFresh(ctx, &in, c, "base"); got != "base" {
+		t.Fatalf("the version does not settle: %q", got)
+	}
+	// Drawing a page that shows it turning on watches it again.
+	f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: client.SignInTurningOff}})
+	f.admin.do("GET", path, nil)
+	if got := f.e.srv.signinBusy.list(in.ID, f.e.clock.Now()); !slices.Equal(got, []string{appID}) {
+		t.Fatalf("watched after a page: %v", got)
+	}
+	f.e.clock.Advance(signinWatchFor + time.Second)
+	if got := f.e.srv.signinBusy.list(in.ID, f.e.clock.Now()); len(got) != 0 {
+		t.Fatalf("still watched: %v", got)
+	}
 }

@@ -137,6 +137,7 @@ func (s *Server) freshVersionOf(ctx context.Context, in *Install, c *client.Clie
 		e.err = err
 		return e.v, e.at, err
 	}
+	v = s.signinFresh(ctx, in, c, v)
 	e.v, e.at, e.err = v, now, nil
 	return v, now, nil
 }

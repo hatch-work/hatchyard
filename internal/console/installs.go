@@ -159,6 +159,7 @@ func installRoutes(s *Server) []installRoute {
 		{"POST /installs/{id}/apps/{app}/domains", s.appDomains},
 		{"POST /installs/{id}/apps/{app}/reach", s.appReach},
 		{"POST /installs/{id}/apps/{app}/roles", s.appRoles},
+		{"POST /installs/{id}/apps/{app}/personal-signin", s.appPersonalSignIn},
 		{"POST /installs/{id}/domain", s.installBaseDomain},
 		{"POST /installs/{id}/address", s.installMove},
 		{"POST /installs/{id}/signin", s.installSignIn},
