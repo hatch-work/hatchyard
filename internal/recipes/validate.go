@@ -61,6 +61,7 @@ const (
 	RuleAccess            = "access"
 	RuleCategory          = "category"
 	RuleUpdate            = "update"
+	RuleLogin             = "login"
 	// CheckCatalog checks these, because they need other recipes.
 	RuleRequiresUnknown = "requires-unknown"
 	RuleRequiresCycle   = "requires-cycle"
@@ -160,6 +161,7 @@ func (p *parser) checkRules(r *Recipe) {
 		p.at(RuleDuration, err.Error(), "sleep")
 	}
 	p.checkAccess(r)
+	p.checkLogin(r)
 }
 
 // checkAccess checks default_access and open_paths.

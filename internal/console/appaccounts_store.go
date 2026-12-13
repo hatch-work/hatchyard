@@ -102,30 +102,6 @@ func bundleClientID(gatewayID int64, app string) string {
 	return "b" + strconv.FormatInt(gatewayID, 10) + "-" + b
 }
 
-// appClientRow is one row of app_clients.
-type appClientRow struct {
-	ClientID  string
-	GatewayID int64
-	App       string
-	CreatedAt time.Time
-}
-
-// appClientOf is the client of app on gateway gatewayID, or ErrNotFound.
-func (s *Store) appClientOf(gatewayID int64, app string) (appClientRow, error) {
-	var r appClientRow
-	var created string
-	err := s.db.QueryRow(`SELECT client_id, gateway_id, app, created_at FROM app_clients WHERE gateway_id = ? AND app = ?`, gatewayID, app).
-		Scan(&r.ClientID, &r.GatewayID, &r.App, &created)
-	if errors.Is(err, sql.ErrNoRows) {
-		return appClientRow{}, ErrNotFound
-	}
-	if err != nil {
-		return appClientRow{}, err
-	}
-	r.CreatedAt = parseTS(created)
-	return r, nil
-}
-
 // errBadAppClientID is an app client id that would not be one.
 var errBadAppClientID = errors.New("the app's sign-in client id would not be valid")
 

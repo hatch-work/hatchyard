@@ -287,6 +287,25 @@ An app that ran with an address before automatic setup existed is not set up aga
 
 Leave `bootstrap` out when the app has no setup page (a database with a generated password, say). Generated values, captures and secrets share one name space, and the names `setup_confirmed` and `setup_legacy` are kept for Hatchyard. Methods are GET, POST, PUT, PATCH and DELETE.
 
+### `login`: how people sign in
+Optional. Leave it out and the app keeps one admin login that Hatchyard makes and keeps for the team (`method: shared`). With `method: oidc`, each member of the team gets their own account in the app through "Sign in with Hatchyard", the app's own OpenID Connect sign-in, with rights that follow their role on the app; `method: provisioned` is for apps whose accounts are made through their API.
+
+```yaml
+login:
+  method: oidc                              # shared (the default) | oidc | provisioned
+  scopes: [openid, email, profile, hatchyard:app]
+  redirect_paths: [/oauth/oidc/callback]    # the app's own sign-in callback
+  role_claim: groups                        # groups | hatchyard_app_role | immich_role
+  disable: { role: pending }                # read by the gateway
+```
+
+- `scopes` are what the app asks for: `openid`, `email`, `profile` and `hatchyard:app`, nothing else. When you list them, include `openid`.
+- `redirect_paths` are required for `oidc`: one to four paths of the app's own callback, each starting with `/`, at most 200 characters, with no spaces, `..`, `?`, `#` or `\`. Hatchyard registers each path on each of the app's addresses, and the app may send people back only there. Check the path in the pinned version's source, not its docs.
+- `role_claim` is the claim the app reads the person's role from. With `hatchyard:app`, the ID token and userinfo carry `groups` (a one-item list) and `hatchyard_app_role`, both `admin`, `developer` or `reader` (a team's contributors are readers), and `immich_role`, `admin` for an admin and `user` for everyone else.
+- `disable` says how a person is switched off in the app when they leave the team or come off the app's list. Its fields are read by the gateway; the recipe check takes any map here for now.
+
+Email addresses are never marked verified, so set the app never to link an existing account by email. A recipe's `login` block does not change the app's deployment by itself.
+
 ### `listing`: the marketplace page
 Optional, but every recipe Hatchyard ships has one. It is what people read before they trust your recipe with their server.
 

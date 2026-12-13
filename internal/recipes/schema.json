@@ -263,6 +263,18 @@
       }
     },
     "bootstrap": { "$ref": "#/$defs/bootstrap" },
+    "login": {
+      "description": "How people sign in to the app. shared (the default): the one admin login Hatchyard makes. oidc: each member gets their own account through Sign in with Hatchyard. provisioned: accounts made through the app's API. See docs/writing-a-recipe.md.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "method": { "enum": ["shared", "oidc", "provisioned"] },
+        "scopes": { "type": "array", "items": { "enum": ["openid", "email", "profile", "hatchyard:app"] } },
+        "redirect_paths": { "type": "array", "maxItems": 4, "description": "The app's own sign-in callback paths, such as /oauth/oidc/callback. Required for oidc.", "items": { "type": "string", "minLength": 1, "maxLength": 200 } },
+        "role_claim": { "enum": ["groups", "hatchyard_app_role", "immich_role"] },
+        "disable": { "type": "object", "description": "How the gateway switches a person off in the app. Read by the gateway." }
+      }
+    },
     "update": {
       "description": "Where the update bot watches for upstream releases, and which pinned images it moves. See docs/catalog-updates.md.",
       "type": "object",

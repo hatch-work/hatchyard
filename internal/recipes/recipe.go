@@ -94,6 +94,9 @@ type Recipe struct {
 	// Bootstrap is the app's first-run setup (bootstrap.go); nil when the
 	// app has none.
 	Bootstrap *Bootstrap `yaml:"bootstrap"`
+	// Login is how people sign in to the app (login.go); nil means the
+	// shared admin login.
+	Login *Login `yaml:"login"`
 	// Update is where the update bot watches for upstream releases
 	// (docs/catalog-updates.md); nil when nobody watches.
 	Update *upstream.Update `yaml:"update"`

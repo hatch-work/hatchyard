@@ -105,6 +105,21 @@ bootstrap:
   outputs:
     admin_username: ${boot.admin_email}
     admin_password: ${boot.admin_password}
+# Per-member sign-in (Sign in with Hatchyard). Open WebUI v0.13.5 serves
+# its OpenID Connect callback at /oauth/oidc/login/callback and, as a
+# legacy name, /oauth/oidc/callback; with OPENID_REDIRECT_URI unset it sends
+# the legacy one (main.py, both routes on oauth_login_callback; the first
+# registered wins). Both are listed. The gateway renders the settings and
+# reads disable; the revision stays, as nothing about the deployment
+# changes yet.
+login:
+  method: oidc
+  scopes: [openid, email, profile, hatchyard:app]
+  redirect_paths: [/oauth/oidc/callback, /oauth/oidc/login/callback]
+  role_claim: groups
+  disable:
+    # Set the person's role to pending, then end their sessions.
+    role: pending
 tools: none
 listing:
   icon: icon.svg     # the Open WebUI logo, unaltered, drawn as a vector; see ASSETS.md

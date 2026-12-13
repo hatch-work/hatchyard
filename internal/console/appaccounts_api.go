@@ -18,24 +18,23 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
 const (
 	// maxAppRedirectPaths and maxAppHosts bound one app client's redirect
 	// addresses: at most 4 paths on at most 16 hosts.
-	maxAppRedirectPaths = 4
+	maxAppRedirectPaths = recipes.MaxLoginRedirectPaths
 	maxAppHosts         = 16
 	// maxAppRedirectPath is the longest redirect path.
-	maxAppRedirectPath = 200
+	maxAppRedirectPath = recipes.MaxLoginRedirectPath
 )
 
 // appRedirectPathOK says whether p may be an app's redirect path: it
 // starts with "/", is at most 200 printable ASCII characters with no
 // whitespace, and has no "..", "?", "#" or "\".
-func appRedirectPathOK(p string) bool {
-	return strings.HasPrefix(p, "/") && visibleASCII(p, 1, maxAppRedirectPath) &&
-		!strings.Contains(p, "..") && !strings.ContainsAny(p, "?#\\")
-}
+func appRedirectPathOK(p string) bool { return recipes.LoginRedirectPathOK(p) }
 
 // appClientAnswer is PUT /api/door/app-client's answer. ClientSecret is
 // set only when the client was made now or a new secret was asked for.
