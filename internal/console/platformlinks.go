@@ -75,6 +75,11 @@ func (s *Server) openTool(w http.ResponseWriter, r *http.Request, in *Install) {
 		s.message(w, http.StatusNotFound, "Nothing to open", "This workspace has no public address for that tool.")
 		return
 	}
-	w.Header().Set("Location", urls[0])
+	to := urls[0]
+	// While personal sign-in is on, the tool's own sign-in (toolsignin.go).
+	if u := s.toolSignInURL(r.Context(), in, r.PathValue("bundle"), urls); u != "" {
+		to = u
+	}
+	w.Header().Set("Location", to)
 	w.WriteHeader(http.StatusFound)
 }

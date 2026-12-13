@@ -139,6 +139,8 @@ func installRoutes(s *Server) []installRoute {
 		{"GET /installs/{id}/apps", s.appsPage},
 		{"GET /installs/{id}/map", s.mapRedirect},
 		{"GET /installs/{id}/open/{bundle}", s.openTool},
+		{"POST /installs/{id}/tools/{bundle}/roles", s.toolRoles},
+		{"POST /installs/{id}/tools/{bundle}/personal-signin", s.toolPersonalSignIn},
 		{"GET /installs/{id}/apps/new", s.appNewPage},
 		{"POST /installs/{id}/apps", s.appCreate},
 		{"GET /installs/{id}/apps/{app}", s.appPage},
@@ -529,7 +531,8 @@ const settingUpProblem = "This workspace is setting up, so some of it cannot be 
 // --- editing and removing ---
 
 func (s *Server) installEditPage(w http.ResponseWriter, r *http.Request, in *Install) {
-	s.renderInstallEdit(w, r, http.StatusOK, in, "", in.Name)
+	q := r.URL.Query()
+	s.renderSettings(w, r, http.StatusOK, in, "", toolSigninNotice(q.Get("done"), q.Get("tool")), in.Name, nil)
 }
 
 func (s *Server) renderInstallEdit(w http.ResponseWriter, r *http.Request, status int, in *Install, errMsg, name string) {
@@ -571,6 +574,7 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 		}
 	}
 	p.SignInSetting = s.signInSettingFor(r.Context(), in, p.Hosted)
+	p.ToolSignIns = s.toolSigninsOf(r, in)
 	if p.TeamAdmin && !p.Hosted {
 		p.Upgrade = s.serverUpgradeFor(r.Context(), in)
 	}

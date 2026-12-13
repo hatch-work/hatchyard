@@ -1595,6 +1595,9 @@ type page struct {
 	Domains *domainsInfo
 	// SignInSetting is the settings page's sign-in part (mcp_signin.go).
 	SignInSetting *signInSetting
+	// ToolSignIns are the settings page's personal sign-in sections for
+	// Gitea and Jenkins (toolsignin.go).
+	ToolSignIns []*signinBox
 	// Upgrade is the settings page's Hatchyard version part, for a team
 	// admin on a workspace added by hand (upgrade_button.go).
 	Upgrade *serverUpgrade

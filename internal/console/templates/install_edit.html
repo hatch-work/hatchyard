@@ -108,6 +108,11 @@
   </form>{{end}}{{end}}
   {{if and (not .Hosted) (not $.TeamAdmin)}}<p class="hint">Only a team admin can turn sign-in on or off. Ask one of them.</p>{{end}}
 </section>
+{{end}}{{range .ToolSignIns}}<section class="card card-narrow" id="tool-{{.Key}}" aria-labelledby="tool-h-{{.Key}}">
+  <h2 id="tool-h-{{.Key}}">{{.App}}</h2>
+  <p>With personal sign-in on, everyone on your team signs in to {{.App}} as themselves, with the role below.</p>
+  {{template "appsignin" .}}
+</section>
 {{end}}{{if .TeamAdmin}}<details class="advanced">
   <summary>Advanced</summary>
   <h2>Connect another workspace</h2>
