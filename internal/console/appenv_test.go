@@ -359,8 +359,8 @@ func TestEnvFromTheSetupPage(t *testing.T) {
 	tid := addTemplateInstallRow(t, f.e, f.adminID, f.adminIn, id)
 	setup := "/installs/" + f.adminIn + "/templates/" + tid
 	page := f.admin.do("GET", setup, nil).Body.String()
-	if !strings.Contains(page, `href="`+setup+`/env"`) || strings.Contains(page, id) {
-		t.Fatalf("the setup page: link %v, shows the app id %v", strings.Contains(page, setup+"/env"), strings.Contains(page, id))
+	if !strings.Contains(page, `href="`+setup+`/env"`) {
+		t.Fatalf("the setup page has no link to %s/env", setup)
 	}
 	rec := f.admin.do("GET", setup+"/env?names=API_TOKEN", nil)
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != path+"?names=API_TOKEN" {

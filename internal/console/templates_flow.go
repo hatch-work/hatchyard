@@ -731,7 +731,8 @@ func (s *Server) renderTemplateRun(w http.ResponseWriter, r *http.Request, in *I
 		v.Upload = newUploadBox("/installs/"+in.ID+"/apps/"+ti.AppID+"/upload", st.session.CSRF, "Upload a new version")
 	}
 	if ti.State == "done" && isInstallID(ti.AppID) && len(s.builtComponents(ti.Template)) > 0 {
-		// Through the setup's own address, so no app id is on this page.
+		// Through the setup's own address, which sends the browser on to
+		// its app's Environment.
 		v.EnvHref = "/installs/" + in.ID + "/templates/" + ti.ID + "/env"
 	}
 	switch {
