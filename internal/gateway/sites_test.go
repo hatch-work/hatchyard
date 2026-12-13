@@ -260,7 +260,8 @@ func TestSitesPublishTimesOut(t *testing.T) {
 	if ans.Commit == "" || ans.Deploy.State != "waiting" {
 		t.Fatalf("answer: %s", text)
 	}
-	// Built, but ArgoCD does not run it in time.
+	// Built, but ArgoCD does not run it in time: the site still runs the
+	// commit deployed before, and the answer says which one.
 	fb.mu.Lock()
 	fb.result = "succeeded"
 	fb.mu.Unlock()
@@ -268,7 +269,8 @@ func TestSitesPublishTimesOut(t *testing.T) {
 	f.built = false
 	f.mu.Unlock()
 	ans, text, isErr = publish(t, cs, map[string]any{"name": "acme", "files": map[string]any{"index.html": "<h1>later</h1>"}})
-	if isErr || ans.Done || ans.Build.State != "succeeded" || ans.Deploy.State != "deploying" || !strings.Contains(ans.Message, "apps.get") {
+	if isErr || ans.Done || ans.Build.State != "succeeded" || ans.Deploy.State != "deploying" ||
+		ans.Deploy.LiveCommit != strings.Repeat("2", 40) || !strings.Contains(ans.Message, "still runs commit 22222222") {
 		t.Fatalf("deploy timeout: %s", text)
 	}
 }

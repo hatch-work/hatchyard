@@ -224,6 +224,23 @@ func TestScanBlocks(t *testing.T) {
 	}
 }
 
+// Two pushes build side by side and neither has deployed: the older one
+// sees main has moved on and leaves the deploy to the head's build, so it
+// cannot finish last and put the old version back.
+func TestPushBehindItsBranchDoesNotDeploy(t *testing.T) {
+	h := newHarness(t)
+	h.api.app = siteApp("")
+	h.api.branchHead = newer
+	h.start(h.svc)
+	id, _ := h.svc.queuePush(context.Background(), "yard/site", "refs/heads/main", testCommit)
+	if h.waitFinal(id) != model.BuildSucceeded {
+		t.Fatal("failed")
+	}
+	if b, _ := h.st.GetBuild(id); !strings.Contains(b.Message, "branch main has moved on to "+newer[:8]) || len(h.api.patches) != 0 {
+		t.Fatalf("%s %v", b.Message, h.api.patches)
+	}
+}
+
 // A push build does not deploy over an application running a newer
 // commit; one started by hand does.
 func TestSupersededPushDoesNotDeploy(t *testing.T) {

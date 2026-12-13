@@ -99,9 +99,11 @@ func (f *fakeGateway) Record(_ context.Context, c gateway.Call) error {
 type fakeAPIs struct {
 	mu       sync.Mutex
 	pipeline string // .hatchyard/pipeline.yaml, "" for none
-	statuses []map[string]string
-	app      map[string]any
-	patches  []map[string]any
+	// branchHead is what branches/main points at; "" for testCommit.
+	branchHead string
+	statuses   []map[string]string
+	app        map[string]any
+	patches    []map[string]any
 	// refuse is how many patches ArgoCD refuses next, with refusal as
 	// its error; patchTries counts every patch asked for.
 	refuse     int
@@ -143,7 +145,11 @@ func (f *fakeAPIs) handler(t *testing.T) http.Handler {
 		case p == "/api/v1/repos/yard/site":
 			reply(map[string]any{"full_name": "yard/site", "default_branch": "main"})
 		case p == "/api/v1/repos/yard/site/branches/main":
-			reply(map[string]any{"commit": map[string]string{"id": testCommit}})
+			head := testCommit
+			if f.branchHead != "" {
+				head = f.branchHead
+			}
+			reply(map[string]any{"commit": map[string]string{"id": head}})
 		case p == "/api/v1/orgs/yard/repos":
 			reply([]map[string]any{{"full_name": "yard/site", "default_branch": "main", "empty": f.listEmpty}})
 		case p == "/api/v1/repos/yard/site/hooks" && r.Method == "GET":

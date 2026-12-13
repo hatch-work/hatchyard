@@ -278,6 +278,17 @@ grep -q '"method": "PATCH"' "$tmp/dep.jsonl" || { echo "build_test: the manual b
 deploy_with FAKE_DEPLOYED_SHA="$newer" AUTO=true || { echo "build_test: diverged history must deploy"; exit 1; }
 grep -q '"method": "PATCH"' "$tmp/dep.jsonl" || { echo "build_test: a diverged commit was skipped"; exit 1; }
 
+# Two pushes build side by side and neither has deployed yet: the older one
+# sees its branch has moved on and leaves the deploy to the head's build.
+deploy_with FAKE_HEAD="$newer" AUTO=true || { echo "build_test: a build behind its branch failed instead of skipping"; cat "$tmp/dep.log"; exit 1; }
+grep -q 'has moved on to bbbbbbbb' "$tmp/dep.log" || { echo "build_test: the branch skip was not explained"; cat "$tmp/dep.log"; exit 1; }
+grep -q '"method": "PATCH"' "$tmp/dep.jsonl" && { echo "build_test: a build behind its branch patched the app"; exit 1; }
+grep -q '/branches/main' "$tmp/dep.jsonl" || { echo "build_test: the branch head was not read"; exit 1; }
+deploy_with FAKE_HEAD="$sha" AUTO=true || { echo "build_test: the head's build must deploy"; exit 1; }
+grep -q '"method": "PATCH"' "$tmp/dep.jsonl" || { echo "build_test: the head's build did not patch"; exit 1; }
+deploy_with FAKE_HEAD="$newer" || { echo "build_test: a manual build must deploy behind its branch"; exit 1; }
+grep -q '"method": "PATCH"' "$tmp/dep.jsonl" || { echo "build_test: the manual build behind its branch did not patch"; exit 1; }
+
 # Components: the summary hatchyard/build follows the component statuses.
 start_fake "$tmp/summary.jsonl"
 for st in "web pending" "api pending"; do set -- $st

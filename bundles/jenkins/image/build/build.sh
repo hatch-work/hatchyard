@@ -171,17 +171,38 @@ app_check() {
 }
 
 # superseded: a build started by a push does not deploy over a newer commit.
-# The application remembers the commit it runs (hatchyard.dev/deployed-sha);
-# when that commit is a descendant of this one, this build is the older one.
+# Two checks, and SUPERSEDED says which one held:
+#  - the branch the push went to (REF) has moved on: its head is no longer this
+#    commit, so the head's own build deploys. This is what keeps two builds that
+#    run side by side (a first push and the next one a minute later) from
+#    finishing in the wrong order: neither has deployed yet when both check.
+#  - the application remembers the commit it runs (hatchyard.dev/deployed-sha);
+#    when that commit is a descendant of this one, this build is the older one.
+# A head or comparison that cannot be read does not stop the deploy.
 # Builds started by hand (AUTO not true) always deploy, so a person can roll back.
 superseded() {
-  [ "${AUTO:-}" = true ] && [ -n "${APP_DEPLOYED:-}" ] && [ "$APP_DEPLOYED" != "$SHA" ] && [[ $APP_DEPLOYED =~ ^[0-9a-f]{40}$ ]] || return 1
-  [ -n "${GITEA_TOKEN:-}" ] || return 1
+  SUPERSEDED=""
+  [ "${AUTO:-}" = true ] && [ -n "${GITEA_TOKEN:-}" ] || return 1
+  local head
+  head=$(branch_head) || head=""
+  if [[ $head =~ ^[0-9a-f]{40}$ ]] && [ "$head" != "$SHA" ]; then
+    SUPERSEDED="branch ${REF#refs/heads/} has moved on to ${head:0:8}, whose build deploys instead"
+    return 0
+  fi
+  [ -n "${APP_DEPLOYED:-}" ] && [ "$APP_DEPLOYED" != "$SHA" ] && [[ $APP_DEPLOYED =~ ^[0-9a-f]{40}$ ]] || return 1
   local mine ahead
   # commits of the deployed one that this one does not have, and the reverse
   ahead=$(compare_count "$SHA" "$APP_DEPLOYED") || return 1
   mine=$(compare_count "$APP_DEPLOYED" "$SHA") || return 1
-  [ "$ahead" -gt 0 ] && [ "$mine" -eq 0 ]
+  [ "$ahead" -gt 0 ] && [ "$mine" -eq 0 ] || return 1
+  SUPERSEDED="application $APP_NAME already runs a newer commit (${APP_DEPLOYED:0:8})"
+}
+
+# branch_head: the commit at the head of REF's branch now, from Gitea.
+branch_head() {
+  [[ ${REF:-} == refs/heads/?* ]] || return 1
+  curl -fsS -H "Authorization: token $GITEA_TOKEN" "$GITEA_URL/api/v1/repos/$REPO_FULL_NAME/branches/${REF#refs/heads/}" 2>/dev/null \
+    | "$PY" -c 'import json,sys; print((json.load(sys.stdin).get("commit") or {}).get("id", ""))' 2>/dev/null
 }
 
 # compare_count <base> <head>: how many commits head has that base does not.
@@ -206,7 +227,7 @@ deploy() {
   app_check
   local app=$APP_NAME
   if superseded; then
-    echo "build: not deployed: application $app already runs a newer commit (${APP_DEPLOYED:0:8})"
+    echo "build: not deployed: $SUPERSEDED"
     return 0
   fi
   ref=$(cat "$OUT/image-ref.txt")

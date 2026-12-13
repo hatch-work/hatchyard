@@ -636,9 +636,11 @@ func (r *runner) deployPhase(ctx context.Context) error {
 		return failed("built and scanned, but not deployed: application %s cannot take an image override (a Helm source takes no kustomize image)", name)
 	}
 	deployed := app.Metadata.Annotations["hatchyard.dev/deployed-sha"]
-	if r.b.Trigger == model.TriggerPush && r.superseded(ctx, deployed) {
-		r.done = fmt.Sprintf("built and scanned; not deployed: application %s already runs a newer commit (%s)", name, deployed[:8])
-		return nil
+	if r.b.Trigger == model.TriggerPush {
+		if why := r.superseded(ctx, name, deployed); why != "" {
+			r.done = "built and scanned; not deployed: " + why
+			return nil
+		}
 	}
 	image := strings.TrimSuffix(r.b.Image, ":"+r.b.Commit)
 	ref := image + "@" + r.b.Digest
@@ -705,22 +707,35 @@ func (r *runner) handOver(ctx context.Context, argoTok, name string, patch any) 
 	}
 }
 
-// superseded: the application runs a commit that is a descendant of this
-// one. Any doubt (no token, Gitea not answering) deploys.
-func (r *runner) superseded(ctx context.Context, deployed string) bool {
-	if !commitRe.MatchString(deployed) || deployed == r.b.Commit {
-		return false
-	}
+// superseded says why a push build does not deploy, or "" when it does:
+//   - the pushed branch has moved on, so its head's own build deploys. Two
+//     builds that run side by side have neither deployed when both check,
+//     so without this the older one could finish last and win;
+//   - the application runs a commit that is a descendant of this one.
+//
+// Any doubt (no token, Gitea not answering) deploys.
+func (r *runner) superseded(ctx context.Context, app, deployed string) string {
 	tok, err := r.s.secret(ctx, "gitea", "ci-token")
 	if err != nil {
-		return false
+		return ""
+	}
+	if branch, ok := strings.CutPrefix(r.b.Ref, "refs/heads/"); ok && branch != "" {
+		if head, err := r.s.gitea.branchHead(ctx, tok, r.b.Repo, branch); err == nil && commitRe.MatchString(head) && head != r.b.Commit {
+			return fmt.Sprintf("branch %s has moved on to %s, whose build deploys instead", branch, head[:8])
+		}
+	}
+	if !commitRe.MatchString(deployed) || deployed == r.b.Commit {
+		return ""
 	}
 	ahead, err := r.s.gitea.aheadBy(ctx, tok, r.b.Repo, r.b.Commit, deployed)
 	if err != nil {
-		return false
+		return ""
 	}
 	mine, err := r.s.gitea.aheadBy(ctx, tok, r.b.Repo, deployed, r.b.Commit)
-	return err == nil && ahead > 0 && mine == 0
+	if err != nil || ahead == 0 || mine != 0 {
+		return ""
+	}
+	return fmt.Sprintf("application %s already runs a newer commit (%s)", app, deployed[:8])
 }
 
 // giteaCloneHost is the host of build.GiteaCloneBase, the one host the

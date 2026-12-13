@@ -140,8 +140,11 @@ What a build does, as the Jenkins pipeline did:
    Jenkins pipeline did. Only an application whose annotation
    `hatchyard.dev/source-repo` names this repository, that deploys into a
    namespace a build may write to (never a platform namespace), and that is
-   not a Helm source. A push build does not deploy over an application that
-   already runs a newer commit; a build started by hand always does.
+   not a Helm source. A push build does not deploy when its branch has
+   since moved on to another commit (that commit's build deploys instead, so
+   two builds running side by side cannot finish in the wrong order), nor
+   over an application that already runs a newer commit. A build started by
+   hand always deploys. The Jenkins pipeline follows the same rules.
    ArgoCD tests the application's repository (at its `repoURL`, the public
    Gitea name) on every change, and refuses the image while it cannot reach
    it, for example while a new install's certificate is being issued. The

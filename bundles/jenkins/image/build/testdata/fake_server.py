@@ -9,6 +9,7 @@ Every request is appended to the log as one JSON line {"method", "path",
                                      FAKE_DEPLOYED_SHA when that is set
   GET  .../compare/<base>...<head>   total_commits: with FAKE_NEWER, head b*40 is ahead of
                                      base a*40 and not the other way round; else 1
+  GET  .../branches/<branch>         {"commit": {"id": FAKE_HEAD}} when that is set; else {}
   GET  .../commits/<sha>/statuses    the statuses posted so far, newest first
   POST /api/registry/build-tokens    {"token": "reg-tok-1"}
   anything else                      200 with {}; POST /__stop stops the server.
@@ -62,6 +63,9 @@ class Handler(BaseHTTPRequestHandler):
             if os.environ.get("FAKE_NEWER"):
                 total = 2 if (base[:1], head[:1]) == ("a", "b") else 0
             self._answer({"total_commits": total})
+            return
+        if "/branches/" in path:
+            self._answer({"commit": {"id": os.environ["FAKE_HEAD"]}} if os.environ.get("FAKE_HEAD") else {})
             return
         if path.endswith("/statuses"):
             self._answer(list(reversed(statuses)))

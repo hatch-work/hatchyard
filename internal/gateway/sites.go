@@ -341,6 +341,9 @@ type siteDeploy struct {
 	// could not be read).
 	State        string   `json:"state"`
 	Applications []string `json:"applications,omitempty"`
+	// LiveCommit is the commit an application runs instead, when it is
+	// not the published one.
+	LiveCommit string `json:"live_commit,omitempty"`
 }
 
 // siteAnswer is sites.publish's answer.
@@ -688,8 +691,9 @@ func (g *Gateway) followPublish(ctx context.Context, keyName string, tg siteTarg
 		return
 	}
 	for {
-		state := g.siteDeployState(ctx, keyName, tg.apps, sha)
+		state, live := g.siteDeployState(ctx, keyName, tg.apps, sha)
 		ans.Deploy.State = state
+		ans.Deploy.LiveCommit = live
 		if state == "running" {
 			ans.Done = true
 			where := ""
@@ -700,6 +704,10 @@ func (g *Gateway) followPublish(ctx context.Context, keyName string, tg siteTarg
 			return
 		}
 		if time.Now().After(deadline) || !siteSleep(ctx, tm.poll) {
+			if live != "" {
+				ans.Message = fmt.Sprintf("Committed and built %s, but after %s the site still runs commit %s, not this one. Look with argocd.app_get %s; builds.list shows whether another build deployed over it.", short, minutes, live[:min(8, len(live))], tg.apps[0])
+				return
+			}
 			ans.Message = fmt.Sprintf("Committed and built %s, but ArgoCD did not run it within %s (it is %s). Look with apps.get, or argocd.app_get %s.", short, minutes, state, tg.apps[0])
 			return
 		}
@@ -752,13 +760,14 @@ func (g *Gateway) waitSiteBuild(ctx context.Context, keyName string, builds *[]s
 
 // siteDeployState reads the install's ArgoCD applications: running when
 // every one runs sha, Healthy and Synced; unhealthy when one is Degraded;
-// unknown when one cannot be read; else deploying.
-func (g *Gateway) siteDeployState(ctx context.Context, keyName string, apps []string, sha string) string {
-	state := "running"
+// unknown when one cannot be read; else deploying. live is the commit an
+// application runs instead of sha, when it says one.
+func (g *Gateway) siteDeployState(ctx context.Context, keyName string, apps []string, sha string) (state, live string) {
+	state = "running"
 	for _, name := range apps {
 		out, err := g.runTool(ctx, keyName, "argocd.app_get", map[string]any{"name": name})
 		if err != nil {
-			return "unknown"
+			return "unknown", live
 		}
 		meta, _ := out["metadata"].(map[string]any)
 		notes, _ := meta["annotations"].(map[string]any)
@@ -768,6 +777,9 @@ func (g *Gateway) siteDeployState(ctx context.Context, keyName string, apps []st
 		h, _ := health["status"].(string)
 		sy, _ := syncSt["status"].(string)
 		deployed, _ := notes["hatchyard.dev/deployed-sha"].(string)
+		if deployed != sha && live == "" && commitPattern.MatchString(deployed) {
+			live = deployed
+		}
 		switch {
 		case deployed == sha && h == "Healthy" && sy == "Synced":
 		case h == "Degraded":
@@ -778,5 +790,5 @@ func (g *Gateway) siteDeployState(ctx context.Context, keyName string, apps []st
 			}
 		}
 	}
-	return state
+	return state, live
 }
