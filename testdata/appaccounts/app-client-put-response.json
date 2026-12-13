@@ -1,0 +1,7 @@
+{
+  "client_id": "a10",
+  "client_secret": "any non-empty value: the secret is shown once, here",
+  "issuer": "https://console.example.com",
+  "hosts": ["chat.acme.example.com"],
+  "refused": ["chat.elsewhere.example.com"]
+}

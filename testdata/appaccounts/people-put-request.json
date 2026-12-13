@@ -1,0 +1,17 @@
+{
+  "version": 7,
+  "apps": [
+    {
+      "app": "0123456789abcdef0123456789abcdef",
+      "member_scope": "listed",
+      "members": [2, 99],
+      "roles": {"2": "reader"}
+    },
+    {
+      "app": "bundle:gitea",
+      "member_scope": "team",
+      "members": [],
+      "roles": {"1": "admin", "2": "developer"}
+    }
+  ]
+}

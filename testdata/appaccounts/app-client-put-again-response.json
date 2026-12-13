@@ -1,0 +1,6 @@
+{
+  "client_id": "a10",
+  "issuer": "https://console.example.com",
+  "hosts": ["chat.acme.example.com"],
+  "refused": ["chat.elsewhere.example.com"]
+}
