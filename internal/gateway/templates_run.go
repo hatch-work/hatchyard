@@ -602,11 +602,6 @@ func argoProject(app map[string]any) string {
 	return p
 }
 
-// argoSourceRepoAnnotation marks an ArgoCD application as a Gitea
-// repository's (argocd.AnnotationSourceRepo; that package imports this
-// one).
-const argoSourceRepoAnnotation = "hatchyard.dev/source-repo"
-
 // argoAppIs reports whether app, as argocd.app_get answers it, is the one
 // the deploy step d makes: the same project, destination namespace,
 // repository and source repository. argocd.app_create refuses to make an
@@ -630,7 +625,7 @@ func argoAppIs(app map[string]any, d *templates.DeployStep) bool {
 
 // repoMarker is in the description of a repository an install made, so a
 // retry knows the repository is its own.
-func repoMarker(appID string) string { return "hatchyard-install:" + appID[:16] }
+func repoMarker(appID string) string { return repoMarkerPrefix + appID[:16] }
 
 // stepStarterRepo creates the repository once and pushes the starter
 // once. The ref records how far it got: "created", then the starter
@@ -641,13 +636,16 @@ func (g *Gateway) stepStarterRepo(ctx context.Context, run *templateRun, sp *tem
 		return runResult{state: runFailed, detail: "The plan has no repository step; this is a bug in hatchyard."}
 	}
 	rs := st.Repo
-	if rs.Import != "" {
+	switch {
+	case rs.Upload != "":
+		return g.stepUploadRepo(ctx, run, sp, rs)
+	case rs.Import != "":
 		return g.stepImportRepo(ctx, run, sp, rs)
 	}
 	full := rs.Org + "/" + rs.Name
 	if sp.Ref == "" {
 		_, err := g.runTool(ctx, run.Key, "gitea.create_org_repo", map[string]any{"org": rs.Org,
-			"body": map[string]any{"name": rs.Name, "private": true, "auto_init": true, "default_branch": "main",
+			"body": map[string]any{"name": rs.Name, "private": true, "auto_init": true, "default_branch": templates.SiteBranch,
 				"description": "Starter code of the " + run.Plan.Template + " template (" + repoMarker(run.App) + ")"}})
 		if err != nil {
 			// Made by an earlier turn that did not record it?
@@ -668,10 +666,10 @@ func (g *Gateway) stepStarterRepo(ctx context.Context, run *templateRun, sp *tem
 	if sp.Ref != "created" {
 		return runResult{state: runDone, ref: sp.Ref, detail: "The starter code is in " + full + "."}
 	}
-	message := "Starter code from the " + run.Plan.Template + " template"
+	message := starterMessage + run.Plan.Template + " template"
 	// Pushed by an earlier turn that did not record it: the branch's head
 	// is the starter commit.
-	if b, err := g.runTool(ctx, run.Key, "gitea.repo_get_branch", map[string]any{"owner": rs.Org, "repo": rs.Name, "branch": "main"}); err == nil {
+	if b, err := g.runTool(ctx, run.Key, "gitea.repo_get_branch", map[string]any{"owner": rs.Org, "repo": rs.Name, "branch": templates.SiteBranch}); err == nil {
 		c, _ := b["commit"].(map[string]any)
 		if msg, _ := c["message"].(string); strings.HasPrefix(strings.TrimSpace(msg), message) {
 			if sha := commitOf(b, "id"); sha != "" {
@@ -688,7 +686,7 @@ func (g *Gateway) stepStarterRepo(ctx context.Context, run *templateRun, sp *tem
 		op := map[string]any{"operation": "create", "path": f.Path, "content": base64.StdEncoding.EncodeToString(f.Data)}
 		if f.Path == "README.md" {
 			// Gitea made one; the starter's replaces it.
-			cur, err := g.runTool(ctx, run.Key, "gitea.repo_get_contents", map[string]any{"owner": rs.Org, "repo": rs.Name, "filepath": "README.md", "ref": "main"})
+			cur, err := g.runTool(ctx, run.Key, "gitea.repo_get_contents", map[string]any{"owner": rs.Org, "repo": rs.Name, "filepath": "README.md", "ref": templates.SiteBranch})
 			if sha, ok := cur["sha"].(string); err == nil && ok {
 				op["operation"], op["sha"] = "update", sha
 			}
@@ -696,7 +694,7 @@ func (g *Gateway) stepStarterRepo(ctx context.Context, run *templateRun, sp *tem
 		changes = append(changes, op)
 	}
 	out, err := g.runTool(ctx, run.Key, "gitea.repo_change_files", map[string]any{"owner": rs.Org, "repo": rs.Name,
-		"body": map[string]any{"files": changes, "branch": "main", "message": message}})
+		"body": map[string]any{"files": changes, "branch": templates.SiteBranch, "message": message}})
 	if err != nil {
 		return runResult{state: runFailed, ref: sp.Ref, detail: "Gitea did not take the starter code: " + sentenceOf(err)}
 	}
@@ -749,7 +747,7 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 	owner, repo, _ := strings.Cut(b.Repo, "/")
 	switch {
 	case sp.Ref == "":
-		br, err := g.runTool(ctx, run.Key, "gitea.repo_get_branch", map[string]any{"owner": owner, "repo": repo, "branch": "main"})
+		br, err := g.runTool(ctx, run.Key, "gitea.repo_get_branch", map[string]any{"owner": owner, "repo": repo, "branch": templates.SiteBranch})
 		sha := commitOf(br, "id")
 		if err != nil || sha == "" {
 			return runResult{state: runRunning, detail: "Gitea could not be read just now; trying again."}
@@ -799,7 +797,7 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 		sy, _ := syncSt["status"].(string)
 		// The starter, or a commit pushed on top of it since: either is
 		// the install running.
-		deployed, _ := notes["hatchyard.dev/deployed-sha"].(string)
+		deployed, _ := notes[deployedSHAAnnotation].(string)
 		if deployed != "" && isImport(run.Plan) && deployed != strings.TrimPrefix(sp.Ref, "built:") {
 			// A copy runs only a build of main: the commit built, or main's
 			// head since.

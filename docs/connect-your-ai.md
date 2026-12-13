@@ -245,7 +245,10 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
   `hatchyard.where` says where things live (see above).
 - **Sites** (`sites:publish`): `sites.publish` commits a change to a website,
   builds it and waits until it runs, in one call (see
-  [Publishing a website](#publishing-a-website)).
+  [Publishing a website](#publishing-a-website)). `sites.upload`
+  (`{"app": "acme", "files": [...]}`, optional `message`) replaces all of a
+  website's files with a new upload in one commit (see
+  [Uploading a website's files](#uploading-a-websites-files)).
 - **Templates** (`templates:read`, `templates:deploy`): `templates.find` helps the
   AI pick a stack template: describe the project ("plain portfolio site") and it
   returns the templates that fit, best first, with when to use each and which of
@@ -263,7 +266,11 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
   only the build and deploy files it lacks (see
   [templates/website/README.md](../templates/website/README.md)). Public
   repositories only for now; an address with a user name, password or token,
-  or one that is not https to a public host, is refused. A template that needs a
+  or one that is not https to a public host, is refused. For a site the team
+  has as files but not in Git, the website template takes `files` instead (a
+  top-level argument, not an input; not with `source_repo`): the upload is the
+  first commit of the new repository (see
+  [Uploading a website's files](#uploading-a-websites-files)). A template that needs a
   credential from the team's vault, or a building block that is not installed,
   is refused with what a person must do first; an app stack is installed app by
   app with `apps.install`. Calling `templates.install` again for an install that
@@ -347,6 +354,42 @@ because the tool changes code and starts builds. A team admin's and a
 developer's sign-in get all three; a contributor's never gets
 `sites:publish`. Each publish is in the call log as the key's, with the
 commit and every Gitea, builds and ArgoCD call it made.
+
+## Uploading a website's files
+
+For someone without Git, a website can come from its files. Each file is
+`{"path": "img/logo.png", "content": "...", "encoding": "base64"}`: text as it
+is (`encoding` `utf-8`, the default), anything else in base64.
+
+- `templates.install` with `files` installs the website template from them.
+  The upload is the first commit of the new repository, `yard/site`, with the
+  message "Uploaded by" and the key's name (or the member a signed-in AI acts
+  for); the history starts there. The build and deploy files the upload lacks
+  are added in one commit on top: a `Dockerfile` of the upload's own wins.
+  Then it is built, scanned and released like a new site.
+- `sites.upload` replaces the files of a website that runs: one commit on
+  `main`, in which files the upload does not hold are deleted, except
+  Hatchyard's `deploy/` and `.hatchyard/`, and the `Dockerfile` and
+  `.dockerignore` while the upload has no `Dockerfile`. It needs the same
+  grants as `sites.publish`. The push builds and deploys it; follow it with
+  `builds.list` and `apps.get`.
+
+Both answer with `repo`, `commit`, `files` (how many were committed),
+`skipped` (each `{path, reason}`) and, for a `.env` file, `env_keys`: the
+names of its settings, never their values.
+
+- At most 2000 files, 5 MB a file and 25 MB in all, and the call must fit in
+  one MCP message of 1 MB. A larger site goes through the console's upload,
+  which takes the same 25 MB.
+- Paths are relative with `/`: no leading `/`, `..`, drive letter, backslash
+  or control character, at most 255 bytes and 20 levels deep, and no two that
+  differ only by case.
+- Skipped, with reason `archive`: archives (zip, gzip, tar, 7z, rar, bzip2,
+  xz), never unpacked; send the files inside. With reason `ignored`: `.git`,
+  `node_modules`, `__MACOSX`, `.DS_Store`. With reason `secret`: `.env` and
+  `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*.p12`, `*.pfx`,
+  `.npmrc` and `.netrc`, which are never committed.
+- A file in `deploy/` is checked as `sites.publish` checks it.
 
 ## If the AI should lose access
 

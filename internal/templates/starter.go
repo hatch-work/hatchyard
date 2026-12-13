@@ -28,8 +28,8 @@ func StarterFiles(fsys fs.FS, template string, rs *RepoStep) ([]StarterFile, err
 	if rs == nil || rs.Starter == "" {
 		return nil, errors.New("the template's starter code comes from another Git repository, which cannot be copied yet")
 	}
-	if rs.Import != "" {
-		return nil, errors.New("this install copies the team's own repository, so it gets no starter code; this is a bug in hatchyard")
+	if rs.Brought() {
+		return nil, errors.New("this install brings the team's own code, so it gets no starter code; this is a bug in hatchyard")
 	}
 	byPath := map[string][]byte{}
 	root := path.Join(template, rs.Starter)

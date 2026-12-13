@@ -128,19 +128,26 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 // of a successful answer.
 func (c *Client) doWith(ctx context.Context, h *http.Client, method, path string, in, out any) (int, error) {
 	var body io.Reader
+	contentType := ""
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
 			return 0, err
 		}
-		body = bytes.NewReader(b)
+		body, contentType = bytes.NewReader(b), "application/json"
 	}
+	return c.send(ctx, h, method, path, body, contentType, out)
+}
+
+// send sends one request with body (of contentType, when not empty) and
+// decodes a successful answer into out.
+func (c *Client) send(ctx context.Context, h *http.Client, method, path string, body io.Reader, contentType string, out any) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.url+path, body)
 	if err != nil {
 		return 0, err
 	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	if c.key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.key)

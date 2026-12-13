@@ -844,3 +844,86 @@ type AppStatus struct {
 	// stays where it was.
 	RecipeSHA256 string `json:"recipe_sha256,omitempty"`
 }
+
+// A vulnerability's severities.
+const (
+	SeverityCritical = "critical"
+	SeverityHigh     = "high"
+	SeverityMedium   = "medium"
+	SeverityLow      = "low"
+	// SeverityUnknown is a vulnerability rated with none of the others.
+	SeverityUnknown = "unknown"
+)
+
+// VulnerabilitySeverities are a vulnerability's severities, most severe
+// first; any other is ranked as SeverityUnknown, the last.
+var VulnerabilitySeverities = []string{SeverityCritical, SeverityHigh, SeverityMedium, SeverityLow, SeverityUnknown}
+
+// The caps of an upload of a website's files. Package upload checks them;
+// the console, the client and the docs refer to these.
+const (
+	// UploadMaxFiles is the most files one upload may hold.
+	UploadMaxFiles = 2000
+	// UploadMaxFileBytes is the most one file may hold, after decoding.
+	UploadMaxFileBytes = 5 << 20
+	// UploadMaxTotalBytes is the most the kept files may hold together,
+	// after decoding.
+	UploadMaxTotalBytes = 25 << 20
+	// UploadBodyMargin is the room a multipart upload's body has over
+	// UploadMaxTotalBytes for its part headers, its paths, and the files
+	// it skips.
+	UploadBodyMargin = 4 << 20
+)
+
+// The reasons an uploaded file is skipped (UploadSkipped.Reason).
+const (
+	// UploadSkipIgnored: Git's folder, node_modules, macOS's extra files.
+	UploadSkipIgnored = "ignored"
+	// UploadSkipSecret: a file that holds keys or passwords, never
+	// committed.
+	UploadSkipSecret = "secret"
+	// UploadSkipArchive: an archive, which is never expanded; upload the
+	// files inside it instead.
+	UploadSkipArchive = "archive"
+)
+
+// UploadSkipped is a file, or a folder, left out of an upload, and why
+// (UploadSkipIgnored, UploadSkipSecret or UploadSkipArchive).
+type UploadSkipped struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// UploadResult is the answer to an upload: the repository, the commit
+// the upload became, how many files it kept, what it skipped (never
+// null), and the names (never the values) of the settings in the .env
+// files it skipped.
+type UploadResult struct {
+	Repo    string          `json:"repo"`
+	Commit  string          `json:"commit"`
+	Files   int             `json:"files"`
+	Skipped []UploadSkipped `json:"skipped"`
+	EnvKeys []string        `json:"env_keys,omitempty"`
+}
+
+// TemplateInstallStart is POST /api/templates/install: what
+// templates.install takes, for the console. SourceRepo and SourceRef are
+// for a template that takes the team's own repository; RequestedBy is the
+// console member who asked.
+type TemplateInstallStart struct {
+	Template    string            `json:"template"`
+	Name        string            `json:"name"`
+	Inputs      map[string]string `json:"inputs,omitempty"`
+	SourceRepo  string            `json:"source_repo,omitempty"`
+	SourceRef   string            `json:"source_ref,omitempty"`
+	RequestedBy string            `json:"requested_by,omitempty"`
+}
+
+// TemplateInstallStarted is the answer to a template install the console
+// started: InstallID is the install's id (its app's id in the gateway),
+// App its name, and Upload the commit its uploaded files became, if any.
+type TemplateInstallStarted struct {
+	InstallID string        `json:"install_id"`
+	App       string        `json:"app"`
+	Upload    *UploadResult `json:"upload,omitempty"`
+}

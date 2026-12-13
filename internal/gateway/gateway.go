@@ -186,6 +186,8 @@ type Gateway struct {
 	// Repositories being copied for template installs, and how a copied
 	// repository's settings are changed in Gitea (templates_import.go).
 	tmplImports importState
+	// Uploads of a website's files being committed now (templates_upload.go).
+	uploads uploadGate
 	// The front door of private apps (door.go).
 	door doorState
 	// Per-member app accounts (appaccounts.go).

@@ -15,8 +15,15 @@ const (
 	vulnURLMax  = 500
 )
 
-// vulnSeverityRank orders severities from most to least severe.
-var vulnSeverityRank = map[string]int{"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
+// vulnSeverityRank orders severities from most to least severe, as
+// model.VulnerabilitySeverities lists them.
+var vulnSeverityRank = func() map[string]int {
+	m := make(map[string]int, len(model.VulnerabilitySeverities))
+	for i, s := range model.VulnerabilitySeverities {
+		m[s] = i
+	}
+	return m
+}()
 
 // advisoryHosts are the hosts an advisory link may point at. A link to any
 // other host, or not https, is dropped: what a pipeline posts is not
@@ -68,7 +75,7 @@ func vulnText(s string, max int) string {
 func cleanVuln(v model.Vulnerability) model.Vulnerability {
 	sev := strings.ToLower(strings.TrimSpace(v.Severity))
 	if _, ok := vulnSeverityRank[sev]; !ok {
-		sev = "unknown"
+		sev = model.SeverityUnknown
 	}
 	return model.Vulnerability{
 		ID: vulnText(v.ID, vulnTextMax), Package: vulnText(v.Package, vulnTextMax),

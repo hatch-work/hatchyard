@@ -260,11 +260,26 @@ type RepoStep struct {
 	// gets only the files it lacks (ImportFiles).
 	Import    string `json:",omitempty"`
 	ImportRef string `json:",omitempty"`
+	// Upload, when set, is the commit the team's uploaded files became,
+	// the first commit of Org/Name on SiteBranch, made when the install
+	// was asked for. Like a copy, it gets only the files it lacks.
+	Upload string `json:",omitempty"`
 	// Files are the files Hatchyard adds, by path: deploy/ per built
 	// component. The person owns them after the first push.
 	Files map[string]string
 	// CloneURL is the repository's https address inside the stack.
 	CloneURL string
+}
+
+// Brought reports whether the repository's code is the team's own, copied
+// (Import) or uploaded (Upload), rather than the starter.
+func (rs *RepoStep) Brought() bool { return rs != nil && (rs.Import != "" || rs.Upload != "") }
+
+// UseUpload makes the repository step take the team's uploaded files,
+// already committed as commit, instead of the starter.
+func (s *Step) UseUpload(commit string) {
+	s.Repo.Upload = commit
+	s.Title = fmt.Sprintf("Add the build files your upload lacks to %s/%s", s.Repo.Org, s.Repo.Name)
 }
 
 // ComponentsStep is the one request for the install's namespace.

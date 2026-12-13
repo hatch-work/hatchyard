@@ -59,6 +59,7 @@ func (g *Gateway) newAPI() http.Handler {
 	mux.HandleFunc("GET /api/installs/next", g.apiNextInstall)
 	mux.HandleFunc("PATCH /api/installs/{id}", g.apiReportInstall)
 	g.registerAppRoutes(mux)
+	g.registerTemplateRoutes(mux)
 	g.registerBackupAPI(mux)
 	// Operator keys only: not observer routes.
 	mux.HandleFunc("GET /api/health/problems", g.apiProblems)

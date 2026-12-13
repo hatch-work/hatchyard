@@ -17,30 +17,6 @@ import (
 	"strings"
 )
 
-// The install inputs that name the team's own repository. They are not
-// template inputs: they choose where the code comes from, not a value the
-// running site reads.
-const (
-	SourceRepoInput = "source_repo"
-	SourceRefInput  = "source_ref"
-	// MaxSourceRepo caps the repository's address.
-	MaxSourceRepo = 512
-)
-
-// ImportBranch is the branch an imported repository is built and deployed
-// from, as a starter repository's: pushes to it build, and ArgoCD follows
-// it.
-const ImportBranch = "main"
-
-// CopyingMarker is in the description of a repository still being copied
-// for an install, until main is its default branch: the build queue gives
-// such a repository no first build of its own.
-const CopyingMarker = "hatchyard-copying"
-
-// importBuildFiles are the starter's build files an imported repository
-// gets when it has no Dockerfile of its own; with one, it gets neither.
-var importBuildFiles = []string{"Dockerfile", ".dockerignore"}
-
 var (
 	// repoPathRe is a repository's path on its host: one or more plain
 	// segments, such as /example/site or /example/site.git.
@@ -115,34 +91,49 @@ func (t *Template) checkSourceInputs(repo, ref string) error {
 	return nil
 }
 
-// ImportFiles are the files an imported repository gets in its one
-// commit: the files Hatchyard writes (rs.Files: deploy/ and the pipeline)
-// and, when the repository has no Dockerfile of its own, the starter's
-// Dockerfile and .dockerignore. A path the repository has already (has
-// reports it) is left out, so nothing of the team's is overwritten. In
-// path order; empty when the repository has every file.
+// StarterBuildFiles are the starter's build files (BuildFiles) of the
+// template's starter folder in fsys, those it has.
+func StarterBuildFiles(fsys fs.FS, template, starter string) ([]StarterFile, error) {
+	var out []StarterFile
+	for _, name := range BuildFiles {
+		data, err := fs.ReadFile(fsys, path.Join(template, starter, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the template's build files could not be read: %v", err)
+		}
+		out = append(out, StarterFile{Path: name, Data: data})
+	}
+	return out, nil
+}
+
+// ImportFiles are the files a repository the team brought (copied, or
+// uploaded) gets in its one commit: the files Hatchyard writes (rs.Files:
+// deploy/ and the pipeline) and, when the repository has no Dockerfile of
+// its own, the starter's Dockerfile and .dockerignore. A path the
+// repository has already (has reports it) is left out, so nothing of the
+// team's is overwritten. In path order; empty when the repository has
+// every file.
 func ImportFiles(fsys fs.FS, template string, rs *RepoStep, has func(path string) (bool, error)) ([]StarterFile, error) {
-	if rs == nil || rs.Import == "" || rs.Starter == "" {
-		return nil, errors.New("this install does not copy a repository; this is a bug in hatchyard")
+	if rs == nil || !rs.Brought() || rs.Starter == "" {
+		return nil, errors.New("this install does not bring a repository of the team's; this is a bug in hatchyard")
 	}
 	want := map[string][]byte{}
 	for p, c := range rs.Files {
 		want[p] = []byte(c)
 	}
-	own, err := has("Dockerfile")
+	own, err := has(DockerfileName)
 	if err != nil {
 		return nil, err
 	}
 	if !own {
-		for _, name := range importBuildFiles {
-			data, err := fs.ReadFile(fsys, path.Join(template, rs.Starter, name))
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return nil, fmt.Errorf("the template's build files could not be read: %v", err)
-			}
-			want[name] = data
+		build, err := StarterBuildFiles(fsys, template, rs.Starter)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range build {
+			want[f.Path] = f.Data
 		}
 	}
 	out := make([]StarterFile, 0, len(want))

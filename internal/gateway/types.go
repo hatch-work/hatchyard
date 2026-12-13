@@ -101,6 +101,27 @@ type (
 	AppTrafficPoint   = model.AppTrafficPoint
 )
 
+// Uploads of a website's files and template installs from the console
+// (templates_upload.go).
+type (
+	UploadSkipped          = model.UploadSkipped
+	UploadResult           = model.UploadResult
+	TemplateInstallStart   = model.TemplateInstallStart
+	TemplateInstallStarted = model.TemplateInstallStarted
+)
+
+const (
+	UploadMaxFiles      = model.UploadMaxFiles
+	UploadMaxFileBytes  = model.UploadMaxFileBytes
+	UploadMaxTotalBytes = model.UploadMaxTotalBytes
+	UploadSkipIgnored   = model.UploadSkipIgnored
+	UploadSkipSecret    = model.UploadSkipSecret
+	UploadSkipArchive   = model.UploadSkipArchive
+)
+
+// VulnerabilitySeverities are the severities, most severe first.
+var VulnerabilitySeverities = model.VulnerabilitySeverities
+
 // Personal sign-in for the building blocks (appaccounts_bundles.go).
 type (
 	BundleView           = model.BundleView

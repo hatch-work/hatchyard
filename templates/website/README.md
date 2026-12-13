@@ -57,6 +57,42 @@ them in.
 Known limit: there is no size limit on the repository yet. A large one
 takes long to copy; the copy stops after 15 minutes.
 
+## Upload your website's files
+
+No Git? Upload the site's files instead: pick the folder in the console, or
+ask your AI to send them (`templates.install` with `files`). Hatchyard makes
+`yard/site` in your Gitea, and your upload is its first commit, named after
+you ("Uploaded by ..."). The site's history starts there. Then, in one
+commit on top, it adds only what the upload lacks, as for a copied
+repository: your own `Dockerfile` wins; without one the template's nginx
+`Dockerfile` and `.dockerignore` are added, plus `deploy/` and
+`.hatchyard/pipeline.yaml`. It is built, scanned and released at the usual
+https address, like a new site. `files` cannot be combined with
+`source_repo`.
+
+What to send: the site's files with their paths, such as `index.html` and
+`img/logo.png`. When you pick a folder, its name is taken off the paths, so
+`mysite/index.html` becomes `index.html`.
+
+- At most 2000 files, 5 MB a file and 25 MB in all. An AI's upload must also
+  fit in one MCP message of 1 MB; a larger site goes through the console.
+- Paths are relative, with `/` between folders: no leading `/`, no `..`, no
+  drive letter or backslash, at most 255 bytes and 20 levels deep. Two
+  paths that differ only by upper and lower case are refused.
+- Archives (`.zip`, `.tar.gz`, `.7z` and the like) are never unpacked:
+  upload the files inside them. They are listed as skipped.
+- `.git`, `node_modules`, `__MACOSX` and `.DS_Store` are left out.
+- Secret files are never committed: `.env` and `.env.*`, `*.pem`, `*.key`,
+  `id_rsa*`, `id_ed25519*`, `*.p12`, `*.pfx`, `.npmrc` and `.netrc`. For a
+  `.env` file the answer lists the names of its settings, never the values,
+  so you can set them as secrets.
+
+A later upload replaces the site's files: one new commit on `main` in
+which files the upload does not hold are deleted. Hatchyard's own `deploy/`
+and `.hatchyard/` stay, and so do the `Dockerfile` and `.dockerignore` while
+the upload has no `Dockerfile` of its own. Your AI does this with
+`sites.upload`; to change a few files it uses `sites.publish`.
+
 Ask your AI: "Change the homepage headline to the name of my business and
 deploy it." It edits `index.html` in Gitea, waits for the build and scan,
 and deploys; if something looks wrong, "roll back the last deploy".

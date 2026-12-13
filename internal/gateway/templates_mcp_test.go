@@ -51,6 +51,11 @@ type fakeForge struct {
 	copyGate chan struct{}
 	// api is the fake ArgoCD REST API behind the http-kind tools.
 	api *httptest.Server
+	// created is each create_org_repo body, changes each
+	// repo_change_files body; treePage, when set, is get_tree's page size.
+	created  []map[string]any
+	changes  []map[string]any
+	treePage int
 }
 
 // argoApp is an ArgoCD application as argocd.app_get answers it.
@@ -186,6 +191,13 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 				return nil, &UpstreamError{Status: 409, Body: "exists"}
 			}
 			f.repos[full] = str(body, "description")
+			f.created = append(f.created, body)
+			if body["auto_init"] == false {
+				// Empty, as Gitea makes it: no branch until a first commit.
+				f.files[full] = map[string][]byte{}
+				f.empty[full] = true
+				return map[string]any{"name": str(body, "name")}, nil
+			}
 			f.files[full] = map[string][]byte{"README.md": []byte("# made by gitea")}
 			f.head[full] = [2]string{strings.Repeat("1", 40), "Initial commit"}
 			return map[string]any{"name": str(body, "name")}, nil
@@ -244,6 +256,8 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 			sha := strings.Repeat(string(rune('2'+f.commits%8)), 40)
 			f.commits++
 			f.lastChange = body
+			f.changes = append(f.changes, body)
+			delete(f.empty, full)
 			f.parents[sha] = f.head[full][0]
 			f.head[full] = [2]string{sha, str(body, "message")}
 			return map[string]any{"commit": map[string]any{"sha": sha}}, nil
@@ -270,6 +284,27 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 				f.branches[full] = map[string]bool{src.branch: true, "main": src.otherMain}
 			}
 			return map[string]any{"name": str(body, "repo_name")}, nil
+		}),
+		f.tool("gitea.get_tree", func(a map[string]any) (any, error) {
+			// One page of the repository's files, as Gitea's tree API
+			// pages them, with a folder entry per file's folder.
+			full := str(a, "owner") + "/" + str(a, "repo")
+			var all []any
+			for _, p := range sortedKeys(func() map[string]string {
+				m := map[string]string{}
+				for p := range f.files[full] {
+					m[p] = ""
+				}
+				return m
+			}()) {
+				all = append(all, map[string]any{"path": p, "type": "blob", "sha": gitBlobID(f.files[full][p])})
+			}
+			page, per := int(a["page"].(float64)), int(a["per_page"].(float64))
+			if f.treePage > 0 {
+				per = f.treePage
+			}
+			from, to := min((page-1)*per, len(all)), min(page*per, len(all))
+			return map[string]any{"tree": all[from:to], "total_count": len(all), "page": page, "truncated": false}, nil
 		}),
 		f.tool("gitea.repo_get_single_commit", func(a map[string]any) (any, error) {
 			p, ok := f.parents[str(a, "sha")]

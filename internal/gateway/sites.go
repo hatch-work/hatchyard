@@ -96,12 +96,13 @@ func (g *Gateway) siteTimes() siteTiming {
 	return t
 }
 
-// SitesBundle is the built-in bundle with sites.publish (scope publish).
+// SitesBundle is the built-in bundle with sites.publish and sites.upload
+// (scope publish).
 func SitesBundle(g *Gateway) Bundle {
 	return Bundle{
 		Name:   "sites",
-		Tools:  []Tool{sitesPublishTool(g)},
-		Scopes: map[string][]string{"publish": {SitesPublishTool}},
+		Tools:  []Tool{sitesPublishTool(g), sitesUploadTool(g)},
+		Scopes: map[string][]string{"publish": {SitesPublishTool, SitesUploadTool}},
 	}
 }
 
@@ -377,53 +378,21 @@ func (g *Gateway) sitesPublish(ctx context.Context, name string, changes []siteC
 	if !holdsGrants(key, siteGrants...) {
 		return nil, refuse(http.StatusForbidden, "sites.publish changes code and starts builds, so this key needs %s as well as sites:publish. A team admin gives them, or use a developer's key", strings.Join(siteGrants, " and "))
 	}
-	if err := g.refuseHeld(); err != nil {
-		return nil, err
-	}
-	for _, tool := range []string{"gitea.repo_get", "gitea.repo_get_contents", "gitea.repo_change_files", "builds.list", "builds.start", "builds.wait", "builds.get"} {
-		if _, ok := g.Tool(tool); !ok {
-			bundle, _, _ := strings.Cut(tool, ".")
-			return nil, refuse(http.StatusConflict, "this server cannot publish a site: its %s tools are not here (%s is missing)", bundle, tool)
-		}
-	}
-	if err := CheckAppName(name); err != nil {
-		return nil, refuse(http.StatusBadRequest, "there is no site called %q: find the name with apps.list or hatchyard.where", name)
-	}
-	a, err := g.AppByName(ctx, name)
-	if isNotFound(err) {
-		return nil, refuse(http.StatusNotFound, "there is no app called %s: find the name with apps.list or hatchyard.where", name)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if a.Template == "" {
-		return nil, refuse(http.StatusConflict, "%s is a ready-made app, not a site built from its own code, so there is nothing to publish to. sites.publish is for installs of templates such as website", a.Name)
-	}
-	if a.State == "removed" || a.State == "removing" {
-		return nil, refuse(http.StatusConflict, "%s is removed", a.Name)
-	}
-	t, err := g.template(a.Template)
+	a, err := g.siteApp(ctx, name)
 	if err != nil {
 		return nil, err
 	}
 	keyName := key.Name
-	tg, err := g.siteTarget(ctx, keyName, a, t)
+	s, err := g.siteOf(ctx, keyName, a, publishTools)
 	if err != nil {
 		return nil, err
 	}
-	repo, err := g.runTool(ctx, keyName, "gitea.repo_get", map[string]any{"owner": tg.org, "repo": tg.repo})
-	if err != nil {
-		return nil, fmt.Errorf("the repository %s could not be read from Gitea: %s", tg.full(), strings.TrimSuffix(sentenceOf(err), "."))
-	}
-	branch, _ := repo["default_branch"].(string)
-	if branch == "" {
-		branch = "main"
-	}
+	tg, branch := s.target, s.branch
 	ops, err := g.siteOps(ctx, keyName, tg, branch, changes)
 	if err != nil {
 		return nil, err
 	}
-	who := siteAuthor(key)
+	who := commitAuthor(key.Name)
 	out, err := g.runTool(ctx, keyName, "gitea.repo_change_files", map[string]any{"owner": tg.org, "repo": tg.repo,
 		"body": map[string]any{"files": ops, "branch": branch, "message": msg, "author": who, "committer": who}})
 	if err != nil {
@@ -444,19 +413,92 @@ func (g *Gateway) sitesPublish(ctx context.Context, name string, changes []siteC
 	return json.Marshal(ans)
 }
 
-// siteAuthor is the commit's author: the caller's key, or the member a
-// signed-in AI acts for. The address is never a real one.
-func siteAuthor(key Key) map[string]any {
+// publishTools are the tools sites.publish calls.
+var publishTools = []string{"gitea.repo_get", "gitea.repo_get_contents", "gitea.repo_change_files", "builds.list", "builds.start", "builds.wait", "builds.get"}
+
+// siteApp is the app called name, or the app whose id name is, as a site
+// is found by.
+func (g *Gateway) siteApp(ctx context.Context, name string) (App, error) {
+	if appIDRe.MatchString(name) {
+		a, err := g.GetApp(ctx, name)
+		if isNotFound(err) {
+			return App{}, refuse(http.StatusNotFound, "there is no app with the id %s", name)
+		}
+		return a, err
+	}
+	if err := CheckAppName(name); err != nil {
+		return App{}, refuse(http.StatusBadRequest, "there is no site called %q: find the name with apps.list or hatchyard.where", name)
+	}
+	a, err := g.AppByName(ctx, name)
+	if isNotFound(err) {
+		return App{}, refuse(http.StatusNotFound, "there is no app called %s: find the name with apps.list or hatchyard.where", name)
+	}
+	return a, err
+}
+
+// site is where a site's code lives: its template, its repository and
+// ArgoCD applications, and the branch it is built from.
+type site struct {
+	tmpl   *templates.Template
+	target siteTarget
+	branch string
+}
+
+// siteOf finds the site app is, refusing one the server cannot change
+// with the tools need: a server on hold, a tool missing, a ready-made
+// app, a removed one.
+func (g *Gateway) siteOf(ctx context.Context, keyName string, a App, need []string) (site, error) {
+	if err := g.refuseHeld(); err != nil {
+		return site{}, err
+	}
+	for _, tool := range need {
+		if _, ok := g.Tool(tool); !ok {
+			bundle, _, _ := strings.Cut(tool, ".")
+			return site{}, refuse(http.StatusConflict, "this server cannot change a site: its %s tools are not here (%s is missing)", bundle, tool)
+		}
+	}
+	if a.Template == "" {
+		return site{}, refuse(http.StatusConflict, "%s is a ready-made app, not a site built from its own code, so there is nothing to change. Sites are installs of templates such as website", a.Name)
+	}
+	if a.State == "removed" || a.State == "removing" {
+		return site{}, refuse(http.StatusConflict, "%s is removed", a.Name)
+	}
+	t, err := g.template(a.Template)
+	if err != nil {
+		return site{}, err
+	}
+	tg, err := g.siteTarget(ctx, keyName, a, t)
+	if err != nil {
+		return site{}, err
+	}
+	repo, err := g.runTool(ctx, keyName, "gitea.repo_get", map[string]any{"owner": tg.org, "repo": tg.repo})
+	if err != nil {
+		return site{}, fmt.Errorf("the repository %s could not be read from Gitea: %s", tg.full(), strings.TrimSuffix(sentenceOf(err), "."))
+	}
+	branch, _ := repo["default_branch"].(string)
+	if branch == "" {
+		branch = templates.SiteBranch
+	}
+	return site{tmpl: t, target: tg, branch: branch}, nil
+}
+
+// commitAuthor is a commit's author called name: the caller's key, the
+// member a signed-in AI acts for, or a console member. The address is
+// never a real one.
+func commitAuthor(name string) map[string]any {
 	local := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' {
 			return r
 		}
 		return '-'
-	}, strings.ToLower(key.Name))
+	}, strings.ToLower(name))
+	if len(local) > maxUploadMember {
+		local = local[:maxUploadMember]
+	}
 	if local == "" {
 		local = "ai"
 	}
-	return map[string]any{"name": key.Name, "email": local + "@hatchyard.invalid"}
+	return map[string]any{"name": name, "email": local + "@hatchyard.invalid"}
 }
 
 // siteOps are the Gitea file operations of the changes: an update or a
@@ -776,7 +818,7 @@ func (g *Gateway) siteDeployState(ctx context.Context, keyName string, apps []st
 		syncSt, _ := status["sync"].(map[string]any)
 		h, _ := health["status"].(string)
 		sy, _ := syncSt["status"].(string)
-		deployed, _ := notes["hatchyard.dev/deployed-sha"].(string)
+		deployed, _ := notes[deployedSHAAnnotation].(string)
 		if deployed != sha && live == "" && commitPattern.MatchString(deployed) {
 			live = deployed
 		}

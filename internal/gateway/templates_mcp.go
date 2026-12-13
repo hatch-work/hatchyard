@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/templates"
+	"github.com/hatch-work/hatchyard/internal/upload"
 )
 
 // TemplatesInstallTool installs a stack template.
@@ -43,139 +44,232 @@ func templateInstallTool(g *Gateway) Tool {
 			"To use a website the team already has in a public Git repository instead of the starter, give the website template the inputs " +
 			"source_repo (its https address, such as https://github.com/example/site) and, optionally, source_ref (the branch; default its default branch): " +
 			"Hatchyard copies it into Gitea and adds only the build and deploy files it lacks, never overwriting a file; with no Dockerfile of its own it is served as a static site. " +
-			"Public repositories only for now: no token is taken. A template that needs a credential from the team's vault, " +
+			"Public repositories only for now: no token is taken. " +
+			"To use a website's files the team has but no repository (someone without Git), give the website template files instead: " +
+			uploadFilesHelp + " " +
+			"They become the first commit of the install's new repository (its history starts there); build files are added only where missing, so a Dockerfile of the upload's own wins. " +
+			"files cannot go with source_repo. Replace the files later with sites.upload. " +
+			"A template that needs a credential from the team's vault, " +
 			"or a building block that is not installed, is refused with what a person must do first. Remove an install with apps.remove. " +
-			"Calling it again for an install that stopped on a failed step tries again from that step.",
+			"Calling it again (without files) for an install that stopped on a failed step tries again from that step.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"template":{"type":"string","description":"The template's name, such as website"},` +
 			`"name":{"type":"string","description":"The install's name: lower-case letters, digits and dashes. Its space on the server and its address are named after it."},` +
-			`"inputs":{"type":"object","additionalProperties":{"type":"string"},"description":"The template's inputs, by name. Write-only: never shown or logged."}` +
+			`"inputs":{"type":"object","additionalProperties":{"type":"string"},"description":"The template's inputs, by name. Write-only: never shown or logged."},` +
+			`"files":` + uploadFilesSchema +
 			`},"required":["template","name"],"additionalProperties":false}`),
 		Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 			var in struct {
 				Template string            `json:"template"`
 				Name     string            `json:"name"`
 				Inputs   map[string]string `json:"inputs"`
+				Files    []upload.File     `json:"files"`
 			}
 			if err := strictJSON(args, &in); err != nil {
-				return nil, errors.New("the arguments must be template, name and inputs (an object of strings)")
+				return nil, errors.New("the arguments must be template, name, inputs (an object of strings) and files (a list of {path, content, encoding})")
 			}
 			defer clear(in.Inputs)
-			return g.mcpTemplateInstall(ctxOf(ctx), in.Template, in.Name, in.Inputs)
+			c := ctxOf(ctx)
+			keyName := mcpKeyName(c)
+			ask := installAsk{keyName: keyName, template: in.Template, name: in.Name, inputs: in.Inputs, createdBy: "mcp:" + keyName}
+			if in.Files != nil {
+				set, err := upload.FromFiles(in.Files)
+				if err != nil {
+					return nil, refuse(http.StatusBadRequest, "%s", err.Error())
+				}
+				ask.upload, ask.by = set, uploadByKey(keyName)
+			}
+			st, err := g.startTemplateInstall(c, ask)
+			if err != nil {
+				return nil, err
+			}
+			return g.templateAnswer(c, st.app.ID, st.message, st.upload)
 		},
 	}
 }
 
-// mcpTemplateInstall records a template install and starts its run, or
+// installAsk is a template install asked for: over MCP (templates.install)
+// or by the console (POST /api/templates/install and install-files).
+type installAsk struct {
+	keyName        string
+	template, name string
+	// inputs are the template's inputs, with source_repo and source_ref
+	// among them for a template that takes the team's own repository.
+	inputs map[string]string
+	// upload, when set, is the team's uploaded files, committed as by.
+	upload *upload.Set
+	by     uploadCommit
+	// createdBy is who the install's record says made it.
+	createdBy string
+}
+
+// installStarted is an install started, or tried again.
+type installStarted struct {
+	app     App
+	message string
+	upload  *UploadResult
+}
+
+// startTemplateInstall records a template install and starts its run, or
 // tries a stopped run again.
-func (g *Gateway) mcpTemplateInstall(ctx context.Context, tmpl, name string, inputs map[string]string) (json.RawMessage, error) {
-	keyName := mcpKeyName(ctx)
+func (g *Gateway) startTemplateInstall(ctx context.Context, ask installAsk) (installStarted, error) {
+	keyName, name, inputs := ask.keyName, ask.name, ask.inputs
 	if err := g.refuseHeld(); err != nil {
-		return nil, err
+		return installStarted{}, err
 	}
 	if g.ipMode() {
-		return nil, refuseIPMode("Deploying a template")
+		return installStarted{}, refuseIPMode("Deploying a template")
 	}
-	t, err := g.template(tmpl)
+	t, err := g.template(ask.template)
 	if err != nil {
-		return nil, err
+		return installStarted{}, err
+	}
+	started := func(id, msg string, up *UploadResult) (installStarted, error) {
+		a, err := g.GetApp(ctx, id)
+		return installStarted{app: a, message: msg, upload: up}, err
 	}
 	if t.AppStack() {
 		var parts []string
 		for _, c := range t.Components {
 			parts = append(parts, fmt.Sprintf("%s-%s (recipe %s)", name, c.Name, c.Recipe))
 		}
-		return nil, fmt.Errorf("%s is a set of ready-made apps, each installed as an app of its own: install them with apps.install, in this order: %s", t.Name, strings.Join(parts, ", "))
+		return installStarted{}, fmt.Errorf("%s is a set of ready-made apps, each installed as an app of its own: install them with apps.install, in this order: %s", t.Name, strings.Join(parts, ", "))
 	}
 	for _, c := range t.Credentials {
 		if c.IsRequired() {
-			return nil, fmt.Errorf("%s needs a %s credential from the team's vault, which only a person can bind: install it from the console", t.Name, c.Type)
+			return installStarted{}, fmt.Errorf("%s needs a %s credential from the team's vault, which only a person can bind: install it from the console", t.Name, c.Type)
 		}
 	}
 	srcRepo, srcRef, inputs, err := sourceInputs(t, inputs)
 	if err != nil {
-		return nil, err
+		return installStarted{}, err
+	}
+	if ask.upload != nil {
+		if err := checkUploadInstall(t, srcRepo, ask.upload); err != nil {
+			return installStarted{}, err
+		}
 	}
 	values, err := templateInputs(t, inputs)
 	if err != nil {
-		return nil, err
+		return installStarted{}, err
 	}
 	// The same name again: a run that stopped is tried again.
 	if a, err := g.AppByName(ctx, name); err == nil {
 		run, rerr := g.loadRun(a.ID)
 		if rerr != nil {
-			return nil, rerr
+			return installStarted{}, rerr
 		}
 		if a.Template != t.Name || run == nil || run.Action != "install" || run.State != runFailed {
-			return nil, refuse(http.StatusConflict, "an app named %s already exists; choose another name", name)
+			return installStarted{}, refuse(http.StatusConflict, "an app named %s already exists; choose another name", name)
 		}
 		if srcRepo != "" {
 			if rs := planStep(run.Plan, templates.StepRepo, 0); rs == nil || rs.Repo == nil || rs.Repo.Import != srcRepo || rs.Repo.ImportRef != srcRef {
-				return nil, refuse(http.StatusConflict, "the install %s was started with another source_repo or source_ref; call templates.install again without them to try it again, or remove it with apps.remove and install it again", name)
+				return installStarted{}, refuse(http.StatusConflict, "the install %s was started with another source_repo or source_ref; call templates.install again without them to try it again, or remove it with apps.remove and install it again", name)
 			}
+		}
+		if ask.upload != nil {
+			return installStarted{}, refuse(http.StatusConflict, "the install %s has its files already; call templates.install again without files to try it again. Once it runs, replace its files with sites.upload", name)
 		}
 		for _, n := range sortedKeys(values) {
 			if err := g.PutAppCredential(ctx, keyName, a.ID, TemplateInputNeed+"."+n, []byte(values[n])); err != nil {
-				return nil, err
+				return installStarted{}, err
 			}
 		}
 		run.Key = keyName
 		if err := g.retryRun(run); err != nil {
-			return nil, err
+			return installStarted{}, err
 		}
 		g.kickTemplates()
-		g.audit(ctx, keyName, "templates.install", fmt.Sprintf(`{"app":%q,"name":%q,"template":%q,"again":true}`, a.ID, a.Name, t.Name), StatusOK, "")
-		return g.templateAnswer(ctx, a.ID, "The install starts again from the step that failed. Follow it with apps.get.")
+		g.audit(ctx, keyName, TemplatesInstallTool, fmt.Sprintf(`{"app":%q,"name":%q,"template":%q,"again":true}`, a.ID, a.Name, t.Name), StatusOK, "")
+		return started(a.ID, "The install starts again from the step that failed. Follow it with apps.get.", nil)
 	} else if !isNotFound(err) {
-		return nil, err
+		return installStarted{}, err
 	}
 	if srcRepo != "" {
 		if _, ok := g.Tool("gitea.repo_migrate"); !ok {
-			return nil, refuse(http.StatusConflict, "this server's Gitea has no gitea.repo_migrate tool, so a repository cannot be copied into it; upgrade the server's building blocks, then call templates.install again")
+			return installStarted{}, refuse(http.StatusConflict, "this server's Gitea has no gitea.repo_migrate tool, so a repository cannot be copied into it; upgrade the server's building blocks, then call templates.install again")
 		}
 		if err := g.checkPublicHTTPS(ctx, templates.SourceRepoInput, srcRepo); err != nil {
-			return nil, refuse(http.StatusBadRequest, "%s", err.Error())
+			return installStarted{}, refuse(http.StatusBadRequest, "%s", err.Error())
 		}
 	}
 	p, err := g.planTemplate(ctx, keyName, t, name, srcRepo, srcRef)
 	if err != nil {
-		return nil, err
+		return installStarted{}, err
 	}
-	a, err := g.createTemplateApp(ctx, keyName, AppInput{Name: name, Template: t.Name, CreatedBy: "mcp:" + keyName})
+	a, err := g.createTemplateApp(ctx, keyName, AppInput{Name: name, Template: t.Name, CreatedBy: ask.createdBy})
 	if err != nil {
-		return nil, g.toolCapacity(ctx, keyName, name, err)
+		return installStarted{}, g.toolCapacity(ctx, keyName, name, err)
+	}
+	undo := func(err error) (installStarted, error) {
+		_ = g.DeleteApp(context.WithoutCancel(ctx), keyName, a.ID)
+		return installStarted{}, err
 	}
 	for _, n := range sortedKeys(values) {
 		if err := g.PutAppCredential(ctx, keyName, a.ID, TemplateInputNeed+"."+n, []byte(values[n])); err != nil {
-			_ = g.DeleteApp(context.WithoutCancel(ctx), keyName, a.ID)
-			return nil, err
+			return undo(err)
 		}
+	}
+	var uploaded *UploadResult
+	if ask.upload != nil {
+		st := planStep(p, templates.StepRepo, 0)
+		sha, err := g.commitInstallUpload(ctx, keyName, st.Repo, t.Name, a.ID, ask.upload, ask.by)
+		if err != nil {
+			return undo(err)
+		}
+		st.UseUpload(sha)
+		r := ask.upload.Result(st.Repo.Org+"/"+st.Repo.Name, sha)
+		uploaded = &r
 	}
 	now := g.now().UTC()
 	run := &templateRun{App: a.ID, Key: keyName, Action: "install", Plan: p, Steps: installRunSteps(p), State: runRunning, Started: now}
 	if err := g.saveRun(run); err != nil {
-		_ = g.DeleteApp(context.WithoutCancel(ctx), keyName, a.ID)
-		return nil, fmt.Errorf("the install could not be recorded: %w", err)
+		return undo(fmt.Errorf("the install could not be recorded: %w", err))
 	}
 	g.kickTemplates()
 	msg := "The install has started: it prepares the install's space on the server, then its ArgoCD application and its repository, whose push builds and releases it. It takes a few minutes; follow it with apps.get."
-	if srcRepo != "" {
+	switch {
+	case srcRepo != "":
 		msg = "The install has started: it prepares the install's space on the server and its ArgoCD application, then copies " + srcRepo +
 			" into Gitea and adds the build files it lacks, whose push builds, scans and releases it. It takes a few minutes; follow it with apps.get."
+	case uploaded != nil:
+		msg = fmt.Sprintf("The install has started: your %d files are the first commit of %s. It prepares the install's space on the server and its ArgoCD application, "+
+			"then adds the build files your upload lacks, whose push builds, scans and releases it. It takes a few minutes; follow it with apps.get.", uploaded.Files, uploaded.Repo)
+		if note := skippedNote(uploaded); note != "" {
+			msg += " " + note
+		}
 	}
 	if len(p.Notes) > 0 {
 		msg += " " + strings.Join(p.Notes, " ")
 	}
-	return g.templateAnswer(ctx, a.ID, msg)
+	return started(a.ID, msg, uploaded)
 }
 
-// templateAnswer is the install's view with a message.
-func (g *Gateway) templateAnswer(ctx context.Context, id, msg string) (json.RawMessage, error) {
+// checkUploadInstall refuses uploaded files for a template that does not
+// take the team's own code, or together with source_repo, or with deploy
+// files ArgoCD would refuse.
+func checkUploadInstall(t *templates.Template, srcRepo string, set *upload.Set) error {
+	if !t.TakesOwnRepo() {
+		return refuse(http.StatusBadRequest, "%s cannot take uploaded files: files are for templates such as website", t.Name)
+	}
+	if srcRepo != "" {
+		return refuse(http.StatusBadRequest, "files and %s cannot be used together: give the files, or the repository's address", templates.SourceRepoInput)
+	}
+	return checkUploadDeploy(set)
+}
+
+// templateAnswer is the install's view with a message, and the commit its
+// uploaded files became, if any.
+func (g *Gateway) templateAnswer(ctx context.Context, id, msg string, up *UploadResult) (json.RawMessage, error) {
 	a, err := g.GetApp(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"app": g.viewOf(a), "message": msg})
+	ans := map[string]any{"app": g.viewOf(a), "message": msg}
+	if up != nil {
+		ans["upload"] = up
+	}
+	return json.Marshal(ans)
 }
 
 // sourceInputs takes source_repo and source_ref out of an AI's inputs and
@@ -405,7 +499,7 @@ func (g *Gateway) removeTemplateApp(ctx context.Context, keyName string, a App, 
 	}
 	if run != nil && run.State == runRunning {
 		if run.Action == "remove" {
-			return g.templateAnswer(ctx, a.ID, "The remove is already running. Follow it with apps.get.")
+			return g.templateAnswer(ctx, a.ID, "The remove is already running. Follow it with apps.get.", nil)
 		}
 		return nil, refuseFor(ReasonBusy, http.StatusConflict, "%s is still being installed. Remove it once the install has finished or stopped.", a.Name)
 	}
@@ -427,7 +521,7 @@ func (g *Gateway) removeTemplateApp(ctx context.Context, keyName string, a App, 
 	if purge {
 		msg = "The remove has started: ArgoCD stops deploying the install, then its space on the server and its data go. Its repository stays in Gitea. Follow it with apps.get."
 	}
-	return g.templateAnswer(ctx, a.ID, msg)
+	return g.templateAnswer(ctx, a.ID, msg, nil)
 }
 
 // templateProgress is what an AI sees of an install's run.

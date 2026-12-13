@@ -41,14 +41,6 @@ import (
 	templatesfs "github.com/hatch-work/hatchyard/templates"
 )
 
-const (
-	// importCopyWait is the longest one copy may run.
-	importCopyWait = 15 * time.Minute
-	// importBuildWait is how long the first build of an imported
-	// repository's main is waited for before the run starts it.
-	importBuildWait = 30 * time.Second
-)
-
 // importState is the copies running now, by install, and how a copied
 // repository's settings are changed in Gitea.
 type importState struct {
@@ -67,12 +59,16 @@ type importJob struct {
 
 // importMessage begins the commit that adds an imported repository's
 // build files.
-func importMessage(template string) string { return "Build files from the " + template + " template" }
+func importMessage(template string) string { return importMessagePrefix + template + " template" }
 
-// importDescription is a copy's description in Gitea; copying marks it as
-// not ready to build yet.
+// importDescription is the description in Gitea of a repository the team
+// brought: a copy of addr, or an upload when addr is empty; copying marks
+// it as not ready to build yet.
 func importDescription(addr, template, appID string, copying bool) string {
 	d := "Copied from " + addr + " for the " + template + " template (" + repoMarker(appID) + ")"
+	if addr == "" {
+		d = "Uploaded for the " + template + " template (" + repoMarker(appID) + ")"
+	}
 	if copying {
 		d += " " + templates.CopyingMarker
 	}
@@ -351,10 +347,10 @@ func (g *Gateway) parentIs(ctx context.Context, key string, rs *templates.RepoSt
 func (g *Gateway) finishImport(ctx context.Context, run *templateRun, sp *templateStep, rs *templates.RepoStep, sha, detail string) runResult {
 	body := map[string]any{"default_branch": templates.ImportBranch, "description": importDescription(rs.Import, run.Plan.Template, run.App, false)}
 	if err := g.editGiteaRepo(ctx, rs.Org, rs.Name, body); err != nil {
-		g.audit(ctx, run.Key, "gitea.repo_edit", fmt.Sprintf(`{"repo":%q,"default_branch":"main"}`, rs.Org+"/"+rs.Name), StatusHandlerError, scrubError(err.Error()))
+		g.audit(ctx, run.Key, "gitea.repo_edit", fmt.Sprintf(`{"repo":%q,"default_branch":%q}`, rs.Org+"/"+rs.Name, templates.SiteBranch), StatusHandlerError, scrubError(err.Error()))
 		return runResult{state: runRunning, ref: sp.Ref, detail: "Gitea did not make main the default branch of " + rs.Org + "/" + rs.Name + " just now; trying again."}
 	}
-	g.audit(ctx, run.Key, "gitea.repo_edit", fmt.Sprintf(`{"repo":%q,"default_branch":"main"}`, rs.Org+"/"+rs.Name), StatusOK, "")
+	g.audit(ctx, run.Key, "gitea.repo_edit", fmt.Sprintf(`{"repo":%q,"default_branch":%q}`, rs.Org+"/"+rs.Name, templates.SiteBranch), StatusOK, "")
 	return runResult{state: runDone, ref: sha, detail: detail}
 }
 
@@ -406,7 +402,7 @@ func (g *Gateway) editGiteaRepo(ctx context.Context, owner, repo string, body ma
 // the commit.
 func (g *Gateway) startImportBuild(ctx context.Context, run *templateRun, sp *templateStep, repo, sha string) bool {
 	st := planStep(run.Plan, templates.StepRepo, 0)
-	if !strings.HasPrefix(sp.Ref, "sha:") || st == nil || st.Repo == nil || st.Repo.Import == "" {
+	if !strings.HasPrefix(sp.Ref, "sha:") || st == nil || !st.Repo.Brought() {
 		return false
 	}
 	if sp.Started.IsZero() || g.now().Sub(sp.Started) < importBuildWait || g.HasBundle("jenkins") {
@@ -423,10 +419,11 @@ func (g *Gateway) startImportBuild(ctx context.Context, run *templateRun, sp *te
 	return err == nil
 }
 
-// isImport reports whether the run's plan copies the team's repository.
+// isImport reports whether the run's plan brings the team's own code: a
+// copy of its repository or an upload of its files.
 func isImport(p *templates.Plan) bool {
 	st := planStep(p, templates.StepRepo, 0)
-	return st != nil && st.Repo != nil && st.Repo.Import != ""
+	return st != nil && st.Repo.Brought()
 }
 
 // importFailed is a copy Gitea refused. Gitea answers 422 when it cannot

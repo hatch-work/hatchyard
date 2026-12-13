@@ -187,12 +187,14 @@ func (g *Gateway) recordAnon(r *http.Request, status Status, note string) {
 // puts the key on the context.
 func (g *Gateway) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ContentLength > MaxRequestBody {
-			g.recordAnon(r, StatusRefused, "request body over 1 MiB")
-			http.Error(w, "the request body is over 1 MiB", http.StatusRequestEntityTooLarge)
+		limit := bodyCap(r)
+		if r.ContentLength > limit {
+			over := fmt.Sprintf("the request body is over %d MiB", limit>>20)
+			g.recordAnon(r, StatusRefused, over)
+			http.Error(w, over, http.StatusRequestEntityTooLarge)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBody)
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		key, err := g.Authenticate(r.Context(), trimBearer(r.Header.Get("Authorization")))
 		switch {
 		case errors.Is(err, ErrRevoked):
