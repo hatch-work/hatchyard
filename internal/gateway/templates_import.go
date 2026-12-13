@@ -92,7 +92,7 @@ func withCopying(d string, copying bool) string {
 
 // startCopy starts the copy of rs.Import in the background, once per
 // install, as the run's key.
-func (g *Gateway) startCopy(run *templateRun, rs *templates.RepoStep) {
+func (g *Gateway) startCopy(ctx context.Context, run *templateRun, rs *templates.RepoStep) {
 	s := &g.tmplImports
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -105,8 +105,11 @@ func (g *Gateway) startCopy(run *templateRun, rs *templates.RepoStep) {
 	job := &importJob{}
 	s.jobs[run.App] = job
 	key, app, tmpl := run.Key, run.App, run.Plan.Template
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), importCopyWait)
+	// The copy ends with the template runner's context: a copy cut short
+	// by a restart is found again by the "copying" step (Gitea has the
+	// repository, or the step starts over).
+	g.goBackground(func() {
+		ctx, cancel := context.WithTimeout(ctx, importCopyWait)
 		defer cancel()
 		_, err := g.runToolWait(ctx, key, "gitea.repo_migrate", map[string]any{"body": map[string]any{
 			"clone_addr": rs.Import, "repo_owner": rs.Org, "repo_name": rs.Name, "service": "git",
@@ -117,7 +120,7 @@ func (g *Gateway) startCopy(run *templateRun, rs *templates.RepoStep) {
 		job.done, job.err = true, err
 		s.mu.Unlock()
 		g.kickTemplates()
-	}()
+	})
 }
 
 // copyJob is the install's copy, if one ran since the gateway started.
@@ -161,7 +164,7 @@ func (g *Gateway) stepImportRepo(ctx context.Context, run *templateRun, sp *temp
 			return runResult{state: runFailed, detail: "The repository was not copied: " + sentenceOf(err)}
 		}
 		g.forgetCopy(run.App)
-		g.startCopy(run, rs)
+		g.startCopy(ctx, run, rs)
 		return runResult{state: runRunning, ref: "copying", detail: "Copying " + rs.Import + " into " + full + "."}
 
 	case sp.Ref == "copying":

@@ -219,17 +219,31 @@ func (s *Store) FinishBuild(id int64, state, message string) (bool, error) {
 
 // CancelBuild cancels a queued build at once, and asks a running one to
 // stop (its worker sees CancelRequested). It returns the build as it is
-// after the call; a build that has ended is left as it is.
+// after the call; a build that has ended is left as it is. The changes
+// and the read are one transaction: the worker of a running build cannot
+// end it in between, so a running build is returned as running.
 func (s *Store) CancelBuild(id int64, message string) (model.Build, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.Build{}, err
+	}
+	defer tx.Rollback()
 	at := now()
-	if _, err := s.db.Exec(`UPDATE builds SET state = 'cancelled', message = ?, finished_at = ?, updated_at = ? WHERE id = ? AND state = 'queued'`,
+	if _, err := tx.Exec(`UPDATE builds SET state = 'cancelled', message = ?, finished_at = ?, updated_at = ? WHERE id = ? AND state = 'queued'`,
 		message, at, at, id); err != nil {
 		return model.Build{}, err
 	}
-	if _, err := s.db.Exec(`UPDATE builds SET cancel = 1, message = ?, updated_at = ? WHERE id = ? AND state = 'running'`, message, at, id); err != nil {
+	if _, err := tx.Exec(`UPDATE builds SET cancel = 1, message = ?, updated_at = ? WHERE id = ? AND state = 'running'`, message, at, id); err != nil {
 		return model.Build{}, err
 	}
-	return s.GetBuild(id)
+	b, err := scanBuild(tx.QueryRow(`SELECT `+buildColumns+` FROM builds WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return b, ErrNotFound
+	}
+	if err != nil {
+		return model.Build{}, err
+	}
+	return b, tx.Commit()
 }
 
 // PruneBuilds deletes ended builds beyond the newest keep, and returns how

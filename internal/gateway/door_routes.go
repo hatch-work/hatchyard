@@ -68,6 +68,7 @@ func (g *Gateway) RunDoor(ctx context.Context) {
 	g.accts.dirtyMu.Lock()
 	g.accts.ctx, g.accts.dirty = ctx, true
 	g.accts.dirtyMu.Unlock()
+	defer g.stopPeoplePush()
 	t := time.NewTicker(doorTick)
 	defer t.Stop()
 	for {

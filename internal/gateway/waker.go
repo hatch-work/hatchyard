@@ -268,7 +268,7 @@ func (g *Gateway) requestWake(id string) {
 	if !on || watching || g.Hold() != "" || !s.wakes.Allow() {
 		return
 	}
-	go func() {
+	g.goBackground(func() {
 		if ctx == nil {
 			ctx = context.Background()
 		}
@@ -277,5 +277,5 @@ func (g *Gateway) requestWake(id string) {
 				g.sleepLog().ErrorContext(ctx, "wake: could not start an app after a visit", "kind", "wake", "app", id, "install", g.installID, "err", err.Error())
 			}
 		})
-	}()
+	})
 }

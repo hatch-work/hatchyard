@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -562,43 +563,58 @@ their owner (chmod 600); a variable below overrides its default file.
 	// An Info line through the logger: bare text on stderr is filed by the
 	// host at error severity.
 	logger.Info(fmt.Sprintf("hatchyard console listening on %s", ln.Addr()))
-	go pruneSessions(ctx, srv, io)
-	go runTemplates(ctx, srv)
+	// The sweeps stop when the console returns, and it waits for them:
+	// none outlives it (it would log or use the store after it).
+	ctx, stopSweeps := context.WithCancel(ctx)
+	var sweeps sync.WaitGroup
+	defer func() {
+		stopSweeps()
+		sweeps.Wait()
+	}()
+	background := func(fn func()) {
+		sweeps.Add(1)
+		go func() {
+			defer sweeps.Done()
+			fn()
+		}()
+	}
+	background(func() { pruneSessions(ctx, srv, io) })
+	background(func() { runTemplates(ctx, srv) })
 	if provision != nil {
-		go sweepOrders(ctx, srv)
+		background(func() { sweepOrders(ctx, srv) })
 		// Test runs (console/testrun.go): a throwaway server on a schedule
 		// that tries every catalog app. It runs while turned off too, so a
 		// run already going still has its server deleted.
-		go srv.RunTestRuns(ctx)
+		background(func() { srv.RunTestRuns(ctx) })
 	}
 	// The email outbox is swept whatever else is set up: every email the
 	// console sends goes through it.
-	go sweepMail(ctx, srv)
+	background(func() { sweepMail(ctx, srv) })
 	// The domain sweep runs whenever billing is on: with domain buying
 	// turned off, orders already paid are still refunded.
 	if billing != nil {
-		go sweepDomains(ctx, srv)
+		background(func() { sweepDomains(ctx, srv) })
 	}
 	// The Health sweep runs every console.HealthEvery; its alerts go to
 	// Sentry only when HATCHYARD_SENTRY_DSN is set.
-	go srv.SweepHealth(ctx)
+	background(func() { srv.SweepHealth(ctx) })
 	// The network watch checks every server from the outside every 30
 	// seconds and raises console problems, which the Health sweep alerts.
-	go srv.SweepNetwork(ctx)
+	background(func() { srv.SweepNetwork(ctx) })
 	// The issuer sweep tells every hosted server to accept this console's
 	// sign-in tokens, every 10 minutes, and removes old MCP sign-ins.
-	go srv.RunIssuerSweep(ctx)
+	background(func() { srv.RunIssuerSweep(ctx) })
 	// The link sweep tells every server where to check in, so a server
 	// moved to a new domain is found again (console/checkin.go).
-	go srv.RunLinkSweep(ctx)
+	background(func() { srv.RunLinkSweep(ctx) })
 	// The proposal sweep reads the pull requests propose-only callers
 	// opened on every server, every 2 minutes, and keeps a review item in
 	// the team's Needs you queue until each is merged or closed.
-	go srv.RunProposalSweep(ctx)
+	background(func() { srv.RunProposalSweep(ctx) })
 	// The access sweep emails team admins the requests to open private
 	// apps (one email per five minutes of them), and takes people off an
 	// app when access given for a time ends, every minute.
-	go srv.RunAccessSweep(ctx)
+	background(func() { srv.RunAccessSweep(ctx) })
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
 	select {

@@ -387,6 +387,13 @@ func TestTools(t *testing.T) {
 	if !strings.Contains(string(out), `"hint":"call builds.wait again with the same id"`) {
 		t.Fatalf("wait %s", out)
 	}
+	// The build is running, held in its build Job (the fake never ends
+	// it), before it is cancelled: wait for the Job, not for time.
+	for deadline := time.Now().Add(5 * time.Second); len(h.kc.jobsOfRole("image-build")) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the build Job did not start")
+		}
+	}
 	out, _ = h.svc.toolCancel(ctx, json.RawMessage(`{"id":`+itoa(started.ID)+`}`))
 	if !strings.Contains(string(out), "stops within seconds") {
 		t.Fatalf("cancel %s", out)

@@ -661,12 +661,32 @@ func (g *Gateway) markPeopleDirty() {
 		d = peopleDebounce
 	}
 	ctx := s.ctx
+	// The push counts as background work (WaitBackground) from now:
+	// stopPeoplePush gives the count back when it stops the timer first.
+	g.bg.Add(1)
 	s.timer = time.AfterFunc(d, func() {
+		defer g.bg.Done()
 		s.dirtyMu.Lock()
 		s.timer = nil
 		s.dirtyMu.Unlock()
+		if ctx.Err() != nil {
+			return // the door stopped; the list goes at its next start
+		}
 		g.flushPeople(ctx)
 	})
+}
+
+// stopPeoplePush ends the coalesced people push when the door stops: no
+// push is started after, and one waiting is not sent.
+func (g *Gateway) stopPeoplePush() {
+	s := &g.accts
+	s.dirtyMu.Lock()
+	defer s.dirtyMu.Unlock()
+	s.ctx = nil
+	if s.timer != nil && s.timer.Stop() {
+		s.timer = nil
+		g.bg.Done()
+	}
 }
 
 // flushPeople sends the people list when it changed; a failure is tried
@@ -1056,13 +1076,13 @@ func (g *Gateway) startAccountDrops(ctx context.Context) {
 		return
 	}
 	s.dropsWG.Add(1)
-	go func() {
+	g.goBackground(func() {
 		defer s.dropsWG.Done()
 		defer s.dropsRunning.Store(false)
 		cctx, cancel := context.WithTimeout(ctx, accountDropRunMax)
 		defer cancel()
 		obs.Safely(cctx, "switching people off inside apps", func() { g.runAccountDrops(cctx) })
-	}()
+	})
 }
 
 // --- switching people off inside apps ---

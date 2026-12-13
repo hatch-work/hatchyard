@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -42,6 +43,10 @@ func runServe(args []string, io IO) int {
 	defer stop()
 	return runServeContext(ctx, args, io)
 }
+
+// backgroundWait is the longest serve waits, as it stops, for the work the
+// gateway started on its own.
+const backgroundWait = 10 * time.Second
 
 // runServeContext is serve with a caller-controlled lifetime (tests).
 func runServeContext(ctx context.Context, args []string, io IO) int {
@@ -178,6 +183,28 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if err != nil {
 		return fail(io, err)
 	}
+	// The background workers stop when serve returns, and serve waits for
+	// them and for the goroutines the gateway started on its own: none
+	// outlives serve (it would log or use the store after it).
+	ctx, stopWorkers := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer func() {
+		stopWorkers()
+		workers.Wait()
+		wctx, cancel := context.WithTimeout(context.Background(), backgroundWait)
+		defer cancel()
+		if !g.WaitBackground(wctx) {
+			logger.Warn(fmt.Sprintf("the gateway stopped with work of its own still running after %s", backgroundWait), "kind", "install")
+		}
+	}()
+	// keepRunning runs fn as a background worker (obs.KeepRunning).
+	keepRunning := func(what string, fn func(context.Context)) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			obs.KeepRunning(ctx, what, fn)
+		}()
+	}
 	if err := bootstrapOperator(ctx, g, st, io, *devPrint); err != nil {
 		return fail(io, err)
 	}
@@ -276,7 +303,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 			}
 			g.SetBuildHook(q.Handler())
 			g.SetToolDone(q.ToolDone)
-			go obs.KeepRunning(ctx, "the build queue", q.Run)
+			keepRunning("the build queue", q.Run)
 		}
 		// Sleeping apps: only where Traefik's request counts can be read
 		// (a server with a domain). SetSleep does nothing in IP mode. The
@@ -329,11 +356,11 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	}
 	// The background workers: a panic in one is logged with its stack and
 	// the worker starts again; the gateway keeps serving.
-	go obs.KeepRunning(ctx, "the audit log pruner", func(ctx context.Context) { prune(ctx, g, *retain) })
-	go obs.KeepRunning(ctx, "the sleeper", g.RunSleeper)
-	go obs.KeepRunning(ctx, "the health check", g.RunHealth)
-	go obs.KeepRunning(ctx, "the template runner", g.RunTemplates)
-	go obs.KeepRunning(ctx, "the door", g.RunDoor)
+	keepRunning("the audit log pruner", func(ctx context.Context) { prune(ctx, g, *retain) })
+	keepRunning("the sleeper", g.RunSleeper)
+	keepRunning("the health check", g.RunHealth)
+	keepRunning("the template runner", g.RunTemplates)
+	keepRunning("the door", g.RunDoor)
 	go func() { errc <- srv.Serve(ln) }()
 	if *agentSock != "" {
 		aln, err := listenUnix(*agentSock, 0o660)

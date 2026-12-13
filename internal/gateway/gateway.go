@@ -201,6 +201,9 @@ type Gateway struct {
 	door doorState
 	// Per-member app accounts (appaccounts.go).
 	accts appAccountsState
+	// bg counts the goroutines the gateway starts on its own
+	// (goBackground); WaitBackground waits for them.
+	bg sync.WaitGroup
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.

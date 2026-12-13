@@ -690,7 +690,7 @@ func (g *Gateway) watchWakeLocked(id string) {
 	}
 	s.watching[id] = true
 	ctx, poll := s.ctx, s.opts.WakePoll
-	go func() {
+	g.goBackground(func() {
 		// released reports that advanceWake already let go of the watch,
 		// under the same lock as its last look. Letting go later, after
 		// that lock is released, would leave a gap in which a new wake of
@@ -723,7 +723,7 @@ func (g *Gateway) watchWakeLocked(id string) {
 			case <-t.C:
 			}
 		}
-	}()
+	})
 }
 
 // advanceWake looks once at a waking app: once every workload is ready
@@ -797,7 +797,10 @@ func (g *Gateway) advanceWake(ctx context.Context, id string) (over bool) {
 		if deployBy != "" {
 			// A change saved while it was stopped: deployed now, off the
 			// sleeper's lock (queueing takes the app control lock first).
-			go obs.Safely(s.ctx, "the deploy of an app after its start", func() { g.deployAfterStart(s.ctx, a, deployBy) })
+			ctx := s.ctx
+			g.goBackground(func() {
+				obs.Safely(ctx, "the deploy of an app after its start", func() { g.deployAfterStart(ctx, a, deployBy) })
+			})
 		}
 		return true
 	case now.Sub(a.Asleep.WakeStarted) > s.opts.WakeTimeout:
