@@ -3,6 +3,7 @@ package console
 import (
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -48,16 +49,54 @@ func (t vulnTally) TotalText() string {
 	return strconv.Itoa(t.Total)
 }
 
+// severityUnrated is the severity of a vulnerability no one rated.
+const severityUnrated = "unknown"
+
+// severityWords are the words a page uses for a severity of
+// gateway.VulnerabilitySeverities, where they differ from its name.
+var severityWords = map[string]string{severityUnrated: "unrated"}
+
+// severityWord is a severity in a page's words.
+func severityWord(sev string) string {
+	if w, ok := severityWords[sev]; ok {
+		return w
+	}
+	return sev
+}
+
+// count is the tally's count of one severity.
+func (t vulnTally) count(sev string) int {
+	return map[string]int{"critical": t.Critical, "high": t.High, "medium": t.Medium, "low": t.Low, severityUnrated: t.Unknown}[sev]
+}
+
+// severityCount is one severity's row: its word, capitalised, and count.
+type severityCount struct {
+	Label string
+	N     int
+}
+
+// Severities are the rows of the tally, most severe first: every rated
+// severity, and unrated only when there are some.
+func (t vulnTally) Severities() []severityCount {
+	var out []severityCount
+	for _, sev := range gateway.VulnerabilitySeverities {
+		n := t.count(sev)
+		if sev == severityUnrated && n == 0 {
+			continue
+		}
+		w := severityWord(sev)
+		out = append(out, severityCount{Label: strings.ToUpper(w[:1]) + w[1:], N: n})
+	}
+	return out
+}
+
 // Breakdown is the non-zero severities, most severe first, such as
 // "2 critical · 5 high".
 func (t vulnTally) Breakdown() string {
 	var parts []string
-	for _, c := range []struct {
-		n    int
-		word string
-	}{{t.Critical, "critical"}, {t.High, "high"}, {t.Medium, "medium"}, {t.Low, "low"}, {t.Unknown, "unrated"}} {
-		if c.n > 0 {
-			parts = append(parts, strconv.Itoa(c.n)+" "+c.word)
+	for _, sev := range gateway.VulnerabilitySeverities {
+		if n := t.count(sev); n > 0 {
+			parts = append(parts, strconv.Itoa(n)+" "+severityWord(sev))
 		}
 	}
 	return strings.Join(parts, " · ")
@@ -72,13 +111,11 @@ func vulnRows(list []gateway.Vulnerability) []vulnRow {
 	out := make([]vulnRow, 0, len(list))
 	for _, v := range list {
 		sev := strings.ToLower(v.Severity)
-		switch sev {
-		case "critical", "high", "medium", "low":
-		default:
-			sev = "unrated"
+		if !slices.Contains(gateway.VulnerabilitySeverities, sev) {
+			sev = severityUnrated
 		}
 		out = append(out, vulnRow{ID: shorten(v.ID), URL: advisoryURL(v.URL), Package: shorten(v.Package), Target: shorten(v.Target),
-			Installed: shorten(v.Installed), Fixed: shorten(v.Fixed), Severity: sev})
+			Installed: shorten(v.Installed), Fixed: shorten(v.Fixed), Severity: severityWord(sev)})
 	}
 	return out
 }

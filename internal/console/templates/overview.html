@@ -50,11 +50,7 @@
   <details class="scan-kinds"><summary><strong class="scan-total">{{.Vulns.TotalText}}</strong> <span>vulnerabilities</span> <span class="pill pill-{{.Tone}}">{{.Verdict}}</span></summary>
     <dl class="facts">
       <div><dt>Secrets</dt><dd class="num">{{.Sum.Secrets}}</dd></div>
-      {{if .Vulns.Known}}<div><dt>Critical</dt><dd class="num">{{.Vulns.Critical}}</dd></div>
-      <div><dt>High</dt><dd class="num">{{.Vulns.High}}</dd></div>
-      <div><dt>Medium</dt><dd class="num">{{.Vulns.Medium}}</dd></div>
-      <div><dt>Low</dt><dd class="num">{{.Vulns.Low}}</dd></div>
-      {{if .Vulns.Unknown}}<div><dt>Unrated</dt><dd class="num">{{.Vulns.Unknown}}</dd></div>
+      {{if .Vulns.Known}}{{range .Vulns.Severities}}<div><dt>{{.Label}}</dt><dd class="num">{{.N}}</dd></div>
       {{end}}{{else}}<div><dt>By severity</dt><dd title="This scan did not look for known vulnerabilities.">—</dd></div>
       {{end}}<div><dt>Misconfig</dt><dd class="num">{{.Sum.Misconfig}}</dd></div>
       <div><dt>Code errors</dt><dd class="num">{{.Sum.CodeErrors}}</dd></div>
