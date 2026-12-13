@@ -88,13 +88,13 @@ type LoginDisable struct {
 }
 
 // LoginSignIn signs in as the app's admin: POST Path with the JSON
-// {UserField: admin_username, PasswordField: admin_password}; the answer's
-// Token field is the bearer token for the other calls.
+// {UserField: admin_username, PasswordField (pw_field): admin_password}; the answer's
+// field named by Token (answer_field) is the bearer token for the other calls.
 type LoginSignIn struct {
 	Path          string `json:"path"`
 	UserField     string `json:"user_field"`
-	PasswordField string `json:"password_field"`
-	Token         string `json:"token"`
+	PasswordField string `json:"pw_field"`
+	Token         string `json:"answer_field"`
 }
 
 // LoginFind finds a person's account: GET Path?Query=<email>; the
@@ -138,7 +138,7 @@ func (l *Login) DisableCalls() (*LoginDisable, error) {
 	dec.DisallowUnknownFields()
 	var d LoginDisable
 	if err := dec.Decode(&d); err != nil {
-		return nil, fmt.Errorf("login.disable is port, sign_in {path, user_field, password_field, token}, find {path, query, list, id, email} and calls [{method, path, json}]: %v", err)
+		return nil, fmt.Errorf("login.disable is port, sign_in {path, user_field, pw_field, answer_field}, find {path, query, list, id, email} and calls [{method, path, json}]: %v", err)
 	}
 	disablePath := func(p string, id bool) bool {
 		if id {
@@ -152,7 +152,7 @@ func (l *Login) DisableCalls() (*LoginDisable, error) {
 	case !disablePath(d.SignIn.Path, false) || !disablePath(d.Find.Path, false):
 		return nil, errors.New("login.disable's sign_in and find paths start with / and have no .., ?, #, % or spaces")
 	case !loginFieldRe.MatchString(d.SignIn.UserField) || !loginFieldRe.MatchString(d.SignIn.PasswordField) || !loginFieldRe.MatchString(d.SignIn.Token):
-		return nil, errors.New("login.disable.sign_in names user_field, password_field and token: lower-case words")
+		return nil, errors.New("login.disable.sign_in names user_field, pw_field and answer_field: lower-case words")
 	case !loginFieldRe.MatchString(d.Find.Query) || !loginFieldRe.MatchString(d.Find.List) || !loginFieldRe.MatchString(d.Find.ID) || !loginFieldRe.MatchString(d.Find.Email):
 		return nil, errors.New("login.disable.find names query, list, id and email: lower-case words")
 	case len(d.Calls) == 0 || len(d.Calls) > MaxLoginDisableCalls:

@@ -304,7 +304,7 @@ login:
     OPENID_REDIRECT_URI: ${app.url}/oauth/oidc/callback
   disable:                                  # how the gateway switches a person off
     port: http
-    sign_in: { path: /api/v1/auths/signin, user_field: email, password_field: password, token: token }
+    sign_in: { path: /api/v1/auths/signin, user_field: email, pw_field: password, answer_field: token }
     find: { path: /api/v1/users/, query: query, list: users, id: id, email: email }
     calls:
       - { method: POST, path: "/api/v1/users/{id}/update", json: { role: pending } }
