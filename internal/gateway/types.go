@@ -125,6 +125,12 @@ const (
 	UploadSkipIgnored   = model.UploadSkipIgnored
 	UploadSkipSecret    = model.UploadSkipSecret
 	UploadSkipArchive   = model.UploadSkipArchive
+	UploadBodyMargin    = model.UploadBodyMargin
+	SeverityCritical    = model.SeverityCritical
+	SeverityHigh        = model.SeverityHigh
+	SeverityMedium      = model.SeverityMedium
+	SeverityLow         = model.SeverityLow
+	SeverityUnknown     = model.SeverityUnknown
 )
 
 // VulnerabilitySeverities are the severities, most severe first.
@@ -135,29 +141,3 @@ type (
 	BundleView           = model.BundleView
 	BundleSigninSettings = model.BundleSigninSettings
 )
-
-// Uploads and console-started template installs (sites_upload.go).
-type (
-	UploadSkipped          = model.UploadSkipped
-	UploadResult           = model.UploadResult
-	TemplateInstallStart   = model.TemplateInstallStart
-	TemplateInstallStarted = model.TemplateInstallStarted
-)
-
-const (
-	UploadMaxFiles      = model.UploadMaxFiles
-	UploadMaxFileBytes  = model.UploadMaxFileBytes
-	UploadMaxTotalBytes = model.UploadMaxTotalBytes
-	UploadBodyMargin    = model.UploadBodyMargin
-	UploadSkipIgnored   = model.UploadSkipIgnored
-	UploadSkipSecret    = model.UploadSkipSecret
-	UploadSkipArchive   = model.UploadSkipArchive
-	SeverityCritical    = model.SeverityCritical
-	SeverityHigh        = model.SeverityHigh
-	SeverityMedium      = model.SeverityMedium
-	SeverityLow         = model.SeverityLow
-	SeverityUnknown     = model.SeverityUnknown
-)
-
-// VulnerabilitySeverities are a scan's severities, worst first.
-var VulnerabilitySeverities = model.VulnerabilitySeverities
