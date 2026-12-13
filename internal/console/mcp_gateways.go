@@ -297,7 +297,8 @@ func (s *Server) pushIssuerAfterRegister(ctx context.Context, in Install) {
 
 // SweepIssuers is one issuer sweep: the policy of every server that
 // should have sign-in (signInInstalls) is checked and set where it
-// differs, then old MCP sign-in rows are removed.
+// differs, then old MCP sign-in rows are removed, people who left come
+// off their team's apps, and every server is sent its team's settings.
 func (s *Server) SweepIssuers(ctx context.Context) {
 	defer func() {
 		if err := s.store.PruneMCP(s.now()); err != nil {
@@ -305,6 +306,8 @@ func (s *Server) SweepIssuers(ctx context.Context) {
 		}
 		// People who left a team come off its private apps (door_members.go).
 		s.dropLeftMembers(ctx)
+		// Every server gets its team's settings again (teamsettings.go).
+		s.syncTeamSettings(ctx)
 	}()
 	ins, err := s.store.signInInstalls()
 	if err != nil {

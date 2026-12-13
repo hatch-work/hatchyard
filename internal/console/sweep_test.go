@@ -373,7 +373,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		// The server and app of a request to open an app are in its query,
 		// none here (access_requests_test.go checks another team's).
 		"GET /access/request": true, "POST /access/request": true,
-		"GET /team": true, "POST /team/invites": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
+		"GET /team": true, "POST /team/invites": true, "POST /team/settings": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 	}
 	for p, code := range w.public {
 		public[p] = code

@@ -201,6 +201,8 @@ type fakeGateway struct {
 	// for a building block (appsignin_test.go); none leaves the fields
 	// out, like a gateway older than them.
 	signIn map[string]*fakeSignIn
+	// env is the environment routes and team settings (appenv_fake_test.go).
+	env fakeEnvRoutes
 }
 
 // controlRefusal is how the fake refuses an app control: the status and,
@@ -1005,6 +1007,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		writeJSON(w, out)
 	}))
 	g.signInRoutes(mux, authed)
+	g.envRoutes(mux, authed)
 	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.hits.Add(1)
 		g.mu.Lock()

@@ -32,7 +32,18 @@
     {{end}}
   </table></div>
 </section>
-{{if .TeamAdmin}}<section class="card">
+{{if .TeamAdmin}}<section class="card" aria-labelledby="h-team-settings">
+  <h2 id="h-team-settings">Team settings</h2>
+  <form method="post" action="/team/settings" class="form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    {{range .TeamSettings}}<div class="field">
+      <label class="check"><input type="checkbox" name="{{.Name}}" value="on"{{if .On}} checked{{end}}> {{.Label}}</label>
+      <p class="help">{{.Help}}</p>
+    </div>
+    {{end}}<button type="submit" class="secondary">Save team settings</button>
+  </form>
+</section>
+<section class="card">
   <h2>Invite someone to the team</h2>
   <form method="post" action="/team/invites" class="form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">

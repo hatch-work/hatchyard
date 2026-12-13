@@ -142,6 +142,9 @@ func (s *Server) renderTeam(w http.ResponseWriter, r *http.Request, status int, 
 			panic(err)
 		}
 		p.PlanLine = fmt.Sprintf("Plan: %s · tool call history shown %d days", planName(plan), visibleDaysFor(plan))
+		if p.TeamSettings, err = s.teamSettingRows(me.TeamID); err != nil {
+			panic(err)
+		}
 		invs, err := s.store.ListTeamInvites(me.TeamID, 50)
 		if err != nil {
 			panic(err)

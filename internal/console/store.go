@@ -1129,6 +1129,7 @@ CREATE TABLE ops_tokens (
 	doorMigration,
 	appAccountsMigration,
 	appPeopleHashMigration,
+	teamSettingsMigration,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

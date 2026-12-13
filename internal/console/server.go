@@ -432,6 +432,9 @@ type Server struct {
 	// the sweep's pushes and a team admin turning sign-in on or off
 	// (mcp_signin.go), so a sweep cannot put back a policy just cleared.
 	issuerMu sync.Mutex
+	// settingsUnoffered are the servers that take no team settings yet
+	// (teamsettings.go).
+	settingsUnoffered teamSettingsUnoffered
 	// checkins is the servers' check-ins and console links (checkin.go).
 	checkins checkinState
 	// sshCA is the console's SSH certificate key and its limits
@@ -1009,6 +1012,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("POST /signout-everywhere", s.requireSignedIn(s.signOutEverywhere))
 	handle("GET /team", s.requireRole(s.teamPage, RoleAdmin, RoleDeveloper))
 	handle("POST /team/invites", s.requireRole(s.teamInvite, RoleAdmin))
+	handle("POST /team/settings", s.requireRole(s.teamSettingsSubmit, RoleAdmin))
 	handle("POST /team/invites/{id}/withdraw", s.requireRole(s.withdrawInvite, RoleAdmin))
 	handle("GET /search", s.requireSession(s.searchPage))
 	// Feature suggestions (suggest.go): any signed-in account.
@@ -1571,6 +1575,9 @@ type page struct {
 	Members   []memberRow
 	// PlanLine is the team's plan, read-only, for team admins.
 	PlanLine string
+	// TeamSettings are the team's settings, for team admins
+	// (teamsettings.go).
+	TeamSettings []teamSettingRow
 	// The account page's avatar form.
 	Avatar        Avatar
 	AvatarStyles  []avatarChoice
