@@ -189,7 +189,7 @@ func (g *Gateway) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		limit := bodyCap(r)
 		if r.ContentLength > limit {
-			over := fmt.Sprintf("the request body is over %d MiB", limit>>20)
+			over := fmt.Sprintf("the request body is over %d MiB", limit>>20) + tooLargeHint(r)
 			g.recordAnon(r, StatusRefused, over)
 			http.Error(w, over, http.StatusRequestEntityTooLarge)
 			return

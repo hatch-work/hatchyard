@@ -28,9 +28,6 @@ import (
 	"net/http"
 )
 
-// MultipartType is the media type of an upload's body.
-const MultipartType = "multipart/form-data"
-
 // Form is a read multipart upload: its text parts and its files.
 type Form struct {
 	Fields map[string]string

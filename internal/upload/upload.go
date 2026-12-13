@@ -25,6 +25,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"iter"
 	"regexp"
 	"slices"
 	"sort"
@@ -33,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
+	"golang.org/x/text/unicode/norm"
 )
 
 // File is one file as an AI sends it: its path, its content, and the
@@ -120,19 +122,49 @@ func CheckPath(p string) error {
 		return fmt.Errorf("%s: the path is more than %d parts deep", Show(p), MaxDepth)
 	}
 	for _, s := range parts {
-		switch s {
-		case "":
+		switch {
+		case s == "":
 			return fmt.Errorf("%s: the path has an empty part (// or a / at an end)", Show(p))
-		case ".", "..":
+		case s == "." || s == "..":
 			return fmt.Errorf("%s: the path may not hold . or .. parts", Show(p))
+		case strings.HasSuffix(s, ".") || strings.HasSuffix(s, " "):
+			return fmt.Errorf("%s: a file or folder name may not end in a dot or a space, which Git refuses; rename it", Show(p))
+		case shortNameRe.MatchString(s):
+			return fmt.Errorf("%s: %s looks like a Windows short name (such as GIT~1), which Git refuses; rename it", Show(p), Show(s))
+		case gitStreamRe.MatchString(s):
+			return fmt.Errorf("%s: %s is another name for Git's own folder, which Git refuses; leave it out", Show(p), Show(s))
 		}
 	}
 	return nil
 }
 
+// shortNameRe matches a Windows 8.3 short name, such as GIT~1 or
+// PROGRA~2.TXT; gitStreamRe a name Windows reads as Git's folder, such as
+// .git::$INDEX_ALLOCATION. Git refuses both (core.protectNTFS).
+var (
+	shortNameRe = regexp.MustCompile(`^[^~]{0,6}~[0-9]+(\.[^.]{0,3})?$`)
+	gitStreamRe = regexp.MustCompile(`(?i)^\.git:`)
+)
+
+// sameKey is the key two paths that are the same file on a computer that
+// ignores case and Unicode's composed and decomposed forms share.
+func sameKey(p string) string { return strings.ToLower(norm.NFC.String(p)) }
+
 // hasFold reports whether list holds s, in any case.
 func hasFold(list []string, s string) bool {
 	return slices.ContainsFunc(list, func(x string) bool { return strings.EqualFold(x, s) })
+}
+
+// Folders yields the folders p is in, outermost first: a/b/c.txt gives a,
+// then a/b.
+func Folders(p string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for i := range len(p) {
+			if p[i] == '/' && !yield(p[:i]) {
+				return
+			}
+		}
+	}
 }
 
 // baseName is the last part of a path.
@@ -162,19 +194,48 @@ func Ignored(path string) bool {
 	return ok
 }
 
+// IgnoredEntry is how a skipped list names the ignored file at path: its
+// ignored folder, with a / at its end (node_modules/), or the file itself
+// (.DS_Store). ok is false when path is not ignored.
+func IgnoredEntry(path string) (entry string, ok bool) { return ignoredPart(path) }
+
 // isEnvFile reports whether the file at p is a .env file or a variant.
 func isEnvFile(p string) bool {
 	name := strings.ToLower(baseName(p))
-	return name == EnvFile || strings.HasPrefix(name, EnvFilePrefix)
+	return hasFold(EnvFileNames, name) || strings.HasSuffix(name, EnvFileSuffix) || hasPrefixFold(EnvFilePrefixes, name)
+}
+
+// hasPrefixFold reports whether name, lower case, begins with one of
+// list, in any case.
+func hasPrefixFold(list []string, name string) bool {
+	return slices.ContainsFunc(list, func(s string) bool { return strings.HasPrefix(name, strings.ToLower(s)) })
 }
 
 // IsSecret reports whether the file at p must never be committed: a .env
-// file, or a name SecretNames, SecretPrefixes or SecretSuffixes match.
+// file, or a name SecretNames, SecretPrefixes (but not a public key) or
+// SecretSuffixes match.
 func IsSecret(p string) bool {
 	name := strings.ToLower(baseName(p))
 	return isEnvFile(p) || hasFold(SecretNames, name) ||
-		slices.ContainsFunc(SecretPrefixes, func(s string) bool { return strings.HasPrefix(name, strings.ToLower(s)) }) ||
+		hasPrefixFold(SecretPrefixes, name) && !strings.HasSuffix(name, PublicKeySuffix) ||
 		slices.ContainsFunc(SecretSuffixes, func(s string) bool { return strings.HasSuffix(name, strings.ToLower(s)) })
+}
+
+// SecretPatterns are the names IsSecret matches, as the docs and the
+// tools' descriptions write them: .env, .env.*, *.env, id_rsa*, *.pem.
+func SecretPatterns() []string {
+	out := slices.Clone(EnvFileNames)
+	for _, p := range EnvFilePrefixes {
+		out = append(out, p+"*")
+	}
+	out = append(out, "*"+EnvFileSuffix)
+	for _, p := range SecretPrefixes {
+		out = append(out, p+"*")
+	}
+	for _, s := range SecretSuffixes {
+		out = append(out, "*"+s)
+	}
+	return append(out, SecretNames...)
 }
 
 // IsArchive reports whether data begins as an archive does
@@ -247,12 +308,12 @@ func (b *builder) begin(p string) (ignored bool, err error) {
 		}
 		return true, nil
 	}
-	low := strings.ToLower(p)
+	low := sameKey(p)
 	if prev, ok := b.lower[low]; ok {
 		if prev == p {
 			return false, fmt.Errorf("%s: the file is in the upload twice", Show(p))
 		}
-		return false, fmt.Errorf("%s: %s is in the upload too, and the two differ only by upper and lower case; keep one", Show(p), Show(prev))
+		return false, fmt.Errorf("%s: %s is in the upload too, and the two differ only by upper and lower case or by how an accent is written; keep one", Show(p), Show(prev))
 	}
 	if len(b.lower) >= MaxFiles {
 		return false, fmt.Errorf("%s: an upload may hold at most %d files", Show(p), MaxFiles)
@@ -297,6 +358,13 @@ func (b *builder) finish(strip bool) (*Set, error) {
 	sort.Slice(b.files, func(i, j int) bool { return b.files[i].Path < b.files[j].Path })
 	sort.Slice(b.skipped, func(i, j int) bool { return b.skipped[i].Path < b.skipped[j].Path })
 	s := &Set{Files: b.files, Skipped: b.skipped, Bytes: b.total}
+	for _, f := range s.Files {
+		for dir := range Folders(f.Path) {
+			if s.Has(dir) {
+				return nil, fmt.Errorf("%s is a file in the upload, and a folder of %s too; one name cannot be both, so rename one", Show(dir), Show(f.Path))
+			}
+		}
+	}
 	if s.Skipped == nil {
 		s.Skipped = []Skipped{}
 	}

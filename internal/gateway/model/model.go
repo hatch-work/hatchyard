@@ -873,6 +873,18 @@ const (
 	// UploadMaxTotalBytes for its part headers, its paths, and the files
 	// it skips.
 	UploadBodyMargin = 4 << 20
+	// UploadMaxPathBytes is the longest path a file may have, in bytes.
+	UploadMaxPathBytes = 255
+	// UploadMaxPathDepth is the most parts (folders and the file's own
+	// name) a path may have.
+	UploadMaxPathDepth = 20
+)
+
+// The prefixes of an app's CreatedBy and an install's RequestedBy: then a
+// key's name (an AI over MCP), or a console member.
+const (
+	RequestedByMCP     = "mcp:"
+	RequestedByConsole = "console:"
 )
 
 // The reasons an uploaded file is skipped (UploadSkipped.Reason).

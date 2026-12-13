@@ -48,7 +48,7 @@ func templateInstallTool(g *Gateway) Tool {
 			"To use a website's files the team has but no repository (someone without Git), give the website template files instead: " +
 			uploadFilesHelp + " " +
 			"They become the first commit of the install's new repository (its history starts there); build files are added only where missing, so a Dockerfile of the upload's own wins. " +
-			"files cannot go with source_repo. Replace the files later with sites.upload. " +
+			"files cannot go with source_repo. Like any install, one with files or source_repo needs only templates:deploy. Replace the files later with sites.upload, once the install runs. " +
 			"A template that needs a credential from the team's vault, " +
 			"or a building block that is not installed, is refused with what a person must do first. Remove an install with apps.remove. " +
 			"Calling it again (without files) for an install that stopped on a failed step tries again from that step.",
@@ -71,7 +71,7 @@ func templateInstallTool(g *Gateway) Tool {
 			defer clear(in.Inputs)
 			c := ctxOf(ctx)
 			keyName := mcpKeyName(c)
-			ask := installAsk{keyName: keyName, template: in.Template, name: in.Name, inputs: in.Inputs, createdBy: "mcp:" + keyName}
+			ask := installAsk{keyName: keyName, template: in.Template, name: in.Name, inputs: in.Inputs, createdBy: RequestedByMCP + keyName}
 			if in.Files != nil {
 				set, err := upload.FromFiles(in.Files)
 				if err != nil {
@@ -157,9 +157,9 @@ func (g *Gateway) startTemplateInstall(ctx context.Context, ask installAsk) (ins
 	if a, err := g.AppByName(ctx, name); err == nil {
 		run, rerr := g.loadRun(a.ID)
 		if rerr != nil {
-			return installStarted{}, rerr
+			return installStarted{}, asServerError("the install's record could not be read", rerr)
 		}
-		if a.Template != t.Name || run == nil || run.Action != "install" || run.State != runFailed {
+		if a.Template != t.Name || run == nil || run.Action != runInstall || run.State != runFailed {
 			return installStarted{}, refuse(http.StatusConflict, "an app named %s already exists; choose another name", name)
 		}
 		if srcRepo != "" {
@@ -172,18 +172,18 @@ func (g *Gateway) startTemplateInstall(ctx context.Context, ask installAsk) (ins
 		}
 		for _, n := range sortedKeys(values) {
 			if err := g.PutAppCredential(ctx, keyName, a.ID, TemplateInputNeed+"."+n, []byte(values[n])); err != nil {
-				return installStarted{}, err
+				return installStarted{}, asServerError("the install's settings could not be saved", err)
 			}
 		}
 		run.Key = keyName
 		if err := g.retryRun(run); err != nil {
-			return installStarted{}, err
+			return installStarted{}, asServerError("the install could not be started again", err)
 		}
 		g.kickTemplates()
 		g.audit(ctx, keyName, TemplatesInstallTool, fmt.Sprintf(`{"app":%q,"name":%q,"template":%q,"again":true}`, a.ID, a.Name, t.Name), StatusOK, "")
 		return started(a.ID, "The install starts again from the step that failed. Follow it with apps.get.", nil)
 	} else if !isNotFound(err) {
-		return installStarted{}, err
+		return installStarted{}, asServerError("the apps could not be read", err)
 	}
 	if srcRepo != "" {
 		if _, ok := g.Tool("gitea.repo_migrate"); !ok {
@@ -201,13 +201,19 @@ func (g *Gateway) startTemplateInstall(ctx context.Context, ask installAsk) (ins
 	if err != nil {
 		return installStarted{}, g.toolCapacity(ctx, keyName, name, err)
 	}
+	// undo takes back what this call made: the app, and the repository
+	// of its upload once committed.
+	var uploadRepo *templates.RepoStep
 	undo := func(err error) (installStarted, error) {
+		if uploadRepo != nil {
+			g.removeUploadRepo(ctx, keyName, uploadRepo, a.ID)
+		}
 		_ = g.DeleteApp(context.WithoutCancel(ctx), keyName, a.ID)
 		return installStarted{}, err
 	}
 	for _, n := range sortedKeys(values) {
 		if err := g.PutAppCredential(ctx, keyName, a.ID, TemplateInputNeed+"."+n, []byte(values[n])); err != nil {
-			return undo(err)
+			return undo(asServerError("the install's settings could not be saved", err))
 		}
 	}
 	var uploaded *UploadResult
@@ -217,14 +223,15 @@ func (g *Gateway) startTemplateInstall(ctx context.Context, ask installAsk) (ins
 		if err != nil {
 			return undo(err)
 		}
+		uploadRepo = st.Repo
 		st.UseUpload(sha)
 		r := ask.upload.Result(st.Repo.Org+"/"+st.Repo.Name, sha)
 		uploaded = &r
 	}
 	now := g.now().UTC()
-	run := &templateRun{App: a.ID, Key: keyName, Action: "install", Plan: p, Steps: installRunSteps(p), State: runRunning, Started: now}
+	run := &templateRun{App: a.ID, Key: keyName, Action: runInstall, Plan: p, Steps: installRunSteps(p), State: runRunning, Started: now}
 	if err := g.saveRun(run); err != nil {
-		return undo(fmt.Errorf("the install could not be recorded: %w", err))
+		return undo(asServerError("the install could not be recorded", err))
 	}
 	g.kickTemplates()
 	msg := "The install has started: it prepares the install's space on the server, then its ArgoCD application and its repository, whose push builds and releases it. It takes a few minutes; follow it with apps.get."
@@ -498,7 +505,7 @@ func (g *Gateway) removeTemplateApp(ctx context.Context, keyName string, a App, 
 		return nil, err
 	}
 	if run != nil && run.State == runRunning {
-		if run.Action == "remove" {
+		if run.Action == runRemove {
 			return g.templateAnswer(ctx, a.ID, "The remove is already running. Follow it with apps.get.", nil)
 		}
 		return nil, refuseFor(ReasonBusy, http.StatusConflict, "%s is still being installed. Remove it once the install has finished or stopped.", a.Name)
@@ -511,7 +518,7 @@ func (g *Gateway) removeTemplateApp(ctx context.Context, keyName string, a App, 
 	if a.State == "removed" && (!a.DataKept || !purge) {
 		return nil, refuse(http.StatusConflict, "%s is already removed", a.Name)
 	}
-	next := &templateRun{App: a.ID, Key: keyName, Action: "remove", Purge: purge, Plan: run.Plan, Steps: removeRunSteps(purge), State: runRunning, Started: g.now().UTC()}
+	next := &templateRun{App: a.ID, Key: keyName, Action: runRemove, Purge: purge, Plan: run.Plan, Steps: removeRunSteps(purge), State: runRunning, Started: g.now().UTC()}
 	if err := g.saveRun(next); err != nil {
 		return nil, fmt.Errorf("the remove could not be recorded: %w", err)
 	}

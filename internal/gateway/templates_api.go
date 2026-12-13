@@ -18,6 +18,7 @@ package gateway
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -53,6 +54,16 @@ func bodyCap(r *http.Request) int64 {
 	return MaxRequestBody
 }
 
+// tooLargeHint ends the refusal of an upload's body that is over its cap
+// with what to do; "" for other routes. Everything sent counts toward the
+// cap, files dropped by name too, so they must not be sent at all.
+func tooLargeHint(r *http.Request) string {
+	if !uploadRoutes[r.Method+" "+r.URL.Path] {
+		return ""
+	}
+	return fmt.Sprintf("; files ignored by name (%s) are not sent by Hatchyard's tools; remove %s before uploading", strings.Join(upload.IgnoredNames, ", "), strings.Join(upload.IgnoredNames[:2], " and "))
+}
+
 func (g *Gateway) registerTemplateRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+TemplatesInstallPath, g.apiTemplateInstall)
 	mux.HandleFunc("POST "+TemplatesInstallFilesPath, g.apiTemplateInstallFiles)
@@ -67,7 +78,7 @@ func consoleAsk(r *http.Request, template, name, requestedBy string, inputs map[
 	if who == "" {
 		who = key.Name
 	}
-	return installAsk{keyName: key.Name, template: template, name: name, inputs: inputs, createdBy: "console:" + who, by: uploadByMember(who)}
+	return installAsk{keyName: key.Name, template: template, name: name, inputs: inputs, createdBy: RequestedByConsole + who, by: uploadByMember(who)}
 }
 
 // writeInstallStarted answers a started install.
@@ -122,11 +133,11 @@ func (g *Gateway) readUpload(w http.ResponseWriter, r *http.Request, field func(
 	form, err = upload.ReadMultipart(r.Body, r.Header.Get("Content-Type"), field)
 	if err != nil {
 		done()
-		status := http.StatusBadRequest
+		status, msg := http.StatusBadRequest, err.Error()
 		if upload.TooLarge(err) {
-			status = http.StatusRequestEntityTooLarge
+			status, msg = http.StatusRequestEntityTooLarge, msg+tooLargeHint(r)
 		}
-		writeError(w, status, err.Error())
+		writeError(w, status, msg)
 		return nil, nil, false
 	}
 	return form, done, true

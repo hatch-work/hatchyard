@@ -157,7 +157,7 @@ func TestTemplatesInstallUploadResumes(t *testing.T) {
 	f.mu.Unlock()
 	// The gateway restarted after the build files' commit, before the step
 	// recorded it.
-	sp := &templateStep{Kind: stepRepo, Ref: "files:" + rs.Upload}
+	sp := &templateStep{Kind: stepRepo, Ref: refFiles + rs.Upload}
 	res := h.g.stepUploadRepo(ctx, run, sp, rs)
 	if res.state != runDone || res.ref != head {
 		t.Fatalf("resumed: %+v", res)
@@ -205,8 +205,8 @@ func TestTemplatesInstallUploadRefusals(t *testing.T) {
 }
 
 // sites.upload replaces the site's files: what the upload lacks is
-// deleted, Hatchyard's deploy/ and .hatchyard/ stay, and the build files
-// stay while the upload has no Dockerfile of its own.
+// deleted, Hatchyard's deploy/ and .hatchyard/ stay, and an upload
+// without a Dockerfile of its own gets the template's.
 func TestSitesUploadReplacesFiles(t *testing.T) {
 	h, f := templateHarness(t)
 	fb := &fakeBuilds{f: f, webhook: true, result: "succeeded"}
@@ -278,13 +278,25 @@ func TestSitesUploadReplacesFiles(t *testing.T) {
 	}
 	f.mu.Unlock()
 
-	// Without one again: the site's Dockerfile stays.
+	// Without one again: the upload replaces the files, so the template's
+	// Dockerfile and .dockerignore take the place of the custom one.
 	_, text, isErr = upload1([]map[string]any{{"path": "index.html", "content": "y"}}, nil)
 	f.mu.Lock()
 	files = f.files["yard/site"]
-	if isErr || string(files["Dockerfile"]) != "FROM ours" {
+	if isErr || !strings.Contains(string(files["Dockerfile"]), "chainguard/nginx") || files[".dockerignore"] == nil {
 		f.mu.Unlock()
-		t.Fatalf("Dockerfile kept: %s %v", text, keysOf(files))
+		t.Fatalf("the template's Dockerfile: %s %v", text, keysOf(files))
+	}
+	f.mu.Unlock()
+
+	// A dockerfile in another case is the upload's own: the template's is
+	// not added next to it.
+	_, text, isErr = upload1([]map[string]any{{"path": "dockerfile", "content": "FROM lower"}, {"path": "index.html", "content": "y"}}, nil)
+	f.mu.Lock()
+	files = f.files["yard/site"]
+	if isErr || string(files["dockerfile"]) != "FROM lower" || files["Dockerfile"] != nil || files[".dockerignore"] != nil {
+		f.mu.Unlock()
+		t.Fatalf("a lower-case dockerfile: %s %v", text, keysOf(files))
 	}
 	f.mu.Unlock()
 

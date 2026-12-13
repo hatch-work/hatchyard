@@ -17,16 +17,10 @@ func TestDocsSayTheCaps(t *testing.T) {
 		text := strings.Join(strings.Fields(string(data)), " ")
 		want := []string{
 			fmt.Sprintf("%d files", MaxFiles), fmt.Sprintf("%d MB a file", MaxFileBytes>>20), fmt.Sprintf("%d MB in all", MaxTotalBytes>>20),
-			fmt.Sprintf("%d bytes", MaxPathBytes), fmt.Sprintf("%d levels deep", MaxDepth), EnvFile, EnvFilePrefix,
+			fmt.Sprintf("%d bytes", MaxPathBytes), fmt.Sprintf("%d levels deep", MaxDepth), PublicKeySuffix,
 		}
 		want = append(want, IgnoredNames...)
-		want = append(want, SecretNames...)
-		for _, p := range SecretPrefixes {
-			want = append(want, p+"*")
-		}
-		for _, s := range SecretSuffixes {
-			want = append(want, "*"+s)
-		}
+		want = append(want, SecretPatterns()...)
 		for _, w := range want {
 			if !strings.Contains(text, w) {
 				t.Errorf("%s does not say %q", doc, w)

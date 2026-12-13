@@ -114,6 +114,10 @@ const (
 	UploadMaxFiles      = model.UploadMaxFiles
 	UploadMaxFileBytes  = model.UploadMaxFileBytes
 	UploadMaxTotalBytes = model.UploadMaxTotalBytes
+	UploadMaxPathBytes  = model.UploadMaxPathBytes
+	UploadMaxPathDepth  = model.UploadMaxPathDepth
+	RequestedByMCP      = model.RequestedByMCP
+	RequestedByConsole  = model.RequestedByConsole
 	UploadSkipIgnored   = model.UploadSkipIgnored
 	UploadSkipSecret    = model.UploadSkipSecret
 	UploadSkipArchive   = model.UploadSkipArchive

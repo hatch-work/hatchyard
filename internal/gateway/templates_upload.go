@@ -17,13 +17,14 @@ package gateway
 // are the same as a starter's.
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/hatch-work/hatchyard/internal/templates"
@@ -36,17 +37,35 @@ import (
 type uploadGate struct {
 	once sync.Once
 	ch   chan struct{}
+	// wait is how long take waits for a slot: uploadSlotWait when zero.
+	// Tests set it.
+	wait time.Duration
 }
 
-// take waits for a slot until ctx ends; done gives it back.
+// take waits for a slot, up to its wait or until ctx ends; done gives it
+// back.
 func (u *uploadGate) take(ctx context.Context) (done func(), err error) {
 	u.once.Do(func() { u.ch = make(chan struct{}, uploadSlots) })
+	wait := time.NewTimer(cmp.Or(u.wait, uploadSlotWait))
+	defer wait.Stop()
 	select {
 	case u.ch <- struct{}{}:
 		return func() { <-u.ch }, nil
+	case <-wait.C:
 	case <-ctx.Done():
-		return nil, refuse(http.StatusServiceUnavailable, "other uploads are being saved just now; try again in a minute")
 	}
+	return nil, refuse(http.StatusServiceUnavailable, "the server is taking %d other uploads; try again in a minute", uploadSlots)
+}
+
+// asServerError is err when it is a refusal already, else a refusal with
+// status 500 that says, in plain words, what failed on the server: a
+// store's error is not the caller's to fix, and its text is not shown.
+func asServerError(what string, err error) error {
+	var qe *queueError
+	if errors.As(err, &qe) {
+		return err
+	}
+	return refuse(http.StatusInternalServerError, "%s just now; try again in a minute", what)
 }
 
 // uploadCommit is who an upload's commit names: its message and its
@@ -105,33 +124,93 @@ func createOps(set *upload.Set) []map[string]any {
 }
 
 // commitInstallUpload makes the install's repository and commits the
-// upload as its first commit on main, before its build files. A
-// repository of that name this install made already (a call that failed
-// after making it) is used if it is still empty. It answers the commit.
+// upload as its first commit on main, before its build files. It answers
+// the commit. When the commit fails, the repository this call made is
+// deleted again, so a new try with the same name works.
 func (g *Gateway) commitInstallUpload(ctx context.Context, keyName string, rs *templates.RepoStep, template, appID string, set *upload.Set, by uploadCommit) (string, error) {
 	full := rs.Org + "/" + rs.Name
 	_, err := g.runTool(ctx, keyName, "gitea.create_org_repo", map[string]any{"org": rs.Org,
 		"body": map[string]any{"name": rs.Name, "private": true, "auto_init": false, "default_branch": templates.SiteBranch,
-			"description": importDescription("", template, appID, true)}})
+			"description": uploadDescription(template, appID, true)}})
 	if err != nil {
-		cur, gerr := g.runTool(ctx, keyName, "gitea.repo_get", map[string]any{"owner": rs.Org, "repo": rs.Name})
-		if gerr != nil || !strings.Contains(strOf(cur, "description"), repoMarker(appID)) || cur["empty"] != true {
-			if gerr == nil {
-				return "", refuse(http.StatusConflict, "Gitea already has a repository called %s, so the upload was not saved; choose another name", full)
-			}
-			return "", fmt.Errorf("Gitea did not create the repository %s, so the upload was not saved: %s", full, sentenceOf(err))
+		if _, gerr := g.runTool(ctx, keyName, "gitea.repo_get", map[string]any{"owner": rs.Org, "repo": rs.Name}); gerr == nil {
+			return "", refuse(http.StatusConflict, "Gitea already has a repository called %s, so the upload was not saved; choose another name", full)
 		}
+		return "", refuse(http.StatusBadGateway, "Gitea did not create the repository %s, so the upload was not saved: %s", full, sentenceOf(err))
 	}
-	out, err := g.runTool(ctx, keyName, "gitea.repo_change_files", map[string]any{"owner": rs.Org, "repo": rs.Name,
-		"body": map[string]any{"files": createOps(set), "branch": templates.SiteBranch, "message": by.message, "author": by.author, "committer": by.author}})
+	sha, err := g.commitFiles(ctx, keyName, rs.Org, rs.Name, templates.SiteBranch, "", createOps(set), by)
 	if err != nil {
-		return "", fmt.Errorf("Gitea did not take the upload, so it was not saved: %s", sentenceOf(err))
-	}
-	sha := commitOf(out, "sha")
-	if sha == "" {
-		return "", errors.New("Gitea took the upload but did not say which commit it made")
+		g.removeUploadRepo(ctx, keyName, rs, appID)
+		return "", refuse(http.StatusBadGateway, "Gitea did not take the upload, so it was not saved: %s", sentenceOf(err))
 	}
 	return sha, nil
+}
+
+// removeUploadRepo deletes the repository commitInstallUpload made for
+// the install appID when its upload could not be committed: only when its
+// description still carries both this install's mark and the copying
+// mark, so it is the one this call made and nothing else.
+func (g *Gateway) removeUploadRepo(ctx context.Context, keyName string, rs *templates.RepoStep, appID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadCheckWait)
+	defer cancel()
+	cur, err := g.runTool(ctx, keyName, "gitea.repo_get", map[string]any{"owner": rs.Org, "repo": rs.Name})
+	if err != nil {
+		return
+	}
+	desc := strOf(cur, "description")
+	if !strings.Contains(desc, repoMarker(appID)) || !strings.Contains(desc, templates.CopyingMarker) {
+		return
+	}
+	if _, err := g.runTool(ctx, keyName, "gitea.repo_delete", map[string]any{"owner": rs.Org, "repo": rs.Name}); err != nil {
+		g.templateLog().WarnContext(ctx, "uploads: the repository of a failed upload could not be deleted", "repo", rs.Org+"/"+rs.Name, "err", err.Error())
+	}
+}
+
+// commitFiles commits ops on branch of org/repo as by, on top of base
+// (the branch's head when the ops were made; "" for an empty repository's
+// first commit), and answers the commit. Gitea's answer may be lost while
+// the commit is saved: it lists every file, which can be over the
+// gateway's answer cap (MaxUpstreamBody), or it comes after the wait. So
+// on any failure the branch is read back (committedOnto), and a head that
+// is this commit counts as success.
+func (g *Gateway) commitFiles(ctx context.Context, keyName, org, repo, branch, base string, ops []map[string]any, by uploadCommit) (string, error) {
+	out, err := g.runToolWait(ctx, keyName, "gitea.repo_change_files", map[string]any{"owner": org, "repo": repo,
+		"body": map[string]any{"files": ops, "branch": branch, "message": by.message, "author": by.author, "committer": by.author}}, uploadCommitWait)
+	if err == nil {
+		if sha := commitOf(out, "sha"); sha != "" {
+			return sha, nil
+		}
+		err = errors.New("Gitea did not say which commit it made")
+	}
+	if sha, ok := g.committedOnto(ctx, keyName, org, repo, branch, base, by.message); ok {
+		return sha, nil
+	}
+	return "", err
+}
+
+// committedOnto answers branch's head when it is a commit with message
+// whose only parent is base (or with no parent, when base is ""): the
+// commit commitFiles asked for.
+func (g *Gateway) committedOnto(ctx context.Context, keyName, org, repo, branch, base, message string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadCheckWait)
+	defer cancel()
+	head, msg, err := g.branchHead(ctx, keyName, &templates.RepoStep{Org: org, Name: repo}, branch)
+	if err != nil || head == "" || head == base || strings.TrimSpace(msg) != strings.TrimSpace(message) {
+		return "", false
+	}
+	c, err := g.runTool(ctx, keyName, "gitea.repo_get_single_commit", map[string]any{"owner": org, "repo": repo, "sha": head})
+	if err != nil {
+		return "", false
+	}
+	parents, _ := c["parents"].([]any)
+	if base == "" {
+		return head, len(parents) == 0
+	}
+	if len(parents) != 1 {
+		return "", false
+	}
+	p, _ := parents[0].(map[string]any)
+	return head, strOf(p, "sha") == base
 }
 
 // stepUploadRepo adds the files the upload lacks on top of its commit,
@@ -148,13 +227,13 @@ func (g *Gateway) stepUploadRepo(ctx context.Context, run *templateRun, sp *temp
 		if err != nil {
 			return runResult{state: runRunning, detail: "Gitea could not be read just now; trying again."}
 		}
-		sp.Ref = "files:" + rs.Upload
+		sp.Ref = refFiles + rs.Upload
 		if err := g.saveRun(run); err != nil {
 			return runResult{state: runRunning, ref: sp.Ref, detail: sp.Detail}
 		}
 		fallthrough
-	case strings.HasPrefix(sp.Ref, "files:"):
-		return g.addImportFiles(ctx, run, sp, rs, templates.SiteBranch, strings.TrimPrefix(sp.Ref, "files:"))
+	case strings.HasPrefix(sp.Ref, refFiles):
+		return g.addImportFiles(ctx, run, sp, rs, templates.SiteBranch, strings.TrimPrefix(sp.Ref, refFiles))
 	}
 	return runResult{state: runDone, ref: sp.Ref, detail: "Your files are in " + full + "."}
 }

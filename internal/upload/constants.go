@@ -18,10 +18,10 @@ const (
 	// decoding.
 	MaxTotalBytes = model.UploadMaxTotalBytes
 	// MaxPathBytes is the longest path, in bytes.
-	MaxPathBytes = 255
+	MaxPathBytes = model.UploadMaxPathBytes
 	// MaxDepth is the most parts (folders and the file's own name) a path
 	// may have.
-	MaxDepth = 20
+	MaxDepth = model.UploadMaxPathDepth
 	// MaxEnvKeys is the most setting names reported from .env files.
 	MaxEnvKeys = 200
 	// MaxEnvKeyLen is the longest setting name reported.
@@ -44,6 +44,9 @@ const (
 	// MaxBody is the most a multipart body may hold.
 	MaxBody = MaxTotalBytes + BodyMargin
 )
+
+// MultipartType is the media type of an upload's body.
+const MultipartType = "multipart/form-data"
 
 // The part names of a multipart upload.
 const (
@@ -78,21 +81,34 @@ const (
 // is ignored (Ignored).
 var IgnoredNames = []string{".git", "node_modules", "__MACOSX", ".DS_Store"}
 
-// EnvFile is the .env file's name; EnvFilePrefix begins the names of its
-// variants (.env.local, .env.production). Both are secret, and the names
-// of their settings are reported.
+// EnvFile is the .env file's name. EnvFileNames, EnvFilePrefixes and
+// EnvFileSuffix match (any case) it and its variants (.envrc, .env.local,
+// .env-prod, .env_dev, prod.env). All are secret, and the names of their
+// settings are reported.
 const (
 	EnvFile       = ".env"
-	EnvFilePrefix = ".env."
+	EnvFileSuffix = ".env"
+)
+
+// EnvFileNames and EnvFilePrefixes: see EnvFile.
+var (
+	EnvFileNames    = []string{EnvFile, ".envrc"}
+	EnvFilePrefixes = []string{".env.", ".env-", ".env_"}
 )
 
 // SecretNames, SecretPrefixes and SecretSuffixes match (any case) the
-// names of files that are never committed, besides the .env files.
+// names of files that are never committed, besides the .env files. A
+// name SecretPrefixes matches is not secret when it ends in
+// PublicKeySuffix: id_rsa is, id_rsa.pub is not.
 var (
-	SecretNames    = []string{".npmrc", ".netrc"}
-	SecretPrefixes = []string{"id_rsa", "id_ed25519"}
-	SecretSuffixes = []string{".pem", ".key", ".p12", ".pfx"}
+	SecretNames = []string{".npmrc", ".netrc", ".git-credentials", ".pgpass", ".htpasswd",
+		"credentials.json", "secrets.json"}
+	SecretPrefixes = []string{"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
+	SecretSuffixes = []string{".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore", ".kdbx"}
 )
+
+// PublicKeySuffix ends a public key's name, which is not secret.
+const PublicKeySuffix = ".pub"
 
 // ArchiveMagic are the first bytes of the archives that are never
 // expanded: zip (three forms), gzip, 7z, rar and xz.

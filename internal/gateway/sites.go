@@ -257,7 +257,7 @@ func checkSitePath(p string) error {
 // install's ArgoCD project would refuse (templates.DeployKindAllowed),
 // first of all an Ingress.
 func checkDeployFile(p string, data []byte) error {
-	if !strings.HasPrefix(p, "deploy/") {
+	if !strings.HasPrefix(p, templates.DeployFolder) {
 		return nil
 	}
 	if ext := strings.ToLower(path.Ext(p)); ext != ".yaml" && ext != ".yml" && ext != ".json" {
@@ -413,9 +413,6 @@ func (g *Gateway) sitesPublish(ctx context.Context, name string, changes []siteC
 	return json.Marshal(ans)
 }
 
-// publishTools are the tools sites.publish calls.
-var publishTools = []string{"gitea.repo_get", "gitea.repo_get_contents", "gitea.repo_change_files", "builds.list", "builds.start", "builds.wait", "builds.get"}
-
 // siteApp is the app called name, or the app whose id name is, as a site
 // is found by.
 func (g *Gateway) siteApp(ctx context.Context, name string) (App, error) {
@@ -424,7 +421,7 @@ func (g *Gateway) siteApp(ctx context.Context, name string) (App, error) {
 		if isNotFound(err) {
 			return App{}, refuse(http.StatusNotFound, "there is no app with the id %s", name)
 		}
-		return a, err
+		return a, appReadError(err)
 	}
 	if err := CheckAppName(name); err != nil {
 		return App{}, refuse(http.StatusBadRequest, "there is no site called %q: find the name with apps.list or hatchyard.where", name)
@@ -433,7 +430,15 @@ func (g *Gateway) siteApp(ctx context.Context, name string) (App, error) {
 	if isNotFound(err) {
 		return App{}, refuse(http.StatusNotFound, "there is no app called %s: find the name with apps.list or hatchyard.where", name)
 	}
-	return a, err
+	return a, appReadError(err)
+}
+
+// appReadError is the refusal of a failed read of the apps, or nil.
+func appReadError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return asServerError("the apps could not be read", err)
 }
 
 // site is where a site's code lives: its template, its repository and
@@ -463,6 +468,15 @@ func (g *Gateway) siteOf(ctx context.Context, keyName string, a App, need []stri
 	if a.State == "removed" || a.State == "removing" {
 		return site{}, refuse(http.StatusConflict, "%s is removed", a.Name)
 	}
+	// A commit while the install still makes the repository, or before
+	// its first build, would race the install's own steps.
+	run, err := g.loadRun(a.ID)
+	if err != nil {
+		return site{}, asServerError("the setup of "+a.Name+" could not be read", err)
+	}
+	if run != nil && run.Action == runInstall && run.State != runDone {
+		return site{}, refuse(http.StatusConflict, "the site is still being set up; try again when apps.get shows it running")
+	}
 	t, err := g.template(a.Template)
 	if err != nil {
 		return site{}, err
@@ -473,7 +487,7 @@ func (g *Gateway) siteOf(ctx context.Context, keyName string, a App, need []stri
 	}
 	repo, err := g.runTool(ctx, keyName, "gitea.repo_get", map[string]any{"owner": tg.org, "repo": tg.repo})
 	if err != nil {
-		return site{}, fmt.Errorf("the repository %s could not be read from Gitea: %s", tg.full(), strings.TrimSuffix(sentenceOf(err), "."))
+		return site{}, refuse(http.StatusBadGateway, "the repository %s could not be read from Gitea: %s", tg.full(), strings.TrimSuffix(sentenceOf(err), "."))
 	}
 	branch, _ := repo["default_branch"].(string)
 	if branch == "" {
@@ -492,13 +506,13 @@ func commitAuthor(name string) map[string]any {
 		}
 		return '-'
 	}, strings.ToLower(name))
-	if len(local) > maxUploadMember {
-		local = local[:maxUploadMember]
+	if len(local) > maxCommitAuthor {
+		local = local[:maxCommitAuthor]
 	}
 	if local == "" {
-		local = "ai"
+		local = commitAuthorDefault
 	}
-	return map[string]any{"name": name, "email": local + "@hatchyard.invalid"}
+	return map[string]any{"name": name, "email": local + commitAuthorDomain}
 }
 
 // siteOps are the Gitea file operations of the changes: an update or a

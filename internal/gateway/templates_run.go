@@ -65,6 +65,12 @@ const (
 	runFailed  = "failed"
 )
 
+// The runs' actions (templateRun.Action).
+const (
+	runInstall = "install"
+	runRemove  = "remove"
+)
+
 // The steps (templateStep.Kind).
 const (
 	stepCluster   = "cluster"
@@ -284,7 +290,7 @@ func (g *Gateway) loadRun(id string) (*templateRun, error) {
 
 func (g *Gateway) finishRun(ctx context.Context, run *templateRun) {
 	run.State = runDone
-	if run.Action == "install" && run.Plan != nil && run.Plan.Done != "" {
+	if run.Action == runInstall && run.Plan != nil && run.Plan.Done != "" {
 		run.Detail = run.Plan.Done
 	}
 	if err := g.saveRun(run); err != nil {
@@ -507,7 +513,7 @@ func (g *Gateway) stepClusterWork(ctx context.Context, run *templateRun, sp *tem
 		if err != nil {
 			return runResult{state: runFailed, detail: "The plan could not be made ready for the server: " + sentenceOf(err)}
 		}
-		q, err := g.QueueInstall(ctx, run.Key, InstallInput{Kind: "template", Action: "add", App: run.App, Template: w, RequestedBy: "mcp:" + run.Key})
+		q, err := g.QueueInstall(ctx, run.Key, InstallInput{Kind: "template", Action: "add", App: run.App, Template: w, RequestedBy: RequestedByMCP + run.Key})
 		if err != nil {
 			if waitsItsTurn(err) {
 				return runResult{state: runRunning, detail: "Waiting for another change to this install to finish."}
@@ -522,7 +528,7 @@ func (g *Gateway) stepClusterWork(ctx context.Context, run *templateRun, sp *tem
 // stepRemoveWork queues the template remove request once, then waits.
 func (g *Gateway) stepRemoveWork(ctx context.Context, run *templateRun, sp *templateStep) runResult {
 	if sp.Ref == "" || sp.Ref == "purge" {
-		q, err := g.QueueInstall(ctx, run.Key, InstallInput{Kind: "template", Action: "remove", App: run.App, Purge: run.Purge, RequestedBy: "mcp:" + run.Key})
+		q, err := g.QueueInstall(ctx, run.Key, InstallInput{Kind: "template", Action: "remove", App: run.App, Purge: run.Purge, RequestedBy: RequestedByMCP + run.Key})
 		if err != nil {
 			var qe *queueError
 			switch {
@@ -801,7 +807,7 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 		if deployed != "" && isImport(run.Plan) && deployed != strings.TrimPrefix(sp.Ref, "built:") {
 			// A copy runs only a build of main: the commit built, or main's
 			// head since.
-			if head, _, err := g.branchHead(ctx, run.Key, planStep(run.Plan, templates.StepRepo, 0).Repo, templates.ImportBranch); err != nil || head != deployed {
+			if head, _, err := g.branchHead(ctx, run.Key, planStep(run.Plan, templates.StepRepo, 0).Repo, templates.SiteBranch); err != nil || head != deployed {
 				deployed = ""
 			}
 		}

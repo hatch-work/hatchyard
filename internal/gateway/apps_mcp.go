@@ -178,7 +178,7 @@ func AppsBundle(g *Gateway) Bundle {
 					if a.Template != "" {
 						return g.removeTemplateApp(c, mcpKeyName(c), a, in.Purge)
 					}
-					req, err := g.QueueInstall(c, mcpKeyName(c), InstallInput{Kind: "recipe", Action: "remove", App: a.ID, Purge: in.Purge, RequestedBy: "mcp:" + mcpKeyName(c)})
+					req, err := g.QueueInstall(c, mcpKeyName(c), InstallInput{Kind: "recipe", Action: "remove", App: a.ID, Purge: in.Purge, RequestedBy: RequestedByMCP + mcpKeyName(c)})
 					if err != nil {
 						return nil, err
 					}
@@ -519,7 +519,7 @@ func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, con
 			return nil, fmt.Errorf("app %s was recorded with other settings; change them in the console, or install it again without size and config", name)
 		}
 	case isNotFound(err):
-		a, err = g.CreateApp(ctx, keyName, AppInput{Name: name, Recipe: recipe, Size: size, Config: config, CreatedBy: "mcp:" + keyName})
+		a, err = g.CreateApp(ctx, keyName, AppInput{Name: name, Recipe: recipe, Size: size, Config: config, CreatedBy: RequestedByMCP + keyName})
 		if err != nil {
 			return nil, g.toolCapacity(ctx, keyName, name, err)
 		}
@@ -531,7 +531,7 @@ func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, con
 			return nil, err
 		}
 	}
-	req, err := g.QueueInstall(ctx, keyName, InstallInput{Kind: "recipe", Action: "add", App: a.ID, RequestedBy: "mcp:" + keyName})
+	req, err := g.QueueInstall(ctx, keyName, InstallInput{Kind: "recipe", Action: "add", App: a.ID, RequestedBy: RequestedByMCP + keyName})
 	if err != nil {
 		return nil, err
 	}
@@ -602,7 +602,7 @@ func (g *Gateway) mcpSetSecret(ctx context.Context, appName, name, value string)
 	msg := "Saved. It is used when the app is installed."
 	switch a.State {
 	case "running", "needs-setup", "sleeping", "starting", "stopped":
-		_, err := g.QueueInstall(ctx, keyName, InstallInput{Kind: "recipe", Action: "upgrade", App: a.ID, RequestedBy: "mcp:" + keyName + ", for its secret setting " + n})
+		_, err := g.QueueInstall(ctx, keyName, InstallInput{Kind: "recipe", Action: "upgrade", App: a.ID, RequestedBy: RequestedByMCP + keyName + ", for its secret setting " + n})
 		switch {
 		case err == nil:
 			msg = "Saved. The app is being deployed again to take it; check on it with apps.get. An app that made its admin on its first start keeps that admin's password: change it in the app."

@@ -369,10 +369,14 @@ is (`encoding` `utf-8`, the default), anything else in base64.
   Then it is built, scanned and released like a new site.
 - `sites.upload` replaces the files of a website that runs: one commit on
   `main`, in which files the upload does not hold are deleted, except
-  Hatchyard's `deploy/` and `.hatchyard/`, and the `Dockerfile` and
-  `.dockerignore` while the upload has no `Dockerfile`. It needs the same
-  grants as `sites.publish`. The push builds and deploys it; follow it with
-  `builds.list` and `apps.get`.
+  Hatchyard's `deploy/` and `.hatchyard/`. When the upload has no
+  `Dockerfile` (in any case), the template's `Dockerfile` and
+  `.dockerignore` are put back, in place of any earlier custom one. It needs
+  the same grants as `sites.publish`, and like `sites.publish` it is refused
+  while the site is still being set up. The push builds and deploys it;
+  follow it with `builds.list` and `apps.get`.
+- `templates.install` with `files` (or with `source_repo`) needs only
+  `templates:deploy`, like any other install.
 
 Both answer with `repo`, `commit`, `files` (how many were committed),
 `skipped` (each `{path, reason}`) and, for a `.env` file, `env_keys`: the
@@ -383,12 +387,20 @@ names of its settings, never their values.
   which takes the same 25 MB.
 - Paths are relative with `/`: no leading `/`, `..`, drive letter, backslash
   or control character, at most 255 bytes and 20 levels deep, and no two that
-  differ only by case.
+  differ only by case or by how an accent is written. Git refuses names that
+  end in a dot or a space and Windows short names such as `GIT~1`, so they
+  are refused too, and so is one name used for both a file and a folder.
+  When the site has a file where the upload has a folder of that name (or
+  the other way round), delete the old one with `sites.publish` first.
 - Skipped, with reason `archive`: archives (zip, gzip, tar, 7z, rar, bzip2,
   xz), never unpacked; send the files inside. With reason `ignored`: `.git`,
-  `node_modules`, `__MACOSX`, `.DS_Store`. With reason `secret`: `.env` and
-  `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*.p12`, `*.pfx`,
-  `.npmrc` and `.netrc`, which are never committed.
+  `node_modules`, `__MACOSX`, `.DS_Store` (the console does not even send
+  them). With reason `secret`, never committed: `.env`, `.envrc`, `.env.*`,
+  `.env-*`, `.env_*` and `*.env`; `*.pem`, `*.key`, `*.p12`, `*.pfx`,
+  `*.ppk`, `*.jks`, `*.keystore`, `*.kdbx`; `id_rsa*`, `id_dsa*`,
+  `id_ecdsa*`, `id_ed25519*` (but not `.pub` public keys); `.npmrc`,
+  `.netrc`, `.git-credentials`, `.pgpass`, `.htpasswd`, `credentials.json`
+  and `secrets.json`. Names are matched in any case.
 - A file in `deploy/` is checked as `sites.publish` checks it.
 
 ## If the AI should lose access

@@ -3,11 +3,12 @@ package gateway
 // sites.upload, and the console's POST /api/sites/upload-files: a new
 // upload replaces a site's files in one commit on its branch. Files the
 // upload does not hold are deleted, except what Hatchyard owns (deploy/
-// and .hatchyard/) and, when the upload has no Dockerfile of its own, the
-// site's build files (templates.KeptOnUpload). A site with no Dockerfile
-// left gets the template's again. The site's files are listed with
-// Gitea's tree API (gitea.get_tree), as the caller, like sites.publish's
-// calls. The push builds and deploys the commit as any push does.
+// and .hatchyard/, templates.KeptOnUpload). An upload without a
+// Dockerfile of its own (in any case) gets the template's Dockerfile and
+// .dockerignore, in place of any earlier ones. The site's files are
+// listed with Gitea's tree API (gitea.get_tree), as the caller, like
+// sites.publish's calls. The push builds and deploys the commit as any
+// push does.
 
 import (
 	"context"
@@ -17,7 +18,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -29,24 +33,15 @@ import (
 // SitesUploadTool replaces a site's files with an upload.
 const SitesUploadTool = "sites.upload"
 
-// uploadTools are the tools an upload that replaces a site's files calls.
-var uploadTools = []string{"gitea.repo_get", "gitea.get_tree", "gitea.repo_get_branch", "gitea.repo_change_files"}
-
-// The limits of reading a site's tree: Gitea's largest page, and the most
-// pages read.
-const (
-	treePageSize = 1000
-	treeMaxPages = 20
-)
-
 // uploadFilesHelp is how files are sent, for the tools' descriptions.
 var uploadFilesHelp = fmt.Sprintf("files is a list of {path, content, encoding}: path is relative, with / between folders (no leading /, no .., at most %d bytes and %d levels deep); "+
 	"content is the file's text with encoding %s (the default), or its bytes in base64 with encoding %s, for images and other binary files. "+
 	"At most %d files, %d MB a file and %d MB in all; over MCP the whole call must also fit in one message of %d MB, so a larger site goes through the console's upload. "+
-	"Archives (.zip, .tar.gz and the like) are never expanded: send the files inside them. .git, node_modules, __MACOSX and .DS_Store are dropped, and secret files "+
-	"(.env, .pem, .key, id_rsa, .npmrc, .netrc and the like) are never committed: the answer lists what was skipped and the names, never the values, of a .env file's settings, to set as secrets.",
+	"Archives (.zip, .tar.gz and the like) are never expanded: send the files inside them. %s are dropped, and secret files (%s, matched in any case; %s public keys are kept) "+
+	"are never committed: the answer lists what was skipped and the names, never the values, of a .env file's settings, to set as secrets.",
 	upload.MaxPathBytes, upload.MaxDepth, upload.EncodingUTF8, upload.EncodingBase64,
-	upload.MaxFiles, upload.MaxFileBytes>>20, upload.MaxTotalBytes>>20, MaxRequestBody>>20)
+	upload.MaxFiles, upload.MaxFileBytes>>20, upload.MaxTotalBytes>>20, MaxRequestBody>>20,
+	strings.Join(upload.IgnoredNames, ", "), strings.Join(upload.SecretPatterns(), ", "), upload.PublicKeySuffix)
 
 // uploadFilesSchema is the JSON schema of files.
 var uploadFilesSchema = `{"type":"array","maxItems":` + strconv.Itoa(upload.MaxFiles) + `,"description":"The site's files","items":{"type":"object","properties":{` +
@@ -59,8 +54,9 @@ func sitesUploadTool(g *Gateway) Tool {
 	return Tool{
 		Name: SitesUploadTool,
 		Description: "Replace all the files of a website (an install of the website template, or another template built from one repository) with a new upload, in one commit on its main branch: " +
-			"files the upload does not hold are deleted, except Hatchyard's own deploy/ and .hatchyard/ and, when the upload has no Dockerfile, the site's build files. " +
-			"The push builds, scans and deploys it as any push does; follow it with builds.list and apps.get. To change a few files, use sites.publish. " +
+			"files the upload does not hold are deleted, except Hatchyard's own " + strings.Join(templates.HatchyardFolders, " and ") + ". " +
+			"An upload without a Dockerfile gets the template's Dockerfile and .dockerignore, in place of any earlier ones. " +
+			"The push builds, scans and deploys it as any push does; follow it with builds.list and apps.get. It is refused while the site is still being set up. To change a few files, use sites.publish. " +
 			"app is the install's name (from apps.list or hatchyard.where) or its id. " + uploadFilesHelp +
 			" It needs gitea:write and builds:build as well.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
@@ -115,7 +111,11 @@ func (g *Gateway) replaceSiteFiles(ctx context.Context, keyName string, a App, s
 		return UploadResult{}, err
 	}
 	tg := s.target
-	tree, err := g.siteTree(ctx, keyName, tg, s.branch)
+	base, _, err := g.branchHead(ctx, keyName, &templates.RepoStep{Org: tg.org, Name: tg.repo}, s.branch)
+	if err != nil || base == "" {
+		return UploadResult{}, refuse(http.StatusBadGateway, "the branch %s of %s could not be read, so nothing was changed: %s", s.branch, tg.full(), sentenceOf(orNoHead(err)))
+	}
+	tree, err := g.repoTree(ctx, keyName, tg.org, tg.repo, base)
 	if err != nil {
 		return UploadResult{}, err
 	}
@@ -127,49 +127,126 @@ func (g *Gateway) replaceSiteFiles(ctx context.Context, keyName string, a App, s
 	if err != nil {
 		return UploadResult{}, err
 	}
-	var sha string
-	if len(ops) == 0 {
-		// The site holds these files already: nothing to commit.
-		if sha, _, err = g.branchHead(ctx, keyName, &templates.RepoStep{Org: tg.org, Name: tg.repo}, s.branch); err != nil {
-			return UploadResult{}, fmt.Errorf("the branch %s of %s could not be read: %s", s.branch, tg.full(), sentenceOf(err))
-		}
-	} else {
-		out, err := g.runTool(ctx, keyName, "gitea.repo_change_files", map[string]any{"owner": tg.org, "repo": tg.repo,
-			"body": map[string]any{"files": ops, "branch": s.branch, "message": by.message, "author": by.author, "committer": by.author}})
-		if err != nil {
+	sha := base // the site holds these files already: nothing to commit
+	if len(ops) > 0 {
+		if sha, err = g.commitFiles(ctx, keyName, tg.org, tg.repo, s.branch, base, ops, by); err != nil {
 			return UploadResult{}, refuse(http.StatusBadGateway, "Gitea did not take the upload, so the site's files are as they were: %s", sentenceOf(err))
-		}
-		if sha = commitOf(out, "sha"); sha == "" {
-			return UploadResult{}, errors.New("Gitea took the upload but did not say which commit it made; look at the repository's branch with gitea.repo_get_branch")
 		}
 	}
 	g.audit(ctx, keyName, SitesUploadTool, fmt.Sprintf(`{"app":%q,"name":%q,"repo":%q,"commit":%q,"files":%d,"changes":%d}`, a.ID, a.Name, tg.full(), sha, len(set.Files), len(ops)), StatusOK, "")
 	return set.Result(tg.full(), sha), nil
 }
 
-// siteTree is every file on branch of the site's repository, by path, with
-// its blob's id, read with Gitea's tree API.
-func (g *Gateway) siteTree(ctx context.Context, keyName string, tg siteTarget, branch string) (map[string]string, error) {
-	files := map[string]string{}
+// orNoHead is err, or the error of a branch that has no commit.
+func orNoHead(err error) error {
+	if err == nil {
+		return errors.New("it has no commit")
+	}
+	return err
+}
+
+// treePages calls each with every entry of the Gitea tree sha in
+// org/repo (a commit, a branch or a folder's tree), page by page: all of
+// its files and folders when recursive, else only its own entries. A tree
+// over treeMaxPages pages is refused.
+func (g *Gateway) treePages(ctx context.Context, keyName, org, repo, sha string, recursive bool, each func(e map[string]any)) error {
 	seen := 0
 	for page := 1; page <= treeMaxPages; page++ {
-		out, err := g.runTool(ctx, keyName, "gitea.get_tree", map[string]any{"owner": tg.org, "repo": tg.repo, "sha": branch, "recursive": true, "page": page, "per_page": treePageSize})
+		out, err := g.runTool(ctx, keyName, "gitea.get_tree", map[string]any{"owner": org, "repo": repo, "sha": sha, "recursive": recursive, "page": page, "per_page": treePageSize})
 		if err != nil {
-			return nil, fmt.Errorf("the files of %s could not be listed, so nothing was changed: %s", tg.full(), sentenceOf(err))
+			return refuse(http.StatusBadGateway, "the files of %s/%s could not be listed, so nothing was changed: %s", org, repo, sentenceOf(err))
 		}
 		list, _ := out["tree"].([]any)
 		for _, x := range list {
 			e, _ := x.(map[string]any)
-			if strOf(e, "type") == "blob" {
-				files[strOf(e, "path")] = strOf(e, "sha")
-			}
+			each(e)
 		}
 		seen += len(list)
 		if len(list) == 0 || seen >= int(numOf(out["total_count"])) {
-			return files, nil
+			return nil
 		}
 	}
-	return nil, refuse(http.StatusConflict, "%s holds more than %d files and folders, more than an upload can replace; change it with Git", tg.full(), treeMaxPages*treePageSize)
+	return refuse(http.StatusConflict, "%s/%s holds more than %d files and folders, more than an upload can replace; change it with Git", org, repo, treeMaxPages*treePageSize)
+}
+
+// repoTree is every file of org/repo at ref, by path, with its blob's id.
+func (g *Gateway) repoTree(ctx context.Context, keyName, org, repo, ref string) (map[string]string, error) {
+	files := map[string]string{}
+	err := g.treePages(ctx, keyName, org, repo, ref, true, func(e map[string]any) {
+		if strOf(e, "type") == treeBlob {
+			files[strOf(e, "path")] = strOf(e, "sha")
+		}
+	})
+	return files, err
+}
+
+// The kinds of a Gitea tree's entries.
+const (
+	treeBlob = "blob"
+	treeDir  = "tree"
+)
+
+// treeFiles answers whether files are in a repository at a commit,
+// reading only the folders on the way to them, one level at a time, with
+// Gitea's tree API: never a file's content, nor the whole tree.
+type treeFiles struct {
+	g                   *Gateway
+	ctx                 context.Context
+	key, org, repo, ref string
+	dirs                map[string]map[string]treeEntry
+}
+
+// treeEntry is one entry of a folder: its kind and its id.
+type treeEntry struct{ kind, sha string }
+
+func (g *Gateway) treeFiles(ctx context.Context, key, org, repo, ref string) *treeFiles {
+	return &treeFiles{g: g, ctx: ctx, key: key, org: org, repo: repo, ref: ref, dirs: map[string]map[string]treeEntry{}}
+}
+
+// dir is the entries of folder ("" for the top), by name; empty when there
+// is no such folder.
+func (t *treeFiles) dir(folder string) (map[string]treeEntry, error) {
+	if d, ok := t.dirs[folder]; ok {
+		return d, nil
+	}
+	sha := t.ref
+	if folder != "" {
+		parent, name := path.Split(folder)
+		pd, err := t.dir(strings.TrimSuffix(parent, "/"))
+		if err != nil {
+			return nil, err
+		}
+		e, ok := pd[name]
+		if !ok || e.kind != treeDir {
+			t.dirs[folder] = map[string]treeEntry{}
+			return t.dirs[folder], nil
+		}
+		sha = e.sha
+	}
+	d := map[string]treeEntry{}
+	if err := t.g.treePages(t.ctx, t.key, t.org, t.repo, sha, false, func(e map[string]any) {
+		d[strOf(e, "path")] = treeEntry{kind: strOf(e, "type"), sha: strOf(e, "sha")}
+	}); err != nil {
+		return nil, err
+	}
+	t.dirs[folder] = d
+	return d, nil
+}
+
+// has reports whether a file is at p; the Dockerfile is matched in any
+// case (templates.IsDockerfile).
+func (t *treeFiles) has(p string) (bool, error) {
+	folder, name := path.Split(p)
+	d, err := t.dir(strings.TrimSuffix(folder, "/"))
+	if err != nil {
+		return false, err
+	}
+	for n, e := range d {
+		if e.kind == treeBlob && (n == name || folder == "" && templates.IsDockerfile(name) && templates.IsDockerfile(n)) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // gitBlobID is Git's id of a file holding data.
@@ -181,39 +258,76 @@ func gitBlobID(data []byte) string {
 }
 
 // replaceOps are the Gitea operations that make the site's files, now
-// tree (path to blob id), the upload's: each uploaded file created, or
-// updated when it differs; each file the upload lacks deleted unless
-// templates.KeptOnUpload keeps it; and the template's build files
-// (template's starter folder) added when no Dockerfile would be left.
+// tree (path to blob id), the upload's: each file created, or updated when
+// it differs; each file the upload lacks deleted unless
+// templates.KeptOnUpload keeps it. An upload without a Dockerfile gets
+// the template's build files (template's starter folder) it lacks, in
+// place of the site's. A name that is a file on one side and a folder on
+// the other is refused: Gitea cannot swap them in one commit.
 func replaceOps(set *upload.Set, tree map[string]string, template, starter string) ([]map[string]any, error) {
-	var ops []map[string]any
+	want := map[string][]byte{}
 	for _, f := range set.Files {
-		id, there := tree[f.Path]
-		switch {
-		case !there:
-			ops = append(ops, map[string]any{"operation": "create", "path": f.Path, "content": base64.StdEncoding.EncodeToString(f.Data)})
-		case id != gitBlobID(f.Data):
-			ops = append(ops, map[string]any{"operation": "update", "path": f.Path, "sha": id, "content": base64.StdEncoding.EncodeToString(f.Data)})
-		}
+		want[f.Path] = f.Data
 	}
-	own := set.Has(templates.DockerfileName)
-	for _, p := range sortedKeys(tree) {
-		if !set.Has(p) && !templates.KeptOnUpload(p, own) {
-			ops = append(ops, map[string]any{"operation": "delete", "path": p, "sha": tree[p]})
+	if !slices.ContainsFunc(set.Files, func(e upload.Entry) bool { return templates.IsDockerfile(e.Path) }) {
+		if starter == "" {
+			return nil, refuse(http.StatusBadRequest, "the upload has no %s, and the %s template has none to add; add a %s to the upload", templates.DockerfileName, template, templates.DockerfileName)
 		}
-	}
-	if _, kept := tree[templates.DockerfileName]; !own && !kept && starter != "" {
 		build, err := templates.StarterBuildFiles(templatesfs.FS, template, starter)
 		if err != nil {
-			return nil, err
+			return nil, asServerError("the template's build files could not be read", err)
 		}
 		for _, f := range build {
-			if _, there := tree[f.Path]; !there && !set.Has(f.Path) {
-				ops = append(ops, map[string]any{"operation": "create", "path": f.Path, "content": base64.StdEncoding.EncodeToString(f.Data)})
+			if _, ok := want[f.Path]; !ok {
+				want[f.Path] = f.Data
 			}
 		}
 	}
+	if err := checkSwaps(want, tree); err != nil {
+		return nil, err
+	}
+	var ops []map[string]any
+	for _, p := range slices.Sorted(maps.Keys(want)) {
+		id, there := tree[p]
+		switch {
+		case !there:
+			ops = append(ops, map[string]any{"operation": "create", "path": p, "content": base64.StdEncoding.EncodeToString(want[p])})
+		case id != gitBlobID(want[p]):
+			ops = append(ops, map[string]any{"operation": "update", "path": p, "sha": id, "content": base64.StdEncoding.EncodeToString(want[p])})
+		}
+	}
+	for _, p := range sortedKeys(tree) {
+		if _, ok := want[p]; !ok && !templates.KeptOnUpload(p) {
+			ops = append(ops, map[string]any{"operation": "delete", "path": p, "sha": tree[p]})
+		}
+	}
 	return ops, nil
+}
+
+// checkSwaps refuses a path that is a file in want and a folder in tree,
+// or a folder in want and a file in tree.
+func checkSwaps(want map[string][]byte, tree map[string]string) error {
+	treeDirs := map[string]bool{}
+	for p := range tree {
+		for d := range upload.Folders(p) {
+			treeDirs[d] = true
+		}
+	}
+	for _, p := range slices.Sorted(maps.Keys(want)) {
+		clash := ""
+		if treeDirs[p] {
+			clash = p
+		}
+		for d := range upload.Folders(p) {
+			if _, ok := tree[d]; ok && clash == "" {
+				clash = d
+			}
+		}
+		if clash != "" {
+			return refuse(http.StatusConflict, "%s is a file on one side and a folder on the other (in the site and in the upload); Gitea cannot swap the two in one commit, so nothing was changed. Delete %s first with sites.publish, then upload again", upload.Show(clash), upload.Show(clash))
+		}
+	}
+	return nil
 }
 
 // skippedNote is what an answer says of the files an upload skipped, or
@@ -235,7 +349,7 @@ func skippedNote(r *UploadResult) string {
 		note += "."
 	}
 	if n := counts[UploadSkipIgnored]; n > 0 {
-		note += fmt.Sprintf(" %d folder(s) or file(s) such as .git and node_modules were left out.", n)
+		note += fmt.Sprintf(" %d folder(s) or file(s) were left out, as %s always are.", n, strings.Join(upload.IgnoredNames, ", "))
 	}
 	if note == "" {
 		return ""

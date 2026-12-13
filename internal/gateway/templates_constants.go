@@ -43,7 +43,46 @@ const (
 	maxUploadMember = 100
 )
 
-// uploadSlots is how many uploads the gateway commits at once: each
-// holds up to the upload's total cap in memory, more while it is encoded
-// for Gitea.
-const uploadSlots = 2
+// The author of a commit the gateway makes for someone (commitAuthor).
+const (
+	// maxCommitAuthor caps the local part of the author's address.
+	maxCommitAuthor = 100
+	// commitAuthorDefault is the local part when nothing of the name is
+	// left.
+	commitAuthorDefault = "ai"
+	// commitAuthorDomain ends the author's address: never a real one.
+	commitAuthorDomain = "@hatchyard.invalid"
+)
+
+// refFiles begins a brought repository's step ref once its code is in,
+// then the commit the build files go on top of.
+const refFiles = "files:"
+
+const (
+	// uploadSlots is how many uploads the gateway commits at once: each
+	// holds up to the upload's total cap in memory, more while it is
+	// encoded for Gitea.
+	uploadSlots = 2
+	// uploadSlotWait is how long an upload waits for a slot before it is
+	// refused.
+	uploadSlotWait = 5 * time.Second
+	// uploadCommitWait is the longest Gitea may take to commit an upload:
+	// up to the upload's total cap, base64 encoded.
+	uploadCommitWait = 10 * time.Minute
+	// uploadCheckWait bounds reading the branch back when Gitea's answer
+	// to an upload's commit was lost.
+	uploadCheckWait = 30 * time.Second
+)
+
+// The limits of reading a repository's tree with gitea.get_tree: Gitea's
+// largest page, and the most pages read.
+const (
+	treePageSize = 1000
+	treeMaxPages = 20
+)
+
+// uploadTools are the tools an upload that replaces a site's files calls.
+var uploadTools = []string{"gitea.repo_get", "gitea.get_tree", "gitea.repo_get_branch", "gitea.repo_get_single_commit", "gitea.repo_change_files"}
+
+// publishTools are the tools sites.publish calls.
+var publishTools = []string{"gitea.repo_get", "gitea.repo_get_contents", "gitea.repo_change_files", "builds.list", "builds.start", "builds.wait", "builds.get"}

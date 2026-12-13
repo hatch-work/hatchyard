@@ -123,6 +123,7 @@ func ImportFiles(fsys fs.FS, template string, rs *RepoStep, has func(path string
 	for p, c := range rs.Files {
 		want[p] = []byte(c)
 	}
+	// The caller's has answers DockerfileName in any case (IsDockerfile).
 	own, err := has(DockerfileName)
 	if err != nil {
 		return nil, err

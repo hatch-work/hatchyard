@@ -78,19 +78,30 @@ What to send: the site's files with their paths, such as `index.html` and
   fit in one MCP message of 1 MB; a larger site goes through the console.
 - Paths are relative, with `/` between folders: no leading `/`, no `..`, no
   drive letter or backslash, at most 255 bytes and 20 levels deep. Two
-  paths that differ only by upper and lower case are refused.
+  paths that differ only by upper and lower case, or by how an accent is
+  written, are refused. So are names that end in a dot or a space, Windows
+  short names such as `GIT~1`, and one name used for both a file and a
+  folder, because Git refuses them.
 - Archives (`.zip`, `.tar.gz`, `.7z` and the like) are never unpacked:
   upload the files inside them. They are listed as skipped.
-- `.git`, `node_modules`, `__MACOSX` and `.DS_Store` are left out.
-- Secret files are never committed: `.env` and `.env.*`, `*.pem`, `*.key`,
-  `id_rsa*`, `id_ed25519*`, `*.p12`, `*.pfx`, `.npmrc` and `.netrc`. For a
-  `.env` file the answer lists the names of its settings, never the values,
-  so you can set them as secrets.
+- `.git`, `node_modules`, `__MACOSX` and `.DS_Store` are left out; the
+  console does not even send them.
+- Secret files are never committed (names in any case): `.env`, `.envrc`,
+  `.env.*`, `.env-*`, `.env_*` and `*.env`; `*.pem`, `*.key`, `*.p12`,
+  `*.pfx`, `*.ppk`, `*.jks`, `*.keystore` and `*.kdbx`; `id_rsa*`,
+  `id_dsa*`, `id_ecdsa*` and `id_ed25519*`, but not their `.pub` public
+  keys; `.npmrc`, `.netrc`, `.git-credentials`, `.pgpass`, `.htpasswd`,
+  `credentials.json` and `secrets.json`. For a `.env` file the answer lists
+  the names of its settings, never the values, so you can set them as
+  secrets.
 
 A later upload replaces the site's files: one new commit on `main` in
 which files the upload does not hold are deleted. Hatchyard's own `deploy/`
-and `.hatchyard/` stay, and so do the `Dockerfile` and `.dockerignore` while
-the upload has no `Dockerfile` of its own. Your AI does this with
+and `.hatchyard/` stay. When the upload has no `Dockerfile` of its own, the
+template's `Dockerfile` and `.dockerignore` are put back, in place of any
+earlier custom one. Uploads wait until the site has finished being set up.
+When the site has a file where the upload has a folder of the same name, or
+the other way round, delete the old one first. Your AI does this with
 `sites.upload`; to change a few files it uses `sites.publish`.
 
 Ask your AI: "Change the homepage headline to the name of my business and

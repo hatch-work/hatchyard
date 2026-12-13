@@ -61,14 +61,29 @@ type importJob struct {
 // build files.
 func importMessage(template string) string { return importMessagePrefix + template + " template" }
 
-// importDescription is the description in Gitea of a repository the team
-// brought: a copy of addr, or an upload when addr is empty; copying marks
-// it as not ready to build yet.
+// importDescription is the description in Gitea of a copy of addr;
+// copying marks it as not ready to build yet.
 func importDescription(addr, template, appID string, copying bool) string {
-	d := "Copied from " + addr + " for the " + template + " template (" + repoMarker(appID) + ")"
-	if addr == "" {
-		d = "Uploaded for the " + template + " template (" + repoMarker(appID) + ")"
+	return withCopying("Copied from "+addr+" for the "+template+" template ("+repoMarker(appID)+")", copying)
+}
+
+// uploadDescription is the description in Gitea of a repository made for
+// an upload; copying marks it as not ready to build yet.
+func uploadDescription(template, appID string, copying bool) string {
+	return withCopying("Uploaded for the "+template+" template ("+repoMarker(appID)+")", copying)
+}
+
+// broughtDescription is the description of the repository rs brought:
+// an upload's or a copy's.
+func broughtDescription(rs *templates.RepoStep, template, appID string, copying bool) string {
+	if rs.Upload != "" {
+		return uploadDescription(template, appID, copying)
 	}
+	return importDescription(rs.Import, template, appID, copying)
+}
+
+// withCopying is d, with the copying mark when copying.
+func withCopying(d string, copying bool) string {
 	if copying {
 		d += " " + templates.CopyingMarker
 	}
@@ -213,8 +228,8 @@ func (g *Gateway) stepImportRepo(ctx context.Context, run *templateRun, sp *temp
 		if err != nil || srcSHA == "" {
 			return retry(sp.Ref)
 		}
-		if src != templates.ImportBranch {
-			_, _, merr := g.branchHead(ctx, run.Key, rs, templates.ImportBranch)
+		if src != templates.SiteBranch {
+			_, _, merr := g.branchHead(ctx, run.Key, rs, templates.SiteBranch)
 			switch {
 			case merr == nil:
 				return runResult{state: runFailed, ref: sp.Ref, detail: "The repository " + rs.Import + " has a branch main as well as " + src + ". Hatchyard builds and deploys the branch main, so it would not run " + src +
@@ -223,14 +238,14 @@ func (g *Gateway) stepImportRepo(ctx context.Context, run *templateRun, sp *temp
 				return retry(sp.Ref)
 			}
 		}
-		sp.Ref = "files:" + srcSHA
+		sp.Ref = refFiles + srcSHA
 		if err := g.saveRun(run); err != nil {
 			return runResult{state: runRunning, ref: sp.Ref, detail: sp.Detail}
 		}
 		return g.addImportFiles(ctx, run, sp, rs, src, srcSHA)
 
-	case strings.HasPrefix(sp.Ref, "files:"):
-		base := strings.TrimPrefix(sp.Ref, "files:")
+	case strings.HasPrefix(sp.Ref, refFiles):
+		base := strings.TrimPrefix(sp.Ref, refFiles)
 		cur, err := g.runTool(ctx, run.Key, "gitea.repo_get", map[string]any{"owner": rs.Org, "repo": rs.Name})
 		if isNotThere(err) {
 			return runResult{state: runRunning, detail: "The copy is gone from Gitea; copying " + rs.Import + " again."}
@@ -266,7 +281,7 @@ func (g *Gateway) addImportFiles(ctx context.Context, run *templateRun, sp *temp
 	full := rs.Org + "/" + rs.Name
 	retry := runResult{state: runRunning, ref: sp.Ref, detail: "Gitea could not be read just now; trying again."}
 	message := importMessage(run.Plan.Template)
-	mainSHA, mainMsg, merr := g.branchHead(ctx, run.Key, rs, templates.ImportBranch)
+	mainSHA, mainMsg, merr := g.branchHead(ctx, run.Key, rs, templates.SiteBranch)
 	if merr != nil && !isNotThere(merr) {
 		return retry
 	}
@@ -280,16 +295,13 @@ func (g *Gateway) addImportFiles(ctx context.Context, run *templateRun, sp *temp
 	}
 
 	readFailed := false
+	tree := g.treeFiles(ctx, run.Key, rs.Org, rs.Name, base)
 	has := func(p string) (bool, error) {
-		_, err := g.runTool(ctx, run.Key, "gitea.repo_get_contents", map[string]any{"owner": rs.Org, "repo": rs.Name, "filepath": p, "ref": base})
-		switch {
-		case err == nil:
-			return true, nil
-		case isNotThere(err):
-			return false, nil
+		ok, err := tree.has(p)
+		if err != nil {
+			readFailed = true
 		}
-		readFailed = true
-		return false, err
+		return ok, err
 	}
 	files, err := templates.ImportFiles(templatesfs.FS, run.Plan.Template, rs, has)
 	if readFailed {
@@ -301,7 +313,7 @@ func (g *Gateway) addImportFiles(ctx context.Context, run *templateRun, sp *temp
 	if len(files) == 0 {
 		if !hasMain {
 			if _, err := g.runTool(ctx, run.Key, "gitea.repo_create_branch", map[string]any{"owner": rs.Org, "repo": rs.Name,
-				"body": map[string]any{"new_branch_name": templates.ImportBranch, "old_ref_name": src}}); err != nil {
+				"body": map[string]any{"new_branch_name": templates.SiteBranch, "old_ref_name": src}}); err != nil {
 				return runResult{state: runFailed, ref: sp.Ref, detail: "Gitea did not make the branch main from " + src + ": " + sentenceOf(err)}
 			}
 		}
@@ -313,9 +325,9 @@ func (g *Gateway) addImportFiles(ctx context.Context, run *templateRun, sp *temp
 		changes = append(changes, map[string]any{"operation": "create", "path": f.Path, "content": base64.StdEncoding.EncodeToString(f.Data)})
 		added = append(added, f.Path)
 	}
-	body := map[string]any{"files": changes, "branch": templates.ImportBranch, "message": message + ": " + capText(strings.Join(added, ", "), 400)}
+	body := map[string]any{"files": changes, "branch": templates.SiteBranch, "message": message + ": " + capText(strings.Join(added, ", "), 400)}
 	if !hasMain {
-		body["branch"], body["new_branch"] = src, templates.ImportBranch
+		body["branch"], body["new_branch"] = src, templates.SiteBranch
 	}
 	out, err := g.runTool(ctx, run.Key, "gitea.repo_change_files", map[string]any{"owner": rs.Org, "repo": rs.Name, "body": body})
 	if err != nil {
@@ -345,7 +357,7 @@ func (g *Gateway) parentIs(ctx context.Context, key string, rs *templates.RepoSt
 // finishImport makes main the copy's default branch and takes the copying
 // mark off its description; then the step is done at commit sha.
 func (g *Gateway) finishImport(ctx context.Context, run *templateRun, sp *templateStep, rs *templates.RepoStep, sha, detail string) runResult {
-	body := map[string]any{"default_branch": templates.ImportBranch, "description": importDescription(rs.Import, run.Plan.Template, run.App, false)}
+	body := map[string]any{"default_branch": templates.SiteBranch, "description": broughtDescription(rs, run.Plan.Template, run.App, false)}
 	if err := g.editGiteaRepo(ctx, rs.Org, rs.Name, body); err != nil {
 		g.audit(ctx, run.Key, "gitea.repo_edit", fmt.Sprintf(`{"repo":%q,"default_branch":%q}`, rs.Org+"/"+rs.Name, templates.SiteBranch), StatusHandlerError, scrubError(err.Error()))
 		return runResult{state: runRunning, ref: sp.Ref, detail: "Gitea did not make main the default branch of " + rs.Org + "/" + rs.Name + " just now; trying again."}
@@ -415,7 +427,7 @@ func (g *Gateway) startImportBuild(ctx context.Context, run *templateRun, sp *te
 	if err != nil || len(buildsOfCommit(out, sha)) > 0 {
 		return false
 	}
-	_, err = g.runTool(ctx, run.Key, "builds.start", map[string]any{"repo": repo, "commit": sha, "ref": "refs/heads/" + templates.ImportBranch})
+	_, err = g.runTool(ctx, run.Key, "builds.start", map[string]any{"repo": repo, "commit": sha, "ref": "refs/heads/" + templates.SiteBranch})
 	return err == nil
 }
 

@@ -15,7 +15,8 @@ import (
 
 func TestCheckPath(t *testing.T) {
 	deep := strings.Repeat("a/", MaxDepth-1) + "f"
-	good := []string{"index.html", "assets/app.css", "a b/c-d_e.f", "deploy/x.yaml", deep, strings.Repeat("x", MaxPathBytes), "ünï/çødé.html"}
+	good := []string{"index.html", "assets/app.css", "a b/c-d_e.f", "deploy/x.yaml", deep, strings.Repeat("x", MaxPathBytes), "ünï/çødé.html",
+		"file~1.backup", "a~b.html", ".gitignore", ".github/workflows/x.yml"}
 	for _, p := range good {
 		if err := CheckPath(p); err != nil {
 			t.Errorf("%q refused: %v", p, err)
@@ -38,6 +39,12 @@ func TestCheckPath(t *testing.T) {
 		"\xff\xfe":                          "not valid UTF-8",
 		strings.Repeat("x", MaxPathBytes+1): "longer than",
 		deep + "/g":                         "deep",
+		"index.html.":                       "end in a dot",
+		"about /index.html":                 "end in a dot or a space",
+		"GIT~1/config":                      "short name",
+		"a/PROGRA~2.TXT":                    "short name",
+		".git::$INDEX_ALLOCATION/x":         "Git's own folder",
+		".GIT:stream":                       "Git's own folder",
 	}
 	for p, want := range bad {
 		err := CheckPath(p)
@@ -79,6 +86,54 @@ func TestFromFilesDuplicates(t *testing.T) {
 	if _, err := FromFiles([]File{{Path: "Dir/a.html"}, {Path: "dir/A.HTML"}}); err == nil || !strings.Contains(err.Error(), "case") {
 		t.Fatalf("case duplicate: %v", err)
 	}
+	// é composed (U+00E9) and decomposed (e + U+0301) are one file on a Mac.
+	if _, err := FromFiles([]File{{Path: "café.html"}, {Path: "café.html"}}); err == nil || !strings.Contains(err.Error(), "accent") {
+		t.Fatalf("NFC duplicate: %v", err)
+	}
+}
+
+// One name cannot be a file and a folder in the same upload.
+func TestFromFilesFileAndFolder(t *testing.T) {
+	for _, files := range [][]File{
+		{{Path: "about", Content: "x"}, {Path: "about/index.html", Content: "y"}},
+		{{Path: "a/b/c.html", Content: "x"}, {Path: "a/b", Content: "y"}},
+	} {
+		if _, err := FromFiles(files); err == nil || !strings.Contains(err.Error(), "a file in the upload, and a folder") {
+			t.Errorf("%v: %v", files, err)
+		}
+	}
+	if _, err := FromFiles([]File{{Path: "about.html", Content: "x"}, {Path: "about/index.html", Content: "y"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Collect(Folders("a/b/c.txt")); !slices.Equal(got, []string{"a", "a/b"}) {
+		t.Fatalf("Folders: %v", got)
+	}
+}
+
+// Every secret name, in any case and any folder, is skipped; public keys
+// and look-alikes are kept.
+func TestIsSecret(t *testing.T) {
+	secret := []string{".env", "a/.ENV", ".envrc", ".env.local", ".env-prod", ".env_dev", "prod.env", "Config/Staging.ENV",
+		"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "keys/ID_ED25519_sk", "server.pem", "tls.KEY", "c.p12", "c.pfx",
+		"putty.ppk", "app.jks", "release.keystore", "vault.kdbx", ".npmrc", ".netrc", ".git-credentials", ".pgpass",
+		"admin/.htpasswd", "credentials.json", "config/Secrets.json"}
+	for _, p := range secret {
+		if !IsSecret(p) {
+			t.Errorf("%s is not secret", p)
+		}
+	}
+	kept := []string{"index.html", "id_rsa.pub", "id_ed25519.pub", "environment.html", "env.js", ".gitignore", "keys.html",
+		"credentials.html", "my-secrets.md", "id.html", "keyboard.js", "dotenv.txt"}
+	for _, p := range kept {
+		if IsSecret(p) {
+			t.Errorf("%s is secret", p)
+		}
+	}
+	// Settings names are read from every .env variant.
+	set, err := FromFiles([]File{{Path: "index.html", Content: "x"}, {Path: ".envrc", Content: "export A=1\n"}, {Path: "prod.env", Content: "B=2\n"}, {Path: ".env_dev", Content: "C=3"}})
+	if err != nil || !slices.Equal(set.EnvKeys, []string{"A", "B", "C"}) || len(set.Skipped) != 3 {
+		t.Fatalf("%+v %v", set, err)
+	}
 }
 
 func TestFromFilesSkips(t *testing.T) {
@@ -94,7 +149,7 @@ func TestFromFilesSkips(t *testing.T) {
 		{Path: ".env", Content: "API_KEY=abc\n# note\nexport DB_URL=postgres://x\nnot a line\n9BAD=1\nlower_ok = no\n"},
 		{Path: "config/.env.production", Content: "STRIPE=sk\n"},
 		{Path: "certs/site.PEM", Content: "x"},
-		{Path: "id_ed25519.pub", Content: "x"},
+		{Path: "id_ed25519", Content: "x"},
 		{Path: ".npmrc", Content: "x"},
 		{Path: "site.zip", Content: zip},
 	})
@@ -107,7 +162,7 @@ func TestFromFilesSkips(t *testing.T) {
 	want := []Skipped{
 		{Path: ".env", Reason: ReasonSecret}, {Path: ".git/", Reason: ReasonIgnored}, {Path: ".npmrc", Reason: ReasonSecret},
 		{Path: "__MACOSX/", Reason: ReasonIgnored}, {Path: "certs/site.PEM", Reason: ReasonSecret},
-		{Path: "config/.env.production", Reason: ReasonSecret}, {Path: "id_ed25519.pub", Reason: ReasonSecret},
+		{Path: "config/.env.production", Reason: ReasonSecret}, {Path: "id_ed25519", Reason: ReasonSecret},
 		{Path: "node_modules/", Reason: ReasonIgnored}, {Path: "site.zip", Reason: ReasonArchive}, {Path: "sub/.DS_Store", Reason: ReasonIgnored},
 	}
 	if !slices.Equal(s.Skipped, want) {
@@ -403,7 +458,7 @@ func FuzzFromFiles(f *testing.F) {
 	f.Fuzz(func(t *testing.T, p, content, enc string) {
 		s, err := FromFiles([]File{{Path: p, Content: content, Encoding: enc}, {Path: "z/index.html", Content: "x"}})
 		if err != nil {
-			if len(content) > 8 && !strings.Contains(p, content) && !strings.Contains(enc, content) && strings.Contains(err.Error(), content) {
+			if len(content) > 8 && !strings.Contains(Show(p), content) && !strings.Contains(p, content) && !strings.Contains(enc, content) && strings.Contains(err.Error(), content) {
 				t.Fatalf("the error quotes the content: %v", err)
 			}
 			return

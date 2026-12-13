@@ -878,7 +878,7 @@ func deployDir(c Component, built int) string {
 	if built == 1 {
 		return "deploy"
 	}
-	return "deploy/" + c.Name
+	return DeployFolder + c.Name
 }
 
 func (t *Template) doneText(p *Plan) string {

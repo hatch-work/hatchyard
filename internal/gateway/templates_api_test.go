@@ -131,8 +131,8 @@ func TestAPIUploadRoutesAuthAndCaps(t *testing.T) {
 	}
 	// A body that says it is over the cap is refused before it is read.
 	big := bytes.NewReader(make([]byte, upload.MaxBody+1))
-	if code, _ := post(t, h, h.operator, installFilesPath("acme"), ct, big); code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("a long body: %d", code)
+	if code, raw := post(t, h, h.operator, installFilesPath("acme"), ct, big); code != http.StatusRequestEntityTooLarge || !strings.Contains(raw, "remove .git and node_modules") {
+		t.Fatalf("a long body: %d %s", code, raw)
 	}
 	// One that does not say is cut off at the cap.
 	var buf bytes.Buffer
@@ -142,7 +142,7 @@ func TestAPIUploadRoutesAuthAndCaps(t *testing.T) {
 	fw.Write(make([]byte, upload.MaxBody))
 	mw.Close()
 	code, raw := post(t, h, h.operator, installFilesPath("acme"), mw.FormDataContentType(), io.MultiReader(&buf))
-	if code != http.StatusRequestEntityTooLarge || !strings.Contains(raw, "larger than") {
+	if code != http.StatusRequestEntityTooLarge || !strings.Contains(raw, "larger than") || !strings.Contains(raw, "not sent by Hatchyard's tools") {
 		t.Fatalf("a streamed body over the cap: %d %s", code, raw)
 	}
 	// Other routes keep their own cap.

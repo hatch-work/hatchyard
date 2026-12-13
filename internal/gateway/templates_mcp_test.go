@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -56,6 +58,13 @@ type fakeForge struct {
 	created  []map[string]any
 	changes  []map[string]any
 	treePage int
+	// lostAnswer makes repo_change_files commit, then answer as Gitea's
+	// answer is lost: "big" with a body over MaxUpstreamBody, "error" with
+	// an error. failCommit makes it fail without committing. removed are
+	// the repositories repo_delete deleted.
+	lostAnswer string
+	failCommit bool
+	removed    []string
 }
 
 // argoApp is an ArgoCD application as argocd.app_get answers it.
@@ -234,6 +243,9 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 		f.tool("gitea.repo_change_files", func(a map[string]any) (any, error) {
 			full := str(a, "owner") + "/" + str(a, "repo")
 			body, _ := a["body"].(map[string]any)
+			if f.failCommit {
+				return nil, &UpstreamError{Status: 500, Body: "Gitea broke"}
+			}
 			files, _ := body["files"].([]any)
 			for _, x := range files {
 				op, _ := x.(map[string]any)
@@ -260,7 +272,25 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 			delete(f.empty, full)
 			f.parents[sha] = f.head[full][0]
 			f.head[full] = [2]string{sha, str(body, "message")}
+			switch f.lostAnswer {
+			case "big":
+				return nil, &UpstreamError{Status: 201, Body: "the tool's answer is over 1 MiB, which the gateway does not pass on; ask for less at a time"}
+			case "error":
+				return nil, context.DeadlineExceeded
+			}
 			return map[string]any{"commit": map[string]any{"sha": sha}}, nil
+		}),
+		f.tool("gitea.repo_delete", func(a map[string]any) (any, error) {
+			full := str(a, "owner") + "/" + str(a, "repo")
+			if _, ok := f.repos[full]; !ok {
+				return nil, &UpstreamError{Status: 404, Body: "not found"}
+			}
+			delete(f.repos, full)
+			delete(f.files, full)
+			delete(f.head, full)
+			delete(f.empty, full)
+			f.removed = append(f.removed, full)
+			return map[string]any{}, nil
 		}),
 		f.tool("gitea.repo_migrate", func(a map[string]any) (any, error) {
 			body, _ := a["body"].(map[string]any)
@@ -287,17 +317,40 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 		}),
 		f.tool("gitea.get_tree", func(a map[string]any) (any, error) {
 			// One page of the repository's files, as Gitea's tree API
-			// pages them, with a folder entry per file's folder.
+			// pages them: every file when recursive, else one folder's own
+			// files and folders. A folder's tree id is "tree:<folder>"; any
+			// other sha is the top.
 			full := str(a, "owner") + "/" + str(a, "repo")
 			var all []any
-			for _, p := range sortedKeys(func() map[string]string {
-				m := map[string]string{}
-				for p := range f.files[full] {
-					m[p] = ""
+			paths := slices.Sorted(maps.Keys(f.files[full]))
+			if a["recursive"] == true {
+				for _, p := range paths {
+					all = append(all, map[string]any{"path": p, "type": "blob", "sha": gitBlobID(f.files[full][p])})
 				}
-				return m
-			}()) {
-				all = append(all, map[string]any{"path": p, "type": "blob", "sha": gitBlobID(f.files[full][p])})
+			} else {
+				folder, _ := strings.CutPrefix(str(a, "sha"), "tree:")
+				if !strings.HasPrefix(str(a, "sha"), "tree:") {
+					folder = ""
+				}
+				prefix := folder
+				if prefix != "" {
+					prefix += "/"
+				}
+				dirs := map[string]bool{}
+				for _, p := range paths {
+					rest, ok := strings.CutPrefix(p, prefix)
+					if !ok {
+						continue
+					}
+					if d, _, sub := strings.Cut(rest, "/"); sub {
+						if !dirs[d] {
+							dirs[d] = true
+							all = append(all, map[string]any{"path": d, "type": "tree", "sha": "tree:" + prefix + d})
+						}
+						continue
+					}
+					all = append(all, map[string]any{"path": rest, "type": "blob", "sha": gitBlobID(f.files[full][p])})
+				}
 			}
 			page, per := int(a["page"].(float64)), int(a["per_page"].(float64))
 			if f.treePage > 0 {
@@ -310,6 +363,10 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 			p, ok := f.parents[str(a, "sha")]
 			if !ok {
 				return nil, &UpstreamError{Status: 404, Body: "not found"}
+			}
+			if p == "" {
+				// A repository's first commit.
+				return map[string]any{"sha": str(a, "sha"), "parents": []any{}}, nil
 			}
 			return map[string]any{"sha": str(a, "sha"), "parents": []any{map[string]any{"sha": p}}}, nil
 		}),
