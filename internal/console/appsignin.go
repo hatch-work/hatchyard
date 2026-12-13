@@ -63,7 +63,8 @@ type signinBox struct {
 	Key string
 	// Word is personal sign-in's state in words: "Off", "Turning on…",
 	// "On" or "Turning off…"; Failed shows Message as Needs your input
-	// instead. Busy: it is turning on or off.
+	// instead. Message is the gateway's sentence, shown in any state.
+	// Busy: it is turning on or off.
 	Word, Message string
 	Failed, Busy  bool
 	// On is the change the button sends; Button its label and Notice the
@@ -160,6 +161,9 @@ func (s *Server) signinBoxOf(r *http.Request, in *Install, a gateway.App, ours b
 // at page.
 func (s *Server) signinStateOf(r *http.Request, b *signinBox, in *Install, key string, ps client.PersonalSignIn, page string) {
 	b.Cancel = page
+	// The gateway's sentence shows in every state: an app may need an
+	// upgrade first, for example, while it is still off.
+	b.Message = sentence(shorten(ps.Message))
 	switch ps.State {
 	case client.SignInOn:
 		b.Word, b.On = "On", false
@@ -168,7 +172,7 @@ func (s *Server) signinStateOf(r *http.Request, b *signinBox, in *Install, key s
 	case client.SignInTurningOff:
 		b.Word, b.Busy = "Turning off…", true
 	case client.SignInFailed:
-		b.Failed, b.Message = true, sentence(shorten(ps.Message))
+		b.Failed = true
 		if b.Message == "" {
 			b.Message = "Personal sign-in could not be changed."
 		}

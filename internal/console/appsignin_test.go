@@ -650,3 +650,20 @@ func TestEmergencyLoginOnlyForTeamAdmins(t *testing.T) {
 		t.Fatalf("the installer reveals while on: %d %d", rec.Code, f.g.reveals)
 	}
 }
+
+// The gateway's message shows in any state; with it, Off keeps its button
+// (the gateway's 409 says why if it still cannot).
+func TestPersonalSignInMessageInAnyState(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := signinApp(t, f, client.SignInOff)
+	for _, state := range []string{client.SignInOff, client.SignInOn, client.SignInTurningOn} {
+		f.g.setSignIn(appID, &fakeSignIn{PS: &client.PersonalSignIn{Available: true, State: state, Message: "upgrade crm first"}})
+		part := signinPart(t, f.admin.do("GET", path, nil).Body.String())
+		if !strings.Contains(part, "Upgrade crm first.") || strings.Contains(part, "Needs your input") {
+			t.Errorf("%s: %s", state, part)
+		}
+		if state == client.SignInOff && !strings.Contains(part, ">Turn on personal sign-in</a>") {
+			t.Errorf("off with a message lost its button: %s", part)
+		}
+	}
+}

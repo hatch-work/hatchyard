@@ -276,7 +276,7 @@ its own head and has a freshness line (the app page), that line instead. */}}
 {{/* Personal sign-in and roles inside an app or building block (appsignin.go), on the Who can reach it card. */}}
 {{define "appsignin"}}<h3 id="signin-{{.Key}}">Personal sign-in</h3>
     <div data-live id="signin-live-{{.Key}}">{{if .Failed}}<p class="stl"><span class="st st-input"><span class="dot" aria-hidden="true"></span>Needs your input</span></p>
-    <p class="l">{{.Message}}</p>{{else}}<p class="l">Personal sign-in: {{.Word}}</p>{{end}}
+    <p class="l">{{.Message}}</p>{{else}}<p class="l">Personal sign-in: {{.Word}}</p>{{with .Message}}<p class="l">{{.}}</p>{{end}}{{end}}
     {{if .Busy}}<p class="l">{{.App}} restarts while it changes. It takes about a minute.</p>{{else if not .CanEdit}}<p class="l">Only team admins can turn personal sign-in on or off.</p>{{else if .Confirm}}<div class="stopq" role="group" aria-labelledby="signin-q-{{.Key}}">
       <p id="signin-q-{{.Key}}">{{.Notice}} Go ahead?</p>
       <div class="btns"><form method="post" action="{{.Action}}/personal-signin"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="on" value="{{.On}}"><input type="hidden" name="confirm" value="yes"><button type="submit" class="btn btn-sm">{{.Button}}</button></form><a class="btn btn-secondary btn-sm" href="{{.Cancel}}">Cancel</a></div>
