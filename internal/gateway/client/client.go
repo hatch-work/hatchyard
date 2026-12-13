@@ -103,6 +103,27 @@ func RefusalText(err error) string {
 	return strings.TrimPrefix(err.Error(), ErrConflict.Error()+": ")
 }
 
+// staleWord is the error of a 409 that refuses a change made from an older
+// version: {"error": "stale", "have": N}.
+const staleWord = "stale"
+
+// staleError is that answer. It is ErrConflict too.
+type staleError struct{ have int }
+
+func (e *staleError) Error() string { return ErrConflict.Error() + ": " + staleWord }
+func (e *staleError) Unwrap() error { return ErrConflict }
+
+// StaleHave is the version the gateway has when it refused a change as
+// made from an older one (409 {"error": "stale", "have": N}); false for
+// any other error.
+func StaleHave(err error) (int, bool) {
+	var e *staleError
+	if errors.As(err, &e) {
+		return e.have, true
+	}
+	return 0, false
+}
+
 // StatusCode is the HTTP status of a gateway's refusal (401 for a key it does
 // not accept, for example), or 0 when the error did not come from a gateway
 // answer: the gateway could not be reached, or the error is from elsewhere.
@@ -175,6 +196,7 @@ func answerError(status int, data []byte) error {
 		Error  string   `json:"error"`
 		Reason string   `json:"reason"`
 		UsedBy []string `json:"used_by"`
+		Have   *int     `json:"have"`
 	}
 	if json.Unmarshal(data, &e) == nil && e.Error != "" {
 		msg = e.Error
@@ -186,6 +208,9 @@ func answerError(status int, data []byte) error {
 	case http.StatusNotFound:
 		return fmt.Errorf("%w: %s", ErrNotFound, msg)
 	case http.StatusConflict:
+		if e.Error == staleWord && e.Have != nil {
+			return &staleError{have: *e.Have}
+		}
 		if e.Reason != "" {
 			return &refusal{reason: e.Reason, msg: msg, usedBy: e.UsedBy}
 		}

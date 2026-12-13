@@ -141,3 +141,44 @@ type (
 	BundleView           = model.BundleView
 	BundleSigninSettings = model.BundleSigninSettings
 )
+
+// Environment: the settings and secrets of built components, and the team
+// settings the console sends (model/env.go).
+type (
+	EnvVar       = model.EnvVar
+	AppEnv       = model.AppEnv
+	EnvChange    = model.EnvChange
+	EnvPatch     = model.EnvPatch
+	EnvVersion   = model.EnvVersion
+	TeamSettings = model.TeamSettings
+)
+
+const (
+	EnvNamePattern            = model.EnvNamePattern
+	EnvMaxNameLen             = model.EnvMaxNameLen
+	EnvMaxVars                = model.EnvMaxVars
+	EnvMaxValueBytes          = model.EnvMaxValueBytes
+	EnvMaxSetBytes            = model.EnvMaxSetBytes
+	EnvKeepVersions           = model.EnvKeepVersions
+	EnvCheckInterval          = model.EnvCheckInterval
+	TeamSettingAISecretValues = model.TeamSettingAISecretValues
+	EnvStateOK                = model.EnvStateOK
+	EnvStateWriting           = model.EnvStateWriting
+	EnvStateNotRead           = model.EnvStateNotRead
+	EnvStateProblem           = model.EnvStateProblem
+)
+
+var (
+	EnvReservedNames    = model.EnvReservedNames
+	EnvReservedPrefixes = model.EnvReservedPrefixes
+	SecretKeyWords      = model.SecretKeyWords
+	TeamSettingDefaults = model.TeamSettingDefaults
+)
+
+// IsSecretName is model.IsSecretName.
+func IsSecretName(name string) bool { return model.IsSecretName(name) }
+
+// EnvNameProblem is model.EnvNameProblem.
+func EnvNameProblem(name string, reserved []string) string {
+	return model.EnvNameProblem(name, reserved)
+}

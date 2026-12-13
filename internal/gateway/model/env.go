@@ -1,0 +1,181 @@
+package model
+
+// Environment: the settings and secrets of a built component (design: site
+// environment). The gateway keeps every version sealed and writes the
+// component's <component>-vars Secret; the console and the MCP tools read
+// and change it through /api/apps/{id}/env. Every limit and word list both
+// sides check lives here, once.
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	// EnvNamePattern is a variable's name: capital letters, digits and _,
+	// not starting with a digit, at most EnvMaxNameLen characters.
+	EnvNamePattern = `^[A-Z_][A-Z0-9_]{0,127}$`
+	// EnvMaxNameLen is the longest name EnvNamePattern takes.
+	EnvMaxNameLen = 128
+	// EnvMaxVars is the most variables one component may have.
+	EnvMaxVars = 200
+	// EnvMaxValueBytes is the largest value; EnvMaxSetBytes the largest
+	// set of names and values together.
+	EnvMaxValueBytes = 32 << 10
+	EnvMaxSetBytes   = 256 << 10
+	// EnvKeepVersions is how many versions a component keeps.
+	EnvKeepVersions = 50
+	// EnvCheckInterval is how often the agent checks each component's
+	// Secret against its saved version.
+	EnvCheckInterval = 5 * time.Minute
+	// TeamSettingAISecretValues lets AI tools set secret values; off by
+	// default (TeamSettingDefaults).
+	TeamSettingAISecretValues = "ai_secret_values"
+)
+
+// The states of an environment (AppEnv.State).
+const (
+	EnvStateOK      = "ok"
+	EnvStateWriting = "writing"
+	EnvStateNotRead = "not_read"
+	EnvStateProblem = "problem"
+)
+
+// TeamSettingDefaults is every team setting and its value until the
+// console sends one: the deny side of each.
+var TeamSettingDefaults = map[string]bool{
+	TeamSettingAISecretValues: false,
+}
+
+// EnvReservedNames and EnvReservedPrefixes are the names no component's
+// variables may take, whatever its plan wires (AppEnv.Reserved adds those).
+var (
+	EnvReservedNames    = []string{"PATH", "HOME", "HOSTNAME"}
+	EnvReservedPrefixes = []string{"KUBERNETES_", "HATCHYARD_"}
+)
+
+// SecretKeyWords are the words in a name that make its value secret by
+// default (IsSecretName), and that the audit redacts.
+var SecretKeyWords = []string{"token", "secret", "password", "passwd", "authorization", "cookie", "key", "apikey", "auth", "credential", "credentials", "secrets", "dsn", "private"}
+
+// envNameRE is EnvNamePattern compiled.
+var envNameRE = regexp.MustCompile(EnvNamePattern)
+
+// envNameSeparators split a name into the parts IsSecretName looks at.
+const envNameSeparators = "_-."
+
+// IsSecretName says whether a variable called name is secret by default:
+// one of its parts, split on _ - and ., is one of SecretKeyWords, case
+// aside. Only whole parts count: PUBLIC_KEYBOARD is not secret.
+func IsSecretName(name string) bool {
+	for _, p := range strings.FieldsFunc(name, func(r rune) bool { return strings.ContainsRune(envNameSeparators, r) }) {
+		if slices.Contains(SecretKeyWords, strings.ToLower(p)) {
+			return true
+		}
+	}
+	return false
+}
+
+// envShownName is name as a sentence shows it: at most 40 characters.
+func envShownName(name string) string {
+	if r := []rune(name); len(r) > 40 {
+		return string(r[:40]) + "…"
+	}
+	return name
+}
+
+// EnvNameProblem is why name can't be a variable of a component whose plan
+// reserves the names in reserved, as a plain sentence naming it, or "" when
+// it can. EnvReservedNames and EnvReservedPrefixes always count.
+func EnvNameProblem(name string, reserved []string) string {
+	shown := envShownName(name)
+	switch {
+	case name == "":
+		return "Give each variable a name."
+	case len(name) > EnvMaxNameLen:
+		return fmt.Sprintf("%s is too long: a name has at most %d characters.", shown, EnvMaxNameLen)
+	case !envNameRE.MatchString(name) && envNameRE.MatchString(strings.ToUpper(name)):
+		return fmt.Sprintf("%s has lower-case letters. Names use capital letters, digits and _, for example %s.", shown, envShownName(strings.ToUpper(name)))
+	case !envNameRE.MatchString(name):
+		return fmt.Sprintf("%s can't be a name. Names use capital letters, digits and _, and don't start with a digit.", shown)
+	case slices.Contains(EnvReservedNames, name) || slices.Contains(reserved, name):
+		return fmt.Sprintf("%s is set by Hatchyard for this app, so it can't be set here.", shown)
+	}
+	for _, p := range EnvReservedPrefixes {
+		if strings.HasPrefix(name, p) {
+			return fmt.Sprintf("%s starts with %s, which Hatchyard keeps for itself.", shown, p)
+		}
+	}
+	return ""
+}
+
+// EnvVar is one variable as read: a plain one with its value, a secret one
+// never with its value. HasValue false is a secret named with no value yet
+// ("Needs a value").
+type EnvVar struct {
+	Name     string    `json:"name"`
+	Secret   bool      `json:"secret"`
+	Value    string    `json:"value,omitempty"` // plain only
+	HasValue bool      `json:"has_value"`
+	SetAt    time.Time `json:"set_at"`
+	SetBy    string    `json:"set_by"`
+}
+
+// AppEnv is one component's environment: its variables, the names its plan
+// reserves (the complete list, EnvReservedNames included), and where it
+// stands: saved, written to its Secret, used by the last restart, and
+// whether the deploy file reads it.
+type AppEnv struct {
+	App              string   `json:"app"`
+	Component        string   `json:"component"`
+	Vars             []EnvVar `json:"vars"`
+	Reserved         []string `json:"reserved"`
+	SavedVersion     int      `json:"saved_version"`
+	WrittenVersion   int      `json:"written_version"`
+	RestartedVersion int      `json:"restarted_version"`
+	ReadOK           bool     `json:"read_ok"`
+	State            string   `json:"state"` // EnvState*
+	Problem          string   `json:"problem,omitempty"`
+}
+
+// EnvChange is one variable in a save: a new value, and whether it is
+// secret. A secret with no Value keeps its old one; turning a secret plain
+// needs a Value.
+type EnvChange struct {
+	Value  *string `json:"value,omitempty"`
+	Secret *bool   `json:"secret,omitempty"`
+}
+
+// EnvPatch is one save against BaseVersion, the version it was made from:
+// another save since is refused as stale.
+type EnvPatch struct {
+	BaseVersion int                  `json:"base_version"`
+	Set         map[string]EnvChange `json:"set,omitempty"`
+	Remove      []string             `json:"remove,omitempty"`
+	Note        string               `json:"note,omitempty"`
+	RequestedBy string               `json:"requested_by,omitempty"`
+}
+
+// EnvVersion is one saved version in the history: who, when, and which
+// names it added, changed and removed; never a value.
+type EnvVersion struct {
+	Version   int       `json:"version"`
+	CreatedAt time.Time `json:"created_at"`
+	CreatedBy string    `json:"created_by"`
+	Note      string    `json:"note,omitempty"`
+	Added     []string  `json:"added,omitempty"`
+	Changed   []string  `json:"changed,omitempty"`
+	Removed   []string  `json:"removed,omitempty"`
+}
+
+// TeamSettings is the team's settings the console sends each of its
+// servers (PUT /api/team-settings), whole: Version only goes up, and
+// ContentHash is the console's hash of Settings.
+type TeamSettings struct {
+	Version     int             `json:"version"`
+	ContentHash string          `json:"content_hash"`
+	Settings    map[string]bool `json:"settings"`
+}
