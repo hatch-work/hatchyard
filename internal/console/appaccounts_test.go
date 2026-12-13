@@ -414,12 +414,38 @@ func TestPeoplePut(t *testing.T) {
 	if rec.Code != http.StatusConflict || strings.TrimSpace(rec.Body.String()) != `{"error":"stale","have":3}` {
 		t.Fatalf("stale: %d %s", rec.Code, rec.Body.String())
 	}
-	// The same version again, even with other content: 200, nothing changes.
-	if rec := f.putPeople(`{"version": 3, "apps": []}`); rec.Code != http.StatusOK {
-		t.Fatalf("same version: %d %s", rec.Code, rec.Body.String())
+	// The same version and content again (in another order, with the same
+	// people dropped): 200, nothing changes.
+	again := fmt.Sprintf(`{"version": 3, "apps": [
+		{"app": "bundle:gitea", "member_scope": "team", "members": [], "roles": {}},
+		{"app": %q, "member_scope": "team"},
+		{"app": %q, "member_scope": "listed", "members": [%d, 999], "roles": {"%d": "reader"}}]}`,
+		appB, testApp, f.devID, f.devID)
+	if rec := f.putPeople(again); rec.Code != http.StatusOK {
+		t.Fatalf("same version, same content: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := f.storedPeople(t); len(got) != 3 || got[testApp].MemberScope != "listed" {
+		t.Fatalf("the same copy again changed the list: %+v", got)
+	}
+	// The same version with other content (a server restored from a
+	// backup): 409 like an older one, and the stored copy is kept.
+	rec = f.putPeople(`{"version": 3, "apps": []}`)
+	if rec.Code != http.StatusConflict || strings.TrimSpace(rec.Body.String()) != `{"error":"stale","have":3}` {
+		t.Fatalf("same version, other content: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := f.storedPeople(t); len(got) != 3 || got[testApp].MemberScope != "listed" || got["bundle:gitea"].MemberScope != "team" {
+		t.Fatalf("other content under the same version changed the list: %+v", got)
+	}
+	// A copy kept from before the hash has none: the same version is
+	// refused whatever it holds.
+	if _, err := f.e.store.db.Exec(`UPDATE app_people_version SET content_hash = ''`); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.putPeople(again); rec.Code != http.StatusConflict || strings.TrimSpace(rec.Body.String()) != `{"error":"stale","have":3}` {
+		t.Fatalf("no stored hash: %d %s", rec.Code, rec.Body.String())
 	}
 	if len(f.storedPeople(t)) != 3 {
-		t.Fatal("the same version again changed the list")
+		t.Fatal("a refused copy changed the list")
 	}
 	// Newer, without two of the apps: they go.
 	if rec := f.putPeople(`{"version": 4, "apps": [{"app": "` + appB + `", "member_scope": "listed", "members": []}]}`); rec.Code != http.StatusOK {

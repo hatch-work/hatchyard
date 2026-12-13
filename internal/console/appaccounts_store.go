@@ -1,7 +1,9 @@
 package console
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -53,6 +55,14 @@ CREATE TABLE app_people (
 CREATE TABLE app_people_version (
   gateway_id INTEGER PRIMARY KEY REFERENCES mcp_gateways(id) ON DELETE CASCADE,
   version    INTEGER NOT NULL);
+`
+
+// appPeopleHashMigration is migration 55: the content of the copy last
+// taken from each server, as peopleHash, so a copy sent again with the
+// same version but other content is refused, not lost. Rows from before
+// it have an empty one.
+const appPeopleHashMigration = `
+ALTER TABLE app_people_version ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';
 `
 
 const (
@@ -258,16 +268,30 @@ func (s *Store) replaceAppPeople(gatewayID, version int64, apps []appPeople) (in
 		return 0, err
 	}
 	defer tx.Rollback()
-	var have int64
-	err = tx.QueryRow(`SELECT version FROM app_people_version WHERE gateway_id = ?`, gatewayID).Scan(&have)
+	var (
+		have    int64
+		hadHash string
+	)
+	err = tx.QueryRow(`SELECT version, content_hash FROM app_people_version WHERE gateway_id = ?`, gatewayID).Scan(&have, &hadHash)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	hash, err := peopleHash(apps)
+	if err != nil {
 		return 0, err
 	}
 	if version < have {
 		return have, errStalePeople
 	}
 	if version == have {
-		return have, nil
+		// The same copy again changes nothing. Other content under the same
+		// version (a server restored from a backup, say) is refused like an
+		// older one, so the server moves past it; a row from before the
+		// hash has none, and is refused too.
+		if hadHash != "" && hadHash == hash {
+			return have, nil
+		}
+		return have, errStalePeople
 	}
 	if _, err := tx.Exec(`DELETE FROM app_people WHERE gateway_id = ?`, gatewayID); err != nil {
 		return 0, err
@@ -290,11 +314,40 @@ func (s *Store) replaceAppPeople(gatewayID, version int64, apps []appPeople) (in
 			return 0, err
 		}
 	}
-	if _, err := tx.Exec(`INSERT INTO app_people_version (gateway_id, version) VALUES (?, ?)
-		ON CONFLICT (gateway_id) DO UPDATE SET version = excluded.version`, gatewayID, version); err != nil {
+	if _, err := tx.Exec(`INSERT INTO app_people_version (gateway_id, version, content_hash) VALUES (?, ?, ?)
+		ON CONFLICT (gateway_id) DO UPDATE SET version = excluded.version, content_hash = excluded.content_hash`, gatewayID, version, hash); err != nil {
 		return 0, err
 	}
 	return version, tx.Commit()
+}
+
+// peopleHash is the hex SHA-256 of apps in a canonical form: sorted by
+// app, each app's members sorted, roles sorted by key (encoding/json
+// sorts map keys), and no members or roles the same as empty ones.
+func peopleHash(apps []appPeople) (string, error) {
+	type canon struct {
+		App     string            `json:"app"`
+		Scope   string            `json:"member_scope"`
+		Members []int64           `json:"members"`
+		Roles   map[string]string `json:"roles"`
+	}
+	out := make([]canon, 0, len(apps))
+	for _, a := range apps {
+		members := slices.Clone(nonNilInts(a.Members))
+		slices.Sort(members)
+		roles := a.Roles
+		if roles == nil {
+			roles = map[string]string{}
+		}
+		out = append(out, canon{a.App, a.MemberScope, members, roles})
+	}
+	slices.SortFunc(out, func(x, y canon) int { return strings.Compare(x.App, y.App) })
+	b, err := json.Marshal(out)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func nonNilInts(s []int64) []int64 {
