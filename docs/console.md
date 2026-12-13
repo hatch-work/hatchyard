@@ -1239,6 +1239,42 @@ from the start. For a server you added by hand, a team admin turns
 card says so and links there. A server without a domain, or one too old to
 know the choice, does not show it.
 
+### Personal sign-in and roles inside an app
+
+Some apps let each member sign in as themselves instead of sharing one
+admin login. When an app can, its **Who can reach it** card shows
+**Personal sign-in** and **Roles in <app>**.
+
+- **Turning it on or off.** A team admin clicks **Turn on personal
+  sign-in** (or **Turn off personal sign-in**). The app restarts for about
+  a minute, so the page says so and asks again before anything is sent.
+  Nothing turns it on by itself. The card then reads *Turning on…*, *On*,
+  *Turning off…* or *Off*, and the page refreshes itself until the change
+  is done. If it did not work, the card shows what happened as *Needs your
+  input*, with **Try again**, which sends the same change again. Other
+  members see the state but no button.
+- **Roles.** Each team member has a role inside the app: **Admin**,
+  **Developer** or **Reader**. By default it is their team role, shown as
+  *Team role (Admin)*, for example; a contributor's team role counts as
+  Reader. A team admin can give anyone a different role for this app and
+  click **Save roles**. Only the rows changed are saved, and the app does
+  not restart: a new role applies the next time that person signs in to
+  the app. Other members see the roles but cannot change them.
+- **Open.** While personal sign-in is on, the app page's **Open** button
+  takes you to the app's own sign-in, so you land inside the app as
+  yourself. The console only follows an address on the app's own domain;
+  otherwise Open goes to the app as before.
+- **Emergency admin login.** The admin login Hatchyard made stays, as a
+  way in when personal sign-in does not work. While personal sign-in is
+  on, the app page calls it **Emergency admin login** and shows it to team
+  admins only. While it is off, nothing changes.
+
+**Gitea and Jenkins** have no app page, so the workspace's **Settings**
+page has a section for each one that can do it, with the same parts:
+the sign-in state and button, and each member's role. Everyone on the team
+may sign in to them. Their **Open** links go to their own sign-in while it
+is on. A server whose Hatchyard is older than this shows none of it.
+
 ### Request access
 
 Someone on the team who is not on an app's list sees "You don't have
