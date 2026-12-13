@@ -10,9 +10,11 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -243,4 +245,172 @@ func (s *Server) recheckApp(clientID, row string, team int64) error {
 		return nil
 	}
 	return s.store.setDoorRedirects(clientID, keep)
+}
+
+const (
+	// maxPeopleApps, maxAppMembers and maxAppRoles bound one people list:
+	// 200 apps, each with at most 500 members and 500 roles.
+	maxPeopleApps = 200
+	maxAppMembers = 500
+	maxAppRoles   = 500
+	// maxPeopleBody is the largest people list a server may send.
+	maxPeopleBody = 1 << 20
+	// peoplePath is where a server sends its apps' people.
+	peoplePath = "/api/door/people"
+)
+
+// appRoles are the roles a person may have on an app.
+var appRoles = []string{"admin", "developer", "reader"}
+
+// accountIDRE is an account id in decimal, as a role key.
+var accountIDRE = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
+
+// appPeople is one app's list of people, as a server sends it and the
+// console keeps it.
+type appPeople struct {
+	App         string            `json:"app"`
+	MemberScope string            `json:"member_scope"`
+	Members     []int64           `json:"members"`
+	Roles       map[string]string `json:"roles"`
+}
+
+// peoplePutAPI is PUT /api/door/people?install=<n> {version, apps: [...]}:
+// the server's whole list of who may sign in to each of its apps, which
+// replaces the last one. A version below the last one taken is 409
+// {"error": "stale", "have": N}; the same version again changes nothing.
+// Members and role keys that are not current members of the server's team
+// are dropped and listed in the answer: {version, dropped: {app: [ids]}}.
+func (s *Server) peoplePutAPI(w http.ResponseWriter, r *http.Request) {
+	d, ok := s.doorCaller(w, r)
+	if !ok {
+		return
+	}
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		writeDoorError(w, http.StatusUnsupportedMediaType, "send the people as JSON")
+		return
+	}
+	var in struct {
+		Version *int64      `json:"version"`
+		Apps    []appPeople `json:"apps"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeDoorError(w, http.StatusRequestEntityTooLarge, "the people list is larger than 1 MiB")
+			return
+		}
+		writeDoorError(w, http.StatusBadRequest, "the body must be {\"version\": n, \"apps\": [...]}")
+		return
+	}
+	if in.Version == nil || *in.Version < 1 {
+		writeDoorError(w, http.StatusBadRequest, "version must be a whole number of 1 or more")
+		return
+	}
+	if len(in.Apps) > maxPeopleApps {
+		writeDoorError(w, http.StatusBadRequest, "at most "+strconv.Itoa(maxPeopleApps)+" apps")
+		return
+	}
+	if msg := checkAppPeople(in.Apps); msg != "" {
+		writeDoorError(w, http.StatusBadRequest, msg)
+		return
+	}
+	ms, err := s.store.doorMembers(d.TeamID, s.now())
+	if err != nil {
+		s.consoleBusy(w, r, "a team's members could not be read for its apps' people", err)
+		return
+	}
+	team := map[int64]bool{}
+	for _, m := range ms {
+		team[m.ID] = true
+	}
+	dropped := map[string][]int64{}
+	for i := range in.Apps {
+		a := &in.Apps[i]
+		var gone []int64
+		var keep []int64
+		for _, id := range a.Members {
+			if !team[id] {
+				gone = append(gone, id)
+			} else if !slices.Contains(keep, id) {
+				keep = append(keep, id)
+			}
+		}
+		a.Members = keep
+		roles := map[string]string{}
+		for k, role := range a.Roles {
+			id, _ := strconv.ParseInt(k, 10, 64)
+			if !team[id] {
+				gone = append(gone, id)
+				continue
+			}
+			roles[k] = role
+		}
+		a.Roles = roles
+		if len(gone) > 0 {
+			slices.Sort(gone)
+			dropped[a.App] = slices.Compact(gone)
+		}
+	}
+	have, err := s.store.replaceAppPeople(d.GatewayID, *in.Version, in.Apps)
+	if errors.Is(err, errStalePeople) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(struct {
+			Error string `json:"error"`
+			Have  int64  `json:"have"`
+		}{"stale", have})
+		return
+	}
+	if err != nil {
+		s.consoleBusy(w, r, "an app's people could not be saved", err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Version int64              `json:"version"`
+		Dropped map[string][]int64 `json:"dropped"`
+	}{*in.Version, dropped})
+}
+
+// checkAppPeople is the refusal of a people list's apps, or "": each app
+// once and well formed, a scope of team or listed, members positive
+// account ids, roles admin, developer or reader keyed by account id, and
+// at most 500 members and 500 roles an app.
+func checkAppPeople(apps []appPeople) string {
+	seen := map[string]bool{}
+	for _, a := range apps {
+		if !appValueOK(a.App) {
+			return "each app must be an app id (32 lower-case hex characters), bundle:gitea or bundle:jenkins"
+		}
+		if seen[a.App] {
+			return "each app may be listed once"
+		}
+		seen[a.App] = true
+		if a.MemberScope != "team" && a.MemberScope != "listed" {
+			return "member_scope must be team or listed"
+		}
+		if len(a.Members) > maxAppMembers {
+			return "at most " + strconv.Itoa(maxAppMembers) + " members an app"
+		}
+		if len(a.Roles) > maxAppRoles {
+			return "at most " + strconv.Itoa(maxAppRoles) + " roles an app"
+		}
+		for _, id := range a.Members {
+			if id <= 0 {
+				return "members must be account ids"
+			}
+		}
+		for k, role := range a.Roles {
+			if !accountIDRE.MatchString(k) {
+				return "role keys must be account ids"
+			}
+			if _, err := strconv.ParseInt(k, 10, 64); err != nil {
+				return "role keys must be account ids"
+			}
+			if !slices.Contains(appRoles, role) {
+				return "a role must be admin, developer or reader"
+			}
+		}
+	}
+	return ""
 }

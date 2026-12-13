@@ -3,7 +3,9 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -332,5 +334,197 @@ func TestAppRedirectsFollowDomainChanges(t *testing.T) {
 	f.e.srv.recheckDoorRedirects(context.Background(), f.team, "")
 	if c, _ := f.e.store.OAuthClient(out.ClientID); !slices.Equal(c.RedirectURIs, []string{"https://chat.acme.example.test/cb"}) {
 		t.Fatalf("after the domain went: %v", c.RedirectURIs)
+	}
+}
+
+func (f *doorFix) peoplePath() string { return peoplePath + "?install=" + gwNum(f.gw) }
+
+// putPeople sends body as the people list.
+func (f *doorFix) putPeople(body string) *httptest.ResponseRecorder {
+	return f.doorCall("PUT", f.peoplePath(), f.client, f.secret, body)
+}
+
+// storedPeople is every app_people row of f's server, by app.
+func (f *doorFix) storedPeople(t *testing.T) map[string]appPeople {
+	t.Helper()
+	rows, err := f.e.store.db.Query(`SELECT app FROM app_people WHERE gateway_id = ?`, f.gw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var apps []string
+	for rows.Next() {
+		var a string
+		rows.Scan(&a)
+		apps = append(apps, a)
+	}
+	rows.Close()
+	out := map[string]appPeople{}
+	for _, a := range apps {
+		p, err := appPeopleOf(f.e.store.db, f.gw, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[a] = p
+	}
+	return out
+}
+
+// The people list replaces the last one whole; people not in the team are
+// dropped and named; an older version is 409 with the one kept, and the
+// same version again changes nothing.
+func TestPeoplePut(t *testing.T) {
+	f := newDoorFix(t)
+	out := newDoorFixIn(t, f.e, "out@example.test", "192.0.2.163", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "https://yard.other.example.test")
+	appB := strings.Repeat("b", 32)
+	body := fmt.Sprintf(`{"version": 3, "apps": [
+		{"app": %q, "member_scope": "listed", "members": [%d, %d, %d], "roles": {"%d": "reader", "%d": "admin", "999": "admin"}},
+		{"app": %q, "member_scope": "team", "members": [], "roles": {}},
+		{"app": "bundle:gitea", "member_scope": "team"}]}`,
+		testApp, f.devID, out.adminID, f.devID, f.devID, out.adminID, appB)
+	rec := f.putPeople(body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	var ans struct {
+		Version int64
+		Dropped map[string][]int64
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil {
+		t.Fatal(err)
+	}
+	if ans.Version != 3 || len(ans.Dropped) != 1 || !slices.Equal(ans.Dropped[testApp], sortedInts(999, out.adminID)) {
+		t.Fatalf("answer %+v", ans)
+	}
+	got := f.storedPeople(t)
+	if len(got) != 3 {
+		t.Fatalf("stored %+v", got)
+	}
+	if p := got[testApp]; p.MemberScope != "listed" || !slices.Equal(p.Members, []int64{f.devID}) || len(p.Roles) != 1 || p.Roles[subjectOf(f.devID)] != "reader" {
+		t.Fatalf("app a %+v", p)
+	}
+	if p := got["bundle:gitea"]; p.MemberScope != "team" || len(p.Members) != 0 || len(p.Roles) != 0 {
+		t.Fatalf("gitea %+v", p)
+	}
+	// Older: 409, nothing changes.
+	rec = f.putPeople(`{"version": 2, "apps": []}`)
+	if rec.Code != http.StatusConflict || strings.TrimSpace(rec.Body.String()) != `{"error":"stale","have":3}` {
+		t.Fatalf("stale: %d %s", rec.Code, rec.Body.String())
+	}
+	// The same version again, even with other content: 200, nothing changes.
+	if rec := f.putPeople(`{"version": 3, "apps": []}`); rec.Code != http.StatusOK {
+		t.Fatalf("same version: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(f.storedPeople(t)) != 3 {
+		t.Fatal("the same version again changed the list")
+	}
+	// Newer, without two of the apps: they go.
+	if rec := f.putPeople(`{"version": 4, "apps": [{"app": "` + appB + `", "member_scope": "listed", "members": []}]}`); rec.Code != http.StatusOK {
+		t.Fatalf("newer: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := f.storedPeople(t); len(got) != 1 || got[appB].MemberScope != "listed" {
+		t.Fatalf("after newer: %+v", got)
+	}
+	// Another server's client cannot send this one's people; its own list
+	// is its own.
+	if rec := f.doorCall("PUT", f.peoplePath(), out.client, out.secret, `{"version": 9, "apps": []}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("another server's client: %d", rec.Code)
+	}
+	if rec := out.putPeople(`{"version": 1, "apps": []}`); rec.Code != http.StatusOK {
+		t.Fatalf("the other server's own: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := f.storedPeople(t); len(got) != 1 {
+		t.Fatalf("the other server's list changed this one's: %+v", got)
+	}
+}
+
+func sortedInts(v ...int64) []int64 {
+	slices.Sort(v)
+	return v
+}
+
+// Every limit and shape is a plain 400 {"error"}, and nothing is kept.
+func TestPeoplePutRefusals(t *testing.T) {
+	f := newDoorFix(t)
+	app := func(fields string) string {
+		return `{"version": 1, "apps": [{"app": "` + testApp + `", ` + fields + `}]}`
+	}
+	nums := func(n int) string {
+		var b strings.Builder
+		for i := 1; i <= n; i++ {
+			if i > 1 {
+				b.WriteString(",")
+			}
+			b.WriteString(strconv.Itoa(i))
+		}
+		return b.String()
+	}
+	roles := func(n int) string {
+		var b strings.Builder
+		for i := 1; i <= n; i++ {
+			if i > 1 {
+				b.WriteString(",")
+			}
+			fmt.Fprintf(&b, `"%d": "reader"`, i)
+		}
+		return b.String()
+	}
+	apps := func(n int) string {
+		var parts []string
+		for i := 0; i < n; i++ {
+			parts = append(parts, fmt.Sprintf(`{"app": "%032x", "member_scope": "team"}`, i))
+		}
+		return `{"version": 1, "apps": [` + strings.Join(parts, ",") + `]}`
+	}
+	for name, body := range map[string]string{
+		"no version":       `{"apps": []}`,
+		"version 0":        `{"version": 0, "apps": []}`,
+		"negative version": `{"version": -1, "apps": []}`,
+		"fractional":       `{"version": 1.5, "apps": []}`,
+		"string version":   `{"version": "1", "apps": []}`,
+		"too big version":  `{"version": 99999999999999999999, "apps": []}`,
+		"bad app":          `{"version": 1, "apps": [{"app": "nope", "member_scope": "team"}]}`,
+		"other bundle":     `{"version": 1, "apps": [{"app": "bundle:immich", "member_scope": "team"}]}`,
+		"twice":            `{"version": 1, "apps": [{"app": "` + testApp + `", "member_scope": "team"}, {"app": "` + testApp + `", "member_scope": "team"}]}`,
+		"bad scope":        app(`"member_scope": "everyone"`),
+		"no scope":         app(`"members": []`),
+		"zero member":      app(`"member_scope": "listed", "members": [0]`),
+		"negative member":  app(`"member_scope": "listed", "members": [-4]`),
+		"string member":    app(`"member_scope": "listed", "members": ["4"]`),
+		"bad role":         app(`"member_scope": "team", "roles": {"1": "owner"}`),
+		"contributor role": app(`"member_scope": "team", "roles": {"1": "contributor"}`),
+		"bad role key":     app(`"member_scope": "team", "roles": {"x1": "admin"}`),
+		"zero role key":    app(`"member_scope": "team", "roles": {"0": "admin"}`),
+		"padded role key":  app(`"member_scope": "team", "roles": {"01": "admin"}`),
+		"huge role key":    app(`"member_scope": "team", "roles": {"99999999999999999999": "admin"}`),
+		"501 members":      app(`"member_scope": "listed", "members": [` + nums(501) + `]`),
+		"501 roles":        app(`"member_scope": "team", "roles": {` + roles(501) + `}`),
+		"201 apps":         apps(201),
+		"not an object":    `[]`,
+	} {
+		rec := f.putPeople(body)
+		var e struct{ Error string }
+		if rec.Code != http.StatusBadRequest || json.Unmarshal(rec.Body.Bytes(), &e) != nil || e.Error == "" {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
+		}
+	}
+	// At the limits: taken.
+	if rec := f.putPeople(apps(200)); rec.Code != http.StatusOK {
+		t.Fatalf("200 apps: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.doorCall("PUT", f.peoplePath(), f.client, f.secret, ""); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("no JSON: %d", rec.Code)
+	}
+	// 500 members and 500 roles an app fit in the 1 MiB body.
+	if rec := f.putPeople(`{"version": 2, "apps": [{"app": "` + testApp + `", "member_scope": "listed", "members": [` + nums(500) + `], "roles": {` + roles(500) + `}}]}`); rec.Code != http.StatusOK {
+		t.Fatalf("500 members and roles: %d %s", rec.Code, rec.Body.String())
+	}
+	// Over 1 MiB: refused.
+	big := `{"version": 3, "apps": [], "pad": "` + strings.Repeat("x", maxPeopleBody) + `"}`
+	if rec := f.putPeople(big); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("over 1 MiB: %d", rec.Code)
+	}
+	var v int64
+	if err := f.e.store.db.QueryRow(`SELECT version FROM app_people_version WHERE gateway_id = ?`, f.gw).Scan(&v); err != nil || v != 2 {
+		t.Fatalf("version kept %d (%v)", v, err)
 	}
 }

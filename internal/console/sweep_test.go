@@ -331,8 +331,11 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"POST /api/needs/{id}/assign":  http.StatusUnauthorized,
 		"POST /api/needs/{id}/decide":  http.StatusUnauthorized,
 		// A server's front door: no client credentials.
-		"GET /api/door/members": http.StatusUnauthorized,
-		"PUT /api/door/hosts":   http.StatusUnauthorized,
+		"GET /api/door/members":       http.StatusUnauthorized,
+		"PUT /api/door/hosts":         http.StatusUnauthorized,
+		"PUT /api/door/app-client":    http.StatusUnauthorized,
+		"DELETE /api/door/app-client": http.StatusUnauthorized,
+		"PUT /api/door/people":        http.StatusUnauthorized,
 	}
 	// Routes that carry no id of another account. The second account uses
 	// them on itself; the check is that the first account's rows stay put and
@@ -363,6 +366,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"POST /api/needs/{id}/done": true, "POST /api/needs/{id}/dismiss": true, "POST /api/needs/{id}/reopen": true,
 		"POST /api/needs/{id}/assign": true, "POST /api/needs/{id}/decide": true,
 		"GET /api/door/members": true, "PUT /api/door/hosts": true,
+		"PUT /api/door/app-client": true, "DELETE /api/door/app-client": true, "PUT /api/door/people": true,
 		// The server and app of a request to open an app are in its query,
 		// none here (access_requests_test.go checks another team's).
 		"GET /access/request": true, "POST /access/request": true,

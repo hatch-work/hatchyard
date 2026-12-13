@@ -206,3 +206,83 @@ func (s *Store) endAppClient(gatewayID int64, app string, at time.Time) (string,
 	}
 	return id, tx.Commit()
 }
+
+// errStalePeople is a people list older than the last one taken.
+var errStalePeople = errors.New("the people list is older than the last one taken")
+
+// replaceAppPeople makes apps the whole people list of gateway gatewayID,
+// at version, in one transaction: every app not in apps loses its row. A
+// version below the last one taken is errStalePeople, and the same version
+// again changes nothing; both report the last version taken.
+func (s *Store) replaceAppPeople(gatewayID, version int64, apps []appPeople) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var have int64
+	err = tx.QueryRow(`SELECT version FROM app_people_version WHERE gateway_id = ?`, gatewayID).Scan(&have)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	if version < have {
+		return have, errStalePeople
+	}
+	if version == have {
+		return have, nil
+	}
+	if _, err := tx.Exec(`DELETE FROM app_people WHERE gateway_id = ?`, gatewayID); err != nil {
+		return 0, err
+	}
+	for _, a := range apps {
+		members, err := json.Marshal(nonNilInts(a.Members))
+		if err != nil {
+			return 0, err
+		}
+		roles := a.Roles
+		if roles == nil {
+			roles = map[string]string{}
+		}
+		rb, err := json.Marshal(roles)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`INSERT INTO app_people (gateway_id, app, member_scope, members_json, roles_json) VALUES (?, ?, ?, ?, ?)`,
+			gatewayID, a.App, a.MemberScope, string(members), string(rb)); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO app_people_version (gateway_id, version) VALUES (?, ?)
+		ON CONFLICT (gateway_id) DO UPDATE SET version = excluded.version`, gatewayID, version); err != nil {
+		return 0, err
+	}
+	return version, tx.Commit()
+}
+
+func nonNilInts(s []int64) []int64 {
+	if s == nil {
+		return []int64{}
+	}
+	return s
+}
+
+// appPeopleOf is app's people list on gateway gatewayID, or ErrNotFound.
+func appPeopleOf(q queryRower, gatewayID int64, app string) (appPeople, error) {
+	p := appPeople{App: app}
+	var members, roles string
+	err := q.QueryRow(`SELECT member_scope, members_json, roles_json FROM app_people WHERE gateway_id = ? AND app = ?`, gatewayID, app).
+		Scan(&p.MemberScope, &members, &roles)
+	if errors.Is(err, sql.ErrNoRows) {
+		return appPeople{}, ErrNotFound
+	}
+	if err != nil {
+		return appPeople{}, err
+	}
+	if err := json.Unmarshal([]byte(members), &p.Members); err != nil {
+		return appPeople{}, err
+	}
+	if err := json.Unmarshal([]byte(roles), &p.Roles); err != nil {
+		return appPeople{}, err
+	}
+	return p, nil
+}

@@ -931,6 +931,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// asks for its apps' sign-in clients and sends their lists of people.
 	handle("PUT /api/door/app-client", s.appClientPutAPI)
 	handle("DELETE /api/door/app-client", s.appClientDeleteAPI)
+	handle("PUT "+peoplePath, s.peoplePutAPI)
 	// Asking to open a private app, and deciding (access_requests.go).
 	handle("GET "+accessRequestPath, s.withBrowserSession(s.requireSignedIn(s.accessRequestPage)))
 	handle("POST "+accessRequestPath, s.requireSignedIn(s.accessRequestSubmit))
@@ -1280,6 +1281,9 @@ func (s *Server) sessionAndCSRF(next http.Handler) http.Handler {
 				// Stripe's events are larger than a form; the webhook
 				// reads only after this cap.
 				limit = stripe.MaxWebhookBody
+			} else if r.URL.Path == peoplePath {
+				// A server's people list for up to 200 apps.
+				limit = maxPeopleBody
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			next.ServeHTTP(w, withState(r, &reqState{}))

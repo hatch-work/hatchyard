@@ -226,7 +226,12 @@ func (sc *scanner) wrap(s *Server, next http.Handler) http.Handler {
 		if r.Body != nil {
 			body, err := io.ReadAll(io.LimitReader(r.Body, 2*maxFormBytes))
 			if err == nil {
-				r.Body = io.NopCloser(bytes.NewReader(body))
+				// What is past the part read stays for the handler, so its
+				// own body cap still sees a body that is too large.
+				r.Body = struct {
+					io.Reader
+					io.Closer
+				}{io.MultiReader(bytes.NewReader(body), r.Body), r.Body}
 				form, _ = url.ParseQuery(string(body))
 				var api struct {
 					Token       string `json:"token"`
