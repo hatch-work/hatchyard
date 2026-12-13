@@ -143,3 +143,15 @@ type (
 	TemplateInstallStart   = model.TemplateInstallStart
 	TemplateInstallStarted = model.TemplateInstallStarted
 )
+
+const (
+	UploadMaxFiles      = model.UploadMaxFiles
+	UploadMaxFileBytes  = model.UploadMaxFileBytes
+	UploadMaxTotalBytes = model.UploadMaxTotalBytes
+	UploadSkipIgnored   = model.UploadSkipIgnored
+	UploadSkipSecret    = model.UploadSkipSecret
+	UploadSkipArchive   = model.UploadSkipArchive
+)
+
+// VulnerabilitySeverities are a scan's severities, worst first.
+var VulnerabilitySeverities = model.VulnerabilitySeverities
