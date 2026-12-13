@@ -41,6 +41,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // SignInOption changes how SignInToApp signs in.
@@ -147,6 +148,9 @@ func openWebUIRefused(final *url.URL, status int, title string) string {
 	return ""
 }
 
+// giteaCleanupTimeout bounds deleting the check's Gitea token.
+const giteaCleanupTimeout = 30 * time.Second
+
 // --- landing checks ---
 
 // GiteaLanding reads the role from Gitea's own API. Gitea 1.22.6's API
@@ -193,7 +197,10 @@ func GiteaLanding(org string) func(ctx context.Context, c *http.Client, base *ur
 		// From here the token may exist, even when the post failed on the
 		// way back: it is always deleted, and a failed delete is reported.
 		defer func() {
-			if derr := giteaDeleteToken(context.WithoutCancel(ctx), c, apps, name, created, postErr == nil); derr != nil {
+			// The cleanup outlives a cancelled ctx, but not a hung Gitea.
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), giteaCleanupTimeout)
+			defer cancel()
+			if derr := giteaDeleteToken(cctx, c, apps, name, created, postErr == nil); derr != nil {
 				role = ""
 				if err == nil {
 					err = derr
