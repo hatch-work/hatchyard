@@ -6,7 +6,8 @@ What you get:
 
 - the code in your Gitea, repository `yard/site` (the starter: `index.html`,
   its tab icon `favicon.svg`, and a `Dockerfile` on a Chainguard nginx base
-  that scans clean);
+  that scans clean). Every file you add, such as `style.css` or `images/`,
+  goes on the site; `.dockerignore` keeps the build and deploy files off it;
 - a build and scan in Jenkins for every change;
 - blue/green releases with ArgoCD and Argo Rollouts: the new version starts
   next to the old one and takes over only when it answers;

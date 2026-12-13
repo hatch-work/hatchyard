@@ -1,0 +1,8 @@
+# Everything else in the repository is the site. These are not: they
+# build and deploy it, and stay off the web.
+.git
+.dockerignore
+.hatchyard
+Dockerfile
+README.md
+deploy
