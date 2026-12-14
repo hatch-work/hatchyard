@@ -823,6 +823,7 @@ func (s *Server) mailAccessAsked(ctx context.Context) {
 func (s *Server) SweepAccess(ctx context.Context) {
 	s.mailAccessAsked(ctx)
 	s.settleHeldAccess(ctx)
+	s.settlePageForgets(ctx)
 	s.endAccessGrants(ctx)
 }
 
@@ -866,7 +867,14 @@ const (
 // accessChangeOf reads req's change on its server: the install, the
 // change (when read) and the outcome.
 func (s *Server) accessChangeOf(ctx context.Context, req accessRequest) (Install, model.Change, heldOutcome) {
-	in, err := s.store.teamInstallOfStack(req.TeamID, req.StackID)
+	return s.heldChangeOf(ctx, req.TeamID, req.StackID, req.HeldChange)
+}
+
+// heldChangeOf is where change n on team teamID's stack stackID stands: a
+// server or change that is gone did not go live; one that does not
+// answer still waits.
+func (s *Server) heldChangeOf(ctx context.Context, teamID int64, stackID string, n int64) (Install, model.Change, heldOutcome) {
+	in, err := s.store.teamInstallOfStack(teamID, stackID)
 	if errors.Is(err, ErrNotFound) {
 		return Install{}, model.Change{}, heldNotLive
 	}
@@ -879,7 +887,7 @@ func (s *Server) accessChangeOf(ctx context.Context, req accessRequest) (Install
 	}
 	cctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	defer cancel()
-	cv, err := c.GetChange(cctx, req.HeldChange)
+	cv, err := c.GetChange(cctx, n)
 	switch {
 	case client.StatusCode(err) == http.StatusNotFound:
 		return in, model.Change{}, heldNotLive

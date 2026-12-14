@@ -1069,6 +1069,9 @@ func (s *Server) renderApp(w http.ResponseWriter, r *http.Request, in *Install, 
 // than what the page shows.
 func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, status int, errMsg, notice string, login *shownLogin) {
 	st := stateOf(r)
+	if n, err := s.store.heldForget(st.member.TeamID, in.InstallID, a.ID); err == nil && n > 0 {
+		setHeldLine(w, s.heldLineFor(in, client.Held{Change: n}, appForgetWaitsText))
+	}
 	row := rowOf(*in)
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()

@@ -857,6 +857,13 @@ func (s *Server) appForget(w http.ResponseWriter, r *http.Request, in *Install) 
 		return
 	}
 	st := stateOf(r)
+	if n, err := s.store.heldForget(st.member.TeamID, in.InstallID, a.ID); err != nil || n > 0 {
+		if err != nil {
+			panic(err)
+		}
+		s.renderApp(w, r, in, c, a, http.StatusConflict, appForgetWaitingRefusal(n), "")
+		return
+	}
 	if r.PostForm.Get("confirm") != a.Name {
 		s.renderApp(w, r, in, c, a, http.StatusBadRequest, "Type the app's name, "+a.Name+", exactly to delete its record. Nothing was deleted.", "")
 		return
@@ -870,8 +877,13 @@ func (s *Server) appForget(w http.ResponseWriter, r *http.Request, in *Install) 
 	}
 	if acting := client.ActingFrom(r.Context()); acting != nil && acting.Held().Waiting() {
 		// Held for approval: the console keeps the record until the
-		// change is live; the app's page says it waits (heldRedirect).
-		s.audit(st.account.ID, "app_forget_held", "stack "+in.InstallID+" app "+a.ID+" change "+strconv.FormatInt(acting.Held().Change, 10))
+		// change is live (the access sweep settles it); the app's page
+		// says it waits.
+		n := acting.Held().Change
+		if err := s.store.setHeldForget(st.member.TeamID, in.InstallID, a.ID, n, forgetByPage); err != nil {
+			panic(err)
+		}
+		s.audit(st.account.ID, "app_forget_held", "stack "+in.InstallID+" app "+a.ID+" change "+strconv.FormatInt(n, 10))
 		http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID, http.StatusSeeOther)
 		return
 	}
@@ -1099,4 +1111,65 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 		notice += " " + a.Name + " is being redeployed without it."
 	}
 	s.renderCredentials(w, r, http.StatusOK, notice)
+}
+
+// settlePageForgets settles each forget from an app's page that waits for
+// its change (settlePageForget).
+func (s *Server) settlePageForgets(ctx context.Context) {
+	var after int64
+	for {
+		held, err := s.store.pageForgetsAfter(after, accessSweepBatch)
+		if err != nil {
+			s.log.ErrorContext(ctx, "the access sweep could not read the app forgets that wait for a change", "err", err)
+			return
+		}
+		for _, h := range held {
+			if ctx.Err() != nil {
+				return
+			}
+			s.settlePageForget(ctx, h)
+		}
+		if len(held) < accessSweepBatch {
+			return
+		}
+		after = held[len(held)-1].Seq
+	}
+}
+
+// settlePageForget settles forget h by where its change stands: live
+// drops the app's record and its bindings; declined, not live or gone
+// keeps the record. Either way the wait ends, once (settleHeldForget).
+func (s *Server) settlePageForget(ctx context.Context, h heldForgetRow) {
+	_, ch, out := s.heldChangeOf(ctx, h.TeamID, h.StackID, h.Change)
+	if out == heldWaits {
+		return
+	}
+	done, err := s.store.settleHeldForget(ctx, h)
+	if err != nil {
+		s.log.ErrorContext(ctx, "an app forget's change could not be settled", "err", err)
+		return
+	}
+	if !done {
+		return
+	}
+	what := "stack " + h.StackID + " app " + h.AppID + " change " + strconv.FormatInt(h.Change, 10)
+	if out == heldLive {
+		s.forgetRecord(ctx, h.TeamID, h.StackID, h.AppID)
+		s.audit(0, "app_forgotten", what)
+		return
+	}
+	state := "gone"
+	if ch.State != "" {
+		state = string(ch.State)
+	}
+	s.audit(0, "app_forget_not_live", what+" "+state)
+}
+
+// appForgetWaitsText says forgetting an app's record waits for its change.
+const appForgetWaitsText = "Waiting for approval. The console keeps this app's record until the change that deletes it goes live."
+
+// appForgetWaitingRefusal refuses a second forget of an app whose first
+// waits for change n.
+func appForgetWaitingRefusal(n int64) string {
+	return "Deleting this app's record already waits for change #" + strconv.FormatInt(n, 10) + " to go live, so it can't be asked again. If that change is declined, the record stays. Nothing was deleted."
 }

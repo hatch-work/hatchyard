@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -37,18 +38,34 @@ var errAppTaken = errors.New("the app is already recorded")
 
 // StackApp loads the team's record of an app on a stack. Another team's
 // app is ErrNotFound.
-// heldForgetMigration: held_forgets is the change a template removal's
-// forget of an app waits for (the workspace held it for approval): the
-// console keeps the app's record until that change is live.
+// heldForgetMigration: held_forgets is the change a forget of an app's
+// record waits for (the workspace held it for approval): the console
+// keeps the record until that change is live. kind is who settles it: a
+// template removal's step, or the access sweep for the app page's forget.
 const heldForgetMigration = `
 CREATE TABLE held_forgets (
   team_id   INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
   stack_id  TEXT NOT NULL,
   app_id    TEXT NOT NULL,
   change    INTEGER NOT NULL,
+  kind      TEXT NOT NULL CHECK (kind IN ('template', 'page')),
   PRIMARY KEY (team_id, stack_id, app_id)
 );
 `
+
+// The kinds of held forget (held_forgets.kind).
+const (
+	forgetByTemplate = "template" // a template removal's step settles it
+	forgetByPage     = "page"     // the access sweep settles it
+)
+
+// heldForgetRow is a forget of an app's record that waits for its change.
+type heldForgetRow struct {
+	Seq            int64
+	TeamID         int64
+	StackID, AppID string
+	Change         int64
+}
 
 // heldForget is the change the forget of app appID waits for, 0 for none.
 func (s *Store) heldForget(teamID int64, stackID, appID string) (int64, error) {
@@ -61,15 +78,51 @@ func (s *Store) heldForget(teamID int64, stackID, appID string) (int64, error) {
 }
 
 // setHeldForget records (n > 0) or drops (n == 0) the change the forget
-// of app appID waits for.
-func (s *Store) setHeldForget(teamID int64, stackID, appID string, n int64) error {
+// of app appID waits for, settled as kind says.
+func (s *Store) setHeldForget(teamID int64, stackID, appID string, n int64, kind string) error {
 	if n == 0 {
 		_, err := s.db.Exec(`DELETE FROM held_forgets WHERE team_id = ? AND stack_id = ? AND app_id = ?`, teamID, stackID, appID)
 		return err
 	}
-	_, err := s.db.Exec(`INSERT INTO held_forgets (team_id, stack_id, app_id, change) VALUES (?, ?, ?, ?)
-		ON CONFLICT (team_id, stack_id, app_id) DO UPDATE SET change = excluded.change`, teamID, stackID, appID, n)
+	_, err := s.db.Exec(`INSERT INTO held_forgets (team_id, stack_id, app_id, change, kind) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (team_id, stack_id, app_id) DO UPDATE SET change = excluded.change, kind = excluded.kind`, teamID, stackID, appID, n, kind)
 	return err
+}
+
+// pageForgetsAfter is up to limit of the app page's held forgets past
+// seq after, in order.
+func (s *Store) pageForgetsAfter(after int64, limit int) ([]heldForgetRow, error) {
+	rows, err := s.db.Query(`SELECT rowid, team_id, stack_id, app_id, change FROM held_forgets
+		WHERE kind = ? AND rowid > ? ORDER BY rowid LIMIT ?`, forgetByPage, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []heldForgetRow
+	for rows.Next() {
+		var h heldForgetRow
+		if err := rows.Scan(&h.Seq, &h.TeamID, &h.StackID, &h.AppID, &h.Change); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// settleHeldForget drops h's row when it still waits for h's change, at
+// most once: done says this call dropped it.
+func (s *Store) settleHeldForget(ctx context.Context, h heldForgetRow) (done bool, err error) {
+	err = s.writeLocked(ctx, func(conn *sql.Conn) error {
+		res, err := conn.ExecContext(ctx, `DELETE FROM held_forgets
+			WHERE team_id = ? AND stack_id = ? AND app_id = ? AND change = ? AND kind = ?`, h.TeamID, h.StackID, h.AppID, h.Change, forgetByPage)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		done = n == 1
+		return err
+	})
+	return done, err
 }
 
 func (s *Store) StackApp(teamID int64, stackID, appID string) (stackApp, error) {

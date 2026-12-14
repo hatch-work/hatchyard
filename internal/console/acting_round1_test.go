@@ -461,25 +461,90 @@ func TestActingAccessHeldSweepPages(t *testing.T) {
 	}
 }
 
-// Forgetting an app's record as a person whose forget the workspace
-// holds keeps the console's record and says the change waits.
-func TestActingAppForgetHeldKeepsTheRecord(t *testing.T) {
-	f := newAppTeam(t)
+// heldForgetOf forgets chat's record as the admin, held as change n: the
+// app page's path and the app.
+func heldForgetOf(t *testing.T, f *appTeam, n int64) (string, string, string) {
+	t.Helper()
 	cred := f.admin.mustAddCredential("openai.api_key", "Boss OpenAI", "me", openAIKey("F"))
 	appID := installChat(t, f, cred)
 	f.g.apps[0].State, f.g.apps[0].Placed, f.g.apps[0].DataKept = "removed", false, false
-	f.g.holdCalls(5, "")
+	f.g.addChange(model.Change{Number: n, Kind: model.ChangeKindSettings, State: model.ChangeWaitingApproval, AppName: "chat", Summary: "x",
+		RequestedBy: model.ChangeActor{Member: subjectOf(f.adminID)}, ApproverSet: model.ChangeApproversAny})
+	f.g.mu.Lock()
+	f.g.appDeleteHold = n // the gateway keeps the app while it waits
+	f.g.mu.Unlock()
 	path := "/installs/" + f.adminIn + "/apps/" + appID
 	rec := f.admin.do("POST", path+"/forget", url.Values{"csrf": {f.admin.csrf(path)}, "confirm": {"chat"}})
-	if loc := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || !strings.Contains(loc, "held=5") || !strings.HasPrefix(loc, path) {
+	if loc := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || !strings.HasPrefix(loc, path) {
 		t.Fatalf("held forget: %d %q", rec.Code, loc)
 	}
+	return path, appID, cred
+}
+
+// A held forget keeps the console's record; the app page says it waits
+// and refuses a second forget; once the change is live the sweep drops
+// the record and its bindings, once.
+func TestActingAppForgetHeldThenLive(t *testing.T) {
+	f := newAppTeam(t)
+	path, appID, cred := heldForgetOf(t, f, 5)
 	m, _ := f.e.store.MembershipOf(f.adminID)
 	if _, err := f.e.store.StackApp(m.TeamID, gwInstallID, appID); err != nil {
 		t.Fatalf("the record went before its change: %v", err)
 	}
-	if _, err := f.e.srv.vault.BindingOf(t.Context(), m.TeamID, cred, appRef(gwInstallID, appID)); err != nil {
-		t.Error("the binding went before the change")
+	page := f.admin.do("GET", path, nil).Body.String()
+	assertHas(t, "waiting", html.UnescapeString(page), appForgetWaitsText)
+	assertHas(t, "waiting", page, `/changes/5"`)
+	deletes := len(f.g.appDeletes)
+	rec := f.admin.do("POST", path+"/forget", url.Values{"csrf": {f.admin.csrf(path)}, "confirm": {"chat"}})
+	if rec.Code != http.StatusConflict || !strings.Contains(html.UnescapeString(rec.Body.String()), appForgetWaitingRefusal(5)) || len(f.g.appDeletes) != deletes {
+		t.Fatalf("second forget: %d", rec.Code)
+	}
+	f.g.setChangeState(5, model.ChangeLive)
+	f.g.mu.Lock()
+	f.g.apps = nil // the change deleted the app
+	f.g.mu.Unlock()
+	for range 2 {
+		f.e.srv.SweepAccess(t.Context())
+	}
+	if _, err := f.e.store.StackApp(m.TeamID, gwInstallID, appID); err == nil {
+		t.Fatal("the record outlived its live change")
+	}
+	if _, err := f.e.srv.vault.BindingOf(t.Context(), m.TeamID, cred, appRef(gwInstallID, appID)); err == nil {
+		t.Error("the binding outlived the change")
+	}
+	if n, _ := f.e.store.heldForget(m.TeamID, gwInstallID, appID); n != 0 {
+		t.Error("the held row stayed")
+	}
+	if n := f.auditCount("app_forgotten", "stack "+gwInstallID+" app "+appID+" change 5"); n != 1 {
+		t.Fatalf("%d audits, want 1", n)
+	}
+}
+
+// A held forget whose change is declined, or gone, keeps the record and
+// clears the wait.
+func TestActingAppForgetHeldNotLive(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		f := newAppTeam(t)
+		path, appID, _ := heldForgetOf(t, f, 6)
+		if gone {
+			f.g.mu.Lock()
+			f.g.chg.changes = nil
+			f.g.mu.Unlock()
+		} else {
+			f.g.setChangeState(6, model.ChangeDeclined)
+		}
+		f.admin.do("GET", path, nil)
+		f.e.srv.SweepAccess(t.Context())
+		m, _ := f.e.store.MembershipOf(f.adminID)
+		if _, err := f.e.store.StackApp(m.TeamID, gwInstallID, appID); err != nil {
+			t.Fatalf("gone %v: the record went: %v", gone, err)
+		}
+		if n, _ := f.e.store.heldForget(m.TeamID, gwInstallID, appID); n != 0 {
+			t.Fatalf("gone %v: still waiting", gone)
+		}
+		if page := f.admin.do("GET", path, nil).Body.String(); strings.Contains(html.UnescapeString(page), appForgetWaitsText) {
+			t.Fatalf("gone %v: the page still says it waits", gone)
+		}
 	}
 }
 

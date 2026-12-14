@@ -647,13 +647,13 @@ func (s *Server) stepForgetApps(ctx context.Context, ti *templateInstall, ops te
 			r, live := s.forgetChange(ctx, ops, strconv.FormatInt(n, 10), "")
 			if !live {
 				if r.state == "failed" {
-					_ = s.store.setHeldForget(ti.TeamID, ti.StackID, ref.app, 0)
+					_ = s.store.setHeldForget(ti.TeamID, ti.StackID, ref.app, 0, forgetByTemplate)
 					return stepResult{state: "failed", detail: "Change #" + strconv.FormatInt(n, 10) + " did not go live, so " + appNameOf(s, ti, ref.app) + " was not forgotten. Try again to ask once more."}
 				}
 				waiting = append(waiting, n)
 				continue
 			}
-			_ = s.store.setHeldForget(ti.TeamID, ti.StackID, ref.app, 0)
+			_ = s.store.setHeldForget(ti.TeamID, ti.StackID, ref.app, 0, forgetByTemplate)
 		} else if held, err := deleteAsMember(ctx, ops, ref.app); err != nil && client.StatusCode(err) != http.StatusNotFound {
 			if ref.purge || client.StatusCode(err) != http.StatusConflict {
 				return toolProblem("The workspace did not forget an app of the stack", err)
@@ -662,7 +662,7 @@ func (s *Server) stepForgetApps(ctx context.Context, ti *templateInstall, ops te
 		} else if held > 0 {
 			// Held for approval: the console keeps the app's record until
 			// the change is live.
-			if err := s.store.setHeldForget(ti.TeamID, ti.StackID, ref.app, held); err != nil {
+			if err := s.store.setHeldForget(ti.TeamID, ti.StackID, ref.app, held, forgetByTemplate); err != nil {
 				return stepResult{state: "running", detail: "The console could not record what this step waits for; trying again."}
 			}
 			waiting = append(waiting, held)
