@@ -312,7 +312,7 @@ func runTunnel(args []string, io IO) int {
 	log.Info("tunnel started", "public_key", srv.PublicKey().String(), "udp", fmt.Sprint(udpAddr), "fallback", ln.Addr().String()+tunnel.WebSocketPath, "upstream", *upstream, "devices", len(peers), "workspaces", len(workspaces))
 	ctx, stop := tunnelSignalContext()
 	defer stop()
-	peerSync := newTunnelPeers(srv, log, workspaces)
+	peerSync := newTunnelPeers(srv, srv.PublicKey(), log, workspaces)
 	for _, w := range workspaces {
 		src := &netpeers.HTTPSource{BaseURL: w.gateway, Token: readToken}
 		go peerSync.poll(ctx, w.name, src, tunnelPollEvery)

@@ -197,15 +197,21 @@ func TestPrivateNetworkPolicies(t *testing.T) {
 	}
 	// Only the tunnel pod reaches :8444.
 	onlyFrom(t, "traefik :8444", admits(tp, corev1.ProtocolTCP, TunnelEntryPort), "kube-system", "hatchyard-tunnel")
-	// Everything else Traefik serves stays open to anyone: web, websecure,
-	// metrics, its own port, HTTP/3, and any port added later.
-	for _, p := range []struct {
-		proto corev1.Protocol
-		port  int32
-	}{{"TCP", 1}, {"TCP", 8000}, {"TCP", 8080}, {"TCP", 8443}, {"TCP", 8445}, {"TCP", 9100}, {"TCP", 65535}, {"UDP", 8443}, {"UDP", 1}, {"UDP", 65535}} {
-		rules := admits(tp, p.proto, p.port)
+	// No port ranges: a policy controller that ignored endPort would shut
+	// every app.
+	for _, r := range tp.Spec.Ingress {
+		for _, p := range r.Ports {
+			if p.EndPort != nil {
+				t.Fatalf("the Traefik policy uses a port range: %+v", p)
+			}
+		}
+	}
+	// Every port Traefik's chart defines stays open to anyone: web,
+	// websecure, its own port and metrics.
+	for _, port := range []int32{8080, 8000, 8443, 9100} {
+		rules := admits(tp, corev1.ProtocolTCP, port)
 		if len(rules) != 1 || len(rules[0].From) != 0 {
-			t.Errorf("traefik %s/%d: rules %+v, want open to anyone", p.proto, p.port, rules)
+			t.Errorf("traefik %d: rules %+v, want open to anyone", port, rules)
 		}
 	}
 
@@ -301,7 +307,9 @@ func TestTraefikTunnelEntryPoint(t *testing.T) {
 	for _, want := range []string{
 		"--entryPoints.tunnel.proxyProtocol.trustedIPs=10.42.0.0/16",
 		"--entryPoints.tunnel.http.tls=true",
-		"--entryPoints.tunnel.http.middlewares=" + doorStripRef + "," + cookieGuardRef,
+		// The entry header is set last, after the strip removed any a
+		// device sent.
+		"--entryPoints.tunnel.http.middlewares=" + doorStripRef + "," + cookieGuardRef + "," + tunnelEntryMiddlewareRef,
 		"--entryPoints.websecure.http.middlewares=" + doorStripRef + "," + cookieGuardRef,
 	} {
 		if !slices.Contains(args, want) {
@@ -447,8 +455,16 @@ func TestEnsurePrivateNetworkTurnOn(t *testing.T) {
 		}
 	}
 	// The policy that guards :8444 goes in before Traefik opens it.
-	if slices.Index(names, "networkpolicies/kube-system/hatchyard-traefik-tunnel") > slices.Index(names, "helmchartconfigs/kube-system/traefik") {
-		t.Fatalf("order %q: the policy must come before Traefik's new entry point", names)
+	// So do the Middlewares Traefik's settings and routes name.
+	for _, before := range []string{
+		"networkpolicies/kube-system/hatchyard-traefik-tunnel",
+		"middlewares/kube-system/" + tunnelEntryMiddleware,
+		"middlewares/hatchyard/" + internalClosed,
+	} {
+		i := slices.Index(names, before)
+		if i < 0 || i > slices.Index(names, "helmchartconfigs/kube-system/traefik") {
+			t.Fatalf("order %q: %s must come before Traefik's new entry point", names, before)
+		}
 	}
 	if len(traefik) != 1 || tunnelInValues(appliedValues(t, traefik[0])) == nil {
 		t.Fatalf("Traefik settings applied %d times, want once with the tunnel entry point", len(traefik))
@@ -520,5 +536,125 @@ func TestCookieGuardKeepsTunnelEntryPoint(t *testing.T) {
 	}
 	if a := traefikApplies(h); len(a) != 0 {
 		t.Fatalf("Traefik settings applied %d times; with the guard and the tunnel already on, want none", len(a))
+	}
+}
+
+// Every port Hatchyard's Traefik settings define is in the Traefik policy:
+// open to anyone, but the tunnel entry point, which only the tunnel pod
+// reaches. A port added to the settings later cannot be shut by accident.
+func TestTraefikPolicyCoversEverySettingsPort(t *testing.T) {
+	data, err := traefikACME("a@b.com", nil, testGuard(), true, &traefikTunnel{TrustedIPs: []string{"10.42.0.0/16"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Ports map[string]map[string]any `json:"ports"`
+	}
+	if err := sigsyaml.Unmarshal([]byte(valuesContent(t, data)), &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Ports) < 2 {
+		t.Fatalf("ports %v", v.Ports)
+	}
+	docs := privateNetworkDocs(t, testPrivateNetworkOpts())
+	var tp networkingv1.NetworkPolicy
+	decodeDoc(t, docs, "NetworkPolicy/kube-system/hatchyard-traefik-tunnel", &tp)
+	for name, settings := range v.Ports {
+		port, ok := traefikChartPorts[name]
+		if n, set := settings["port"].(float64); set {
+			port, ok = int32(n), true
+		}
+		if !ok {
+			t.Errorf("Traefik's settings define port %q, which the policy does not know: add it to traefikChartPorts", name)
+			continue
+		}
+		rules := admits(tp, corev1.ProtocolTCP, port)
+		if name == TunnelEntryPoint {
+			onlyFrom(t, "tunnel entry point", rules, "kube-system", "hatchyard-tunnel")
+			continue
+		}
+		if len(rules) != 1 || len(rules[0].From) != 0 {
+			t.Errorf("Traefik port %s (%d) is not open to anyone: %+v", name, port, rules)
+		}
+	}
+	for name, port := range traefikChartPorts {
+		if rules := admits(tp, corev1.ProtocolTCP, port); len(rules) != 1 || len(rules[0].From) != 0 {
+			t.Errorf("chart port %s (%d) is not open to anyone: %+v", name, port, rules)
+		}
+	}
+}
+
+// The entry header is set on the tunnel entry point only. On websecure the
+// door strip removes it, like every X-Hatchyard-* header a visitor sends;
+// web only redirects. No entry point trusts forwarded headers, so
+// X-Real-Ip is the connection's own address: on the tunnel entry point,
+// the PROXY header's client, the device's private address.
+func TestTunnelEntryHeader(t *testing.T) {
+	if !strings.HasPrefix(tunnelEntryHeader, DoorHeaderPrefix) || slices.Contains(doorStripKeep, tunnelEntryHeader) {
+		t.Fatalf("the door strip would not remove %s on websecure", tunnelEntryHeader)
+	}
+	mw := tunnelEntryObject()
+	if got := dig(t, mw.Object, "spec", "headers", "customRequestHeaders", tunnelEntryHeader); got != "tunnel" {
+		t.Fatalf("entry header set to %v", got)
+	}
+	for _, guard := range []*CookieGuard{nil, testGuard()} {
+		for _, strip := range []bool{true, false} {
+			data, err := traefikACME("a@b.com", nil, guard, strip, &traefikTunnel{TrustedIPs: []string{"10.42.0.0/16"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var v struct {
+				AdditionalArguments []string `json:"additionalArguments"`
+			}
+			if err := sigsyaml.Unmarshal([]byte(valuesContent(t, data)), &v); err != nil {
+				t.Fatal(err)
+			}
+			for _, a := range v.AdditionalArguments {
+				if strings.Contains(strings.ToLower(a), "forwardedheaders") {
+					t.Fatalf("an entry point trusts forwarded headers: %s", a)
+				}
+				if strings.Contains(a, tunnelEntryMiddlewareRef) && !strings.HasPrefix(a, "--entryPoints.tunnel.http.middlewares=") {
+					t.Fatalf("the entry header is set off the tunnel entry point: %s", a)
+				}
+			}
+			if !slices.ContainsFunc(v.AdditionalArguments, func(a string) bool {
+				return strings.HasPrefix(a, "--entryPoints.tunnel.http.middlewares=") && strings.HasSuffix(a, tunnelEntryMiddlewareRef)
+			}) {
+				t.Fatalf("the tunnel entry point does not set the entry header last: %q", v.AdditionalArguments)
+			}
+		}
+	}
+}
+
+// Traefik never routes the gateway's /internal paths on its public names.
+func TestInternalPathsClosed(t *testing.T) {
+	docs := privateNetworkDocs(t, testPrivateNetworkOpts())
+	var ing networkingv1.Ingress
+	decodeDoc(t, docs, "Ingress/hatchyard/"+internalClosed, &ing)
+	hosts := map[string]bool{}
+	for _, r := range ing.Spec.Rules {
+		hosts[r.Host] = true
+		p := r.HTTP.Paths
+		if len(p) != 1 || p[0].Path != "/internal" || *p[0].PathType != networkingv1.PathTypePrefix {
+			t.Fatalf("rule %+v", r)
+		}
+	}
+	for _, h := range []string{"yard.example.com", "hatchyard-setup.example.com", "connect.example.com"} {
+		if !hosts[h] {
+			t.Errorf("/internal is not closed on %s", h)
+		}
+	}
+	if ing.Annotations["traefik.ingress.kubernetes.io/router.middlewares"] != "hatchyard-hatchyard-internal-closed@kubernetescrd" {
+		t.Fatalf("annotations %v", ing.Annotations)
+	}
+	var mw map[string]any
+	if err := sigsyaml.Unmarshal(docs["Middleware/hatchyard/"+internalClosed], &mw); err != nil {
+		t.Fatal(err)
+	}
+	if r := dig(t, mw, "spec", "ipAllowList", "sourceRange").([]any); len(r) != 1 || r[0] != "255.255.255.255/32" {
+		t.Fatalf("closed middleware lets in %v", r)
+	}
+	if !strings.HasPrefix(netpeers.PeersPath, InternalPrefix+"/") {
+		t.Fatalf("%s is not under %s", netpeers.PeersPath, InternalPrefix)
 	}
 }

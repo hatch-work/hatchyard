@@ -79,7 +79,7 @@ func testKey(t *testing.T) (tunnel.PublicKey, string) {
 
 func TestTunnelPeersApply(t *testing.T) {
 	sink := newFakeSink()
-	p := newTunnelPeers(sink, slog.New(slog.DiscardHandler), []tunnelWorkspace{
+	p := newTunnelPeers(sink, tunnel.PublicKey{}, slog.New(slog.DiscardHandler), []tunnelWorkspace{
 		{name: "team-a", block: netip.MustParsePrefix("100.96.1.0/24")},
 		{name: "team-b", block: netip.MustParsePrefix("100.96.2.0/24")},
 	})
@@ -162,7 +162,7 @@ func TestTunnelPeersPoll(t *testing.T) {
 	}, writeHash(t, "secret-token")))
 	defer gw.Close()
 	sink := newFakeSink()
-	p := newTunnelPeers(sink, slog.New(slog.DiscardHandler), []tunnelWorkspace{{name: "team-a", block: netip.MustParsePrefix("100.96.1.0/24")}})
+	p := newTunnelPeers(sink, tunnel.PublicKey{}, slog.New(slog.DiscardHandler), []tunnelWorkspace{{name: "team-a", block: netip.MustParsePrefix("100.96.1.0/24")}})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	src := &netpeers.HTTPSource{BaseURL: gw.URL, Token: "secret-token"}
@@ -260,5 +260,120 @@ func TestRunTunnelWorkspaceNeedsToken(t *testing.T) {
 		"--workspace", "name=hatchyard,gateway=http://192.0.2.10:80,range=100.96.1.0/24")
 	if code == 0 || !strings.Contains(errOut, "read token") {
 		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+}
+
+// The key rules: the first workspace to list a key keeps it (never
+// last-wins) and a WARN names both workspaces but not the key in full; the
+// other may take it once the holder drops it; the tunnel's own key is
+// never a device; an address must sit in the workspace's own /24.
+func TestTunnelPeersKeyRules(t *testing.T) {
+	self, selfS := testKey(t)
+	shared, sharedS := testKey(t)
+	other, otherS := testKey(t)
+	dev := func(key, addr string) netpeers.Device {
+		return netpeers.Device{PublicKey: key, Addr: netip.MustParseAddr(addr), Kind: netpeers.KindConnector, Name: "d"}
+	}
+	snapOf := func(ws string, ds ...netpeers.Device) netpeers.Snapshot {
+		return netpeers.Snapshot{Workspace: ws, Enabled: true, PeopleReady: true, Devices: ds}
+	}
+	type step struct {
+		ws   string
+		snap netpeers.Snapshot
+	}
+	for _, tc := range []struct {
+		name      string
+		steps     []step
+		wantOwner map[tunnel.PublicKey]string // key -> workspace on the tunnel
+		wantCount int
+		wantLog   []string
+	}{{
+		name: "first holder keeps the key",
+		steps: []step{
+			{"team-a", snapOf("team-a", dev(sharedS, "100.96.1.1"))},
+			{"team-b", snapOf("team-b", dev(sharedS, "100.96.2.1"))},
+		},
+		wantOwner: map[tunnel.PublicKey]string{shared: "team-a"},
+		wantCount: 1,
+		wantLog:   []string{"level=WARN", "workspace=team-b", "holder=team-a", "key=" + sharedS[:8]},
+	}, {
+		name: "first holder keeps it on every later poll",
+		steps: []step{
+			{"team-a", snapOf("team-a", dev(sharedS, "100.96.1.1"))},
+			{"team-b", snapOf("team-b", dev(sharedS, "100.96.2.1"))},
+			{"team-a", snapOf("team-a", dev(sharedS, "100.96.1.1"))},
+			{"team-b", snapOf("team-b", dev(sharedS, "100.96.2.1"))},
+		},
+		wantOwner: map[tunnel.PublicKey]string{shared: "team-a"},
+		wantCount: 1,
+	}, {
+		name: "the other takes it once the holder drops it",
+		steps: []step{
+			{"team-a", snapOf("team-a", dev(sharedS, "100.96.1.1"))},
+			{"team-b", snapOf("team-b", dev(sharedS, "100.96.2.1"))},
+			{"team-a", snapOf("team-a")},
+			{"team-b", snapOf("team-b", dev(sharedS, "100.96.2.1"))},
+		},
+		wantOwner: map[tunnel.PublicKey]string{shared: "team-b"},
+		wantCount: 1,
+	}, {
+		name: "the tunnel's own key is never a device",
+		steps: []step{
+			{"team-a", snapOf("team-a", dev(selfS, "100.96.1.1"), dev(otherS, "100.96.1.2"))},
+		},
+		wantOwner: map[tunnel.PublicKey]string{other: "team-a"},
+		wantCount: 1,
+		wantLog:   []string{"level=WARN", "own key", "workspace=team-a"},
+	}, {
+		name: "an address in another workspace's /24 is refused",
+		steps: []step{
+			{"team-a", snapOf("team-a", dev(sharedS, "100.96.2.1"))},
+		},
+		wantLog: []string{"level=WARN", "outside its workspace's block"},
+	}, {
+		name: "the tunnel's own address is refused",
+		steps: []step{
+			{"team-a", snapOf("team-a", dev(sharedS, "100.96.0.1"))},
+		},
+	}, {
+		name: "a network or broadcast address is refused",
+		steps: []step{
+			{"team-a", snapOf("team-a", dev(sharedS, "100.96.1.0"), dev(otherS, "100.96.1.255"))},
+		},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs strings.Builder
+			sink := newFakeSink()
+			p := newTunnelPeers(sink, self, slog.New(slog.NewTextHandler(&logs, nil)), []tunnelWorkspace{
+				{name: "team-a", block: netip.MustParsePrefix("100.96.1.0/24")},
+				{name: "team-b", block: netip.MustParsePrefix("100.96.2.0/24")},
+			})
+			for _, s := range tc.steps {
+				if err := p.apply(s.ws, s.snap); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(sink.devices) != tc.wantCount {
+				t.Fatalf("devices %+v, want %d", sink.devices, tc.wantCount)
+			}
+			if _, ok := sink.devices[self]; ok {
+				t.Fatal("the tunnel's own key is a device")
+			}
+			for k, ws := range tc.wantOwner {
+				if sink.devices[k].Workspace != ws || p.owner[k] != ws {
+					t.Fatalf("key held by %q (owner %q), want %q", sink.devices[k].Workspace, p.owner[k], ws)
+				}
+			}
+			for _, w := range tc.wantLog {
+				if !strings.Contains(logs.String(), w) {
+					t.Errorf("log lacks %q:\n%s", w, logs.String())
+				}
+			}
+			for _, full := range []string{selfS, sharedS, otherS} {
+				if strings.Contains(logs.String(), full) {
+					t.Fatalf("a key is logged in full:\n%s", logs.String())
+				}
+			}
+		})
 	}
 }

@@ -51,6 +51,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -66,6 +67,7 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/hatch-work/hatchyard/internal/config"
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/ingress"
 	"github.com/hatch-work/hatchyard/internal/netpeers"
 	"github.com/hatch-work/hatchyard/internal/tunnel"
@@ -256,16 +258,23 @@ type traefikExpose struct {
 // addTraefikTunnel adds the tunnel entry point to Traefik's values: the
 // port, kept off the public Service, TLS on every route, and the PROXY
 // trust. entry are the entry point middlewares websecure runs (the door
-// strip, the cookie guard): the tunnel's routes get the same.
+// strip, the cookie guard): the tunnel's routes get the same, then the
+// one that sets tunnelEntryHeader, after the strip has removed any a
+// device sent.
+//
+// forwardedHeaders is never trusted, here or on websecure and web: Traefik
+// then sets X-Real-Ip and X-Forwarded-For from the connection's own
+// address. On this entry point that is the PROXY header's client, the
+// device's private network address (100.96.x.y), which the tunnel writes
+// (internal/tunnel's forward).
 func addTraefikTunnel(v *traefikValues, t *traefikTunnel, entry []string) {
 	v.Ports.Tunnel = &traefikEntryPort{Port: TunnelEntryPort, ExposedPort: TunnelEntryPort, Protocol: "TCP", Expose: traefikExpose{Default: false}}
 	v.AdditionalArguments = append(v.AdditionalArguments, "--entryPoints."+TunnelEntryPoint+".http.tls=true")
 	if len(t.TrustedIPs) > 0 {
 		v.AdditionalArguments = append(v.AdditionalArguments, tunnelTrustArg+strings.Join(t.TrustedIPs, ","))
 	}
-	if len(entry) > 0 {
-		v.AdditionalArguments = append(v.AdditionalArguments, "--entryPoints."+TunnelEntryPoint+".http.middlewares="+strings.Join(entry, ","))
-	}
+	mws := append(append([]string(nil), entry...), tunnelEntryMiddlewareRef)
+	v.AdditionalArguments = append(v.AdditionalArguments, "--entryPoints."+TunnelEntryPoint+".http.middlewares="+strings.Join(mws, ","))
 }
 
 // liveTunnel is the tunnel entry point in live, Hatchyard's Traefik
@@ -317,17 +326,63 @@ func traefikObject(email string, dns *DNSChallenge, guard *CookieGuard, strip bo
 	return &unstructured.Unstructured{Object: obj}, nil
 }
 
-// allPortsBut admits every port of both protocols but port over TCP. A
-// policy that selects a pod refuses whatever it does not admit, so the
-// policies here, which hold one port to one caller, admit the rest from
-// anywhere: the pod keeps serving everything it served before.
-func allPortsBut(port int32) []networkingv1.NetworkPolicyPort {
-	tcp, udp := corev1.ProtocolTCP, corev1.ProtocolUDP
-	return []networkingv1.NetworkPolicyPort{
-		{Protocol: &tcp, Port: ptr(intstr.FromInt32(1)), EndPort: ptr(port - 1)},
-		{Protocol: &tcp, Port: ptr(intstr.FromInt32(port + 1)), EndPort: ptr(int32(65535))},
-		{Protocol: &udp, Port: ptr(intstr.FromInt32(1)), EndPort: ptr(int32(65535))},
+// traefikChartPorts are the container ports of Traefik's entry points, by
+// name, as the Traefik chart k3s ships defines them (the chart's
+// values.yaml, ports: traefik, web, websecure, metrics; k3s's own
+// manifest adds none). All are TCP: the chart's HTTP/3 (UDP) is off, and
+// Hatchyard does not turn it on. A policy that selects Traefik's pods
+// refuses every port it does not list, so the Traefik policy lists each of
+// these, open to anyone, and a test checks that every port Hatchyard's
+// settings name is here: a port added later cannot be shut by accident.
+var traefikChartPorts = map[string]int32{
+	"traefik":   8080,
+	"web":       8000,
+	"websecure": 8443,
+	"metrics":   9100,
+}
+
+// traefikOpenPorts are traefikChartPorts as policy ports, in a fixed
+// order. Single ports only: the policy needs no port ranges (endPort),
+// which not every policy controller handles.
+func traefikOpenPorts() []networkingv1.NetworkPolicyPort {
+	nums := make([]int, 0, len(traefikChartPorts))
+	for _, p := range traefikChartPorts {
+		nums = append(nums, int(p))
 	}
+	sort.Ints(nums)
+	out := make([]networkingv1.NetworkPolicyPort, 0, len(nums))
+	for _, n := range nums {
+		out = append(out, tcpPort(int32(n))...)
+	}
+	return out
+}
+
+// tunnelEntryHeader marks a request that came in through the tunnel entry
+// point, so the gateway and the door can tell it from one off the
+// internet. Only the tunnel entry point sets it. On websecure the door
+// strip, which removes every X-Hatchyard-* header a visitor sends
+// (doorstrip.go), removes it; web serves only the redirect to https and
+// Let's Encrypt's challenges.
+// TODO: use netpeers.EntryHeader once c1's commit with it lands.
+const tunnelEntryHeader = "X-Hatchyard-Entry"
+
+// tunnelEntryMiddleware sets tunnelEntryHeader on the tunnel entry point.
+const (
+	tunnelEntryMiddleware    = "hatchyard-tunnel-entry"
+	tunnelEntryMiddlewareRef = traefikNamespace + "-" + tunnelEntryMiddleware + "@kubernetescrd"
+)
+
+// tunnelEntryObject is the headers Middleware that sets tunnelEntryHeader
+// to the entry point's name.
+func tunnelEntryObject() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "traefik.io/v1alpha1",
+		"kind":       "Middleware",
+		"metadata":   map[string]any{"name": tunnelEntryMiddleware, "namespace": traefikNamespace, "labels": map[string]any{ManagedByLabel: "hatchyard"}},
+		"spec": map[string]any{"headers": map[string]any{
+			"customRequestHeaders": map[string]any{tunnelEntryHeader: TunnelEntryPoint},
+		}},
+	}}
 }
 
 func tcpPort(port int32) []networkingv1.NetworkPolicyPort {
@@ -363,7 +418,7 @@ func privateNetworkObjects(o PrivateNetworkOpts) ([]any, error) {
 	// Traefik's :8444 from the tunnel pod only; every other port of
 	// Traefik's as before.
 	traefikPolicy := netpol(traefikTunnelPolicy, traefikNamespace, traefikPodLabels(), []networkingv1.NetworkPolicyIngressRule{
-		{Ports: allPortsBut(TunnelEntryPort)},
+		{Ports: traefikOpenPorts()},
 		{Ports: tcpPort(TunnelEntryPort), From: fromTunnel()},
 	})
 	// The tunnel pod: WireGuard from anywhere, the fallback from Traefik
@@ -506,7 +561,58 @@ func privateNetworkObjects(o PrivateNetworkOpts) ([]any, error) {
 	// workspace's gateway.
 	join := route(tunnelJoinIngress, gatewayNamespace, TunnelJoinPath, networkingv1.PathTypeExact, gatewayService, 80)
 
-	return []any{traefikPolicy, tunnelPolicy, traefikSvc, tunnelSvc, dep, fallback, join}, nil
+	closedMW, closedIng := internalClosedObjects(o)
+	return []any{traefikPolicy, tunnelPolicy, closedMW, closedIng, traefikSvc, tunnelSvc, dep, fallback, join}, nil
+}
+
+// InternalPrefix starts the gateway's paths for the cluster only, such as
+// netpeers.PeersPath, which the tunnel reads. Traefik never routes them.
+const InternalPrefix = "/internal"
+
+const (
+	// internalClosed is the Middleware and Ingress that keep InternalPrefix
+	// off every public name the gateway answers on.
+	internalClosed = "hatchyard-internal-closed"
+	// nobodyRange is the only source the closed Middleware lets in: the
+	// broadcast address, which never opens a TCP connection. Everyone gets
+	// 403 Forbidden.
+	nobodyRange = "255.255.255.255/32"
+)
+
+// internalClosedObjects answer every request for InternalPrefix on the
+// gateway's names (yard, setup and connect) with 403, before it reaches
+// the gateway: the Ingress's longer path wins over the gateway's "/".
+// Hook: the waker and the door (Ingresses the gateway writes for app
+// names) route other paths to the gateway; the gateway itself must
+// refuse InternalPrefix on those.
+func internalClosedObjects(o PrivateNetworkOpts) (map[string]any, *networkingv1.Ingress) {
+	mw := map[string]any{
+		"apiVersion": "traefik.io/v1alpha1",
+		"kind":       "Middleware",
+		"metadata":   map[string]any{"name": internalClosed, "namespace": gatewayNamespace, "labels": map[string]any{ManagedByLabel: "hatchyard"}},
+		"spec":       map[string]any{"ipAllowList": map[string]any{"sourceRange": []any{nobodyRange}}},
+	}
+	hosts := []string{"yard." + o.Domain, gateway.SetupHost(o.Domain), TunnelConnectPrefix + o.Domain}
+	ann := ingress.TLSAnnotations(o.Wildcard, hosts...)
+	ann["traefik.ingress.kubernetes.io/router.middlewares"] = gatewayNamespace + "-" + internalClosed + "@kubernetescrd"
+	var rules []networkingv1.IngressRule
+	for _, h := range hosts {
+		rules = append(rules, networkingv1.IngressRule{Host: h, IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
+			Paths: []networkingv1.HTTPIngressPath{{Path: InternalPrefix, PathType: ptr(networkingv1.PathTypePrefix), Backend: networkingv1.IngressBackend{
+				Service: &networkingv1.IngressServiceBackend{Name: gatewayService, Port: networkingv1.ServiceBackendPort{Number: 80}},
+			}}},
+		}}})
+	}
+	ing := &networkingv1.Ingress{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "Ingress"},
+		ObjectMeta: metav1.ObjectMeta{Name: internalClosed, Namespace: gatewayNamespace, Labels: map[string]string{ManagedByLabel: "hatchyard"}, Annotations: ann},
+		Spec: networkingv1.IngressSpec{
+			IngressClassName: ptr("traefik"),
+			TLS:              []networkingv1.IngressTLS{{Hosts: hosts}},
+			Rules:            rules,
+		},
+	}
+	return mw, ing
 }
 
 func workspaceFlags(ws []TunnelWorkspace) []string {
@@ -580,6 +686,11 @@ func EnsurePrivateNetwork(ctx context.Context, k *Kube, o PrivateNetworkOpts, tu
 		return err
 	}
 	if err := k.applySystem(ctx, docs); err != nil {
+		return err
+	}
+	// Before Traefik's settings name it: an entry point naming a missing
+	// middleware breaks every route on it.
+	if err := k.applySystemObject(ctx, tunnelEntryObject()); err != nil {
 		return err
 	}
 	if !turnOn {

@@ -83,11 +83,14 @@ type deviceSink interface {
 
 // tunnelPeers applies every workspace's snapshot to the tunnel. A public
 // key belongs to the first workspace that listed it: another workspace
-// listing the same key is refused, so no gateway can move another
-// workspace's device.
+// listing the same key is refused, never last-wins, so no gateway can move
+// another workspace's device. Once the holder drops the key, the next poll
+// of the other may take it.
 type tunnelPeers struct {
 	sink deviceSink
 	log  *slog.Logger
+	// self is the tunnel's own public key, which no device may have.
+	self tunnel.PublicKey
 
 	mu     sync.Mutex
 	owner  map[tunnel.PublicKey]string                   // key -> workspace
@@ -95,8 +98,8 @@ type tunnelPeers struct {
 	blocks map[string]netip.Prefix
 }
 
-func newTunnelPeers(sink deviceSink, log *slog.Logger, ws []tunnelWorkspace) *tunnelPeers {
-	p := &tunnelPeers{sink: sink, log: log, owner: map[tunnel.PublicKey]string{}, have: map[string]map[tunnel.PublicKey]tunnel.Device{}, blocks: map[string]netip.Prefix{}}
+func newTunnelPeers(sink deviceSink, self tunnel.PublicKey, log *slog.Logger, ws []tunnelWorkspace) *tunnelPeers {
+	p := &tunnelPeers{sink: sink, self: self, log: log, owner: map[tunnel.PublicKey]string{}, have: map[string]map[tunnel.PublicKey]tunnel.Device{}, blocks: map[string]netip.Prefix{}}
 	for _, w := range ws {
 		p.blocks[w.name] = w.block
 		p.have[w.name] = map[tunnel.PublicKey]tunnel.Device{}
@@ -141,8 +144,17 @@ func (p *tunnelPeers) apply(ws string, snap netpeers.Snapshot) error {
 				p.log.Warn("tunnel: a device's address is outside its workspace's block; it is left out", "workspace", ws, "name", d.Name, "addr", d.Addr.String())
 				continue
 			}
+			if pub == p.self {
+				p.log.Warn("tunnel: a device has the tunnel's own key; it is left out", "workspace", ws, "name", d.Name)
+				continue
+			}
 			if o, taken := p.owner[pub]; taken && o != ws {
-				p.log.Warn("tunnel: a device's key already belongs to another workspace; it is left out", "workspace", ws, "name", d.Name)
+				p.log.Warn("tunnel: a device's key already belongs to another workspace; it is left out",
+					"workspace", ws, "holder", o, "name", d.Name, "key", keyPrefix(pub))
+				continue
+			}
+			if _, twice := want[pub]; twice {
+				p.log.Warn("tunnel: a workspace lists the same key twice; the first is kept", "workspace", ws, "name", d.Name, "key", keyPrefix(pub))
 				continue
 			}
 			want[pub] = tunnel.Device{PublicKey: pub, Addr: d.Addr, Workspace: ws, Kind: kind, Name: d.Name, Version: d.Version}
@@ -251,3 +263,7 @@ func toNetStatus(st []tunnel.DeviceStatus) []netpeers.Status {
 	}
 	return out
 }
+
+// keyPrefix is the start of a public key, enough to tell keys apart in a
+// log without printing one in full.
+func keyPrefix(k tunnel.PublicKey) string { return k.String()[:8] + "..." }
