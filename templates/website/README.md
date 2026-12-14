@@ -37,10 +37,10 @@ What you get:
   `build`, `out` or `public`), and a `package.json` with a `start` script
   and no `build` script, a `server.js`, `app.js` or `main.js` next to a
   `package.json` that needs express, fastify, koa or hapi, an `app.py`,
-  `main.py` or `requirements.txt`, or a `go.mod`. Install such an app with
-  the web-app-postgres template, which runs your server, or upload only
-  the built site. A repository with its own `Dockerfile` is built as that
-  file says.
+  `main.py` or `requirements.txt`, or a `go.mod`. Such an app needs a
+  `Dockerfile` that starts it: install it with the `app` template, which
+  builds that Dockerfile and runs your server, or upload only the built
+  site. A website with its own `Dockerfile` is built as that file says.
 - Hugo and other site generators are not built here: build the site
   yourself and upload the folder it made, or add your own `Dockerfile`.
 

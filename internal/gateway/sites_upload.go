@@ -8,9 +8,10 @@ package gateway
 // (templates.BuildFiles), in place of any earlier ones. The site's files
 // are listed with Gitea's tree API (gitea.get_tree), as the caller, like
 // sites.publish's calls. The push builds and deploys the commit as any
-// push does; sites.upload's answer carries the build (appbuild.go). For a
-// website, an upload that looks like a server app is refused
-// (refuseServerUpload).
+// push does; sites.upload's answer carries the build (appbuild.go). Code
+// the template does not take is refused first (refuseCodeUpload): a
+// server app without a Dockerfile, a server app for a website, code
+// without the Dockerfile a template builds.
 
 import (
 	"context"
@@ -68,6 +69,7 @@ func sitesUploadTool(g *Gateway) Tool {
 			"The push builds, scans and deploys it as any push does. The answer's build is the build of the upload's commit (state waiting when it has not started within seconds); " +
 			"follow it with apps.get, whose build shows its state and, when it failed, the end of its log (the site keeps the version before). " +
 			"The website template serves files: an npm project with a build script is built first, and an upload that looks like a server app rather than a website is refused, with what to do instead. " +
+			"An install of the app or app-postgres template builds the upload's own Dockerfile: an upload without one is refused, and it should EXPOSE the same port as before. " +
 			"It is refused while the site is still being set up. To change a few files, use sites.publish. " +
 			"app is the install's name (from apps.list or hatchyard.where) or its id. " + uploadFilesHelp +
 			" It needs gitea:write and builds:build as well.",
@@ -147,7 +149,7 @@ func (g *Gateway) replaceSiteFiles(ctx context.Context, keyName string, a App, s
 	if err := checkUploadDeploy(set); err != nil {
 		return UploadResult{}, err
 	}
-	if err := refuseServerUpload(s.tmpl, set); err != nil {
+	if err := refuseCodeUpload(s.tmpl, set); err != nil {
 		return UploadResult{}, err
 	}
 	tg := s.target
@@ -281,17 +283,24 @@ func (t *treeFiles) dir(folder string) (map[string]treeEntry, error) {
 // has reports whether a file is at p; the Dockerfile is matched in any
 // case (templates.IsDockerfile).
 func (t *treeFiles) has(p string) (bool, error) {
+	_, ok, err := t.find(p)
+	return ok, err
+}
+
+// find is the path of the file at p as the tree spells it (the
+// Dockerfile in any case), and whether there is one.
+func (t *treeFiles) find(p string) (string, bool, error) {
 	folder, name := path.Split(p)
 	d, err := t.dir(strings.TrimSuffix(folder, "/"))
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	for n, e := range d {
 		if e.kind == treeBlob && (n == name || folder == "" && templates.IsDockerfile(name) && templates.IsDockerfile(n)) {
-			return true, nil
+			return folder + n, true, nil
 		}
 	}
-	return false, nil
+	return "", false, nil
 }
 
 // giteaFiles is templates.RepoFiles over a repository in Gitea at a
@@ -306,6 +315,11 @@ func (f *giteaFiles) Has(p string) (bool, error) { return f.tree.has(p) }
 
 func (f *giteaFiles) Read(p string) ([]byte, error) {
 	t := f.tree
+	if found, ok, err := t.find(p); err != nil {
+		return nil, err
+	} else if ok {
+		p = found
+	}
 	cur, err := t.g.runTool(t.ctx, t.key, "gitea.repo_get_contents", map[string]any{"owner": t.org, "repo": t.repo, "filepath": p, "ref": t.ref})
 	if err != nil {
 		return nil, err
@@ -323,10 +337,11 @@ func uploadFiles(set *upload.Set) templates.FileMap {
 	return m
 }
 
-// refuseServerUpload refuses an upload that looks like a server app, for
-// a template that serves a website as files (source.static_site).
-func refuseServerUpload(t *templates.Template, set *upload.Set) error {
-	if err := t.RefuseServerShape(uploadFiles(set)); err != nil {
+// refuseCodeUpload refuses an upload the template does not take
+// (templates.Template.RefuseCode): a server app without a Dockerfile, a
+// server app for a website, code without the Dockerfile a template builds.
+func refuseCodeUpload(t *templates.Template, set *upload.Set) error {
+	if err := t.RefuseCode(uploadFiles(set)); err != nil {
 		return refuse(http.StatusBadRequest, "%s", err.Error())
 	}
 	return nil

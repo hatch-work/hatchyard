@@ -4,10 +4,9 @@ import "github.com/hatch-work/hatchyard/internal/recipes"
 
 // buildsCodeFrom says whether a workspace builds code, from what is already
 // stored: repositories in its last read, a code platform tool among the
-// installed bundles, a setup that
-// brings its own repository (a website or web app with its database), or an
-// app built from source.
-func buildsCodeFrom(sn *stackSnap, apps []stackApp, tis []templateInstall, recs map[string]*recipes.Recipe) bool {
+// installed bundles, a setup whose template builds code (builds says which
+// do), or an app built from source.
+func buildsCodeFrom(sn *stackSnap, apps []stackApp, tis []templateInstall, recs map[string]*recipes.Recipe, builds func(template string) bool) bool {
 	if sn != nil {
 		// Repositories read from it: it builds code, even when its
 		// building blocks could not be read this time.
@@ -21,7 +20,7 @@ func buildsCodeFrom(sn *stackSnap, apps []stackApp, tis []templateInstall, recs 
 		}
 	}
 	for _, ti := range tis {
-		if ti.State != "removed" && (ti.Template == "web-app-postgres" || ti.Template == "website") {
+		if ti.State != "removed" && builds(ti.Template) {
 			return true
 		}
 	}
@@ -42,7 +41,14 @@ func (s *Server) workspaceBuildsCode(teamID int64, in *Install) bool {
 	}
 	apps, _ := s.store.StackApps(teamID, in.InstallID)
 	tis, _ := s.store.TemplateInstalls(teamID, in.InstallID)
-	return buildsCodeFrom(sn, apps, tis, s.recipes)
+	return buildsCodeFrom(sn, apps, tis, s.recipes, s.templateBuilds)
+}
+
+// templateBuilds reports whether the shipped template builds code: it has
+// a component built from its repository.
+func (s *Server) templateBuilds(template string) bool {
+	t, ok := s.shippedTemplate(template)
+	return ok && len(t.BuiltComponents()) > 0
 }
 
 // workspaceAppCount is the number of apps in the last cached read, and

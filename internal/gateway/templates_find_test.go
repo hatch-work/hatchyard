@@ -65,10 +65,10 @@ func TestFindTemplatesRanksByQueryAndFiltersByTags(t *testing.T) {
 		{query: "plain portfolio site", first: "simple-site"},
 		{query: "react app with build", first: "website"},
 		{query: "guest book that stores entries in postgres", first: "web-app-postgres"},
-		{tags: []string{"database"}, only: "web-app-postgres"},
+		{tags: []string{"database"}, only: "app-postgres,web-app-postgres"},
 		{tags: []string{"WEBSITE", "static"}, only: "simple-site"},
-		{only: "ad-studio,automation-hub,marketing-kit,private-ai-workspace,simple-site,web-app-postgres,website"},
-		{query: "the and with", only: "ad-studio,automation-hub,marketing-kit,private-ai-workspace,simple-site,web-app-postgres,website"},
+		{only: "ad-studio,app,app-postgres,automation-hub,marketing-kit,private-ai-workspace,simple-site,web-app-postgres,website"},
+		{query: "the and with", only: "ad-studio,app,app-postgres,automation-hub,marketing-kit,private-ai-workspace,simple-site,web-app-postgres,website"},
 		{query: "kubernetes operator", only: ""},
 		{query: "schedule social media posts", first: "ad-studio"},
 	}
@@ -282,6 +282,18 @@ func TestFindTemplatesKindInstallableAndInputs(t *testing.T) {
 	}
 	if w := byName["web-app-postgres"]; len(w.Inputs) != 1 || w.Inputs[0].Name != "site_title" || w.Inputs[0].Required || w.Inputs[0].Default == nil || *w.Inputs[0].Default != "Guest book" {
 		t.Errorf("web-app-postgres inputs: %+v", w.Inputs)
+	}
+
+	// The templates that build the team's own Dockerfile: installable,
+	// with the team's code, and the port as an optional input.
+	for _, n := range []string{"app", "app-postgres"} {
+		raw, _ := json.Marshal(byName[n])
+		for _, want := range []string{`"kind":"template","installable":true`, `"own_repo":true`,
+			`"inputs":[{"name":"port","label":"Port","required":false,"secret":false,"default":""}]`} {
+			if !strings.Contains(string(raw), want) {
+				t.Errorf("%s JSON lacks %s: %s", n, want, raw)
+			}
+		}
 	}
 
 	// An app stack: installed app by app with apps.install, so not here.

@@ -82,27 +82,41 @@ type startOption struct {
 	Checked, Repo, Upload bool
 }
 
-// startOptions are Start from's choices, with chosen checked.
-func startOptions(chosen string) []startOption {
-	out := []startOption{
-		{Value: startStarter, Label: "Starter site: a simple page to change later"},
-		{Value: startRepo, Label: "My repository: a public Git repository, such as one on GitHub", Repo: true},
-		{Value: startUpload, Label: "Upload my project: a folder or files from this computer", Upload: true},
+// startOptions are Start from's choices for t, with chosen checked: no
+// starter for a template that builds the team's own Dockerfile, which has
+// none.
+func startOptions(t *templates.Template, chosen string) []startOption {
+	var out []startOption
+	if !t.OwnDockerfile() {
+		out = append(out, startOption{Value: startStarter, Label: "Starter site: a simple page to change later"})
 	}
+	out = append(out,
+		startOption{Value: startRepo, Label: "My repository: a public Git repository, such as one on GitHub", Repo: true},
+		startOption{Value: startUpload, Label: "Upload my project: a folder or files from this computer", Upload: true},
+	)
 	for i := range out {
 		out[i].Checked = out[i].Value == chosen
 	}
 	return out
 }
 
-// startFromOf is the form's start_from, startStarter when it is not one
-// of the others.
-func startFromOf(form url.Values) string {
+// defaultStart is where t starts from when the form does not say: its
+// starter, or for a template that has none, an upload.
+func defaultStart(t *templates.Template) string {
+	if t.OwnDockerfile() {
+		return startUpload
+	}
+	return startStarter
+}
+
+// startFromOf is the form's start_from for t, defaultStart when it is not
+// one t offers.
+func startFromOf(t *templates.Template, form url.Values) string {
 	switch v := form.Get("start_from"); v {
 	case startRepo, startUpload:
 		return v
 	}
-	return startStarter
+	return defaultStart(t)
 }
 
 // uploadNeedsJS is why an upload posted without console.js is refused.

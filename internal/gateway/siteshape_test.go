@@ -2,12 +2,19 @@ package gateway
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
-// serverRefusal is the start of every refusal of a server app.
-const serverRefusal = "This looks like a server app, not a website: it has "
+// needsDockerfile is the refusal of a server app without a Dockerfile,
+// for every template.
+const needsDockerfile = "This is an app that runs on a server. Add a Dockerfile that starts it, or ask Hatch to write one."
+
+// toApp is the website's refusal of a server app with its Dockerfile.
+const toApp = "This is an app that runs on a server, not a website: it has package.json with a start script and no build script, and a Dockerfile. Install it with the app template, which builds your Dockerfile and runs your server."
 
 // nodeAPI is a Node API, the shape of a live upload that went public as
 // files.
@@ -18,20 +25,32 @@ func nodeAPI() []map[string]any {
 	}
 }
 
-// templates.install refuses a server app for the website template before
-// anything is made, and names the template that runs one.
+// withDockerfile is files with a Dockerfile.
+func withDockerfile(files []map[string]any, dockerfile string) []map[string]any {
+	return append(slices.Clone(files), map[string]any{"path": "Dockerfile", "content": dockerfile})
+}
+
+// templates.install refuses a server app without a Dockerfile before
+// anything is made, for the website and the app template alike; the
+// website refuses one with a Dockerfile too, naming the app template.
 func TestTemplatesInstallRefusesServerUpload(t *testing.T) {
 	h, f := ownRepoHarness(t)
 	ai := appsSession(t, h, "templates:deploy")
-	for _, files := range [][]map[string]any{
-		nodeAPI(),
-		{{"path": "app.py", "content": "print(1)"}, {"path": "requirements.txt", "content": "flask"}},
-		{{"path": "go.mod", "content": "module x"}, {"path": "main.go", "content": "package main"}},
-	} {
-		text, isErr := callText(t, ai, TemplatesInstallTool, map[string]any{"template": "website", "name": "acme", "files": files})
-		if !isErr || !strings.Contains(text, serverRefusal) || !strings.Contains(text, "web-app-postgres template (it runs your server) or upload only the built site") {
-			t.Errorf("%v: %s", files[0]["path"], text)
+	for _, tmpl := range []string{"website", "app", "app-postgres"} {
+		for _, files := range [][]map[string]any{
+			nodeAPI(),
+			{{"path": "app.py", "content": "print(1)"}, {"path": "requirements.txt", "content": "flask"}},
+			{{"path": "go.mod", "content": "module x"}, {"path": "main.go", "content": "package main"}},
+		} {
+			text, isErr := callText(t, ai, TemplatesInstallTool, map[string]any{"template": tmpl, "name": "acme", "files": files})
+			if !isErr || text != needsDockerfile {
+				t.Errorf("%s %v: %s", tmpl, files[0]["path"], text)
+			}
 		}
+	}
+	text, isErr := callText(t, ai, TemplatesInstallTool, map[string]any{"template": "website", "name": "acme", "files": withDockerfile(nodeAPI(), "FROM x\nEXPOSE 3000\n")})
+	if !isErr || text != toApp {
+		t.Errorf("website with a Dockerfile: %s", text)
 	}
 	// The built site of the same project is taken.
 	built := append(nodeAPI(), map[string]any{"path": "dist/index.html", "content": "<h1>Built</h1>"})
@@ -58,9 +77,16 @@ func TestSitesUploadRefusesServerApp(t *testing.T) {
 	f.mu.Lock()
 	commits := f.commits
 	f.mu.Unlock()
-	text, isErr := callText(t, publisher(t, h), SitesUploadTool, map[string]any{"app": "acme", "files": nodeAPI()})
-	if !isErr || !strings.Contains(text, serverRefusal+"package.json with a start script and no build script") {
-		t.Fatalf("upload: %s", text)
+	pub := publisher(t, h)
+	for files, want := range map[string]string{"plain": needsDockerfile, "docker": toApp} {
+		up := nodeAPI()
+		if files == "docker" {
+			up = withDockerfile(up, "FROM x\n")
+		}
+		text, isErr := callText(t, pub, SitesUploadTool, map[string]any{"app": "acme", "files": up})
+		if !isErr || text != want {
+			t.Fatalf("upload %s: %s", files, text)
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -75,12 +101,107 @@ func TestTemplatesInstallOwnRepoRefusesServerApp(t *testing.T) {
 	h, f := ownRepoHarness(t)
 	f.sources[ownSite] = fakeSource{files: map[string]string{"server.js": "x", "package.json": `{"dependencies":{"koa":"^2"}}`}}
 	run := installOwn(t, h, map[string]any{"source_repo": ownSite}, runFailed)
-	if !strings.Contains(run.Detail, serverRefusal+"server.js, and its package.json needs koa") || !strings.Contains(run.Detail, "apps.remove") {
+	if run.Detail != needsDockerfile+" Remove this install with apps.remove first." {
 		t.Fatalf("run: %+v", run)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.commits != 0 {
 		t.Fatalf("committed: %v", f.lastChange)
+	}
+}
+
+// installApp installs the template tmpl as acme from files over MCP and
+// runs it until it is in state until.
+func installApp(t *testing.T, h appsHarness, tmpl string, args map[string]any, until string) *templateRun {
+	t.Helper()
+	ctx := context.Background()
+	ai := appsSession(t, h, "templates:deploy", "apps:read")
+	args["template"], args["name"] = tmpl, "acme"
+	if text, isErr := callText(t, ai, TemplatesInstallTool, args); isErr {
+		t.Fatalf("install: %s", text)
+	}
+	a, err := h.g.AppByName(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.g.TemplateTick(ctx)
+	h.agentRuns(t, "add", "running", map[string]any{"placed": true, "hosts": []string{"acme.d.example"}})
+	return h.ticksUntil(t, a.ID, until)
+}
+
+// The app template takes a server app with its Dockerfile: it is built as
+// it is, on the port its Dockerfile EXPOSEs, and gets no build files.
+func TestTemplatesInstallApp(t *testing.T) {
+	h, f := templateHarness(t)
+	run := installApp(t, h, "app", map[string]any{"files": withDockerfile(nodeAPI(), "FROM x\nEXPOSE 3000\nCMD [\"node\", \"server.js\"]\n")}, runDone)
+	ns := planStep(run.Plan, templates.StepNamespace, 0)
+	if ns == nil || !slices.Equal(ns.Namespace.IngressPorts, []int{3000}) {
+		t.Fatalf("plan: %+v", run.Plan)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	files := f.files["yard/acme"]
+	if !strings.HasPrefix(string(files["Dockerfile"]), "FROM x") || files["server.js"] == nil {
+		t.Fatalf("files: %v", keysOf(files))
+	}
+	for _, p := range templates.BuildFiles[1:] {
+		if files[p] != nil {
+			t.Errorf("%s was added", p)
+		}
+	}
+	rollout := string(files["deploy/"+templates.RolloutFile])
+	for _, want := range []string{"containerPort: 3000", "tcpSocket:", "runAsUser: 10001", "name: web-vars"} {
+		if !strings.Contains(rollout, want) {
+			t.Errorf("the rollout lacks %q", want)
+		}
+	}
+}
+
+// The port input wins over EXPOSE; a repository copied by the install
+// needs it, since its Dockerfile is read only after the install starts.
+func TestTemplatesInstallAppPortInput(t *testing.T) {
+	h, _ := ownRepoHarness(t)
+	run := installApp(t, h, "app-postgres", map[string]any{"files": withDockerfile(nodeAPI(), "FROM x\nEXPOSE $PORT\n"), "inputs": map[string]any{"port": "8080"}}, runDone)
+	if ns := planStep(run.Plan, templates.StepNamespace, 0); !slices.Equal(ns.Namespace.IngressPorts, []int{8080}) {
+		t.Fatalf("ports %v", ns.Namespace.IngressPorts)
+	}
+	cs := planStep(run.Plan, templates.StepComponents, 0).Components
+	if len(cs.Apps) != 1 || cs.Apps[0].Recipe != "postgres" || cs.Env[0].Env["DATABASE_URL"] != "${dep.db.url}" {
+		t.Fatalf("components: %+v", cs)
+	}
+}
+
+// What the app templates refuse before anything is made, in plain words.
+func TestTemplatesInstallAppRefusals(t *testing.T) {
+	h, f := ownRepoHarness(t)
+	ai := appsSession(t, h, "templates:deploy")
+	docker := func(df string) []map[string]any { return withDockerfile(nodeAPI(), df) }
+	cases := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"no code", map[string]any{}, "The app template builds your own code: send its files, or give source_repo, the https address of its public Git repository."},
+		{"a repository without the port", map[string]any{"inputs": map[string]any{"source_repo": ownSite}},
+			"The app template copies your repository after the install starts, so it cannot read your Dockerfile's EXPOSE first: give the input port, the port your server listens on."},
+		{"no EXPOSE", map[string]any{"files": docker("FROM x\n")}, "Your Dockerfile has no EXPOSE line"},
+		{"a variable", map[string]any{"files": docker("FROM x\nARG PORT=3000\nEXPOSE $PORT\n")}, "uses a variable"},
+		{"below 1024", map[string]any{"files": docker("FROM x\nEXPOSE 80\n")}, "only root can listen below 1024"},
+		{"a bad port input", map[string]any{"files": docker("FROM x\nEXPOSE 3000\n"), "inputs": map[string]any{"port": "80"}}, "the input port is not in the form"},
+		{"root", map[string]any{"files": docker("FROM x\nUSER root\nEXPOSE 3000\n")}, "Your Dockerfile switches to USER root"},
+		{"no Dockerfile, not a server", map[string]any{"files": []map[string]any{{"path": "index.html", "content": "x"}}}, "The app template builds the Dockerfile at the top of your code, and there is none."},
+	}
+	for _, c := range cases {
+		c.args["template"], c.args["name"] = "app", "acme"
+		text, isErr := callText(t, ai, TemplatesInstallTool, c.args)
+		if !isErr || !strings.Contains(text, c.want) {
+			t.Errorf("%s: %s", c.name, text)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.created) != 0 {
+		t.Fatalf("repositories made: %v", f.created)
 	}
 }

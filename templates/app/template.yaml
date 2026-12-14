@@ -1,0 +1,51 @@
+template: 1
+name: app
+version: "1.0.0"          # the template's own version
+revision: 1
+title: App from your Dockerfile
+summary: Your own app, built from the Dockerfile in your code, with a build and security scan on every change and blue/green releases to a public address with HTTPS.
+headline: Your own app, built from your Dockerfile
+category: web-app
+use_when: An app that runs on a server, with a Dockerfile that starts it and listens on the port it EXPOSEs. Never run a database inside it; use the template with one.
+tags: [web-app, dockerfile, server, build-step, blue-green]
+listing:
+  icon: icon.svg
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }
+  source_url: https://github.com/hatch-work/hatchyard/tree/main/templates/app
+
+needs_platform: [gitea, registry, argocd, rollouts]
+platform_notes:           # short notes on the template's map
+  gitea: your code lives here
+  registry: keeps each build's image
+  argocd: deploys what Git says
+  rollouts: releases blue/green
+
+source:
+  own_repo: true          # the team's files (files, upload_id) or public repository (source_repo)
+  own_dockerfile: true    # built with its own Dockerfile; no starter, no build files added
+
+inputs:
+  port: { default: "", pattern: "[0-9]{4,5}", describe: "The port your server listens on. Leave it empty to use the first port your Dockerfile EXPOSEs." }
+
+components:
+  - name: web
+    build: { from: source, dockerfile: Dockerfile, context: . }
+    note: your app, live on HTTPS
+    size: small
+    expose: { port_input: port }  # the port: the input, else the Dockerfile's EXPOSE
+    health: { tcp: true }
+    run: { user: 10001 }    # never root, whatever the Dockerfile's USER
+
+wiring:
+  web.env.PUBLIC_URL: ${url.web}
+
+pipeline:
+  on_push: [build, scan, deploy]
+  strategy: bluegreen
+
+ai:
+  tools: [gitea, builds, argocd, apps]
+  first_prompt_suggestions:
+    - Show me the last build of my app and why it failed, if it did.
+    - Add a setting to my app and restart it.
+    - Show me the last deploys and roll back the most recent one.

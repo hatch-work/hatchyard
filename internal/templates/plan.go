@@ -120,6 +120,49 @@ type PlanInput struct {
 	// instead of the starter, for a template whose source says own_repo
 	// (CheckSourceRepo, CheckSourceRef); empty means the starter.
 	SourceRepo, SourceRef string
+	// Upload says the team's files are uploaded: the repository step will
+	// take them (Step.UseUpload) instead of the starter.
+	Upload bool
+	// Ports are the ports of the components whose port comes from the
+	// team's code (Expose.FromCode), by component: Template.CodePorts.
+	Ports map[string]int
+	// Preview says the plan is only shown, before the code is chosen, and
+	// never run: a template that builds the team's own Dockerfile is
+	// planned without code, and a port that comes from the code as 0.
+	Preview bool
+}
+
+// withPorts is t with the port of each component that takes it from the
+// team's code set from ports. A port missing from ports is refused, or
+// left 0 for a preview.
+func (t *Template) withPorts(ports map[string]int, preview bool) (*Template, error) {
+	var out *Template
+	for i, c := range t.Components {
+		if !c.Built() || !c.Expose.FromCode() {
+			continue
+		}
+		p, ok := ports[c.Name]
+		switch {
+		case !ok && preview:
+			continue
+		case !ok:
+			return nil, fmt.Errorf("the port %s listens on is not known: it comes from your Dockerfile's EXPOSE or the template's input", c.Name)
+		case p < MinPort || p > MaxPort:
+			return nil, fmt.Errorf("%s's port must be %d to %d, not %d", c.Name, MinPort, MaxPort, p)
+		}
+		if out == nil {
+			cp := *t
+			cp.Components = slices.Clone(t.Components)
+			out = &cp
+		}
+		e := *c.Expose
+		e.Port = p
+		out.Components[i].Expose = &e
+	}
+	if out == nil {
+		return t, nil
+	}
+	return out, nil
 }
 
 // DefaultOrg is the Gitea organisation template repositories live in; the
@@ -428,6 +471,13 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 	if t.AppStack() {
 		return t.planAppStack(in)
 	}
+	if t.OwnDockerfile() && !in.Preview && in.SourceRepo == "" && !in.Upload {
+		return nil, t.NeedsCode()
+	}
+	t, err := t.withPorts(in.Ports, in.Preview)
+	if err != nil {
+		return nil, err
+	}
 	if slices.Contains(in.Taken.Apps, in.Name) {
 		return nil, fmt.Errorf("there is already an app or install named %s on this stack; choose another name", in.Name)
 	}
@@ -582,6 +632,9 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 		}
 		rs := &RepoStep{Org: org, Name: repoName, Starter: t.Source.Starter, Git: t.Source.Git, Ref: t.Source.Ref, Files: files, CloneURL: cloneURL}
 		title := fmt.Sprintf("Create repository %s/%s and push the starter code", org, repoName)
+		if t.OwnDockerfile() {
+			title = fmt.Sprintf("Create repository %s/%s with your code and its Dockerfile", org, repoName)
+		}
 		if in.SourceRepo != "" {
 			rs.Import, rs.ImportRef = in.SourceRepo, in.SourceRef
 			title = fmt.Sprintf("Copy %s into %s/%s and add the build files it lacks", in.SourceRepo, org, repoName)
@@ -996,7 +1049,7 @@ func (t *Template) doneText(p *Plan) string {
 	}
 	sort.Strings(comps)
 	for _, c := range comps {
-		fmt.Fprintf(&b, "Your %s is live at https://%s. ", strings.ToLower(t.Title), p.Hosts[c])
+		fmt.Fprintf(&b, "Your %s is live at https://%s. ", lowerFirst(t.Title), p.Hosts[c])
 		break
 	}
 	if len(comps) > 1 {
@@ -1012,4 +1065,13 @@ func (t *Template) doneText(p *Plan) string {
 		b.WriteString("Ask your AI to change it: it can edit the code, build and deploy.")
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// lowerFirst is s with its first letter in lower case, so a title reads
+// inside a sentence and keeps its names (Dockerfile).
+func lowerFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToLower(s[:1]) + s[1:]
 }

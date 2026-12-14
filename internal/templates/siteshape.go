@@ -1,13 +1,15 @@
 package templates
 
-// What a website template (source.static_site) takes: a site, served as
-// files, never a server app. A server's code served as files is public:
-// anyone could download server.js, with any password written in it. So an
-// upload or a copied repository that looks like a server app is refused,
-// with the template that runs a server named instead.
+// What the team's own code looks like: a website, served as files, or an
+// app that runs on a server. A server's code served as files is public:
+// anyone could download server.js, with any password written in it. So a
+// website template (source.static_site) refuses code that looks like a
+// server app, and every template refuses one without a Dockerfile
+// (RefuseCode, code.go): a server app brings the Dockerfile that starts
+// it, and runs with the template that builds it.
 //
 // The table of markers is here and only here; the gateway asks
-// Template.RefuseServerShape for templates.install (files, upload_id,
+// Template.RefuseCode for templates.install (files, upload_id,
 // source_repo) and for sites.upload.
 
 import (
@@ -97,13 +99,13 @@ type RepoFiles interface {
 	Read(path string) ([]byte, error)
 }
 
-// ServerShape answers what makes the repository look like a server app,
-// "" when it does not. A repository with its own Dockerfile builds as it
-// says, so it is never refused; one with index.html at the top, or in one
-// of SiteOutputFolders, is a website. Otherwise the first marker found
-// decides.
+// ServerShape answers what makes the repository look like an app that
+// runs on a server, "" when it does not. One with index.html at the top,
+// or in one of SiteOutputFolders, is a website. Otherwise the first marker
+// found decides. A Dockerfile does not change the answer: it says how the
+// code is built, not what it is (RefuseCode reads it).
 func ServerShape(r RepoFiles) (string, error) {
-	site := append([]string{DockerfileName, SiteIndex}, joinAll(SiteOutputFolders, SiteIndex)...)
+	site := append([]string{SiteIndex}, joinAll(SiteOutputFolders, SiteIndex)...)
 	for _, p := range site {
 		ok, err := r.Has(p)
 		if err != nil || ok {
@@ -151,30 +153,6 @@ func joinAll(dirs []string, name string) []string {
 	return out
 }
 
-// RefuseServerShape is the refusal of code for a static-site template
-// that looks like a server app, nil for any other code or template.
-func (t *Template) RefuseServerShape(r RepoFiles) error {
-	if t.Source == nil || t.Source.StaticSite == nil {
-		return nil
-	}
-	found, err := ServerShape(r)
-	if err != nil || found == "" {
-		return err
-	}
-	return &ServerShapeError{Found: found, ServerTemplate: t.Source.StaticSite.ServerTemplate}
-}
-
-// ServerShapeError is RefuseServerShape's refusal.
-type ServerShapeError struct {
-	// Found is what makes the code look like a server app.
-	Found          string
-	ServerTemplate string
-}
-
-func (e *ServerShapeError) Error() string {
-	return fmt.Sprintf("This looks like a server app, not a website: it has %s. Install it with the %s template (it runs your server) or upload only the built site.", e.Found, e.ServerTemplate)
-}
-
 // FileMap is RepoFiles over files in memory, by path.
 type FileMap map[string][]byte
 
@@ -194,5 +172,15 @@ func (m FileMap) Has(p string) (bool, error) {
 	return false, nil
 }
 
-// Read is p's content.
-func (m FileMap) Read(p string) ([]byte, error) { return m[p], nil }
+// Read is p's content; the Dockerfile's in any case, as Has finds it.
+func (m FileMap) Read(p string) ([]byte, error) {
+	if d, ok := m[p]; ok || !IsDockerfile(p) {
+		return d, nil
+	}
+	for k, d := range m {
+		if IsDockerfile(k) {
+			return d, nil
+		}
+	}
+	return nil, nil
+}

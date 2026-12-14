@@ -152,8 +152,10 @@ func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install,
 	if err != nil {
 		return nil, "", err
 	}
+	// The form's preview is planned before the code is chosen; an install
+	// the console runs itself starts from the starter.
 	pin := templates.PlanInput{Name: name, Domain: s.templateDomain(ctx, in, c), Catalog: s.recipes, Available: templates.Platform, MaxApps: gateway.DefaultMaxApps,
-		Requires: s.blockRequires()}
+		Requires: s.blockRequires(), Preview: !attempt}
 	for _, b := range bundles {
 		pin.Installed = append(pin.Installed, b.Name)
 	}
@@ -200,7 +202,7 @@ func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install,
 		if st.Blocked != "" {
 			return p, sentence(st.Blocked), nil
 		}
-		if st.Kind == templates.StepRepo && st.Repo.Starter == "" {
+		if st.Kind == templates.StepRepo && st.Repo.Git != "" {
 			return p, "This template's starter code comes from another Git repository, which the console cannot copy yet.", nil
 		}
 	}
@@ -311,9 +313,9 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 	v := templateView{Template: t.Name, Title: templateItem{t: t}.Title(), Summary: t.Summary, InstallName: name,
 		Action: base + "/install"}
 	if t.TakesOwnRepo() {
-		v.OwnSource, v.Starts = true, startOptions(startStarter)
+		v.OwnSource, v.Starts = true, startOptions(t, defaultStart(t))
 		if form != nil {
-			v.Starts = startOptions(startFromOf(form))
+			v.Starts = startOptions(t, startFromOf(t, form))
 			v.SourceRepo, v.SourceRef = strings.TrimSpace(form.Get("source_repo")), strings.TrimSpace(form.Get("source_ref"))
 		}
 		v.Upload = newUploadBox(base+"/upload", st.session.CSRF, "Upload and install")
@@ -476,7 +478,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 		return
 	}
 	if t.TakesOwnRepo() {
-		switch startFromOf(r.PostForm) {
+		switch startFromOf(t, r.PostForm) {
 		case startRepo:
 			s.templateFromRepo(w, r, in, t, name, again)
 			return

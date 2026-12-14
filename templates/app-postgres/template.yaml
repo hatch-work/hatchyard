@@ -1,0 +1,58 @@
+template: 1
+name: app-postgres
+version: "1.0.0"          # the template's own version
+revision: 1
+title: App from your Dockerfile, with a database
+summary: Your own app, built from the Dockerfile in your code, with its own PostgreSQL database that is kept and backed up, a build and scan on every change, and blue/green releases.
+headline: Your own app and its database
+category: web-app
+use_when: An app with a Dockerfile that starts it, whose data lives in its own database, kept and backed up. Never run a database inside the app itself.
+tags: [web-app, dockerfile, server, database, blue-green]
+listing:
+  icon: icon.svg
+  publisher: { name: Hatch Work, url: "https://github.com/hatch-work" }
+  source_url: https://github.com/hatch-work/hatchyard/tree/main/templates/app-postgres
+
+needs_platform: [gitea, registry, argocd, rollouts]
+platform_notes:           # short notes on the template's map
+  gitea: your code lives here
+  registry: keeps each build's image
+  argocd: deploys what Git says
+  rollouts: releases blue/green
+
+source:
+  own_repo: true          # the team's files (files, upload_id) or public repository (source_repo)
+  own_dockerfile: true    # built with its own Dockerfile; no starter, no build files added
+
+inputs:
+  port: { default: "", pattern: "[0-9]{4,5}", describe: "The port your server listens on. Leave it empty to use the first port your Dockerfile EXPOSEs." }
+
+components:
+  - name: db
+    recipe: postgres
+    version: ">=16 <18"
+    size: small
+    config: { database: app }
+    note: your data, backed up
+  - name: web
+    build: { from: source, dockerfile: Dockerfile, context: . }
+    note: your app, live on HTTPS
+    size: small
+    expose: { port_input: port }  # the port: the input, else the Dockerfile's EXPOSE
+    health: { tcp: true }
+    run: { user: 10001 }    # never root, whatever the Dockerfile's USER
+
+wiring:
+  web.env.DATABASE_URL: ${dep.db.url}
+  web.env.PUBLIC_URL: ${url.web}
+
+pipeline:
+  on_push: [build, scan, deploy]
+  strategy: bluegreen
+
+ai:
+  tools: [gitea, builds, argocd, apps]
+  first_prompt_suggestions:
+    - Show me the last build of my app and why it failed, if it did.
+    - Add a table to my app's database and deploy the change.
+    - Show me the last deploys and roll back the most recent one.

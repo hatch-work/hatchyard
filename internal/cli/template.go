@@ -218,7 +218,8 @@ func templatePlan(args []string, io IO) int {
 			}
 		}
 	}
-	p, err := t.Plan(templates.PlanInput{Name: *name, Domain: *domain, Installed: installed, Available: avail, Requires: requires, Catalog: cat, Vault: vault,
+	// A plan to read, never run: a port the team's code gives is shown as 0.
+	p, err := t.Plan(templates.PlanInput{Name: *name, Domain: *domain, Installed: installed, Available: avail, Requires: requires, Catalog: cat, Vault: vault, Preview: true,
 		Taken: templates.Taken{Apps: takenApps, Hosts: takenHosts, Repos: takenRepos}})
 	if printViolations(io, err) {
 		return 1

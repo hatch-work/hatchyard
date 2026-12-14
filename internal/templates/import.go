@@ -67,7 +67,7 @@ func CheckSourceRef(s string) error {
 // TakesOwnRepo reports whether an install of t may bring the team's own
 // repository (source_repo).
 func (t *Template) TakesOwnRepo() bool {
-	return !t.AppStack() && t.Source != nil && t.Source.OwnRepo && t.Source.Starter != ""
+	return !t.AppStack() && t.Source != nil && t.Source.OwnRepo && (t.Source.Starter != "" || t.Source.OwnDockerfile)
 }
 
 // checkSourceInputs refuses a source_repo or source_ref the template does
@@ -116,7 +116,7 @@ func StarterBuildFiles(fsys fs.FS, template, starter string) ([]StarterFile, err
 // team's is overwritten. In path order; empty when the repository has
 // every file.
 func ImportFiles(fsys fs.FS, template string, rs *RepoStep, has func(path string) (bool, error)) ([]StarterFile, error) {
-	if rs == nil || !rs.Brought() || rs.Starter == "" {
+	if rs == nil || !rs.Brought() {
 		return nil, errors.New("this install does not bring a repository of the team's; this is a bug in hatchyard")
 	}
 	want := map[string][]byte{}
@@ -129,6 +129,11 @@ func ImportFiles(fsys fs.FS, template string, rs *RepoStep, has func(path string
 		return nil, err
 	}
 	if !own {
+		if rs.Starter == "" {
+			// A template that builds the team's own Dockerfile has no
+			// build files to add (RefuseCode refuses such code first).
+			return nil, &CodeRefusal{Msg: NeedsDockerfileText}
+		}
 		build, err := StarterBuildFiles(fsys, template, rs.Starter)
 		if err != nil {
 			return nil, err

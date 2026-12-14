@@ -163,6 +163,17 @@ func TestStartFromOnlyForOwnSource(t *testing.T) {
 	if strings.Contains(other, "Start from") || strings.Contains(other, "data-upload") {
 		t.Error("a template without its own code offers Start from")
 	}
+	// A template that builds the team's own Dockerfile has no starter:
+	// the upload is chosen and the port is asked for.
+	app := f.admin.do("GET", "/installs/"+f.adminIn+"/market/templates/app/install", nil).Body.String()
+	for _, want := range []string{"<legend>Start from</legend>", `value="upload" checked`, `value="repo"`, `name="input.port"`} {
+		if !strings.Contains(app, want) {
+			t.Errorf("the app form lacks %s", want)
+		}
+	}
+	if strings.Contains(app, `value="starter"`) {
+		t.Error("the app form offers a starter")
+	}
 }
 
 // My repository goes to the gateway, which runs the install; a bad address

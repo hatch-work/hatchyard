@@ -22,7 +22,7 @@ func TestServerShape(t *testing.T) {
 		{"plain site", map[string]string{"index.html": "x", "style.css": "x"}, ""},
 		{"vite project", map[string]string{"index.html": "x", "package.json": `{"scripts":{"build":"vite build"}}`}, ""},
 		{"built site uploaded", map[string]string{"dist/index.html": "x", "server.js": "x", "package.json": express}, ""},
-		{"own Dockerfile", map[string]string{"dockerfile": "FROM x", "go.mod": "module x"}, ""},
+		{"own Dockerfile", map[string]string{"dockerfile": "FROM x", "go.mod": "module x"}, "go.mod"},
 		{"npm project with build and no index", map[string]string{"package.json": `{"scripts":{"start":"next start","build":"next build"}}`}, ""},
 		{"node api", map[string]string{"server.js": "x", "package.json": express}, "package.json with a start script and no build script"},
 		{"express without start", map[string]string{"app.js": "x", "package.json": `{"dependencies":{"fastify":"^4"}}`}, "app.js, and its package.json needs fastify"},
@@ -49,32 +49,66 @@ func TestServerShape(t *testing.T) {
 	}
 }
 
-// The website template refuses a server app in plain words and names the
-// template that runs one; a template without static_site never refuses.
-func TestRefuseServerShape(t *testing.T) {
-	site, err := templates.LoadShippedTemplate(templatesfs.FS, "website", recipes.BuiltinTypes)
-	if err != nil {
-		t.Fatal(err)
+// The refusals of the team's code (RefuseCode): a server app without a
+// Dockerfile for any template that takes code; a server app with one for
+// the website, which names the app template; code without a Dockerfile,
+// or with USER root, for the app templates.
+func TestRefuseCode(t *testing.T) {
+	load := func(name string) *templates.Template {
+		tm, err := templates.LoadShippedTemplate(templatesfs.FS, name, recipes.BuiltinTypes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tm
 	}
+	site, app, appDB, fixed := load("website"), load("app"), load("app-postgres"), load("web-app-postgres")
 	api := templates.FileMap{"server.js": []byte("x"), "package.json": []byte(`{"scripts":{"start":"node server.js"}}`)}
-	err = site.RefuseServerShape(api)
-	var se *templates.ServerShapeError
-	if !errors.As(err, &se) {
-		t.Fatalf("the website template took a Node API: %v", err)
+	withDockerfile := func(m templates.FileMap, df string) templates.FileMap {
+		out := templates.FileMap{"Dockerfile": []byte(df)}
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
 	}
-	want := "This looks like a server app, not a website: it has package.json with a start script and no build script. Install it with the web-app-postgres template (it runs your server) or upload only the built site."
-	if err.Error() != want {
-		t.Fatalf("refusal:\n%s\nwant:\n%s", err, want)
+	apiDocker := withDockerfile(api, "FROM x\nEXPOSE 3000\n")
+	const needs = "This is an app that runs on a server. Add a Dockerfile that starts it, or ask Hatch to write one."
+	toApp := "This is an app that runs on a server, not a website: it has package.json with a start script and no build script, and a Dockerfile. Install it with the app template, which builds your Dockerfile and runs your server."
+	noDocker := "The app template builds the Dockerfile at the top of your code, and there is none. Add a Dockerfile that starts your server, or ask Hatch to write one."
+	cases := []struct {
+		name string
+		t    *templates.Template
+		code templates.FileMap
+		want string // "" for taken
+	}{
+		{"website: server app without a Dockerfile", site, api, needs},
+		{"app: server app without a Dockerfile", app, api, needs},
+		{"app-postgres: server app without a Dockerfile", appDB, api, needs},
+		{"website: python without a Dockerfile", site, templates.FileMap{"app.py": nil}, needs},
+		{"website: server app with a Dockerfile", site, apiDocker, toApp},
+		{"website: site", site, templates.FileMap{"index.html": nil}, ""},
+		{"website: site with its own Dockerfile", site, templates.FileMap{"index.html": nil, "Dockerfile": []byte("FROM x")}, ""},
+		{"app: server app with a Dockerfile", app, apiDocker, ""},
+		{"app: dockerfile in lower case", app, templates.FileMap{"dockerfile": []byte("FROM x\nEXPOSE 8080\n"), "go.mod": nil}, ""},
+		{"app: no Dockerfile at all", app, templates.FileMap{"index.html": nil}, noDocker},
+		{"app: USER root", app, withDockerfile(api, "FROM x\nUSER root\nEXPOSE 3000\n"), "Your Dockerfile switches to USER root, but apps here never run as root: they run as user 10001, with no extra privileges."},
+		{"app: USER 0:0 in the last stage", app, withDockerfile(api, "FROM x AS b\nUSER 1000\nFROM y\nUSER 0:0\n"), "USER 0:0"},
+		{"app: root only in an earlier stage", app, withDockerfile(api, "FROM x AS b\nUSER root\nFROM y\nUSER 1000\n"), ""},
+		{"web-app-postgres takes no code", fixed, api, ""},
 	}
-	if err := site.RefuseServerShape(templates.FileMap{"index.html": nil}); err != nil {
-		t.Fatalf("the website template refused a site: %v", err)
-	}
-	app, err := templates.LoadShippedTemplate(templatesfs.FS, "web-app-postgres", recipes.BuiltinTypes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := app.RefuseServerShape(api); err != nil {
-		t.Fatalf("a template that runs a server refused one: %v", err)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := c.t.RefuseCode(c.code)
+			if c.want == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			var cr *templates.CodeRefusal
+			if !errors.As(err, &cr) || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("refusal:\n%v\nwant:\n%s", err, c.want)
+			}
+		})
 	}
 }
 

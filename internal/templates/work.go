@@ -29,9 +29,14 @@ var labelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // Work builds the cluster work of an install: install is its name, domain
 // the stack's, repoURL its repository and hosts each exposed built
-// component's public hosts, the stack's own first. It reads nothing and is
-// deterministic, so the agent can build it again and compare.
-func (t *Template) Work(install, domain, repoURL string, hosts map[string][]string) (*model.TemplateWork, error) {
+// component's public hosts, the stack's own first, and ports the ports
+// that come from the team's code (PlanInput.Ports). It reads nothing and
+// is deterministic, so the agent can build it again and compare.
+func (t *Template) Work(install, domain, repoURL string, hosts map[string][]string, ports map[string]int) (*model.TemplateWork, error) {
+	t, err := t.withPorts(ports, false)
+	if err != nil {
+		return nil, err
+	}
 	ns := "app-" + install
 	built := t.builtComponents()
 	nsStep, err := t.namespaceStep(install, ns, repoURL, built)
@@ -237,7 +242,7 @@ func CheckWork(t *Template, w *model.TemplateWork, domain string) error {
 			return fmt.Errorf("the request gives %s no host", c.Name)
 		}
 	}
-	want, err := t.Work(w.Install, domain, w.RepoURL, hosts)
+	want, err := t.Work(w.Install, domain, w.RepoURL, hosts, workPorts(t, w))
 	if err != nil {
 		return err
 	}
@@ -248,6 +253,26 @@ func CheckWork(t *Template, w *model.TemplateWork, domain string) error {
 		return fmt.Errorf("the request is not what template %s makes for install %s; nothing was run", t.Name, w.Install)
 	}
 	return nil
+}
+
+// workPorts are the ports from the team's code that w carries: its
+// ingress ports are those of t's exposed built components, in order
+// (namespaceStep), so the one at a component's place is its port. Work
+// checks each is a port a component may listen on, and the comparison
+// with Work refuses anything else.
+func workPorts(t *Template, w *model.TemplateWork) map[string]int {
+	out := map[string]int{}
+	i := 0
+	for _, c := range t.builtComponents() {
+		if c.Expose == nil {
+			continue
+		}
+		if c.Expose.FromCode() && i < len(w.IngressPorts) {
+			out[c.Name] = w.IngressPorts[i]
+		}
+		i++
+	}
+	return out
 }
 
 func orName(label, install string) string {

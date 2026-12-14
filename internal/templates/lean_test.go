@@ -32,7 +32,14 @@ func TestPlanOnServerWithNoBlocks(t *testing.T) {
 		t.Fatal("no shipped templates")
 	}
 	for name, tp := range all {
-		p, err := tp.Plan(templates.PlanInput{Name: "acme", Domain: "acme.example.com", Available: bc.Names(), Requires: requires, Catalog: catalog(t)})
+		// A template that builds the team's own Dockerfile plans with the
+		// code an upload brings.
+		ports, err := tp.CodePorts(templates.FileMap{"Dockerfile": []byte("FROM x\nEXPOSE 8080\n")}, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		p, err := tp.Plan(templates.PlanInput{Name: "acme", Domain: "acme.example.com", Available: bc.Names(), Requires: requires, Catalog: catalog(t),
+			Upload: tp.OwnDockerfile(), Ports: ports})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

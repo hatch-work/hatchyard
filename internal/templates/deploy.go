@@ -104,11 +104,13 @@ func DeployFiles(t *Template, c Component, in DeployInput) (map[string]string, e
 	var ready, live *corev1.Probe
 	if !worker {
 		ports = []corev1.ContainerPort{{Name: "http", ContainerPort: int32(c.Expose.Port), Protocol: corev1.ProtocolTCP}}
-		healthPath := "/"
-		if c.Health != nil {
-			healthPath = c.Health.Path
+		get := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/", Port: intstr.FromString("http")}}
+		switch h := c.Health; {
+		case h != nil && h.TCP:
+			get = corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromString("http")}}
+		case h != nil:
+			get.HTTPGet.Path = h.Path
 		}
-		get := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: healthPath, Port: intstr.FromString("http")}}
 		ready = &corev1.Probe{ProbeHandler: get, PeriodSeconds: 10, TimeoutSeconds: 5, FailureThreshold: 3}
 		live = &corev1.Probe{ProbeHandler: get, InitialDelaySeconds: 30, PeriodSeconds: 20, TimeoutSeconds: 5, FailureThreshold: 6}
 	}

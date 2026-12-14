@@ -625,6 +625,15 @@ func (p *parser) checkSource(t *Template) {
 		return
 	}
 	switch {
+	case s.OwnDockerfile:
+		switch {
+		case !s.OwnRepo:
+			p.at(RuleSource, "source.own_dockerfile goes with own_repo: the Dockerfile is in the code the team brings", "source", "own_dockerfile")
+		case s.Starter != "" || s.Git != "":
+			p.at(RuleSource, "source.own_dockerfile has no starter code: an install always brings the team's own code", "source")
+		case s.StaticSite != nil:
+			p.at(RuleSource, "source.own_dockerfile runs the team's server, so it is not a static_site", "source", "static_site")
+		}
 	case s.Starter != "" && s.Git != "":
 		p.at(RuleSource, "source has both starter and git; keep one", "source")
 	case s.Starter == "" && s.Git == "":
@@ -644,7 +653,7 @@ func (p *parser) checkSource(t *Template) {
 			p.at(RuleSource, "source.ref must be a commit, 40 hex characters; a branch or tag can change under the template", "source", "ref")
 		}
 	}
-	if s.OwnRepo && s.Starter == "" {
+	if s.OwnRepo && s.Starter == "" && !s.OwnDockerfile {
 		p.at(RuleSource, "source.own_repo needs starter: a repository the team brings gets the starter's build files", "source", "own_repo")
 	}
 	if ss := s.StaticSite; ss != nil {
@@ -756,6 +765,18 @@ func (p *parser) checkComponents(t *Template) {
 			if c.Expose == nil && c.Health != nil {
 				at(RuleComponent, fmt.Sprintf("%s has no expose, so it is a background worker; health checks the exposed port, so leave health out", c.Name), "health")
 			}
+			if e := c.Expose; e.FromCode() {
+				if t.Source == nil || !t.Source.OwnDockerfile {
+					at(RuleExpose, "expose.port is needed: only a template whose source says own_dockerfile takes the port from the team's Dockerfile", "expose", "port")
+				}
+				if e.PortInput != "" {
+					if in, ok := t.Inputs[e.PortInput]; !ok || in.Secret {
+						at(RuleExpose, fmt.Sprintf("expose.port_input must name one of the template's inputs that is not secret, not %s", e.PortInput), "expose", "port_input")
+					}
+				}
+			} else if e != nil && e.PortInput != "" {
+				at(RuleExpose, "expose.port_input goes with expose.port left out: the port comes from the input or the team's Dockerfile", "expose", "port_input")
+			}
 		} else {
 			if c.Recipe != "" && !nameRe.MatchString(c.Recipe) {
 				at(RuleComponent, "recipe must be a recipe's name, such as postgres", "recipe")
@@ -777,10 +798,12 @@ func (p *parser) checkComponents(t *Template) {
 			at(RuleComponent, "version goes with recipe", "version")
 		}
 		if e := c.Expose; e != nil && c.Build != nil {
-			if e.Port < 1 || e.Port > 65535 {
+			switch {
+			case e.FromCode():
+			case e.Port < 1 || e.Port > 65535:
 				at(RuleExpose, "expose.port must be 1 to 65535", "expose", "port")
-			} else if e.Port < 1024 {
-				at(RuleExpose, "expose.port must be 1024 or more: programs run without root and cannot listen below 1024", "expose", "port")
+			case e.Port < MinPort:
+				at(RuleExpose, fmt.Sprintf("expose.port must be %d or more: programs run without root and cannot listen below %d", MinPort, MinPort), "expose", "port")
 			}
 			h := e.Host
 			if h != "" {
@@ -800,8 +823,13 @@ func (p *parser) checkComponents(t *Template) {
 			}
 			hosts[h] = true
 		}
-		if h := c.Health; h != nil && !strings.HasPrefix(h.Path, "/") {
-			at(RuleComponent, "health.path must start with /", "health", "path")
+		if h := c.Health; h != nil {
+			switch {
+			case h.TCP && h.Path != "":
+				at(RuleComponent, "health is a path or tcp, not both", "health")
+			case !h.TCP && !strings.HasPrefix(h.Path, "/"):
+				at(RuleComponent, "health.path must start with /", "health", "path")
+			}
 		}
 	}
 }

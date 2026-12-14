@@ -26,7 +26,7 @@ func TestBuildsCodeFrom(t *testing.T) {
 		{"repositories", &stackSnap{Repos: []snapRepo{{Name: "yard/site"}}}, nil, nil, true},
 	}
 	for _, c := range cases {
-		if got := buildsCodeFrom(c.sn, c.apps, c.tis, recs); got != c.want {
+		if got := buildsCodeFrom(c.sn, c.apps, c.tis, recs, func(n string) bool { return n == "website" }); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
 		}
 	}

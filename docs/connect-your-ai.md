@@ -462,10 +462,63 @@ What the website template does with the files:
   `out` or `public`) that has a `package.json` with a `start` script and no
   `build` script, a `server.js`, `app.js` or `main.js` next to a
   `package.json` that needs express, fastify, koa or hapi, an `app.py`,
-  `main.py` or `requirements.txt`, or a `go.mod`. The refusal names what it
-  found and points to the web-app-postgres template, which runs a server.
-  One with a `Dockerfile` of its own is built as that file says and never
-  refused.
+  `main.py` or `requirements.txt`, or a `go.mod`. Without a `Dockerfile`
+  the refusal is the same for every template: "This is an app that runs on
+  a server. Add a Dockerfile that starts it, or ask Hatch to write one."
+  With one, the website refuses it and points to the `app` template, which
+  builds that Dockerfile and runs the server (below). A website with its
+  own `Dockerfile` (an `index.html` among its files) is built as that file
+  says.
+
+## Apps from your own Dockerfile
+
+An app that runs on a server (a Node, Python or Go server, or anything
+else) is installed with the `app` template, or with `app-postgres` when it
+keeps its data in a database. Both build the `Dockerfile` at the top of the
+team's code, as it is, and run it as one service at
+`https://<install name>.<your domain>`, with a build and scan on every push
+and blue/green releases. Hatchyard never looks at the code's language and
+adds no build files; there is no starter.
+
+Your Dockerfile must start your server and listen on the port it EXPOSEs.
+Don't put a database inside it; pick the database option, which is kept and
+backed up: `app-postgres` adds PostgreSQL from Hatchyard's own building
+block, never reachable from the internet, and gives the app its address as
+`DATABASE_URL`. A database inside the app's container loses its data on
+every release, has no backups, and cannot be seen. One Dockerfile is one
+service; anything else it needs comes from Hatchyard's building blocks,
+connected through settings the console shows.
+
+- **The code.** `templates.install` with `files`, `upload_id` or
+  `source_repo`, as for a website:
+  `{"template": "app", "name": "acme", "files": [...]}`. With none of them
+  it is refused: "The app template builds your own code: send its files, or
+  give source_repo, the https address of its public Git repository." Code
+  without a Dockerfile is refused too.
+- **The port.** The first TCP port the Dockerfile EXPOSEs (`EXPOSE 8080`;
+  UDP ports are skipped; in a multi-stage Dockerfile, the last stage's), or
+  the input `port`, which wins: `"inputs": {"port": "8080"}`. It must be
+  from 1024 to 65535, since the app never runs as root. A port written with
+  a variable (`EXPOSE $PORT`, set by `ARG` or `ENV`) is not known before the
+  build, so it is refused unless `port` is given. A repository given as
+  `source_repo` is copied after the install starts, so with it `port` is
+  needed. Hatchyard checks that the port takes a connection before a new
+  release gets visitors.
+- **Never root.** The app runs as user 10001 with no extra privileges,
+  whatever the Dockerfile's `USER`; a Dockerfile that switches to
+  `USER root` (or `USER 0`) is refused with what to change. It writes under
+  `/tmp`, or in folders its Dockerfile gives to that user.
+- **Settings.** The app reads its settings from its environment. The
+  team's own variables go on the app's Environment page in the console or
+  through `env.set`; a restart loads them. Hatchyard sets `PUBLIC_URL`, and
+  `app-postgres` `DATABASE_URL`, which no variable of the team's may take.
+- **A new version.** `sites.upload` replaces the files: the upload must
+  hold the Dockerfile, which should EXPOSE the same port as before. A push
+  to the repository builds it the same way.
+
+`templates.find` lists both with `kind` `"template"`, `installable` `true`,
+`own_repo` `true` and their one input:
+`{"name": "app", "title": "App from your Dockerfile", ..., "kind": "template", "installable": true, "inputs": [{"name": "port", "label": "Port", "required": false, "secret": false, "default": ""}]}`.
 
 ### Checking the build after an upload
 

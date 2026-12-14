@@ -51,6 +51,9 @@ func templateInstallTool(g *Gateway) Tool {
 			"They become the first commit of the install's new repository (its history starts there); build files are added only where missing, so a Dockerfile of the upload's own wins. " +
 			"Under about " + strconv.Itoa(uploadPartBytes>>10) + " KB of files as sent, give them here; above that, send them in parts with " + SitesUploadBeginTool + " (without app) and " + SitesUploadPartTool +
 			", then give its upload_id here instead of files. files and upload_id cannot go with source_repo, nor with each other. Like any install, one with files or source_repo needs only templates:deploy. Replace the files later with sites.upload, once the install runs. " +
+			"An app that runs on a server (such as a Node, Python or Go server) installs with the app template, or app-postgres when it keeps data in a database: they have no starter and build the Dockerfile at the top of the team's code as it is, as one service. " +
+			"Give its files, upload_id or source_repo. Its port is the first TCP port the Dockerfile EXPOSEs (1024 or above), or the input port, which wins; with source_repo the input port is needed, since the repository is copied after the install starts. " +
+			"Code that looks like a server app without a Dockerfile is refused for every template: write a Dockerfile that starts it. Never put a database in the Dockerfile: app-postgres adds PostgreSQL, kept and backed up, as DATABASE_URL. " +
 			"A template that needs a credential from the team's vault, " +
 			"or a building block that is not installed, is refused with what a person must do first. Remove an install with apps.remove. " +
 			"Calling it again (without files) for an install that stopped on a failed step tries again from that step.",
@@ -225,7 +228,12 @@ func (g *Gateway) startTemplateInstall(ctx context.Context, ask installAsk) (ins
 			return installStarted{}, refuse(http.StatusBadRequest, "%s", err.Error())
 		}
 	}
-	p, err := g.planTemplate(ctx, keyName, t, name, srcRepo, srcRef)
+	code, err := installCode(t, srcRepo, ask.upload, values)
+	if err != nil {
+		return installStarted{}, err
+	}
+	code.name, code.srcRef = name, srcRef
+	p, err := g.planTemplate(ctx, keyName, t, code)
 	if err != nil {
 		return installStarted{}, err
 	}
@@ -322,7 +330,7 @@ func checkUploadInstall(t *templates.Template, srcRepo string, set *upload.Set) 
 	if err := checkUploadDeploy(set); err != nil {
 		return err
 	}
-	return refuseServerUpload(t, set)
+	return refuseCodeUpload(t, set)
 }
 
 // templateAnswer is the install's view with a message, and the commit its
@@ -421,11 +429,42 @@ func templateInputs(t *templates.Template, in map[string]string) (map[string]str
 	return out, nil
 }
 
-// planTemplate plans t as an install called name against the server as
-// it is now: its apps and hosts, its building blocks, and the
-// repositories and ArgoCD applications that exist. It refuses what the
-// install cannot do by itself, with what a person must do first.
-func (g *Gateway) planTemplate(ctx context.Context, keyName string, t *templates.Template, name, srcRepo, srcRef string) (*templates.Plan, error) {
+// planCode is what an install is planned with besides the template: its
+// name, and the code it brings (a repository to copy, or uploaded files)
+// with the ports read from that code (templates.Template.CodePorts).
+type planCode struct {
+	name    string
+	srcRepo string
+	srcRef  string
+	upload  bool
+	ports   map[string]int
+}
+
+// installCode is the code an install of t brings and the ports read from
+// it: the repository srcRepo, or the uploaded files set (nil for none),
+// with the template's inputs values. A template that builds the team's own
+// Dockerfile needs one of them, and its port from the files or an input.
+func installCode(t *templates.Template, srcRepo string, set *upload.Set, values map[string]string) (planCode, error) {
+	if t.OwnDockerfile() && srcRepo == "" && set == nil {
+		return planCode{}, refuse(http.StatusBadRequest, "%s", t.NeedsCode().Error())
+	}
+	var files templates.RepoFiles
+	if set != nil {
+		files = uploadFiles(set)
+	}
+	ports, err := t.CodePorts(files, values)
+	if err != nil {
+		return planCode{}, refuse(http.StatusBadRequest, "%s", err.Error())
+	}
+	return planCode{srcRepo: srcRepo, upload: set != nil, ports: ports}, nil
+}
+
+// planTemplate plans t as an install with code against the server as it
+// is now: its apps and hosts, its building blocks, and the repositories
+// and ArgoCD applications that exist. It refuses what the install cannot
+// do by itself, with what a person must do first.
+func (g *Gateway) planTemplate(ctx context.Context, keyName string, t *templates.Template, code planCode) (*templates.Plan, error) {
+	name := code.name
 	if err := CheckAppName(name); err != nil {
 		return nil, refuse(http.StatusBadRequest, "%s", err.Error())
 	}
@@ -436,7 +475,8 @@ func (g *Gateway) planTemplate(ctx context.Context, keyName string, t *templates
 	if err != nil {
 		return nil, fmt.Errorf("the apps could not be read: %w", err)
 	}
-	pin := templates.PlanInput{Name: name, Domain: g.opts.Domain, Catalog: g.recipes, Available: templates.Platform, SourceRepo: srcRepo, SourceRef: srcRef}
+	pin := templates.PlanInput{Name: name, Domain: g.opts.Domain, Catalog: g.recipes, Available: templates.Platform, SourceRepo: code.srcRepo, SourceRef: code.srcRef,
+		Upload: code.upload, Ports: code.ports}
 	g.mu.RLock()
 	for b := range g.bundles {
 		pin.Installed = append(pin.Installed, b)
@@ -470,7 +510,7 @@ func (g *Gateway) planTemplate(ctx context.Context, keyName string, t *templates
 		if st.Blocked != "" {
 			return nil, refuse(http.StatusConflict, "%s", sentenceOf(errors.New(st.Blocked)))
 		}
-		if st.Kind == templates.StepRepo && (st.Repo == nil || st.Repo.Starter == "") {
+		if st.Kind == templates.StepRepo && (st.Repo == nil || st.Repo.Git != "") {
 			return nil, refuse(http.StatusConflict, "%s's starter code comes from another Git repository, which cannot be copied yet", t.Name)
 		}
 	}

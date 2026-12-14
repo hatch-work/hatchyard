@@ -294,6 +294,7 @@ type mktItemView struct {
 type templateWords struct {
 	SetupTitle, SetupText string // the Setup fact
 	SetupLine             string // the page's first Setup line
+	Image                 string // what runs, when verified; "" for the usual words
 	NameAsk               string // the doc's Name line
 	Net, Data, Security   string // the doc's access and security lines
 }
@@ -301,10 +302,12 @@ type templateWords struct {
 // templateWordsOf is a template's wording, in one place.
 func (s *Server) templateWordsOf(ti templateItem) *templateWords {
 	if !ti.t.AppStack() {
+		rw := ti.t.RepoWords()
 		return &templateWords{
-			SetupTitle: "Starter code",
-			SetupText:  "Install pushes the starter code to a new repository in your Gitea, sets up its build and deploy, and deploys the first build. Every push after that is built, scanned and deployed.",
-			SetupLine:  "Automatic: Hatchyard pushes the starter code to your Gitea, builds it and deploys it.",
+			SetupTitle: rw.SetupTitle,
+			SetupText:  rw.SetupText,
+			SetupLine:  rw.SetupLine,
+			Image:      rw.Image,
 			NameAsk:    "**Name**: lower-case letters, digits and dashes, starting with a letter. It names the install and its repository, and becomes part of its address.",
 			Net:        "your code: built and deployed only into this workspace's own space, at the address the template names",
 			Data:       "your code: in its own repository in your Gitea",

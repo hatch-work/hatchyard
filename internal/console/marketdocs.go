@@ -16,6 +16,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
 // marketDocPath is an item's doc, relative to docs/marketplace.
@@ -355,7 +357,11 @@ func docSecurity(w func(string, ...any), v *itemView) {
 	case v.Verified:
 		t := "Verified: reviewed by " + mdText(v.Publisher) + " and shipped inside this Hatchyard release."
 		if v.Kind != kindTool {
-			t += " It runs the project's own image, pinned by digest, as its own non-root user."
+			img := templates.VerifiedImageText
+			if tw := m.Words; tw != nil && tw.Image != "" {
+				img = tw.Image
+			}
+			t += " " + img
 		}
 		w("%s\n\n", t)
 	case v.Kind == kindTool:

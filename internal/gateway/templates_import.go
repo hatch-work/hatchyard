@@ -313,8 +313,8 @@ func (g *Gateway) addImportFiles(ctx context.Context, run *templateRun, sp *temp
 		if err != nil {
 			return runResult{state: runFailed, ref: sp.Ref, detail: sentenceOf(err)}
 		}
-		err = t.RefuseServerShape(&giteaFiles{g: g, tree: tree})
-		var se *templates.ServerShapeError
+		err = t.RefuseCode(&giteaFiles{g: g, tree: tree})
+		var se *templates.CodeRefusal
 		if errors.As(err, &se) {
 			return runResult{state: runFailed, ref: sp.Ref, detail: se.Error() + " Remove this install with apps.remove first."}
 		}

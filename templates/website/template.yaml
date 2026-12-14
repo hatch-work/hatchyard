@@ -25,7 +25,7 @@ source:
   repo_name: site
   own_repo: true          # templates.install may copy the team's own public repository instead (source_repo)
   static_site:            # served as files: code that looks like a server app is refused
-    server_template: web-app-postgres
+    server_template: app
 
 components:
   - name: web

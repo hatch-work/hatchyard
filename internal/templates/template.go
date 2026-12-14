@@ -178,12 +178,19 @@ type Source struct {
 	// OwnRepo says an install may bring the team's own public repository
 	// instead of the starter (templates.install's source_repo and
 	// source_ref): it is copied into Gitea and gets only the starter's
-	// build files and the deploy files it lacks. It needs Starter.
+	// build files and the deploy files it lacks. It needs Starter, or
+	// OwnDockerfile.
 	OwnRepo bool `yaml:"own_repo"`
 	// StaticSite says the repository is a website served as files: an
 	// upload or a copied repository that looks like a server app is
 	// refused (ServerShape), and the answer points to ServerTemplate.
 	StaticSite *StaticSite `yaml:"static_site"`
+	// OwnDockerfile says the code the team brings holds its own
+	// Dockerfile, which the build uses as it is: the template has no
+	// starter and adds no build files, and an install must bring code
+	// (uploaded files or source_repo). Code without a Dockerfile is
+	// refused (RefuseCode). It needs OwnRepo.
+	OwnDockerfile bool `yaml:"own_dockerfile"`
 }
 
 // StaticSite is source.static_site.
@@ -273,14 +280,26 @@ type ComponentBuild struct {
 type Expose struct {
 	// Host is the host label; empty means the install's name.
 	Host string `yaml:"host"`
-	// Port is the port the program listens on.
+	// Port is the port the program listens on. Left out, in a template
+	// whose source says own_dockerfile only, the port comes from the
+	// team's code: the input PortInput when it is given, else the first
+	// TCP port the component's Dockerfile EXPOSEs (CodePorts).
 	Port int `yaml:"port"`
+	// PortInput names the input that gives the port when Port is left
+	// out; it wins over the Dockerfile's EXPOSE.
+	PortInput string `yaml:"port_input"`
 }
 
-// Health is how a built component is checked: an HTTP GET of Path on the
-// exposed port, which must answer 200-399.
+// FromCode reports whether the port comes from the team's code (Port is
+// left out).
+func (e *Expose) FromCode() bool { return e != nil && e.Port == 0 }
+
+// Health is how a built component is checked on its exposed port: an
+// HTTP GET of Path, which must answer 200-399, or with TCP only that the
+// port takes a connection. Exactly one of them.
 type Health struct {
 	Path string `yaml:"path"`
+	TCP  bool   `yaml:"tcp"`
 }
 
 // Credential asks the team's vault for a credential by type. For a built

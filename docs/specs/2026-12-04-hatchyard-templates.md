@@ -51,14 +51,20 @@ source:                          # exactly one of starter / git
                                      # cloned only with GitClient, which dials public addresses only
   # ref: <40-hex commit>             # never a branch
   repo_name: site                # default: the install's name
-  own_repo: true                 # optional, needs starter: templates.install may copy the team's own
+  own_repo: true                 # optional, needs starter (or own_dockerfile): templates.install may copy the team's own
                                  # public repository instead (source_repo, source_ref); it gets only
                                  # the starter's build files (Dockerfile, .dockerignore, site-build.sh,
                                  # those the starter has; only when it has no Dockerfile) and the
                                  # deploy files it lacks
   static_site:                   # optional, needs own_repo: the code is a website served as files.
-    server_template: web-app-postgres  # An upload or source_repo that looks like a server app
-                                 # (templates.ServerShape) is refused, naming this template instead
+    server_template: app         # An upload or source_repo that looks like a server app
+                                 # (templates.ServerShape) with a Dockerfile is refused, naming this
+                                 # template instead. Without a Dockerfile a server app is refused for
+                                 # every template that takes code (templates.RefuseCode)
+  # own_dockerfile: true         # optional, needs own_repo, no starter or git: the team's code brings
+                                 # its own Dockerfile, built as it is; no build files are added, an
+                                 # install must bring code (files, upload_id or source_repo), and code
+                                 # without a Dockerfile, or one ending with USER root, is refused
 
 inputs:                          # asked at install
   site_title: { default: "Guest book", describe: "The title on the page." }
@@ -76,8 +82,10 @@ components:
   - name: web
     build: { from: source, dockerfile: Dockerfile, context: . }
     size: small
-    expose: { port: 8080 }   # <install name>.<domain>; no expose = a background worker
-    health: { path: /healthz }
+    expose: { port: 8080 }   # <install name>.<domain>; no expose = a background worker. With
+                             # own_dockerfile, port may be left out: it is the input port_input
+                             # names when given, else the Dockerfile's first TCP EXPOSE (>= 1024)
+    health: { path: /healthz }   # or { tcp: true }: the port takes a connection
     run: { user: 10001, readOnlyRoot: false, tmp: [] }
 
 wiring:                          # <component>.env.<VAR> or <component>.config.<setting>

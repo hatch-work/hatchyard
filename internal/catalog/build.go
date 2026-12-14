@@ -160,8 +160,8 @@ func FromTemplate(t *templates.Template, all map[string]*recipes.Recipe, fsys fs
 	// A shipped template is verified only when every recipe it runs is.
 	verified := t.Verified()
 	var p parts
-	e.Components = []Component{{Name: "repository", Title: "Starter repository", Role: "repository",
-		Note: "The starter code, pushed to your Gitea. It is yours: edit it, and every push is built, scanned and deployed."}}
+	rw := t.RepoWords()
+	e.Components = []Component{{Name: "repository", Title: rw.Title, Role: "repository", Note: rw.Note}}
 	for _, c := range t.Components {
 		size := orName(c.Size, "small")
 		if c.Built() {

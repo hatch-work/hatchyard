@@ -98,8 +98,8 @@ func (i templateItem) Components() []component {
 		}
 		return out
 	}
-	out := []component{{Name: "repository", Title: "Starter repository", Role: "repository",
-		Note: "The starter code, pushed to your Gitea. It is yours: edit it, and every push is built, scanned and deployed."}}
+	rw := i.t.RepoWords()
+	out := []component{{Name: "repository", Title: rw.Title, Role: "repository", Note: rw.Note}}
 	for _, c := range i.t.Components {
 		switch {
 		case c.Built():
