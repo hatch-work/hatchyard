@@ -1219,6 +1219,9 @@ func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Insta
 		bst = &backups
 	}
 	p.AppV = s.appViewOf(r, in, a, listed, ar, bundle, toolCalls, errB == nil, bst)
+	if open, ok := s.openChanges(r.Context(), c, a.Name); ok && !gone {
+		p.AppV.Change = s.appChangeLine(in, open, a.Name)
+	}
 	p.AppV.Reach = s.reachBoxOf(r, in, a, ar.Ours)
 	p.AppV.SignIn = s.signinBoxOf(r, in, a, ar.Ours, signin)
 	s.signinOpen(r, p.AppV, a, signin)

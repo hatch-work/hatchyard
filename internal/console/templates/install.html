@@ -139,6 +139,7 @@
   <section aria-labelledby="h-changes">
     <div class="rh"><h2 id="h-changes">Workspace changes</h2><a class="lnk" href="/installs/{{$.Install.ID}}/calls#changes">View all</a></div>
     <div data-live id="ws-changes">
+    {{with .OpenChanges}}<p class="hint" data-open-changes><a href="{{.Href}}">{{.Text}}</a></p>{{end}}
     {{template "changes" .Changes}}
     </div>
   </section>

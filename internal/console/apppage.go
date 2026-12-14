@@ -72,6 +72,9 @@ type appView struct {
 	// Release is a new version on its way for an app built from code,
 	// from the cached overview read; nil hides it.
 	Release *releaseLine
+	// Change is the change queue's line for this app
+	// (changequeue_lines.go); nil when no change of it is open.
+	Change *changesLine
 	// Works is each linked app, from recorded wires with words only.
 	// Suggest is one partner app to add when there are none.
 	Works     []worksRow

@@ -17,6 +17,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // wsApps is how many apps Your apps lists; the rest are a link away.
@@ -36,6 +37,9 @@ type wsView struct {
 	// first, when KeysRead. Changes is Workspace changes (changes.go).
 	Keys    []keyTile
 	Changes []changeRow
+	// OpenChanges is the change queue's line above Workspace changes
+	// (changequeue_lines.go); nil when nothing is open or not known.
+	OpenChanges *changesLine
 	// Apps is Your apps: at most wsApps, sorted (sortTiles). AppTotal is
 	// every app the customer sees, when AppsRead.
 	Apps     []appTile
@@ -332,6 +336,9 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 			return incidentsRead{List: list}, err
 		})
 	})
+	var open []model.Change
+	openRead := false
+	wg.Go(func() { open, openRead = s.openChanges(r.Context(), c, "") })
 	// The chart's numbers are read per API key, so after the keys.
 	wg.Go(func() {
 		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
@@ -368,6 +375,9 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		p.Reach = s.reachNoteOf(r, in, errA)
 	}
 	ws.Changes = s.workspaceChanges(r, in, apps, wsChanges)
+	if openRead {
+		ws.OpenChanges = s.railChangesLine(in, open)
+	}
 	if errK == nil {
 		ws.KeysRead = true
 		now := s.now()
