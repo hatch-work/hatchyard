@@ -79,6 +79,22 @@ func TestBlockSecretWaitsForItsChange(t *testing.T) {
 	if code, _, raw := h.do(t, h.operator, "PUT", "/api/secrets/gitea/api-token", map[string]any{"value": "the-operator-value"}); code != http.StatusNoContent {
 		t.Fatalf("the operator's write: %d %s", code, raw)
 	}
+	// A held value whose change is cancelled is deleted on the next tick.
+	code, _, raw = h.do(t, h.operator, "PUT", "/api/secrets/gitea/api-token", map[string]any{"value": "never-live", "acting": dev3})
+	if code != http.StatusAccepted {
+		t.Fatalf("a second write: %d %s", code, raw)
+	}
+	_ = json.Unmarshal([]byte(raw), &ans)
+	if names, _ := h.g.store.SecretNames(heldValuesBundle); len(names) != 1 {
+		t.Fatalf("kept values: %v", names)
+	}
+	if _, err := h.g.CancelChange(ctx, model.ChangeActor{Operator: true}, ans.Change); err != nil {
+		t.Fatal(err)
+	}
+	tickChanges(t, h.g)
+	if names, _ := h.g.store.SecretNames(heldValuesBundle); len(names) != 0 {
+		t.Fatalf("a cancelled change's value stayed: %v", names)
+	}
 }
 
 // A push from the gateway's own Gitea account is credited to no one: its

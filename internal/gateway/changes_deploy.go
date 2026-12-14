@@ -26,6 +26,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -190,6 +191,7 @@ func (g *Gateway) installApproval(in ConsoleDeployRequest, appID string, actor m
 	if err != nil {
 		return 0
 	}
+	starter := false
 	for _, o := range prior {
 		if rel := model.ReleaseOf(o); o.Kind == model.ChangeKindInstall && rel.Deploy != nil && rel.Deploy.Install == in.Install {
 			return 0
@@ -197,8 +199,44 @@ func (g *Gateway) installApproval(in ConsoleDeployRequest, appID string, actor m
 		if o.Kind == model.ChangeKindCode && o.Commit != in.Commit {
 			return 0
 		}
+		if o.Kind == model.ChangeKindCode && !starter {
+			// The commit's change must be the install's own starter push.
+			if of, err := g.store.StarterCommitOf(o.Repo, o.Commit); err == nil && of != "" && strings.HasPrefix(in.Install, of) {
+				starter = true
+			}
+		}
+	}
+	if !starter {
+		return 0
 	}
 	return ch.Number
+}
+
+// starterKeyRe is a console template install's own key (its install id's
+// start, then its person): the key that pushes the install's starter code.
+var starterKeyRe = regexp.MustCompile(`^tmpl-([0-9a-z]{12})-m[0-9]+-`)
+
+// noteStarter records the commit a console template install's own key
+// pushed (gitea.repo_change_files): its starter code, the one commit whose
+// first deploy the install's approval covers (installApproval).
+func (g *Gateway) noteStarter(ctx context.Context, key Key, name string, args, out json.RawMessage) {
+	m := starterKeyRe.FindStringSubmatch(key.Name)
+	if name != "gitea.repo_change_files" || m == nil {
+		return
+	}
+	var a struct {
+		Owner string `json:"owner"`
+		Repo  string `json:"repo"`
+	}
+	var res map[string]any
+	if json.Unmarshal(args, &a) != nil || json.Unmarshal(out, &res) != nil || a.Owner == "" || a.Repo == "" {
+		return
+	}
+	if c := commitOf(res, "sha"); c != "" {
+		if err := g.store.PutStarterCommit(a.Owner+"/"+a.Repo, c, m[1], g.now()); err != nil {
+			g.changeLog().WarnContext(ctx, "changes: a starter commit could not be recorded", "repo", a.Owner+"/"+a.Repo, "err", err.Error())
+		}
+	}
 }
 
 // releaseConsoleDeploy makes the console's application of ch: pinned to

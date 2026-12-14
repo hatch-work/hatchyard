@@ -236,6 +236,7 @@ func (g *Gateway) heldRouteFor(route string, h http.HandlerFunc, subject func(ct
 		}
 		ch, err := g.openToolChange(ctx, k, a, summary, model.ChangeRelease{Replay: rp})
 		if err != nil {
+			g.dropHeldValue(ctx, rp)
 			writeQueueError(w, err)
 			return
 		}
@@ -555,6 +556,37 @@ func (g *Gateway) holdSecretValue(ctx context.Context, body []byte) ([]byte, err
 		return nil, asServerError("the value could not be kept until its change goes live", err)
 	}
 	return json.Marshal(map[string]string{"held": ref})
+}
+
+// dropHeldValue deletes the kept value of held call rp, if it has one.
+func (g *Gateway) dropHeldValue(ctx context.Context, rp *model.ChangeReplay) {
+	var in struct {
+		Held string `json:"held"`
+	}
+	if rp == nil || rp.Route != blockSecretPutRoute || g.secrets == nil || json.Unmarshal(rp.Body, &in) != nil || in.Held == "" {
+		return
+	}
+	_ = g.secrets.Delete(ctx, heldValuesBundle, in.Held)
+}
+
+// sweepHeldValues deletes the kept values whose change ended without
+// going live: rejected, cancelled, superseded or failed. A live change's
+// release deletes its own after the call is made.
+func (g *Gateway) sweepHeldValues(ctx context.Context) {
+	if g.secrets == nil {
+		return
+	}
+	refs, err := g.store.SecretNames(heldValuesBundle)
+	if err != nil {
+		return
+	}
+	for _, ref := range refs {
+		st, found, err := g.store.HeldValueChangeState(ref)
+		if err != nil || !found || st.Open() || st == model.ChangeLive {
+			continue
+		}
+		_ = g.secrets.Delete(ctx, heldValuesBundle, ref)
+	}
 }
 
 // heldSecretValue is the body a held secret's release makes the call

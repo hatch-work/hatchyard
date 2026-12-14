@@ -392,6 +392,36 @@ func (s *Store) HasRelease(app, argoApp string) (bool, error) {
 	return n > 0, err
 }
 
+// HeldValueChangeState is the state of the change holding held value ref
+// (its release replays {"held": ref}); found is false when none does.
+func (s *Store) HeldValueChangeState(ref string) (state model.ChangeState, found bool, err error) {
+	var st string
+	err = s.db.QueryRow(`SELECT state FROM changes WHERE release_json LIKE ? ORDER BY id DESC LIMIT 1`, `%"held":"`+ref+`"%`).Scan(&st)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return model.ChangeState(st), err == nil, err
+}
+
+// PutStarterCommit records commit of repo as console template install
+// install's starter code (install is the start of its id).
+func (s *Store) PutStarterCommit(repo, commit, install string, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO starter_commits (repo, commit_sha, install, at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		strings.ToLower(repo), commit, install, fmtTime(at))
+	return err
+}
+
+// StarterCommitOf is the install whose starter code commit of repo is,
+// "" for none.
+func (s *Store) StarterCommitOf(repo, commit string) (string, error) {
+	var install string
+	err := s.db.QueryRow(`SELECT install FROM starter_commits WHERE repo = ? AND commit_sha = ?`, strings.ToLower(repo), commit).Scan(&install)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return install, err
+}
+
 // SyncPendingReleases are the releases whose sync did not start.
 func (s *Store) SyncPendingReleases() ([]model.ReleaseRecord, error) {
 	return s.releases(`WHERE sync_pending = 1 ORDER BY at`)

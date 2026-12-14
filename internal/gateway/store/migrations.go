@@ -702,6 +702,16 @@ ALTER TABLE keys ADD COLUMN may_approve INTEGER NOT NULL DEFAULT 0;
 -- per ArgoCD application: pinned, skipped or failed, with why. A template
 -- removal's request carries argo_clear = 1 until the gateway has removed
 -- the install's ArgoCD applications: no agent is handed it before.
+-- starter_commits are the commits a console template install's own key
+-- pushed as its starter code: only such a commit's first deploy is
+-- covered by the install's approval.
+CREATE TABLE starter_commits (
+  repo       TEXT NOT NULL,
+  commit_sha TEXT NOT NULL,
+  install    TEXT NOT NULL,
+  at         TEXT NOT NULL,
+  PRIMARY KEY (repo, commit_sha)
+);
 CREATE TABLE releases (
   app_id       TEXT NOT NULL,
   component    TEXT NOT NULL,

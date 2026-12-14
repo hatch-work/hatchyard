@@ -214,9 +214,32 @@ func TestInstallApprovalCoversTheFirstDeployOnly(t *testing.T) {
 		return changeNow(t, h.g, ans.Change)
 	}
 	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	// codeChange is the change a push of commit to repo opened.
+	codeChange := func(repo, commit string) {
+		t.Helper()
+		c := model.Change{Kind: model.ChangeKindCode, State: model.ChangeBuilding, AppID: model.ChangeRepoAppPrefix + repo, AppName: repo, Repo: repo,
+			Commit: commit, Ref: "refs/heads/main", Summary: "Put commit live.", Risk: model.ChangeRiskUnknown, ClientID: model.ChangePushClient,
+			RequestedBy: model.ChangeActor{Role: model.ChangeRequesterUnknown}, ApprovalNeeded: true, ApproverSet: model.ChangeApproversAny, OpenedAt: now,
+			Candidates: []model.ChangeCandidate{}}
+		if err := h.g.store.Changes(func(tx *store.ChangeTx) error { return tx.Insert(&c) }); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-	// The first deploy: covered, and the change says which commit.
-	first := deploy("insta", "yard/a", c1, request("insta", "app-insta"))
+	// A commit that is not the install's own starter push (a push from
+	// the same Gitea account, say) is not covered.
+	codeChange("yard/e", c1)
+	if c := deploy("inste", "yard/e", c1, request("inste", "app-inste")); !c.ApprovalNeeded {
+		t.Fatal("a commit not pushed as the install's starter was covered")
+	}
+
+	// The first deploy of the install's starter commit: covered, and the
+	// change says which commit. The starter is recorded when the
+	// install's own key pushes it.
+	codeChange("yard/a", c1)
+	h.g.noteStarter(t.Context(), Key{Name: "tmpl-insta0000000-m3-abcdef"}, "gitea.repo_change_files",
+		json.RawMessage(`{"owner":"yard","repo":"a"}`), json.RawMessage(`{"commit":{"sha":"`+c1+`"}}`))
+	first := deploy("insta0000000", "yard/a", c1, request("insta0000000", "app-insta0000000"))
 	if first.ApprovalNeeded || first.Commit != c1 || !strings.Contains(first.Summary, shortCommit(c1)) {
 		t.Fatalf("first deploy: %+v", first)
 	}
@@ -238,7 +261,7 @@ func TestInstallApprovalCoversTheFirstDeployOnly(t *testing.T) {
 	if c := changeNow(t, h.g, first.Number); c.State != model.ChangeFailed {
 		t.Fatalf("after the failed build: %+v", c)
 	}
-	if retry := deploy("insta", "yard/a", c1, request("insta", "app-insta")); !retry.ApprovalNeeded {
+	if retry := deploy("insta0000000", "yard/a", c1, request("insta0000000", "app-insta0000000")); !retry.ApprovalNeeded {
 		t.Fatal("a retry was covered by the install's approval")
 	}
 
