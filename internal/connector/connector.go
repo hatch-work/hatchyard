@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/net/icmp"
+	"golang.org/x/net/ipv4"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 
@@ -54,23 +56,37 @@ func ParseMode(s string) (Mode, error) {
 	return "", fmt.Errorf("HATCHYARD_TRANSPORT is %q; use auto, udp or tcp", s)
 }
 
+// Every timing of the connector is here.
 const (
-	// FirstHandshakeWait is how long the fast path gets to answer before
-	// auto mode switches to the fallback.
+	// FirstHandshakeWait is how long a transport gets to answer before the
+	// connector counts it as failed; auto mode then takes the fallback.
 	FirstHandshakeWait = 5 * time.Second
 
 	// UDPRetryEvery is how often auto mode tries the fast path again while
-	// on the fallback.
+	// the fallback works. While neither works, both are retried with the
+	// back-off below, which is shorter.
 	UDPRetryEvery = 10 * time.Minute
 
-	// RekeyAfter is how old a session gets before a new handshake, and
-	// HandshakeRetry the wait between handshake attempts.
-	RekeyAfter     = 2 * time.Minute
-	HandshakeRetry = 5 * time.Second
-
-	// MissedHandshakes: after this many unanswered handshakes on the fast
-	// path, auto mode switches to the fallback.
+	// HandshakeRetry is the device's wait between handshake attempts, and
+	// MissedHandshakes how many unanswered ones mean a dead path.
+	HandshakeRetry   = 5 * time.Second
 	MissedHandshakes = 3
+
+	// ProbeEvery: when nothing has come back from the server for this
+	// long, the connector pings the server's address. DeadAfter: a path
+	// that sent and got nothing back for this long is dead, that is, about
+	// MissedHandshakes probes went unanswered.
+	ProbeEvery = HandshakeRetry
+	DeadAfter  = (MissedHandshakes + 1) * HandshakeRetry
+
+	// RetryBackoffMin and RetryBackoffMax bound the pause between rounds
+	// of attempts while the server can't be reached at all, and between
+	// fallback reconnects.
+	RetryBackoffMin = 5 * time.Second
+	RetryBackoffMax = time.Minute
+
+	// CheckEvery is how often the connector looks at its path.
+	CheckEvery = time.Second
 
 	// HelloTimeout bounds the wait for a browser's TLS hello.
 	HelloTimeout = 10 * time.Second
@@ -78,8 +94,19 @@ const (
 	// ServerDialTimeout bounds each stream's dial to the server.
 	ServerDialTimeout = 10 * time.Second
 
-	// wsDialTimeout bounds each fallback connection attempt.
-	wsDialTimeout = 15 * time.Second
+	// FallbackDialTimeout bounds each fallback connection attempt, and
+	// LookupTimeout each lookup of the server's name.
+	FallbackDialTimeout = 15 * time.Second
+	LookupTimeout       = 10 * time.Second
+
+	// RefusedLogEvery: a refused name is logged at most this often, and at
+	// most refusedLogNames names are remembered for that.
+	RefusedLogEvery = time.Minute
+	refusedLogNames = 256
+
+	// fallbackQueue is how many datagrams from the fallback wait for the
+	// device before new ones are dropped.
+	fallbackQueue = tunnel.WebSocketQueue
 )
 
 // Config is what the connector needs. Joining, which fills it in, is a
@@ -110,15 +137,21 @@ type Config struct {
 }
 
 type timings struct {
-	firstWait, udpRetry, stale, tick, serverDial time.Duration
+	firstWait, udpRetry, probeEvery, deadAfter, tick, serverDial time.Duration
+	backoffMin, backoffMax                                       time.Duration
+	keepalive                                                    int // seconds
 }
 
 var defaultTimings = timings{
 	firstWait:  FirstHandshakeWait,
 	udpRetry:   UDPRetryEvery,
-	stale:      RekeyAfter + MissedHandshakes*HandshakeRetry,
-	tick:       time.Second,
+	probeEvery: ProbeEvery,
+	deadAfter:  DeadAfter,
+	tick:       CheckEvery,
 	serverDial: ServerDialTimeout,
+	backoffMin: RetryBackoffMin,
+	backoffMax: RetryBackoffMax,
+	keepalive:  tunnel.KeepaliveSeconds,
 }
 
 // Connector is a configured connector, listening on the office network.
@@ -136,8 +169,12 @@ type Connector struct {
 	http  net.Listener
 
 	streams atomic.Int64
-	mu      sync.Mutex
-	since   time.Time // when the current transport was chosen
+	wsReady chan struct{} // a new fallback connection is attached
+	ping    *netstack.PingConn
+	seq     uint16
+
+	refusedMu sync.Mutex
+	refused   map[string]time.Time // name -> last logged
 }
 
 // New checks cfg and opens the office listeners. Run starts the tunnel.
@@ -180,7 +217,8 @@ func New(cfg Config) (*Connector, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	c := &Connector{cfg: cfg, t: t, log: log, names: names, host: host, port: port}
+	c := &Connector{cfg: cfg, t: t, log: log, names: names, host: host, port: port,
+		wsReady: make(chan struct{}, 1), refused: map[string]time.Time{}}
 
 	c.https, err = net.Listen("tcp", cfg.HTTPSListen)
 	if err != nil {
@@ -245,7 +283,7 @@ func (c *Connector) HTTPAddr() net.Addr  { return c.http.Addr() }
 
 // Status is the transport in use and the last handshake with the server.
 func (c *Connector) Status() (tunnel.Transport, time.Time) {
-	return c.bind.transport(), c.lastHandshake()
+	return c.bind.transport(), c.serverPeer().LastHandshake
 }
 
 // Run starts the tunnel and serves the office until ctx ends.
@@ -292,7 +330,7 @@ func (c *Connector) serve(ctx context.Context, ln net.Listener, handle func(net.
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(tunnel.AcceptBackoff)
 			continue
 		}
 		if c.streams.Add(1) > tunnel.MaxStreams {
@@ -317,7 +355,9 @@ func (c *Connector) handleHTTPS(lc net.Conn) {
 		return
 	}
 	if !c.names.allows(name) {
-		c.log.Info("refused a visitor asking for a name this connector does not serve", "name", name)
+		if c.shouldLogRefusal(name, time.Now()) {
+			c.log.Info("refused a visitor asking for a name this connector does not serve", "name", name)
+		}
 		lc.Close()
 		return
 	}
@@ -333,7 +373,7 @@ func (c *Connector) handleHTTPS(lc net.Conn) {
 		lc.Close()
 		return
 	}
-	tunnel.Pipe(lc, sc)
+	tunnel.Pipe(lc, sc, tunnel.StreamIdle)
 }
 
 // handleHTTP passes plain HTTP on; the server answers with a redirect.
@@ -343,7 +383,7 @@ func (c *Connector) handleHTTP(lc net.Conn) {
 		lc.Close()
 		return
 	}
-	tunnel.Pipe(lc, sc)
+	tunnel.Pipe(lc, sc, tunnel.StreamIdle)
 }
 
 func (c *Connector) dialServer(port uint16) (net.Conn, error) {
@@ -352,17 +392,34 @@ func (c *Connector) dialServer(port uint16) (net.Conn, error) {
 	return c.tnet.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(tunnel.ServerAddr, port))
 }
 
-func (c *Connector) lastHandshake() time.Time {
+// serverPeer is the device's view of the server: last handshake and
+// byte counters.
+func (c *Connector) serverPeer() tunnel.Peer {
 	raw, err := c.dev.IpcGet()
 	if err != nil {
-		return time.Time{}
+		return tunnel.Peer{}
 	}
 	for _, p := range tunnel.ParsePeers(raw) {
 		if p.PublicKey == c.cfg.ServerKey {
-			return p.LastHandshake
+			return p
 		}
 	}
-	return time.Time{}
+	return tunnel.Peer{}
+}
+
+// shouldLogRefusal limits refusal lines, so a busy office machine can't
+// flood the log.
+func (c *Connector) shouldLogRefusal(name string, now time.Time) bool {
+	c.refusedMu.Lock()
+	defer c.refusedMu.Unlock()
+	if last, ok := c.refused[name]; ok && now.Sub(last) < RefusedLogEvery {
+		return false
+	}
+	if len(c.refused) >= refusedLogNames {
+		clear(c.refused)
+	}
+	c.refused[name] = now
+	return true
 }
 
 // use switches to transport t and starts a fresh session over it, so the
@@ -378,13 +435,10 @@ func (c *Connector) use(ctx context.Context, t tunnel.Transport) error {
 	case tunnel.TransportWebSocket:
 		c.bind.useWebSocket()
 	}
-	c.mu.Lock()
-	c.since = time.Now()
-	c.mu.Unlock()
 	k := c.cfg.ServerKey.Hex()
 	conf := "public_key=" + k + "\nremove=true\n" +
 		"public_key=" + k + "\nendpoint=server\n" +
-		"persistent_keepalive_interval=" + strconv.Itoa(tunnel.KeepaliveSeconds) + "\n" +
+		"persistent_keepalive_interval=" + strconv.Itoa(c.t.keepalive) + "\n" +
 		"replace_allowed_ips=true\nallowed_ip=" + netip.PrefixFrom(tunnel.ServerAddr, 32).String() + "\n"
 	return c.dev.IpcSet(conf)
 }
@@ -393,7 +447,7 @@ func (c *Connector) resolve(ctx context.Context) (netip.AddrPort, error) {
 	if a, err := netip.ParseAddr(c.host); err == nil {
 		return netip.AddrPortFrom(a.Unmap(), c.port), nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, LookupTimeout)
 	defer cancel()
 	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", c.host)
 	if err != nil || len(addrs) == 0 {
@@ -407,35 +461,38 @@ func (c *Connector) resolve(ctx context.Context) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(addrs[0], c.port), nil
 }
 
-// handshakeSince reports whether a handshake happened after the current
-// transport was chosen.
-func (c *Connector) handshakeSince() (time.Time, bool) {
-	c.mu.Lock()
-	since := c.since
-	c.mu.Unlock()
-	hs := c.lastHandshake()
-	return hs, !hs.IsZero() && !hs.Before(since)
-}
-
-// supervise picks the transport and keeps it working:
-//   - auto tries the fast path, and takes the fallback when the fast path
-//     gives no handshake within FirstHandshakeWait;
-//   - on the fallback it tries the fast path again every UDPRetryEvery;
-//   - on the fast path it switches to the fallback after MissedHandshakes
-//     unanswered handshakes.
+// supervise is the one place that picks the transport, so switches never
+// race. It keeps the path working:
+//   - auto starts on the fast path and takes the fallback when the fast
+//     path doesn't answer within FirstHandshakeWait, or goes dead;
+//   - while the fallback works, it tries the fast path every UDPRetryEvery;
+//   - when nothing works, it pauses (RetryBackoffMin doubling to
+//     RetryBackoffMax) and starts a new round from the fast path.
+//
+// udp and tcp modes do the same with their one transport.
 func (c *Connector) supervise(ctx context.Context) {
 	wsCtx, stopWS := context.WithCancel(ctx)
 	defer stopWS()
 	if c.cfg.Mode != ModeUDP {
 		go c.keepFallback(wsCtx)
 	}
+	defer c.closeProbe()
 
-	start := tunnel.TransportUDP
+	first := tunnel.TransportUDP
 	if c.cfg.Mode == ModeTCP {
-		start = tunnel.TransportWebSocket
+		first = tunnel.TransportWebSocket
 	}
-	current := c.switchTo(ctx, start)
+	var h pathHealth
+	current := first
+	start := func(t tunnel.Transport) {
+		current = t
+		c.switchTo(ctx, t)
+		h.reset(time.Now())
+	}
+	start(first)
 	connected, warned := false, false
+	backoff := c.t.backoffMin
+	var waitUntil time.Time
 	lastUDPTry := time.Now()
 	tick := time.NewTicker(c.t.tick)
 	defer tick.Stop()
@@ -443,85 +500,128 @@ func (c *Connector) supervise(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-c.wsReady:
+			if current == tunnel.TransportWebSocket {
+				start(tunnel.TransportWebSocket) // a fresh session over the new connection
+			}
+			continue
 		case <-tick.C:
 		}
-		hs, fresh := c.handshakeSince()
-		waited := time.Since(c.sinceTime())
-		switch {
-		case fresh && time.Since(hs) < c.t.stale:
+		now := time.Now()
+		p := c.serverPeer()
+		v, probe := h.observe(now, p.LastHandshake, p.RxBytes, p.TxBytes, c.t)
+		if probe {
+			c.probe()
+		}
+		switch v {
+		case working:
+			waitUntil, backoff = time.Time{}, c.t.backoffMin
 			if !connected {
 				connected, warned = true, false
 				c.log.Info(connectedWords(current))
 			}
-		case fresh || waited >= c.t.firstWait:
-			// This transport stopped answering, or never did.
+			if c.cfg.Mode == ModeAuto && current == tunnel.TransportWebSocket && now.Sub(lastUDPTry) >= c.t.udpRetry {
+				lastUDPTry = now
+				if c.tryUDP(ctx, &h) {
+					current = tunnel.TransportUDP
+					c.log.Info(connectedWords(current))
+				} else {
+					start(tunnel.TransportWebSocket) // back, quietly: it worked a moment ago
+				}
+			}
+		case failed:
 			if connected {
 				connected = false
 				c.log.Warn("lost the connection to your Hatchyard server; trying again")
 			}
-			if c.cfg.Mode == ModeAuto && current == tunnel.TransportUDP {
-				c.log.Info("the fast path is not answering; switching to the fallback on port 443")
-				current = c.switchTo(ctx, tunnel.TransportWebSocket)
-				lastUDPTry = time.Now()
+			if !waitUntil.IsZero() {
+				if now.Before(waitUntil) {
+					continue // the device keeps trying meanwhile
+				}
+				waitUntil = time.Time{}
+				lastUDPTry = now
+				start(first)
 				continue
 			}
+			if c.cfg.Mode == ModeAuto && current == tunnel.TransportUDP {
+				c.log.Info("the fast path is not answering; switching to the fallback on port 443")
+				start(tunnel.TransportWebSocket)
+				continue
+			}
+			// Every transport of this round failed.
 			if !warned {
 				warned = true
 				c.log.Warn(notConnectedWords(c.cfg.Mode, c.host))
 			}
-			if waited >= c.t.stale {
-				current = c.switchTo(ctx, current) // start a fresh session
-			}
-		}
-		if c.cfg.Mode == ModeAuto && current == tunnel.TransportWebSocket && connected && time.Since(lastUDPTry) >= c.t.udpRetry {
-			lastUDPTry = time.Now()
-			if c.tryUDP(ctx) {
-				current = tunnel.TransportUDP
-				c.log.Info(connectedWords(current))
-			} else {
-				// Back to the fallback, quietly: it was working a moment ago.
-				current = c.switchTo(ctx, tunnel.TransportWebSocket)
-			}
+			waitUntil = now.Add(backoff)
+			backoff = min(backoff*2, c.t.backoffMax)
 		}
 	}
 }
 
-func (c *Connector) sinceTime() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.since
-}
-
-func (c *Connector) switchTo(ctx context.Context, t tunnel.Transport) tunnel.Transport {
+func (c *Connector) switchTo(ctx context.Context, t tunnel.Transport) {
 	if err := c.use(ctx, t); err != nil {
-		c.log.Warn("could not start the connection: " + err.Error())
+		c.log.Warn("could not start the connection to your Hatchyard server; trying again")
+		c.log.Debug("start failed", "err", err)
 	}
-	return t
 }
 
-// tryUDP moves to the fast path and waits up to firstWait for it to answer.
-func (c *Connector) tryUDP(ctx context.Context) bool {
-	if err := c.use(ctx, tunnel.TransportUDP); err != nil {
-		return false
-	}
+// tryUDP moves to the fast path and waits up to firstWait for it to
+// answer. h is reset for the new session.
+func (c *Connector) tryUDP(ctx context.Context, h *pathHealth) bool {
+	c.switchTo(ctx, tunnel.TransportUDP)
+	h.reset(time.Now())
 	deadline := time.Now().Add(c.t.firstWait)
 	for time.Now().Before(deadline) {
-		if _, ok := c.handshakeSince(); ok {
-			return true
-		}
 		select {
 		case <-ctx.Done():
 			return false
 		case <-time.After(c.t.tick / 4):
 		}
+		p := c.serverPeer()
+		if v, _ := h.observe(time.Now(), p.LastHandshake, p.RxBytes, p.TxBytes, c.t); v == working {
+			return true
+		}
 	}
 	return false
 }
 
+// probe pings the server's address through the tunnel. The answer shows
+// up in the device's rx counter; it is read and dropped.
+func (c *Connector) probe() {
+	if c.ping == nil {
+		pc, err := c.tnet.DialPingAddr(c.cfg.Addr, tunnel.ServerAddr)
+		if err != nil {
+			return
+		}
+		c.ping = pc
+		go func() {
+			buf := make([]byte, 1500)
+			for {
+				if _, err := pc.Read(buf); err != nil {
+					return
+				}
+			}
+		}()
+	}
+	c.seq++
+	msg := icmp.Message{Type: ipv4.ICMPTypeEcho, Body: &icmp.Echo{ID: 1, Seq: int(c.seq), Data: []byte("hatchyard")}}
+	if b, err := msg.Marshal(nil); err == nil {
+		_, _ = c.ping.Write(b)
+	}
+}
+
+func (c *Connector) closeProbe() {
+	if c.ping != nil {
+		c.ping.Close()
+	}
+}
+
 // keepFallback keeps one WebSocket open to the server while the fallback
-// is in use, reconnecting with a growing pause when it drops.
+// is in use, reconnecting with a growing pause when it drops. It never
+// switches transports itself: it tells supervise a connection is ready.
 func (c *Connector) keepFallback(ctx context.Context) {
-	pause := time.Second
+	pause := c.t.backoffMin
 	for ctx.Err() == nil {
 		if c.bind.transport() != tunnel.TransportWebSocket {
 			select {
@@ -531,7 +631,7 @@ func (c *Connector) keepFallback(ctx context.Context) {
 			}
 			continue
 		}
-		dctx, cancel := context.WithTimeout(ctx, wsDialTimeout)
+		dctx, cancel := context.WithTimeout(ctx, FallbackDialTimeout)
 		h := http.Header{"User-Agent": {"hatchyard-connector/" + c.cfg.Version}}
 		ws, resp, err := websocket.DefaultDialer.DialContext(dctx, c.cfg.FallbackURL, h)
 		cancel()
@@ -539,21 +639,20 @@ func (c *Connector) keepFallback(ctx context.Context) {
 			resp.Body.Close()
 		}
 		if err != nil {
-			c.log.Warn("could not open the fallback connection to your Hatchyard server", "address", c.cfg.FallbackURL, "err", err)
+			c.log.Debug("fallback dial failed", "address", c.cfg.FallbackURL, "err", err)
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(pause):
 			}
-			pause = min(pause*2, time.Minute)
+			pause = min(pause*2, c.t.backoffMax)
 			continue
 		}
-		pause = time.Second
-		// Once attached, start a fresh session over the new connection
-		// rather than waiting for the device's next retry.
+		pause = c.t.backoffMin
 		c.bind.attach(ws, ctx.Done(), func() {
-			if c.bind.transport() == tunnel.TransportWebSocket {
-				_ = c.use(ctx, tunnel.TransportWebSocket)
+			select {
+			case c.wsReady <- struct{}{}:
+			default:
 			}
 		})
 	}

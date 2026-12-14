@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,6 +80,11 @@ func (u *upstream) seen() []netip.AddrPort {
 }
 
 type rig struct {
+	live         atomic.Pointer[tunnel.Server] // what the fallback route serves
+	serverKey    tunnel.PrivateKey
+	upstreamAddr string
+	sees         netip.Addr
+
 	srv     *tunnel.Server
 	up      *upstream
 	ws      *httptest.Server
@@ -110,10 +116,17 @@ type rigOpts struct {
 	serverSees netip.Addr // the address the server allows; default connAddr
 	endpoint   string     // the UDP endpoint; default the server's own
 	udpRetry   time.Duration
+	noFallback bool // the fallback address answers nothing
 }
 
 func fastTimings() *timings {
-	return &timings{firstWait: 1500 * time.Millisecond, udpRetry: time.Hour, stale: time.Minute, tick: 100 * time.Millisecond, serverDial: 2 * time.Second}
+	return &timings{
+		firstWait: 1500 * time.Millisecond, udpRetry: time.Hour,
+		probeEvery: 200 * time.Millisecond, deadAfter: time.Second,
+		tick: 100 * time.Millisecond, serverDial: 2 * time.Second,
+		backoffMin: 200 * time.Millisecond, backoffMax: time.Second,
+		keepalive: 1, // so an idle path keeps sending with no answer
+	}
 }
 
 func newRig(t *testing.T, o rigOpts) *rig {
@@ -127,9 +140,13 @@ func newRig(t *testing.T, o rigOpts) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { srv.Close() })
+	r := &rig{serverKey: serverKey, upstreamAddr: up.ln.Addr().String()}
+	r.live.Store(srv)
+	t.Cleanup(func() { r.live.Load().Close() })
 	mux := http.NewServeMux()
-	mux.Handle(tunnel.WebSocketPath, srv.WebSocketHandler())
+	mux.HandleFunc(tunnel.WebSocketPath, func(w http.ResponseWriter, req *http.Request) {
+		r.live.Load().WebSocketHandler().ServeHTTP(w, req)
+	})
 	ws := httptest.NewServer(mux)
 	t.Cleanup(ws.Close)
 
@@ -138,6 +155,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 	if !sees.IsValid() {
 		sees = connAddr
 	}
+	r.sees = sees
 	if err := srv.SetPeer(connKey.Public(), sees); err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +171,10 @@ func newRig(t *testing.T, o rigOpts) *rig {
 	if o.udpRetry != 0 {
 		timing.udpRetry = o.udpRetry
 	}
+	fallbackURL := "ws" + strings.TrimPrefix(ws.URL, "http") + tunnel.WebSocketPath
+	if o.noFallback {
+		fallbackURL = "ws://" + closedTCPPort(t) + tunnel.WebSocketPath
+	}
 	logs := &syncBuffer{}
 	c, err := New(Config{
 		ServerKey:   srv.PublicKey(),
@@ -161,7 +183,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		Addr:        connAddr,
 		Mode:        o.mode,
 		AllowNames:  []string{appName},
-		FallbackURL: "ws" + strings.TrimPrefix(ws.URL, "http") + tunnel.WebSocketPath,
+		FallbackURL: fallbackURL,
 		HTTPSListen: "127.0.0.1:0",
 		HTTPListen:  "127.0.0.1:0",
 		Logger:      slog.New(slog.NewTextHandler(logs, nil)),
@@ -175,7 +197,30 @@ func newRig(t *testing.T, o rigOpts) *rig {
 	done := make(chan struct{})
 	go func() { defer close(done); _ = c.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	return &rig{srv: srv, up: up, ws: ws, conn: c, connKey: connKey, logs: logs}
+	r.srv, r.up, r.ws, r.conn, r.connKey, r.logs = srv, up, ws, c, connKey, logs
+	return r
+}
+
+// stop takes the server away, as a restart does.
+func (r *rig) stop(t *testing.T) string {
+	t.Helper()
+	udp, _ := r.srv.UDPAddr()
+	r.srv.Close()
+	return udp.String()
+}
+
+// start brings a server with the same key back on udpAddr.
+func (r *rig) start(t *testing.T, udpAddr string) {
+	t.Helper()
+	srv, err := tunnel.New(tunnel.Config{PrivateKey: r.serverKey, UDPAddr: udpAddr, Upstream: r.upstreamAddr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.SetPeer(r.connKey.Public(), r.sees); err != nil {
+		t.Fatal(err)
+	}
+	r.srv = srv
+	r.live.Store(srv)
 }
 
 func closedUDPPort(t *testing.T) string {
@@ -295,10 +340,16 @@ func TestAutoStaysOnUDPWhenItWorks(t *testing.T) {
 	r := newRig(t, rigOpts{mode: ModeAuto})
 	waitTransport(t, r, tunnel.TransportUDP)
 	checkVisit(t, r)
-	time.Sleep(fastTimings().firstWait + 500*time.Millisecond)
+	// Idle for many dead-path windows: keepalives go out every second and
+	// get no answer, so only the probes keep the path looking alive.
+	time.Sleep(6 * fastTimings().deadAfter)
 	if tr, _ := r.conn.Status(); tr != tunnel.TransportUDP {
-		t.Fatalf("auto left a working fast path for %q", tr)
+		t.Fatalf("auto left a working, idle fast path for %q: %s", tr, r.logs)
 	}
+	if strings.Contains(r.logs.String(), "lost the connection") {
+		t.Fatalf("an idle fast path was called lost: %s", r.logs)
+	}
+	checkVisit(t, r)
 }
 
 func TestNameNotOnTheListIsRefused(t *testing.T) {
@@ -417,6 +468,122 @@ func TestAutoReturnsToUDPWhenItOpensAgain(t *testing.T) {
 	waitFor(t, "a return to the fast path", 15*time.Second, func() bool {
 		tr, _ := r.conn.Status()
 		return tr == tunnel.TransportUDP && serverPeer(t, r).Transport == tunnel.TransportUDP
+	})
+	checkVisit(t, r)
+}
+
+// relay forwards UDP between one client and the server, and can drop
+// everything, as a firewall that starts blocking UDP would.
+type relay struct{ drop atomic.Bool }
+
+func relayUDPDroppable(t *testing.T, listen string, server net.Addr) *relay {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pc.Close() })
+	r := &relay{}
+	go func() {
+		buf := make([]byte, 65535)
+		var client net.Addr
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if r.drop.Load() {
+				continue
+			}
+			if from.String() == server.String() {
+				if client != nil {
+					_, _ = pc.WriteTo(buf[:n], client)
+				}
+				continue
+			}
+			client = from
+			_, _ = pc.WriteTo(buf[:n], server)
+		}
+	}()
+	return r
+}
+
+func TestAutoLeavesAFastPathThatGoesDead(t *testing.T) {
+	port := closedUDPPort(t)
+	r := newRig(t, rigOpts{mode: ModeAuto, endpoint: port})
+	serverUDP, _ := r.srv.UDPAddr()
+	rl := relayUDPDroppable(t, port, serverUDP)
+	waitTransport(t, r, tunnel.TransportUDP)
+	checkVisit(t, r)
+
+	rl.drop.Store(true) // UDP is blocked mid-session
+	waitFor(t, "the switch to the fallback", 15*time.Second, func() bool {
+		tr, _ := r.conn.Status()
+		return tr == tunnel.TransportWebSocket && serverPeer(t, r).Transport == tunnel.TransportWebSocket
+	})
+	checkVisit(t, r)
+	if !strings.Contains(r.logs.String(), "switching to the fallback") {
+		t.Fatalf("no switch in the log: %s", r.logs)
+	}
+}
+
+func TestReconnectsAfterTheServerComesBack(t *testing.T) {
+	for _, mode := range []Mode{ModeAuto, ModeUDP, ModeTCP} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newRig(t, rigOpts{mode: mode})
+			want := tunnel.TransportUDP
+			if mode == ModeTCP {
+				want = tunnel.TransportWebSocket
+			}
+			waitTransport(t, r, want)
+			checkVisit(t, r)
+
+			udp := r.stop(t) // both transports are gone now
+			waitFor(t, "the connector to notice", 15*time.Second, func() bool {
+				return strings.Contains(r.logs.String(), "lost the connection")
+			})
+			time.Sleep(3 * time.Second) // a few rounds of back-off with nothing answering
+			r.start(t, udp)
+			deadline := time.Now().Add(20 * time.Second)
+			for {
+				tr, _ := r.conn.Status()
+				peers, err := r.srv.Peers()
+				// auto may come back on either path, whichever answers first.
+				if (tr == want || mode == ModeAuto) && err == nil && len(peers) == 1 && peers[0].Connected(time.Now()) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("no reconnect: transport %q, server sees %+v %v; log:\n%s", tr, peers, err, r.logs)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			checkVisit(t, r)
+		})
+	}
+}
+
+func closedTCPPort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	return addr
+}
+
+func TestAutoRetriesUDPWhileTheFallbackIsDownToo(t *testing.T) {
+	blocked := closedUDPPort(t)
+	r := newRig(t, rigOpts{mode: ModeAuto, endpoint: blocked, noFallback: true}) // udpRetry is an hour
+	waitFor(t, "the not-connected warning", 10*time.Second, func() bool {
+		return strings.Contains(r.logs.String(), "not connected")
+	})
+	serverUDP, _ := r.srv.UDPAddr()
+	relayUDP(t, blocked, serverUDP) // the fast path opens
+	waitTransport(t, r, tunnel.TransportUDP)
+	waitFor(t, "the server to see the fast path", 10*time.Second, func() bool {
+		return serverPeer(t, r).Transport == tunnel.TransportUDP
 	})
 	checkVisit(t, r)
 }

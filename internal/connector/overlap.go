@@ -38,7 +38,9 @@ func overlapWarning(local []netip.Prefix) string {
 }
 
 // localPrefixes lists this machine's interface networks and, on Linux, its
-// routes.
+// routes. Elsewhere only interface addresses are checked: the connector
+// mostly runs in Docker on Linux, and on Windows and macOS a clashing VPN
+// shows up as an interface address too.
 func localPrefixes() []netip.Prefix {
 	var out []netip.Prefix
 	if addrs, err := net.InterfaceAddrs(); err == nil {

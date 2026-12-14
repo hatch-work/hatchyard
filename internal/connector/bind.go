@@ -41,7 +41,7 @@ type clientBind struct {
 }
 
 func newClientBind(udpLocal string) *clientBind {
-	return &clientBind{udpLocal: udpLocal, mode: tunnel.TransportUDP, wsIn: make(chan []byte, 256)}
+	return &clientBind{udpLocal: udpLocal, mode: tunnel.TransportUDP, wsIn: make(chan []byte, fallbackQueue)}
 }
 
 var _ conn.Bind = (*clientBind)(nil)
@@ -74,7 +74,7 @@ func (b *clientBind) receiveUDP(udp *net.UDPConn) conn.ReceiveFunc {
 				if errors.Is(err, net.ErrClosed) {
 					return 0, net.ErrClosed
 				}
-				time.Sleep(10 * time.Millisecond) // e.g. an ICMP error from a blocked port
+				time.Sleep(tunnel.ReceiveBackoff) // e.g. an ICMP error from a blocked port
 				continue
 			}
 			b.mu.Lock()
@@ -144,7 +144,7 @@ func (b *clientBind) Send(bufs [][]byte, _ conn.Endpoint) error {
 		b.wsWrite.Lock()
 		defer b.wsWrite.Unlock()
 		for _, buf := range bufs {
-			_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			_ = ws.SetWriteDeadline(time.Now().Add(tunnel.WriteTimeout))
 			if err := ws.WriteMessage(websocket.BinaryMessage, buf); err != nil {
 				return err
 			}
@@ -187,7 +187,7 @@ func (b *clientBind) attach(c *websocket.Conn, done <-chan struct{}, ready func(
 		b.mu.Unlock()
 		c.Close()
 	}()
-	c.SetReadLimit(tunnel.MaxDatagram)
+	c.SetReadLimit(tunnel.MaxWebSocketMessage)
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() {
