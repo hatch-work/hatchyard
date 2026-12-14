@@ -52,6 +52,12 @@ func TestRestricted(t *testing.T) {
 		"selinux user":      {"seccompProfile: { type: RuntimeDefault }", "seccompProfile: { type: RuntimeDefault }\n  seLinuxOptions: { user: system_u }", "the pod must not set an SELinux user"},
 		"unsafe sysctl":     {"seccompProfile: { type: RuntimeDefault }", "seccompProfile: { type: RuntimeDefault }\n  sysctls: [{ name: kernel.msgmax, value: \"1\" }]", "sysctl kernel.msgmax"},
 		"container nonroot": {"allowPrivilegeEscalation: false", "allowPrivilegeEscalation: false\n      runAsNonRoot: false", "container web must not set runAsNonRoot: false"},
+		"probe host":        {"ports: [{ containerPort: 8080 }]", "ports: [{ containerPort: 8080 }]\n    readinessProbe: { httpGet: { host: 192.0.2.1, port: 8080 } }", "container web's readinessProbe httpGet must not set a host"},
+		"hook host":         {"ports: [{ containerPort: 8080 }]", "ports: [{ containerPort: 8080 }]\n    lifecycle: { preStop: { tcpSocket: { host: example.com, port: 1 } } }", "container web's lifecycle.preStop tcpSocket must not set a host"},
+	}
+	// A safe sysctl of Kubernetes 1.32 is taken.
+	if got := Restricted(spec(t, strings.Replace(goodPod, "seccompProfile: { type: RuntimeDefault }", "seccompProfile: { type: RuntimeDefault }\n  sysctls: [{ name: net.ipv4.tcp_rmem, value: \"4096 87380 6291456\" }]", 1))); len(got) != 0 {
+		t.Fatalf("tcp_rmem: %v", got)
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -90,6 +90,7 @@ func TestRefuseCode(t *testing.T) {
 		{"app: server app with a Dockerfile", app, apiDocker, ""},
 		{"app: dockerfile in lower case", app, templates.FileMap{"dockerfile": []byte("FROM x\nEXPOSE 8080\n"), "go.mod": nil}, "Rename dockerfile to Dockerfile, with a capital D."},
 		{"website: DockerFile in another case", site, templates.FileMap{"DockerFile": []byte("FROM x"), "index.html": nil}, "Rename DockerFile to Dockerfile, with a capital D."},
+		{"app: a Dockerfile spelt right next to a dockerfile", app, templates.FileMap{"Dockerfile": []byte("FROM x\n"), "dockerfile": []byte("FROM y\n"), "go.mod": nil}, ""},
 		{"app: a dockerfile in a folder is not it", app, templates.FileMap{"Dockerfile": []byte("FROM x\n"), "docs/dockerfile": nil, "go.mod": nil}, ""},
 		{"app: USER 00", app, withDockerfile(api, "FROM x\nUSER 00\n"), "Your Dockerfile switches to USER 00"},
 		{"app: root inherited from the stage it is built from", app, withDockerfile(api, "FROM x AS base\nUSER root\nFROM base\nCMD [\"srv\"]\n"), "USER root"},

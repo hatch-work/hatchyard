@@ -302,8 +302,11 @@ func (e *Engine) template(ctx context.Context, r *run, pc ProjectCluster, app ga
 		return Result{}, err
 	}
 	if held != "" {
-		// An install from before restricted, whose running pods (its
-		// team's own deploy/ files) would not start again under it.
+		// An install from before restricted, whose pods or pod templates
+		// (its team's own deploy/ files) would not start again under it.
+		// Every run checks again and logs it to the operator's agent log
+		// for as long as it holds; the customer's status does not show
+		// it, since there is nothing they need to do now.
 		r.logf("%s", held)
 	}
 	e.report(ctx, r, app.ID, gateway.AppStatus{State: "installing", Message: "namespace ready", Placed: true})

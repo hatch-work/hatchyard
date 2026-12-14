@@ -10,6 +10,7 @@ package templates
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -192,8 +193,10 @@ func (t *Template) CodePorts(r RepoFiles, inputs map[string]string) (map[string]
 			return nil, err
 		}
 		if !ok {
-			if err := refuseMisnamed(r); err != nil {
-				return nil, err
+			if df == DockerfileName {
+				if err := refuseMisnamed(r); err != nil {
+					return nil, err
+				}
 			}
 			return nil, refuseCode(noDockerfileText, t.Name)
 		}
@@ -290,12 +293,14 @@ func (t *Template) RefuseCode(r RepoFiles) error {
 	if !t.TakesOwnRepo() {
 		return nil
 	}
-	if err := refuseMisnamed(r); err != nil {
-		return err
-	}
 	hasDockerfile, err := r.Has(DockerfileName)
 	if err != nil {
 		return err
+	}
+	if !hasDockerfile && t.buildsRootDockerfile() {
+		if err := refuseMisnamed(r); err != nil {
+			return err
+		}
 	}
 	found, err := ServerShape(r)
 	if err != nil {
@@ -343,7 +348,15 @@ func (t *Template) RefuseCode(r RepoFiles) error {
 	return nil
 }
 
-// refuseMisnamed refuses a top-level Dockerfile named in another case.
+// buildsRootDockerfile reports whether a built component of the template
+// builds the Dockerfile at the top of the repository (DockerfileName),
+// the one a misnamed dockerfile would have been.
+func (t *Template) buildsRootDockerfile() bool {
+	return slices.ContainsFunc(t.builtComponents(), func(c Component) bool { return dockerfileOf(c) == DockerfileName })
+}
+
+// refuseMisnamed refuses a top-level Dockerfile named in another case;
+// callers ask only when there is no Dockerfile spelt right.
 func refuseMisnamed(r RepoFiles) error {
 	n, err := r.Misnamed(DockerfileName)
 	if err != nil || n == "" {

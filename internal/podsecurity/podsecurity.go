@@ -77,16 +77,29 @@ func Check(spec map[string]any, o Options) []string {
 	return out
 }
 
-// PodSpec returns the pod spec of a Pod, Job, Deployment, StatefulSet or
-// Argo Rollout, or nil.
+// PodSpec returns the pod spec of a Pod, Job, CronJob, Deployment,
+// ReplicaSet, StatefulSet, DaemonSet or Argo Rollout, or nil.
 func PodSpec(doc map[string]any) map[string]any {
+	s, _ := Nested(podTemplate(doc), "spec").(map[string]any)
+	return s
+}
+
+// PodMeta returns the pod metadata of the same kinds as PodSpec (the
+// Pod's own, or its template's), or nil.
+func PodMeta(doc map[string]any) map[string]any {
+	m, _ := Nested(podTemplate(doc), "metadata").(map[string]any)
+	return m
+}
+
+// podTemplate is the part of doc that holds a pod's metadata and spec.
+func podTemplate(doc map[string]any) any {
 	switch doc["kind"] {
 	case "Pod":
-		s, _ := doc["spec"].(map[string]any)
-		return s
-	case "Job", "Deployment", "StatefulSet", "DaemonSet", "Rollout":
-		s, _ := Nested(doc, "spec", "template", "spec").(map[string]any)
-		return s
+		return doc
+	case "Job", "Deployment", "ReplicaSet", "StatefulSet", "DaemonSet", "Rollout":
+		return Nested(doc, "spec", "template")
+	case "CronJob":
+		return Nested(doc, "spec", "jobTemplate", "spec", "template")
 	}
 	return nil
 }

@@ -1057,10 +1057,11 @@ func CheckCatalog(t *Template, catalog map[string]*recipes.Recipe) Violations {
 		if c.Version != "" && !recipes.Satisfies(r.Version, c.Version) {
 			add(RuleRecipeVer, fmt.Sprintf("component %s wants %s %s, but the catalog has %s", c.Name, c.Recipe, c.Version, r.Version), append(loc, "version")...)
 		}
-		if !t.AppStack() && r.RunsAsRoot() {
+		if !t.AppStack() && (r.Run.User == nil || *r.Run.User == 0) {
 			// A template install's namespace enforces pod security
-			// restricted (generate.TemplateNamespaceLabels).
-			add(RuleRecipe, fmt.Sprintf("component %s uses recipe %s, which runs as root (run.user: 0); a template install runs nothing as root", c.Name, c.Recipe), append(loc, "recipe")...)
+			// restricted (generate.TemplateNamespaceLabels): a recipe
+			// without run.user runs as uid 0 too (generate.podSecurity).
+			add(RuleRecipe, fmt.Sprintf("component %s uses recipe %s, which may run as root (its run.user is 0 or not set); a template install runs nothing as root", c.Name, c.Recipe), append(loc, "recipe")...)
 		}
 		if t.AppStack() {
 			if msg := unresolved(r, catalog, 0); msg != "" {

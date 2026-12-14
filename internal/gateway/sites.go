@@ -40,7 +40,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path"
 	"slices"
@@ -49,9 +48,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"gopkg.in/yaml.v3"
-
-	"github.com/hatch-work/hatchyard/internal/podsecurity"
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
@@ -254,56 +250,6 @@ func checkSitePath(p string) error {
 		return fmt.Errorf("the path %q is not a clean path: no empty parts, no . parts and no / at the end", p)
 	}
 	return nil
-}
-
-// checkDeployFile refuses a YAML file under deploy/ that holds a kind the
-// install's ArgoCD project would refuse (templates.DeployKindAllowed),
-// first of all an Ingress, or a pod that does not meet pod security
-// restricted (podsecurity.Restricted), which the namespace enforces.
-func checkDeployFile(p string, data []byte) error {
-	if !strings.HasPrefix(p, templates.DeployFolder) {
-		return nil
-	}
-	if ext := strings.ToLower(path.Ext(p)); ext != ".yaml" && ext != ".yml" && ext != ".json" {
-		return nil
-	}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	for {
-		var node yaml.Node
-		err := dec.Decode(&node)
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("%s is not valid YAML, so ArgoCD could not read it (%v); nothing was committed", p, err)
-		}
-		if len(node.Content) == 0 || node.Content[0].Kind != yaml.MappingNode {
-			continue
-		}
-		var doc struct {
-			APIVersion string `yaml:"apiVersion"`
-			Kind       string `yaml:"kind"`
-		}
-		if node.Content[0].Decode(&doc) != nil || doc.Kind == "" {
-			continue
-		}
-		if strings.Contains(doc.Kind, "Ingress") {
-			return fmt.Errorf("%s holds an %s. Hatchyard owns the site's public addresses, not deploy/, so it is refused and nothing was committed. To add a domain, a person uses the Domains page of the console", p, doc.Kind)
-		}
-		if !templates.DeployKindAllowed(doc.APIVersion, doc.Kind) {
-			return fmt.Errorf("%s holds a %s, which ArgoCD does not deploy for an install: deploy/ may hold only Deployments, Rollouts, Services, ConfigMaps, volume claims and its kustomization.yaml. Nothing was committed", p, doc.Kind)
-		}
-		var obj map[string]any
-		if node.Content[0].Decode(&obj) != nil {
-			continue
-		}
-		if spec := podsecurity.PodSpec(obj); spec != nil {
-			if msgs := podsecurity.Restricted(spec); len(msgs) > 0 {
-				return fmt.Errorf("%s: in the %s %v, %s. An install's pods run under Kubernetes' restricted pod security: never as root, with no extra privileges, so the cluster would refuse them. Nothing was committed; the %s Hatchyard wrote shows the settings it needs",
-					p, doc.Kind, podsecurity.Nested(obj, "metadata", "name"), strings.Join(msgs, "; "), templates.DeployFolder+templates.RolloutFile)
-			}
-		}
-	}
 }
 
 // siteMessage is the commit message: the caller's, or one naming the

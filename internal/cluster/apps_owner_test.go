@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -14,6 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/hatch-work/hatchyard/internal/podsecurity"
 )
 
 const (
@@ -116,19 +119,31 @@ func TestEnsureAppNamespaceRaisesToRestrictedOnlyWhenPodsMeetIt(t *testing.T) {
 	pod := func(name string, spec corev1.PodSpec, phase corev1.PodPhase) *corev1.Pod {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "app-status"}, Spec: spec, Status: corev1.PodStatus{Phase: phase}}
 	}
+	tmpl := func(spec corev1.PodSpec) corev1.PodTemplateSpec { return corev1.PodTemplateSpec{Spec: spec} }
+	meta := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: "app-status"} }
+	oldRS := &appsv1.ReplicaSet{ObjectMeta: meta("web-2"), Spec: appsv1.ReplicaSetSpec{Replicas: ptrTo(int32(0)), Template: tmpl(bad)}}
+	dep := &appsv1.Deployment{ObjectMeta: meta("web-2"), Spec: appsv1.DeploymentSpec{Template: tmpl(bad)}}
+	sts := &appsv1.StatefulSet{ObjectMeta: meta("web-2"), Spec: appsv1.StatefulSetSpec{Template: tmpl(bad)}}
 	cases := []struct {
-		name    string
-		pods    []runtime.Object
-		enforce string
+		name     string
+		pods     []runtime.Object
+		rollouts []runtime.Object
+		enforce  string
+		holder   string
 	}{
-		{"no pods", nil, "restricted"},
-		{"restricted pods", []runtime.Object{pod("web-1", good, corev1.PodRunning)}, "restricted"},
-		{"a finished pod that is not", []runtime.Object{pod("web-1", good, corev1.PodRunning), pod("job-1", bad, corev1.PodSucceeded)}, "restricted"},
-		{"a running pod that is not", []runtime.Object{pod("web-1", good, corev1.PodRunning), pod("web-2", bad, corev1.PodRunning)}, "baseline"},
+		{"no pods", nil, nil, "restricted", ""},
+		{"restricted pods", []runtime.Object{pod("web-1", good, corev1.PodRunning)}, nil, "restricted", ""},
+		{"a finished pod that is not", []runtime.Object{pod("web-1", good, corev1.PodRunning), pod("job-1", bad, corev1.PodSucceeded)}, nil, "restricted", ""},
+		{"a running pod that is not", []runtime.Object{pod("web-1", good, corev1.PodRunning), pod("web-2", bad, corev1.PodRunning)}, nil, "baseline", "Pod web-2: "},
+		{"an old replica set scaled to 0", []runtime.Object{pod("web-1", good, corev1.PodRunning), oldRS}, nil, "baseline", "ReplicaSet web-2: "},
+		{"a deployment", []runtime.Object{dep}, nil, "baseline", "Deployment web-2: "},
+		{"a stateful set", []runtime.Object{sts}, nil, "baseline", "StatefulSet web-2: "},
+		{"a rollout", nil, []runtime.Object{rolloutOf("web-2", bad)}, "baseline", "Rollout web-2: "},
+		{"a restricted rollout", nil, []runtime.Object{rolloutOf("web-1", good)}, "restricted", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			k, typed := appKube(append([]runtime.Object{ownedNS("status", idA, nil)}, c.pods...)...)
+			k, typed := appKubeWith(append([]runtime.Object{ownedNS("status", idA, nil)}, c.pods...), c.rollouts)
 			ctx := context.Background()
 			held, err := k.EnsureAppNamespace(ctx, "app-status", idA, restricted)
 			if err != nil {
@@ -142,7 +157,7 @@ func TestEnsureAppNamespaceRaisesToRestrictedOnlyWhenPodsMeetIt(t *testing.T) {
 			switch {
 			case c.enforce == "restricted" && held != "":
 				t.Fatalf("held: %s", held)
-			case c.enforce == "baseline" && (!strings.Contains(held, "pod web-2: ") || !strings.Contains(held, "container web must set securityContext.runAsNonRoot: true") || strings.Contains(held, "web-1")):
+			case c.enforce == "baseline" && (!strings.Contains(held, c.holder) || !strings.Contains(held, "container web must set securityContext.runAsNonRoot: true") || strings.Contains(held, "web-1")):
 				t.Fatalf("held: %s", held)
 			}
 		})
@@ -158,6 +173,37 @@ func TestEnsureAppNamespaceRaisesToRestrictedOnlyWhenPodsMeetIt(t *testing.T) {
 }
 
 func ptrTo[T any](v T) *T { return &v }
+
+// rolloutOf is an Argo Rollout in app-status with spec as its pod template.
+func rolloutOf(name string, spec corev1.PodSpec) runtime.Object {
+	s, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&spec)
+	if err != nil {
+		panic(err)
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+		"metadata": map[string]any{"name": name, "namespace": "app-status"},
+		"spec":     map[string]any{"template": map[string]any{"spec": s}},
+	}}
+}
+
+// appKubeWith is appKube with objects for the dynamic client too.
+func appKubeWith(objs, dynObjs []runtime.Object) (*Kube, *fake.Clientset) {
+	typed := fake.NewClientset(objs...)
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{rolloutGVR: "RolloutList", middlewareGVR: "MiddlewareList"}, dynObjs...)
+	return newKube(typed, dyn, testMapper()), typed
+}
+
+// The sysctls podsecurity.Restricted takes are those of the Kubernetes the
+// installer pins, or older: an older pin would need its list.
+func TestK3sPinMeetsTheSafeSysctls(t *testing.T) {
+	v := strings.TrimPrefix(K3sVersion, "v1.")
+	minor, err := strconv.Atoi(v[:strings.IndexByte(v, '.')])
+	if err != nil || minor < podsecurity.SafeSysctlsSince {
+		t.Fatalf("k3s %s is older than Kubernetes 1.%d, whose safe sysctls podsecurity follows", K3sVersion, podsecurity.SafeSysctlsSince)
+	}
+}
 
 func TestANewAppNeverAdoptsAnOldOnesData(t *testing.T) {
 	// The data-kept mark, and the legacy delete-after mark of a server

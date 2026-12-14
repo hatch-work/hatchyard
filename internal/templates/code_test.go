@@ -2,6 +2,7 @@ package templates_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +36,11 @@ func TestExposedPort(t *testing.T) {
 		{"FROM with a platform", "FROM --platform=linux/amd64 x AS base\nEXPOSE 3002\nFROM base\n", 3002, ""},
 		{"a heredoc body is not instructions", "FROM x\nRUN <<EOF\nEXPOSE 9999\nEOF\nEXPOSE 3000\n", 3000, ""},
 		{"a quoted heredoc with tabs", "FROM x\nRUN <<-'EOT'\n\tEXPOSE 9999\n\tEOT\nEXPOSE 3001\n", 3001, ""},
+		{"a shift is not a heredoc", "FROM x\nRUN echo $((1<<EOF))\nEXPOSE 3005\n", 3005, ""},
+		{"cat<<EOF without a space is not one", "FROM x\nRUN cat<<EOF\nEXPOSE 3006\n", 3006, ""},
+		{"only RUN, COPY and ADD start one", "FROM x\nLABEL note=\"a <<EOF\"\nEXPOSE 3007\n", 3007, ""},
+		{"a heredoc on a file descriptor", "FROM x\nRUN cat 3<<EOF\nEXPOSE 9999\nEOF\nEXPOSE 3008\n", 3008, ""},
+		{"a heredoc body may be long", "FROM x\nRUN <<EOF\n" + strings.Repeat("a", templates.MaxDockerfileLine+1) + "\nEOF\nEXPOSE 3009\n", 3009, ""},
 		{"two heredocs on a line", "FROM x\nCOPY <<A <<\"B\" /x/\nEXPOSE 1111\nA\nEXPOSE 2222\nB\nEXPOSE 3004\n", 3004, ""},
 		{"empty and comment lines in a continuation", "FROM x\nEXPOSE \\\n\n  # web\n  4000\n", 4000, ""},
 		{"the escape directive", "# escape=`\nFROM x\nEXPOSE `\n  5001\n", 5001, ""},
@@ -156,6 +162,26 @@ func TestAppTemplatesParse(t *testing.T) {
 	// The website points a server app to app.
 	if site := shippedTemplate(t, "website"); site.Source.StaticSite.ServerTemplate != "app" {
 		t.Errorf("website's server_template is %s", site.Source.StaticSite.ServerTemplate)
+	}
+}
+
+// A template's building block must run as a user that is not root: one
+// with run.user 0, or none, is refused, since the install's namespace
+// enforces pod security restricted.
+func TestCheckCatalogRefusesRootRecipes(t *testing.T) {
+	tm := shippedTemplate(t, "app-postgres")
+	for _, user := range []*int64{nil, new(int64)} {
+		cat := catalog(t)
+		pg := *cat["postgres"]
+		pg.Run.User = user
+		cat["postgres"] = &pg
+		vs := templates.CheckCatalog(tm, cat)
+		if !strings.Contains(fmt.Sprint(vs), "component db uses recipe postgres, which may run as root (its run.user is 0 or not set)") {
+			t.Errorf("user %v: %v", user, vs)
+		}
+	}
+	if vs := templates.CheckCatalog(tm, catalog(t)); len(vs) != 0 {
+		t.Fatalf("shipped: %v", vs)
 	}
 }
 

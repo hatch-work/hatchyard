@@ -178,38 +178,119 @@ func (k *Kube) EnsureAppNamespace(ctx context.Context, ns, appID string, labels 
 }
 
 // heldLevel says why the pod security level an existing namespace
-// enforces (old) is not raised to restricted (want): a pod running there
-// does not meet it, and admission would refuse its next restart or
-// rollout. "" when the level is not raised to restricted, or every pod
-// meets it. Admission checks new pods only, so raising the level never
-// touches a running one; holding it back keeps the app able to restart.
+// enforces (old) is not raised to restricted (want): a pod running there,
+// or a pod template that can start one, does not meet it, and admission
+// would refuse that pod's next start. "" when the level is not raised to
+// restricted, or everything meets it. The templates are those of every
+// Deployment, ReplicaSet (old ones scaled to 0 too: a rollback scales one
+// up again), StatefulSet and Argo Rollout in the namespace.
+//
+// It lists after EnsureAppNamespace's fresh read of the namespace. A pod
+// or workload made between these lists and the label update is not
+// checked: the race is small (the install's own run makes the only
+// changes there), and such a pod is refused at its next start, which the
+// namespace's warn label had already shown.
+//
+// Admission checks new pods only, so raising the level never touches a
+// running one; holding it back keeps the app able to restart.
 func (k *Kube) heldLevel(ctx context.Context, ns, old, want string) (string, error) {
 	if want != podsecurity.RestrictedLevel || podSecurityRank[old] >= podSecurityRank[want] {
 		return "", nil
 	}
-	pods, err := k.typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+	objs, err := k.podHolders(ctx, ns)
 	if err != nil {
-		return "", fmt.Errorf("could not list the pods of namespace %s: %w", ns, err)
+		return "", err
 	}
 	var why []string
-	for _, p := range pods.Items {
-		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
-			continue // finished: it never starts again
-		}
-		spec, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&p.Spec)
-		if err != nil {
-			return "", err
-		}
-		if msgs := podsecurity.Restricted(spec); len(msgs) > 0 {
-			why = append(why, fmt.Sprintf("pod %s: %s", p.Name, strings.Join(msgs, "; ")))
+	for _, o := range objs {
+		if msgs := podsecurity.RestrictedPod(o.doc); len(msgs) > 0 {
+			why = append(why, fmt.Sprintf("%s %s: %s", o.kind, o.name, strings.Join(msgs, "; ")))
 		}
 	}
 	if len(why) == 0 {
 		return "", nil
 	}
 	sort.Strings(why)
-	return fmt.Sprintf("namespace %s keeps pod security %s enforced, warning and auditing at %s, because a pod running there does not meet %s: %s",
+	return fmt.Sprintf("namespace %s keeps pod security %s enforced, warning and auditing at %s, because these do not meet %s: %s",
 		ns, orBaseline(old), want, want, strings.Join(why, " | ")), nil
+}
+
+// podHolder is an object that runs or starts pods, as plain maps.
+type podHolder struct {
+	kind, name string
+	doc        map[string]any
+}
+
+// podHolders are the namespace's pods that have not finished, and every
+// Deployment, ReplicaSet, StatefulSet and Argo Rollout in it.
+func (k *Kube) podHolders(ctx context.Context, ns string) ([]podHolder, error) {
+	var out []podHolder
+	add := func(kind, name string, obj any) error {
+		doc, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+		if err != nil {
+			return err
+		}
+		doc["kind"] = kind
+		out = append(out, podHolder{kind: kind, name: name, doc: doc})
+		return nil
+	}
+	listErr := func(what string, err error) error {
+		return fmt.Errorf("could not list the %s of namespace %s: %w", what, ns, err)
+	}
+	opts := metav1.ListOptions{}
+	pods, err := k.typed.CoreV1().Pods(ns).List(ctx, opts)
+	if err != nil {
+		return nil, listErr("pods", err)
+	}
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue // finished: it never starts again
+		}
+		if err := add("Pod", p.Name, p); err != nil {
+			return nil, err
+		}
+	}
+	apps := k.typed.AppsV1()
+	deps, err := apps.Deployments(ns).List(ctx, opts)
+	if err != nil {
+		return nil, listErr("deployments", err)
+	}
+	for i := range deps.Items {
+		if err := add("Deployment", deps.Items[i].Name, &deps.Items[i]); err != nil {
+			return nil, err
+		}
+	}
+	rss, err := apps.ReplicaSets(ns).List(ctx, opts)
+	if err != nil {
+		return nil, listErr("replica sets", err)
+	}
+	for i := range rss.Items {
+		if err := add("ReplicaSet", rss.Items[i].Name, &rss.Items[i]); err != nil {
+			return nil, err
+		}
+	}
+	sts, err := apps.StatefulSets(ns).List(ctx, opts)
+	if err != nil {
+		return nil, listErr("stateful sets", err)
+	}
+	for i := range sts.Items {
+		if err := add("StatefulSet", sts.Items[i].Name, &sts.Items[i]); err != nil {
+			return nil, err
+		}
+	}
+	ros, err := k.dyn.Resource(rolloutGVR).Namespace(ns).List(ctx, opts)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, listErr("rollouts", err)
+	}
+	if ros != nil {
+		for _, r := range ros.Items {
+			doc := r.UnstructuredContent()
+			doc["kind"] = "Rollout"
+			out = append(out, podHolder{kind: "Rollout", name: r.GetName(), doc: doc})
+		}
+	}
+	return out, nil
 }
 
 // orBaseline is a namespace's enforced level as it reads: baseline when
