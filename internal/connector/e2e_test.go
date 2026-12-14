@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
-	"github.com/gorilla/websocket"
 	"io"
 	"log/slog"
 	"net"
@@ -18,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/hatch-work/hatchyard/internal/tunnel"
 )
@@ -717,6 +718,8 @@ func (r *rig) kickFallback() {
 	r.fallbackConns = nil
 }
 
+// Guards against a re-arm rule that is too strict (it does not reproduce
+// the flapping bug; TestFallbackThatDropsEveryConnectionIsNoticed does).
 // A working fallback whose connection is cut now and then (the server
 // still up) is no lost server: each new connection that works gets a
 // fresh wait, so the connector never warns and the office keeps working.

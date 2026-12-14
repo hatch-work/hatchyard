@@ -518,7 +518,7 @@ func (c *Connector) supervise(ctx context.Context) {
 	// connection. A new connection restarts it again only when the one
 	// before carried something back (rx grew since the last restart): a
 	// fallback that accepts every connection and drops it would otherwise
-	// restart the wait for ever, and the lost server would never be
+	// restart the wait forever, and the lost server would never be
 	// noticed.
 	rearmed := false
 	start := func(t tunnel.Transport) {
@@ -547,6 +547,10 @@ func (c *Connector) supervise(ctx context.Context) {
 			if current != tunnel.TransportWebSocket {
 				continue
 			}
+			// Count what the old connection brought back since the last
+			// tick before the switch below starts the counters again.
+			p := c.serverPeer()
+			_, _ = h.observe(time.Now(), p.LastHandshake, p.RxBytes, p.TxBytes, c.t)
 			if rearmed && !h.lastRx.After(h.since) {
 				c.switchTo(ctx, tunnel.TransportWebSocket) // the new connection, judged by the same wait
 				continue
