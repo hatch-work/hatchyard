@@ -118,14 +118,16 @@ type Config struct {
 
 // Service is the build queue.
 type Service struct {
-	cfg   Config
-	gw    Gateway
-	st    *store.Store
-	kube  kubernetes.Interface
-	gitea gitea
-	argo  argo
-	log   *slog.Logger
-	wake  chan struct{}
+	// summaryMu sets one commit summary status at a time (runner.summary).
+	summaryMu sync.Mutex
+	cfg       Config
+	gw        Gateway
+	st        *store.Store
+	kube      kubernetes.Interface
+	gitea     gitea
+	argo      argo
+	log       *slog.Logger
+	wake      chan struct{}
 
 	hookMu sync.Mutex
 	hooked map[string]time.Time // repositories known to have the webhook

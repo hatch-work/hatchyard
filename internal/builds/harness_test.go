@@ -437,6 +437,36 @@ func (h *harness) waitFinal(id int64) string {
 	return ""
 }
 
+// waitChange waits until the one change the gateway has is past building:
+// a build is stored as ended before the change queue hears of it, since
+// each component's end must be visible to the others' (BuildEnded).
+func (h *harness) waitChange() model.Change {
+	h.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		list, err := h.gw.real.ListChanges(context.Background(), gateway.ChangeQuery{All: true})
+		if err == nil && len(list.Changes) == 1 && list.Changes[0].State != model.ChangeBuilding {
+			return h.onlyChange()
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return h.onlyChange()
+}
+
+// waitSummary waits until the last commit status set is hatchyard/build
+// in state: the summary is set again after each component's end is stored.
+func (h *harness) waitSummary(state string) {
+	h.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := h.statuses(); len(st) > 0 && st[len(st)-1]["context"] == "hatchyard/build" && st[len(st)-1]["state"] == state {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.t.Fatalf("summary not %s: %v", state, h.statuses())
+}
+
 // onlyChange is the one change the gateway has.
 func (h *harness) onlyChange() model.Change {
 	h.t.Helper()

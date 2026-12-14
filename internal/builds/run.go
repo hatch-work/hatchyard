@@ -130,6 +130,20 @@ func (s *Service) run(ctx context.Context, b model.Build) {
 	if ferr != nil {
 		s.log.ErrorContext(ctx, "build queue: could not record how a build ended", "build", b.ID, "repo", b.Repo, "state", end.state, "install", s.cfg.InstallID, "err", ferr.Error())
 	}
+	// Two components may end at once, each seeing the other still open:
+	// the summary is set again from what is stored now, one at a time, so
+	// the last one set is never older than the last end. It is set before
+	// the change queue hears of the end, as the commit's statuses are.
+	if r.b.Component != "" && (b.Planned || r.planned) {
+		if tok, err := s.secret(bg, "gitea", "ci-token"); err == nil {
+			s.summaryMu.Lock()
+			err := r.summary(bg, tok)
+			s.summaryMu.Unlock()
+			if err != nil {
+				s.log.WarnContext(ctx, "build queue: could not set the commit's summary status", "build", b.ID, "repo", b.Repo, "err", err.Error())
+			}
+		}
+	}
 	if ferr == nil && ended {
 		s.log.InfoContext(ctx, "build queue: build ended", "build", b.ID, "repo", b.Repo, "state", end.state)
 		// The change of this commit gets its candidates once every
@@ -141,15 +155,6 @@ func (s *Service) run(ctx context.Context, b model.Build) {
 			last := r.b
 			last.Message = end.message
 			s.cfg.OnEnd(last, end.state == model.BuildFailed && (end.platform || end.status == "error"))
-		}
-	}
-	// Two components may end at once, each seeing the other still open:
-	// the summary is set again from what is stored now.
-	if r.b.Component != "" && (b.Planned || r.planned) {
-		if tok, err := s.secret(bg, "gitea", "ci-token"); err == nil {
-			if err := r.summary(bg, tok); err != nil {
-				s.log.WarnContext(ctx, "build queue: could not set the commit's summary status", "build", b.ID, "repo", b.Repo, "err", err.Error())
-			}
 		}
 	}
 }

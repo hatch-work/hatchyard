@@ -76,7 +76,7 @@ func TestWebhookToDeploy(t *testing.T) {
 	if len(h.api.patches) != 0 || h.api.syncs != 0 {
 		t.Fatalf("the build deployed: patches %v syncs %d", h.api.patches, h.api.syncs)
 	}
-	ch := h.onlyChange()
+	ch := h.waitChange()
 	if ch.Kind != model.ChangeKindCode || ch.Commit != testCommit || ch.State != model.ChangeWaitingApproval || len(ch.Candidates) != 1 ||
 		ch.Candidates[0].Digest != testDigest || ch.Candidates[0].Image != "registry.registry.svc.cluster.local:5000/yard/site" {
 		t.Fatalf("change %+v", ch)
@@ -207,18 +207,16 @@ func TestComponents(t *testing.T) {
 		}
 	}
 	// One change for the commit, with both images, once both ended.
-	if ch := h.onlyChange(); len(ch.Candidates) != 2 || ch.State != model.ChangeWaitingApproval {
+	if ch := h.waitChange(); len(ch.Candidates) != 2 || ch.State != model.ChangeWaitingApproval {
 		t.Fatalf("change %+v", ch)
 	}
+	h.waitSummary("success")
 	contexts := map[string]bool{}
 	for _, s := range h.statuses() {
 		contexts[s["context"]] = true
 	}
 	if !contexts["hatchyard/build-web"] || !contexts["hatchyard/build-api"] || !contexts["hatchyard/build"] {
 		t.Fatalf("statuses %v", h.statuses())
-	}
-	if last := h.statuses()[len(h.statuses())-1]; last["context"] != "hatchyard/build" || last["state"] != "success" {
-		t.Fatalf("summary %v", last)
 	}
 }
 
@@ -256,7 +254,7 @@ func TestPushChangesNothingWithoutItsChange(t *testing.T) {
 	if len(h.api.patches) != 0 || h.api.syncs != 0 {
 		t.Fatalf("a push moved the application: %v", h.api.patches)
 	}
-	ch := h.onlyChange()
+	ch := h.waitChange()
 	if ch.State != model.ChangeWaitingApproval || ch.RequestedBy.Role != model.ChangeRequesterUnknown {
 		t.Fatalf("change %+v", ch)
 	}
