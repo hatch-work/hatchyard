@@ -245,6 +245,9 @@ func (c *netReads) drop(id string) {
 // says; cached says a read from the last netReadTTL will do.
 func (s *Server) readNetwork(ctx context.Context, in *Install, cached bool) (client.Network, error) {
 	now := s.now()
+	if !s.networkReady(in) {
+		return client.Network{}, errNetworkTooOld
+	}
 	if cached {
 		if r, ok := s.netReads.get(in.ID, now); ok {
 			return r.n, r.err
@@ -495,7 +498,7 @@ func (s *Server) reconcileNetworks(ctx context.Context) {
 			return
 		}
 		key := strconv.FormatInt(ins[i].TeamID, 10) + " " + s.stackIdentity(ins[i])
-		if seen[key] {
+		if seen[key] || !s.networkReady(&ins[i]) {
 			continue
 		}
 		seen[key] = true
@@ -506,8 +509,10 @@ func (s *Server) reconcileNetworks(ctx context.Context) {
 // --- routes ---
 
 // networkRoutes are the Private network's routes, under withInstall.
+// Each answers 404, with no gateway call, for a server whose release has
+// no private network (networkReady).
 func networkRoutes(s *Server) []installRoute {
-	return []installRoute{
+	rs := []installRoute{
 		{"GET /installs/{id}/network", s.networkPage},
 		{"GET /installs/{id}/network/me", s.networkMe},
 		{"POST /installs/{id}/network/switch", s.networkSwitch},
@@ -517,6 +522,17 @@ func networkRoutes(s *Server) []installRoute {
 		{"POST /installs/{id}/network/vpn/{dev}/revoke", s.networkRevokeVPN},
 		{"POST /installs/{id}/network/office", s.networkNameOffice},
 	}
+	for i := range rs {
+		h := rs[i].h
+		rs[i].h = func(w http.ResponseWriter, r *http.Request, in *Install) {
+			if !s.networkReady(in) {
+				s.notFound(w)
+				return
+			}
+			h(w, r, in)
+		}
+	}
+	return rs
 }
 
 // --- the page ---
@@ -842,7 +858,7 @@ func (s *Server) vpnIndicatorFor(id string, account int64) *vpnIndicator {
 func (s *Server) networkMe(w http.ResponseWriter, r *http.Request, in *Install) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	if !s.store.networkOn(in.ID) {
+	if !s.networkShown(in) {
 		w.Write([]byte(`{"on":false,"devices":0,"connected":false}` + "\n"))
 		return
 	}
@@ -1218,11 +1234,11 @@ func (s *Server) teamNetworkOf(r *http.Request, teamID int64) *teamNetworkView {
 	if err != nil {
 		panic(err)
 	}
-	ins = s.dedupeStacks(ins, stateOf(r).account.ID)
+	short := s.shortIDs(teamID, ins)
+	ins = slices.DeleteFunc(s.dedupeStacks(ins, stateOf(r).account.ID), func(in Install) bool { return !s.networkReady(&in) })
 	if len(ins) == 0 {
 		return nil
 	}
-	short := s.shortIDs(teamID, ins)
 	v := &teamNetworkView{Rows: make([]teamNetworkRow, len(ins))}
 	var wg sync.WaitGroup
 	for i := range ins {
@@ -1276,6 +1292,9 @@ func (s *Server) revokeMemberVPNsAll(ctx context.Context, teamID, account int64)
 	var wg sync.WaitGroup
 	for i := range ins {
 		in := &ins[i]
+		if !s.networkReady(in) {
+			continue // no network on its release: nothing to revoke
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

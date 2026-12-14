@@ -158,7 +158,7 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 // costs no gateway call.
 func (s *Server) reachNetOf(ctx context.Context, in *Install, a gateway.App) (choice, ready bool) {
 	private := a.AllowMode == client.AllowTunnel
-	if !private && !s.store.networkOn(in.ID) {
+	if !s.networkReady(in) || !private && !s.store.networkOn(in.ID) {
 		return false, false
 	}
 	n, err := s.readNetwork(ctx, in, true)

@@ -174,9 +174,13 @@ func (s *Server) dropFromTeamApps(ctx context.Context, d memberDrop) (appsOK, vp
 		}
 		// Their VPN devices on every server, front door or not (network.go):
 		// a private network turned off keeps its devices.
-		if !known {
+		// A server whose release has no private network has no devices:
+		// done. Once it has, a read revokes leavers (revokeLeavers).
+		switch {
+		case !s.networkReady(in):
+		case !known:
 			vpnOK = false
-		} else if !back && !s.revokeMemberVPNs(ctx, c, d.AccountID) {
+		case !back && !s.revokeMemberVPNs(ctx, c, d.AccountID):
 			s.log.WarnContext(ctx, "a person who left the team could not have their VPN devices revoked on a server yet; the sweep tries again", "install", in.ID)
 			vpnOK = false
 		}

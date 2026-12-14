@@ -493,6 +493,11 @@ type Server struct {
 	netReads netReads
 	// netOnces are the Private network create forms' used one-time values.
 	netOnces netOnce
+	// uncheckedGatewayVersion is the release taken for a server that has
+	// not checked in (gateway_versions.go): "" (not known) outside tests,
+	// which set it for their fake gateways, which never check in. The same
+	// field as c1-acting's: keep one at the merge.
+	uncheckedGatewayVersion string
 	// leaverBudget limits the private network's leaver revoke per server.
 	leaverBudget leaverBudget
 	// policyUnoffered are the servers that take no change policy yet

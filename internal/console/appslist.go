@@ -269,7 +269,7 @@ func (s *Server) appsListOf(in *Install, apps []gateway.App, q appsQuery, now ti
 		}
 	}
 	rows := make([]listRow, 0, len(tiles))
-	netOn := s.store.networkOn(in.ID)
+	netOn := s.networkShown(in)
 	for i, t := range tiles {
 		r := listRow{appTile: t, WorksWith: with[t.ID], NotInCatalog: shown[i].NotInCatalog, LastUsed: "Not used yet"}
 		if netOn && shown[i].AllowMode == client.AllowTunnel {

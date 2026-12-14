@@ -1329,3 +1329,116 @@ func TestNetworkReconcileOncePerServer(t *testing.T) {
 		t.Errorf("reads %d", reads)
 	}
 }
+
+// networkAt has f's server check in as running version ("" : never
+// checked in, with no release taken for it).
+func networkAt(t *testing.T, f *appTeam, version string) {
+	t.Helper()
+	if version == "" {
+		f.e.srv.uncheckedGatewayVersion = ""
+		return
+	}
+	if err := f.e.store.recordCheckin(installOf(t, f).ID, version, f.e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The whole feature follows the server's release: below
+// minNetworkGatewayVersion, or when the release is not known, nothing of
+// it shows anywhere, its routes answer 404, and nothing calls the server's
+// network, the sweep included. At the minimum, all of it works.
+func TestNetworkFollowsGatewayVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, version string
+		shown         bool
+	}{
+		{"older", "v8.9.9", false},
+		{"unknown", "", false},
+		{"minimum", minNetworkGatewayVersion, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := netTeam(t)
+			privID, _ := controlApp(t, f, "uptime-kuma", "crm", "running")
+			f.g.changeApp(privID, func(a *gateway.App) { a.AllowMode, a.AllowFrom = client.AllowTunnel, []gateway.AllowEntry{} })
+			openID, openPath := controlApp(t, f, "uptime-kuma", "wiki", "running")
+			f.g.changeApp(openID, func(a *gateway.App) { a.AllowMode, a.AllowFrom = gateway.AllowAnyone, []gateway.AllowEntry{} })
+			// The console's copy says on: only the release hides it.
+			if err := f.e.store.noteNetwork([]string{f.adminIn}, f.g.netNow(), f.e.clock.Now()); err != nil {
+				t.Fatal(err)
+			}
+			networkAt(t, f, tc.version)
+			before := len(f.g.netCalls())
+
+			team := f.admin.do("GET", "/team", nil).Body.String()
+			if got := strings.Contains(team, `id="h-team-network"`); got != tc.shown {
+				t.Errorf("the Team switch shown %v", got)
+			}
+			if got := f.admin.do("GET", f.netPath(), nil).Code == http.StatusOK; got != tc.shown {
+				t.Errorf("the tab answers %v", got)
+			}
+			if rec := f.dev.do("GET", f.netPath()+"/me", nil); (rec.Code == http.StatusOK) != tc.shown || (!tc.shown && rec.Code != http.StatusNotFound) {
+				t.Errorf("/network/me: %d", rec.Code)
+			}
+			if !tc.shown {
+				tok := f.admin.csrf("/team")
+				for _, p := range []string{"/switch", "/vpn", "/connectors", "/office", "/vpn/vpn-dev/revoke", "/connectors/conn-a/remove"} {
+					if rec := f.admin.do("POST", f.netPath()+p, url.Values{"csrf": {tok}, "enabled": {"off"}, "name": {"X"}}); rec.Code != http.StatusNotFound {
+						t.Errorf("POST %s: %d", p, rec.Code)
+					}
+				}
+			}
+			over := f.admin.do("GET", "/installs/"+f.adminIn, nil).Body.String()
+			if got := strings.Contains(over, "Private network</a>"); got != tc.shown {
+				t.Errorf("the sidebar tab shown %v", got)
+			}
+			if got := strings.Contains(over, "data-vpn"); got != tc.shown {
+				t.Errorf("the header line shown %v", got)
+			}
+			list := f.admin.do("GET", "/installs/"+f.adminIn+"/apps", nil).Body.String()
+			if got := strings.Contains(list, `pill-plain">`+netPrivateBadge+`</span>`); got != tc.shown {
+				t.Errorf("the badge shown %v", got)
+			}
+			if got := strings.Contains(reachCard(t, f.admin.do("GET", openPath, nil).Body.String()), netReachChoice); got != tc.shown {
+				t.Errorf("the reach choice shown %v", got)
+			}
+			// The sweep: a leaver's device, and a read of the server.
+			leaverDevices(t, f)
+			f.e.srv.SweepIssuers(t.Context())
+			revoked := !slices.ContainsFunc(f.g.netNow().People, func(d client.Device) bool { return d.Member == subjectOf(f.devID) })
+			if revoked != tc.shown {
+				t.Errorf("the sweep revoked %v", revoked)
+			}
+			if !tc.shown && len(f.g.netCalls()) != before {
+				t.Errorf("network calls to an older server: %v", f.g.netCalls()[before:])
+			}
+		})
+	}
+}
+
+// Removing a member from a team whose server's release has no network
+// revokes nothing there and counts as done; once the server reaches the
+// release, its next read revokes the device of anyone removed meanwhile.
+func TestNetworkLeaverCaughtWhenServerUpgrades(t *testing.T) {
+	f := netTeam(t)
+	networkAt(t, f, "v8.9.9")
+	tok := f.admin.csrf("/team")
+	if rec := f.admin.do("POST", "/team/members/"+strconv.FormatInt(f.devID, 10)+"/remove", url.Values{"csrf": {tok}}); rec.Code != http.StatusOK {
+		t.Fatalf("remove: %d", rec.Code)
+	}
+	f.e.srv.SweepIssuers(t.Context())
+	if drops, _ := f.e.store.memberDrops(time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), 10); len(drops) != 0 {
+		t.Fatalf("an older server keeps the removal open: %+v", drops)
+	}
+	if len(f.g.netCalls()) != 0 {
+		t.Fatalf("calls to an older server: %v", f.g.netCalls())
+	}
+	f.e.clock.Advance(time.Minute)
+	networkAt(t, f, minNetworkGatewayVersion)
+	f.e.srv.SweepIssuers(t.Context())
+	if slices.ContainsFunc(f.g.netNow().People, func(d client.Device) bool { return d.Member == subjectOf(f.devID) }) {
+		t.Fatal("the leaver's device lives on after the upgrade")
+	}
+	if !slices.ContainsFunc(f.g.netNow().People, func(d client.Device) bool { return d.Member == subjectOf(f.adminID) }) {
+		t.Error("a member's device was revoked")
+	}
+}

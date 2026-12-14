@@ -214,7 +214,7 @@ func (s *Server) navFor(name string, p *page) navInfo {
 			n.StackShort = short[current]
 			for _, in := range ins {
 				sub := sectionSubs[n.Section]
-				if n.Section == "network" && !s.store.networkOn(in.ID) {
+				if n.Section == "network" && !s.networkShown(&in) {
 					sub = "" // its network is off: its overview, not a page saying so
 				}
 				n.Switch = append(n.Switch, switchLink{Name: in.Name, Short: short[in.ID], Href: "/installs/" + in.ID + sub, Current: in.ID == current})
@@ -228,7 +228,9 @@ func (s *Server) navFor(name string, p *page) navInfo {
 	if n.Member && shown != nil {
 		n.BuildsCode = s.workspaceBuildsCode(p.Account.TeamID, shown)
 		n.AppCount, n.AppCountKnown = s.workspaceAppCount(shown)
-		if n.Network = s.store.networkOn(shown.ID); n.Network {
+		// The release check needs the row's address: load it whole.
+		full, err := s.store.Install(p.Account.TeamID, shown.ID)
+		if n.Network = err == nil && s.networkShown(&full); n.Network {
 			n.VPN = s.vpnIndicatorFor(shown.ID, p.Account.ID)
 		}
 	}
