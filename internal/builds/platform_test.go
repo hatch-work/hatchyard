@@ -58,28 +58,3 @@ func TestOnEndTellsPlatformFailures(t *testing.T) {
 		})
 	}
 }
-
-// The hand-over to ArgoCD that gives up is the platform's.
-func TestOnEndHandOverGivesUp(t *testing.T) {
-	h := newHarness(t)
-	h.api.refuse, h.api.refusal = 1<<20, unreachable
-	h.start(h.svc)
-	b := h.pushBuild()
-	if b.State != model.BuildFailed {
-		t.Fatalf("%+v", b)
-	}
-	if !h.waitTold(b.ID) {
-		t.Fatal("a hand-over that gave up is the platform's failure")
-	}
-}
-
-// Any other refusal by ArgoCD is about the application: not the platform's.
-func TestOnEndOtherRefusal(t *testing.T) {
-	h := newHarness(t)
-	h.api.refuse, h.api.refusal = 1<<20, "permission denied: applications, update"
-	h.start(h.svc)
-	b := h.pushBuild()
-	if b.State != model.BuildFailed || h.waitTold(b.ID) {
-		t.Fatalf("%+v", b)
-	}
-}

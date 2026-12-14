@@ -625,6 +625,59 @@ upload is refused with "Gitea did not confirm the upload": look at the
 site's latest commit (`apps.get`'s `build.commit`, or `builds.list`) before
 uploading again.
 
+## Changes
+
+Anything that puts new code or new settings live is a change: a publish or
+upload of a site, a push, a build started by hand, a saved environment
+version, an app installed, set up again, locked down or removed. The tools
+that do these open the change for you and answer with where it stands:
+
+```json
+{"change": 42, "state": "waiting_approval", "goes_live_at": "2026-12-14T09:00:00Z", "done": false}
+```
+
+`done` stays false until the change is live. Nothing you ask for runs
+before then: the site keeps the version before, the saved settings wait,
+the app is not installed yet.
+
+**Who approves.** A change waits for approval by an admin or an approver of
+the team (a developer the team marks as one; contributors never approve),
+never by the person who asked for it, unless whoever asked acts as
+an admin: the server's operator, an admin in the console, or an admin's key
+set to act as an admin (on the Keys page). Those are approved at once.
+
+**When it goes live.** An approved change goes live in the team's next change
+window (set in the console; outside one it waits), never during a freeze.
+A lock-down (who can reach or open an app) goes live at once once approved,
+also during a freeze. A removal skips the windows but waits out a freeze.
+An admin can put an approved change live at once, outside a window, but not
+during a freeze.
+
+**States.** `building` (waits for its build and scan), `waiting_approval`,
+`scheduled` (approved; `goes_live_at` says when), `going_live`, `live`; or it
+ended: `declined` (with the reason), `failed` (shown as "didn't go live"; the site keeps the version before), `cancelled`, `superseded` (a
+newer change of the same kind for the app replaced it), `expired` or
+`rolled_back`.
+
+**Tools** (the `changes` building block):
+
+| Tool | What it does |
+|---|---|
+| `changes.list` | the open changes (or all), with the next window and any freeze |
+| `changes.get` | one change with its history |
+| `changes.request` | ask for a change yourself, such as a rollback to an earlier live change |
+| `changes.approve`, `changes.decline` | for an admin's key that may approve |
+| `changes.cancel` | withdraw a change you asked for |
+
+A rollback is a change too: `changes.request` with `kind` rollback and
+`rollback_to`, the live change to put back. ArgoCD's own `app_create` and
+`app_rollback` are refused to an AI: only a change's release makes or moves
+an application, and it pins it to one commit and its images by digest.
+
+When the change queue first starts on a server, it pins every app's ArgoCD
+application to the commit it runs then. Nothing restarts. A branch that was
+ahead of what ran waits in a code change for approval.
+
 ## If the AI should lose access
 
 ```sh

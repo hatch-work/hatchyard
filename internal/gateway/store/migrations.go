@@ -687,4 +687,34 @@ ALTER TABLE keys ADD COLUMN change_apps_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE keys ADD COLUMN change_approver_set TEXT NOT NULL DEFAULT 'approvers';
 ALTER TABLE keys ADD COLUMN may_approve INTEGER NOT NULL DEFAULT 0;
 `,
+	`
+-- The change queue enforced (gateway/changes_release.go). releases are what
+-- each change put live, per app and component: the commit and the image by
+-- digest a rollback puts back. An install request a change holds waits in
+-- state 'held' with its change_id, and still counts as the app's open
+-- request. An environment's released_version is the version the agent
+-- writes to the Secret: until a change is live a newer saved version
+-- waits. It is backfilled from saved_version, so nothing changes: that is
+-- written_version, except for a save made before the queue that the agent
+-- had not written yet, which still goes out as it would have. baseline_at
+-- is when the first
+-- start pinned what ran (changes_baseline.go); '' until it has.
+CREATE TABLE releases (
+  app_id     TEXT NOT NULL,
+  component  TEXT NOT NULL,
+  change_id  INTEGER NOT NULL,
+  commit_sha TEXT NOT NULL,
+  image      TEXT NOT NULL DEFAULT '',
+  digest     TEXT NOT NULL,
+  at         TEXT NOT NULL,
+  PRIMARY KEY (app_id, component, change_id)
+);
+ALTER TABLE install_requests ADD COLUMN change_id INTEGER NOT NULL DEFAULT 0;
+DROP INDEX install_requests_open;
+CREATE UNIQUE INDEX install_requests_open ON install_requests(target) WHERE state IN ('held', 'pending', 'running');
+CREATE INDEX install_requests_change ON install_requests(change_id) WHERE change_id <> 0;
+ALTER TABLE app_env_state ADD COLUMN released_version INTEGER NOT NULL DEFAULT 0;
+UPDATE app_env_state SET released_version = saved_version;
+ALTER TABLE install ADD COLUMN baseline_at TEXT NOT NULL DEFAULT '';
+`,
 }

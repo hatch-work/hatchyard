@@ -1,0 +1,114 @@
+package gateway
+
+// A template run and its change (design §2.5): an install builds first,
+// then waits for its change to go live before anything runs on the server;
+// a remove waits for its change before anything stops.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
+	"github.com/hatch-work/hatchyard/internal/templates"
+)
+
+// changeAnnotation is on an ArgoCD application a release made or moved.
+const changeAnnotation = model.ChangeAnnotation
+
+// openRunChange opens the change run waits for, as ctx's caller, unless
+// it has one still open or live.
+func (g *Gateway) openRunChange(ctx context.Context, run *templateRun, a App) error {
+	if run.Change > 0 {
+		if ch, err := g.store.Change(run.Change); err == nil && (ch.State.Open() || ch.State == model.ChangeLive) {
+			return nil
+		}
+	}
+	kind, summary := model.ChangeKindInstall, "Install "+a.Name+" (the "+a.Template+" template)."
+	if run.Action == runRemove {
+		kind, summary = model.ChangeKindRemove, "Remove "+a.Name+"."
+		if run.Purge {
+			summary = "Remove " + a.Name + " and delete its data."
+		}
+	}
+	repo := ""
+	if rs := planStep(run.Plan, templates.StepRepo, 0); kind == model.ChangeKindInstall && rs != nil && rs.Repo != nil {
+		// The install's change puts the repository's first commit live:
+		// its push opens no change of its own (OpenCodeChange).
+		repo = rs.Repo.Org + "/" + rs.Repo.Name
+	}
+	ch, err := g.openRepoChange(ctx, kind, a, repo, summary, model.ChangeRelease{TemplateRun: true})
+	if err != nil {
+		return err
+	}
+	run.Change = ch.Number
+	return nil
+}
+
+// stepAwaitChange waits for the run's change to go live.
+func (g *Gateway) stepAwaitChange(ctx context.Context, run *templateRun, sp *templateStep) runResult {
+	if run.Change == 0 {
+		return runResult{state: runFailed, detail: "This run has no change to wait for. Call the same tool again to ask for one."}
+	}
+	ch, err := g.store.Change(run.Change)
+	if err != nil {
+		return runResult{state: runRunning, detail: "The change queue could not be read just now; trying again."}
+	}
+	switch {
+	case ch.State == model.ChangeLive:
+		return runResult{state: runDone, detail: fmt.Sprintf("Change #%d is live.", ch.Number)}
+	case !ch.State.Open():
+		return runResult{state: runFailed, detail: fmt.Sprintf("Change #%d didn't go live (%s). Call the same tool again to ask again.", ch.Number, strings.TrimSuffix(ch.StateReason, "."))}
+	}
+	return runResult{state: runRunning, detail: fmt.Sprintf("Waits for change #%d: %s", ch.Number, model.AnswerOf(ch).Words)}
+}
+
+// runRelease is what deploy step n of run puts live: the commit its build
+// built, and the images of that build by digest. A deploy step without a
+// build runs the repository's branch head as it is now.
+func (g *Gateway) runRelease(ctx context.Context, run *templateRun, n int) (string, []string, error) {
+	bs := planStep(run.Plan, templates.StepBuild, n)
+	var built *templateStep
+	for i := range run.Steps {
+		if run.Steps[i].Kind == stepBuild && run.Steps[i].N == n {
+			built = &run.Steps[i]
+		}
+	}
+	if bs == nil || bs.Build == nil || built == nil {
+		rs := planStep(run.Plan, templates.StepRepo, 0)
+		if rs == nil || rs.Repo == nil {
+			return "", nil, errors.New("the plan has no repository to deploy; this is a bug in hatchyard")
+		}
+		head, _, err := g.branchHead(ctx, run.Key, rs.Repo, templates.SiteBranch)
+		if err != nil || !fullCommitRe.MatchString(head) {
+			return "", nil, errors.New("the repository's main branch could not be read; try again")
+		}
+		return head, nil, nil
+	}
+	commit, ok := strings.CutPrefix(built.Ref, "built:")
+	if !ok || !fullCommitRe.MatchString(commit) {
+		return "", nil, errors.New("the build of this install is not known; call the same tool again to build it again")
+	}
+	builds, err := g.store.BuildsForCommit(bs.Build.Repo, commit)
+	if err != nil {
+		return "", nil, err
+	}
+	var last *model.Build
+	for i := range builds {
+		if builds[i].Component == bs.Build.Component && builds[i].State == model.BuildSucceeded && builds[i].Digest != "" {
+			last = &builds[i]
+		}
+	}
+	if last == nil {
+		// Built by Jenkins: no image by digest is known here, so the
+		// commit's manifests run as they are.
+		return commit, nil, nil
+	}
+	image := strings.TrimSuffix(last.Image, ":"+last.Commit)
+	rec := model.ReleaseRecord{AppID: run.App, Component: last.Component, Change: run.Change, Commit: commit, Image: image, Digest: last.Digest, At: g.now()}
+	if err := g.store.PutReleases([]model.ReleaseRecord{rec}); err != nil {
+		return "", nil, err
+	}
+	return commit, []string{image + "@" + last.Digest}, nil
+}

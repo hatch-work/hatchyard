@@ -48,6 +48,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
@@ -109,7 +110,7 @@ func sitesPublishTool(g *Gateway) Tool {
 	return Tool{
 		Name: SitesPublishTool,
 		Description: "Publish a change to a website (an install of the website template, or another template built from one repository) in one call: " +
-			"the files are committed to its repository's main branch as one commit, built, scanned and deployed, and the answer says when the new version runs. " +
+			"the files are committed to its repository's main branch as one commit, built and scanned; it goes live through its change, and the answer says where that change stands (change, state, goes_live_at) and, once live, when the new version runs. " + model.ChangeWaitsNote + " " +
 			"It waits up to about four minutes; if it is not done by then, the answer has done false and the build's id: follow it with builds.wait and apps.get. " +
 			"A failed build answers with the end of its log, and the site keeps running the previous version. " +
 			"name is the install's name: find it with apps.list or hatchyard.where, do not guess it. " +
@@ -319,6 +320,12 @@ type siteAnswer struct {
 	URLs    []string    `json:"urls"`
 	Done    bool        `json:"done"`
 	Message string      `json:"message"`
+	// Change is the change that puts the commit live, State where it
+	// stands and GoesLiveAt when it goes live, once approved.
+	Change     int64             `json:"change,omitempty"`
+	State      model.ChangeState `json:"state,omitempty"`
+	StateWords string            `json:"state_words,omitempty"`
+	GoesLiveAt time.Time         `json:"goes_live_at,omitzero"`
 	// Warnings are what the change may break but was not refused for,
 	// such as a deploy file that no longer loads the site's settings
 	// (env_wire.go).
@@ -378,6 +385,14 @@ func (g *Gateway) sitesPublish(ctx context.Context, name string, changes []siteC
 	if ans.URLs == nil {
 		ans.URLs = []string{}
 	}
+	// The commit goes live through its change, opened as the caller (or
+	// taken over from the push that opened it first).
+	ch, err := g.OpenCodeChange(ctx, CodePush{Repo: tg.full(), Commit: sha, Ref: "refs/heads/" + branch})
+	if err != nil {
+		ans.Message = fmt.Sprintf("Committed %s, but its change could not be opened: %s Ask for it with changes.request (kind code, commit %s).", sha[:8], sentenceOf(err), sha)
+		return json.Marshal(ans)
+	}
+	ans.setChange(ch)
 	g.followPublish(ctx, keyName, tg, branch, start, &ans)
 	for _, w := range ans.Warnings {
 		ans.Message += " " + w
@@ -720,7 +735,12 @@ func (g *Gateway) followPublish(ctx context.Context, keyName string, tg siteTarg
 		}
 	}
 
-	// 3. ArgoCD runs the commit.
+	// 3. The change: approved and due, it goes live now; else the answer
+	// says what it waits for.
+	if ans.Change > 0 && !g.followChange(ctx, ans, deadline, short) {
+		return
+	}
+	// 4. ArgoCD runs the commit.
 	ans.Deploy.State = "deploying"
 	if _, ok := g.Tool("argocd.app_get"); !ok || len(tg.apps) == 0 {
 		ans.Deploy.State = "unknown"
@@ -747,6 +767,49 @@ func (g *Gateway) followPublish(ctx context.Context, keyName string, tg siteTarg
 			}
 			ans.Message = fmt.Sprintf("Committed and built %s, but ArgoCD did not run it within %s (it is %s). Look with apps.get, or argocd.app_get %s.", short, minutes, state, tg.apps[0])
 			return
+		}
+	}
+}
+
+// setChange puts where change ch stands into the answer.
+func (ans *siteAnswer) setChange(ch model.Change) {
+	a := model.AnswerOf(ch)
+	ans.Change, ans.State, ans.StateWords, ans.GoesLiveAt = a.Change, a.State, a.Words, a.GoesLiveAt
+}
+
+// followChange waits, until deadline, for the publish's change to leave
+// building and, when it is due, to go live. It reports whether the commit
+// is going live (or live), so ArgoCD is followed next; when not, ans says
+// what the change waits for.
+func (g *Gateway) followChange(ctx context.Context, ans *siteAnswer, deadline time.Time, short string) bool {
+	for {
+		ch, err := g.store.Change(ans.Change)
+		if err != nil {
+			ans.Message = fmt.Sprintf("Committed and built %s, but its change #%d could not be read. Look with changes.get.", short, ans.Change)
+			return false
+		}
+		ans.setChange(ch)
+		due := ch.State == model.ChangeScheduled && !ch.GoesLiveAt.IsZero() && !ch.GoesLiveAt.After(g.now())
+		switch {
+		case ch.State == model.ChangeGoingLive || ch.State == model.ChangeLive:
+			return true
+		case !ch.State.Open():
+			ans.Message = fmt.Sprintf("Committed and built %s, but change #%d won't go live: %s The site keeps running the version before.", short, ch.Number, ch.StateReason)
+			return false
+		case due:
+			// Approved and due: it goes live now, not at the queue's next tick.
+			g.goLiveNow(context.WithoutCancel(ctx), ch.Number)
+		case ch.State == model.ChangeBuilding:
+			// Moving on its own: wait.
+		default:
+			ans.Deploy.State = "waiting"
+			ans.Message = fmt.Sprintf("Committed, built and scanned %s. It goes live with change #%d: %s The site keeps running the version before until then; follow it with changes.get.", short, ch.Number, ch.StateReason)
+			return false
+		}
+		if time.Now().After(deadline) || !siteSleep(ctx, changeWaitPoll) {
+			ans.Deploy.State = "waiting"
+			ans.Message = fmt.Sprintf("Committed %s; change #%d is %s. Follow it with changes.get.", short, ch.Number, ch.State.Words())
+			return false
 		}
 	}
 }

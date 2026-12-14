@@ -57,6 +57,9 @@ func (g *Gateway) Handler() http.Handler {
 	mux.Handle("POST /api/scans", g.authenticate(http.HandlerFunc(g.apiPostScan)))
 	// Likewise the CI pipeline's build tokens: the registry:push grant only.
 	mux.Handle("POST /api/registry/build-tokens", g.authenticate(http.HandlerFunc(g.apiBuildToken)))
+	// And the changes:report grant: what a pipeline outside the gateway
+	// built, for the commit's change.
+	mux.Handle("POST "+CandidatesPath, g.authenticate(http.HandlerFunc(g.apiPostCandidates)))
 	// The agent's routes: the agent grant only, never an operator key.
 	g.registerAgentRoutes(mux)
 	g.registerBackupAgentRoutes(mux)
@@ -334,7 +337,11 @@ func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 			_ = g.Record(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: SummarizeCall(name, args), Status: status, Error: noGrant(key, name), RequestBytes: int64(len(args))})
 			return toolError(noGrant(key, name)), nil
 		}
-		if err := g.guardTool(ctx, key, tool, args); err != nil {
+		guard := g.guardTool(ctx, key, tool, args)
+		if guard == nil {
+			guard = guardRelease(ctx, name)
+		}
+		if err := guard; err != nil {
 			_ = g.Record(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: SummarizeCall(name, args), Status: StatusRefused, Error: err.Error(), RequestBytes: int64(len(args))})
 			return toolError(scrubError(err.Error())), nil
 		}
@@ -391,9 +398,9 @@ func (g *Gateway) logToolFailure(ctx context.Context, level slog.Level, tool str
 
 // executeSafely turns a panic in a tool into an error, so one bad tool is a
 // failed call and not an outage. The panic is logged with its stack. Every
-// MCP and in-process tool call comes through here, so the Gitea owner
-// check (gitea_owners.go) runs here too: before the call, and on a listing
-// tool's answer.
+// MCP and in-process tool call comes through here, so the release guard
+// (argocd_guard.go) and the Gitea owner check (gitea_owners.go) run here
+// too: before the call, and on a listing tool's answer.
 func (g *Gateway) executeSafely(ctx context.Context, tool Tool, args json.RawMessage) (out json.RawMessage, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -401,6 +408,9 @@ func (g *Gateway) executeSafely(ctx context.Context, tool Tool, args json.RawMes
 			err = fmt.Errorf("the tool failed unexpectedly (%v)", r)
 		}
 	}()
+	if err := guardRelease(ctx, tool.Name); err != nil {
+		return nil, err
+	}
 	if err := g.guardOwners(tool.Name, args); err != nil {
 		return nil, err
 	}

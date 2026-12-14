@@ -38,8 +38,6 @@ func installOwn(t *testing.T, h appsHarness, inputs map[string]any, until string
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.g.TemplateTick(ctx)
-	h.agentRuns(t, "add", "running", map[string]any{"placed": true, "hosts": []string{"www.d.example"}})
 	return h.ticksUntil(t, a.ID, until)
 }
 
@@ -127,7 +125,7 @@ func TestTemplatesInstallOwnRepoWithDockerfile(t *testing.T) {
 	if f2.commits != 0 {
 		t.Fatalf("committed %d times: %v", f2.commits, f2.lastChange)
 	}
-	if d := run.Steps[2].Detail; !strings.Contains(d, "nothing was added") {
+	if d := run.Steps[0].Detail; !strings.Contains(d, "nothing was added") {
 		t.Fatalf("repository step: %+v", run.Steps)
 	}
 }
@@ -144,7 +142,7 @@ func TestTemplatesInstallOwnRepoOtherBranch(t *testing.T) {
 	}
 	f.mu.Unlock()
 
-	fb := &fakeBuilds{f: f, webhook: true, result: "succeeded"}
+	fb := &fakeBuilds{gw: h.g, f: f, webhook: true, result: "succeeded"}
 	for _, b := range []Bundle{fb.bundle(), SitesBundle(h.g)} {
 		if err := h.g.RegisterBundle(context.Background(), b); err != nil {
 			t.Fatal(err)
@@ -256,7 +254,7 @@ func TestTemplatesInstallOwnRepoStartsAMissedBuild(t *testing.T) {
 	ctx := context.Background()
 	f.sources[ownSite] = fakeSource{files: map[string]string{"index.html": "x"}, branch: "master"}
 	f.built = false
-	fb := &fakeBuilds{f: f, result: "succeeded"}
+	fb := &fakeBuilds{gw: h.g, f: f, result: "succeeded"}
 	if err := h.g.RegisterBundle(ctx, fb.bundle()); err != nil {
 		t.Fatal(err)
 	}
@@ -265,8 +263,6 @@ func TestTemplatesInstallOwnRepoStartsAMissedBuild(t *testing.T) {
 		t.Fatalf("install: %s", text)
 	}
 	a, _ := h.g.AppByName(ctx, "acme")
-	h.g.TemplateTick(ctx)
-	h.agentRuns(t, "add", "running", map[string]any{"placed": true})
 	for range 3 {
 		h.g.TemplateTick(ctx)
 	}

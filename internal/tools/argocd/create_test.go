@@ -51,7 +51,7 @@ func TestAppCreateWithAProject(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	args := `{"name":"yard-guests","repo_url":"https://gitea.example.com/yard/guests.git","path":"deploy","namespace":"app-guests","project":"app-guests","source_repo":"yard/guests"}`
+	args := `{"name":"yard-guests","repo_url":"https://gitea.example.com/yard/guests.git","path":"deploy","namespace":"app-guests","project":"app-guests","source_repo":"yard/guests","revision":"0123456789abcdef0123456789abcdef01234567","images":["registry.example.test/yard/guests@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"change":7}`
 	m, err := createCall(t, srv.URL, args)
 	if err != nil || m["created"] != true || m["project"] != "app-guests" {
 		t.Fatalf("create: %v %v", m, err)
@@ -61,8 +61,14 @@ func TestAppCreateWithAProject(t *testing.T) {
 		t.Fatalf("spec %v", app["spec"])
 	}
 	notes, _ := app["metadata"].(map[string]any)["annotations"].(map[string]any)
-	if notes[AnnotationSourceRepo] != "yard/guests" {
+	if notes[AnnotationSourceRepo] != "yard/guests" || notes[AnnotationChange] != "7" || notes[AnnotationDeployedSHA] != "0123456789abcdef0123456789abcdef01234567" {
 		t.Fatalf("annotations %v", notes)
+	}
+	// Pinned: the commit, and the image by digest; never a branch.
+	src, _ := json.Marshal(app["spec"].(map[string]any)["source"])
+	if !strings.Contains(string(src), `"targetRevision":"0123456789abcdef0123456789abcdef01234567"`) ||
+		!strings.Contains(string(src), `"registry.example.test/yard/guests=registry.example.test/yard/guests@sha256:aaaa`) {
+		t.Fatalf("source %s", src)
 	}
 	// The project may not hold Namespaces, so ArgoCD is not asked to make one.
 	if opts, _ := json.Marshal(app["spec"].(map[string]any)["syncPolicy"]); strings.Contains(string(opts), "CreateNamespace") {
@@ -85,6 +91,9 @@ func TestAppCreateWithAProject(t *testing.T) {
 		"the default project allows nothing ":    strings.Replace(args, `,"project":"app-guests"`, ``, 1),
 		"project must be an ArgoCD project name": strings.Replace(args, `"project":"app-guests"`, `"project":"../x"`, 1),
 		"source_repo must be":                    strings.Replace(args, `"source_repo":"yard/guests"`, `"source_repo":"yard"`, 1),
+		"never a branch":                         strings.Replace(args, `"revision":"0123456789abcdef0123456789abcdef01234567"`, `"revision":"main"`, 1),
+		"never a branch ":                        strings.Replace(args, `,"revision":"0123456789abcdef0123456789abcdef01234567"`, ``, 1),
+		"by its 64-character digest":             strings.Replace(args, `@sha256:`, `:latest@sha256:x`, 1),
 	} {
 		if _, err := createCall(t, srv.URL, a); err == nil || !strings.Contains(err.Error(), strings.TrimSpace(what)) {
 			t.Errorf("%s: %v", what, err)

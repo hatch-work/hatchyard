@@ -65,7 +65,13 @@ type deployArgs struct {
 	// SourceRepo marks the application as this Gitea org/repo's, for the
 	// build pipeline (annotation hatchyard.dev/source-repo).
 	SourceRepo string `json:"source_repo"`
-	Timeout    int    `json:"timeout_seconds"`
+	// Images are the images the application runs, each image@sha256:digest
+	// (app_create): kustomize sets them in its manifests.
+	Images []string `json:"images"`
+	// Change is the change that puts the application live, for its
+	// annotation (app_create).
+	Change  int64 `json:"change"`
+	Timeout int   `json:"timeout_seconds"`
 	// OldTimeout is the former name of the argument.
 	OldTimeout int `json:"timeout"`
 }
@@ -94,6 +100,21 @@ func (a *deployArgs) timeout() {
 // AnnotationSourceRepo marks an application as one repository's.
 const AnnotationSourceRepo = "hatchyard.dev/source-repo"
 
+// AnnotationChange is the change that last put an application live;
+// AnnotationDeployedSHA the commit its images were built from.
+const (
+	AnnotationChange      = "hatchyard.dev/change"
+	AnnotationDeployedSHA = "hatchyard.dev/deployed-sha"
+)
+
+var (
+	commitPattern      = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	pinnedImagePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$`)
+)
+
+// maxImages is how many images one application may be given.
+const maxImages = 20
+
 var repoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 // validate checks app_create's arguments.
@@ -117,11 +138,22 @@ func (a *deployArgs) validate() error {
 	if !namePattern.MatchString(a.Namespace) || systemNamespaces[a.Namespace] {
 		return fmt.Errorf("namespace %q is not one applications may deploy into", a.Namespace)
 	}
-	if a.Revision == "" {
-		a.Revision = "main"
+	// An application runs exactly what a change put live: one commit, and
+	// its images by digest. Never a branch, which would move with every
+	// push.
+	if !commitPattern.MatchString(a.Revision) {
+		return fmt.Errorf("revision must be the full 40-character commit to run: an application runs only what a change put live, never a branch")
 	}
-	if strings.ContainsAny(a.Revision, " \t\n") || len(a.Revision) > 200 {
-		return fmt.Errorf("revision must be a branch or tag name")
+	if len(a.Images) > maxImages {
+		return fmt.Errorf("images may list at most %d images", maxImages)
+	}
+	for _, im := range a.Images {
+		if !pinnedImagePattern.MatchString(im) || len(im) > 300 {
+			return fmt.Errorf("each image must be name@sha256:digest, by its 64-character digest")
+		}
+	}
+	if a.Change < 0 {
+		return fmt.Errorf("change must be the number of the change that puts it live")
 	}
 	if a.Project == "" || a.Project == "default" {
 		return fmt.Errorf("project must name an ArgoCD project that allows namespace %s; the default project allows nothing", a.Namespace)
@@ -352,14 +384,33 @@ func application(a deployArgs, makeNamespace bool) map[string]any {
 		opts = append([]string{"CreateNamespace=true"}, opts...)
 	}
 	meta := map[string]any{"name": a.Name}
+	ann := map[string]string{}
 	if a.SourceRepo != "" {
-		meta["annotations"] = map[string]string{AnnotationSourceRepo: a.SourceRepo}
+		ann[AnnotationSourceRepo] = a.SourceRepo
+	}
+	if a.Change > 0 {
+		ann[AnnotationChange] = strconv.FormatInt(a.Change, 10)
+	}
+	if len(a.Images) > 0 {
+		ann[AnnotationDeployedSHA] = a.Revision
+	}
+	if len(ann) > 0 {
+		meta["annotations"] = ann
+	}
+	source := map[string]any{"repoURL": a.RepoURL, "path": a.Path, "targetRevision": a.Revision}
+	if len(a.Images) > 0 {
+		var ims []string
+		for _, im := range a.Images {
+			name, _, _ := strings.Cut(im, "@")
+			ims = append(ims, name+"="+im)
+		}
+		source["kustomize"] = map[string]any{"images": ims}
 	}
 	return map[string]any{
 		"metadata": meta,
 		"spec": map[string]any{
 			"project":           a.Project,
-			"source":            map[string]any{"repoURL": a.RepoURL, "path": a.Path, "targetRevision": a.Revision},
+			"source":            source,
 			"destination":       map[string]any{"server": "https://kubernetes.default.svc", "namespace": a.Namespace},
 			"syncPolicy":        map[string]any{"automated": map[string]any{"prune": false, "selfHeal": true}, "syncOptions": opts},
 			"ignoreDifferences": []map[string]any{{"group": "", "kind": "Service", "jsonPointers": []string{"/spec/selector"}}},

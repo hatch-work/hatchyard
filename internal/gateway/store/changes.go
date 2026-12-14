@@ -359,6 +359,40 @@ func (t *ChangeTx) PutCandidates(n int64, cands []model.ChangeCandidate) error {
 	return nil
 }
 
+// PutReleases records what a change put live, one row per component.
+func (s *Store) PutReleases(recs []model.ReleaseRecord) error {
+	return s.Changes(func(t *ChangeTx) error {
+		for _, r := range recs {
+			if _, err := t.tx.Exec(`INSERT INTO releases (app_id, component, change_id, commit_sha, image, digest, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT (app_id, component, change_id) DO UPDATE SET commit_sha = excluded.commit_sha, image = excluded.image, digest = excluded.digest, at = excluded.at`,
+				r.AppID, r.Component, r.Change, r.Commit, r.Image, r.Digest, fmtTime(r.At)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Releases are what change put live for app, by component.
+func (s *Store) Releases(app string, change int64) ([]model.ReleaseRecord, error) {
+	rows, err := s.db.Query(`SELECT app_id, component, change_id, commit_sha, image, digest, at FROM releases WHERE app_id = ? AND change_id = ? ORDER BY component`, app, change)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.ReleaseRecord
+	for rows.Next() {
+		var r model.ReleaseRecord
+		var at string
+		if err := rows.Scan(&r.AppID, &r.Component, &r.Change, &r.Commit, &r.Image, &r.Digest, &at); err != nil {
+			return nil, err
+		}
+		r.At, _ = time.Parse(timeLayout, at)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // ChangePolicy is the change policy as the console last sent it: ok is
 // false when it never has.
 func (s *Store) ChangePolicy() (policyJSON string, ok bool, err error) {

@@ -36,7 +36,7 @@ func uploadMessage(msg string) string {
 func sitesHarness(t *testing.T) (appsHarness, *fakeForge) {
 	t.Helper()
 	h, f := templateHarness(t)
-	fb := &fakeBuilds{f: f, webhook: true, result: "succeeded"}
+	fb := &fakeBuilds{gw: h.g, f: f, webhook: true, result: "succeeded"}
 	for _, b := range []Bundle{fb.bundle(), SitesBundle(h.g)} {
 		if err := h.g.RegisterBundle(context.Background(), b); err != nil {
 			t.Fatal(err)

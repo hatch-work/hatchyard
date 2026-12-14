@@ -251,7 +251,7 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 	g := &Gateway{store: s, secrets: opts.Secrets, opts: opts, bundles: map[string]Bundle{}, tools: map[string]Tool{}, executors: map[string]Executor{}, tokenHTTP: opts.TokenHTTP}
 	g.executors["http"] = HTTPExecutor{}
 	g.health.init()
-	g.chg.init()
+	g.chg.init(g)
 	if err := g.initInstalls(); err != nil {
 		return nil, err
 	}

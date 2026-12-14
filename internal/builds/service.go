@@ -2,10 +2,11 @@
 // the stack's Gitea, or a builds.start call, queues a build; a worker runs
 // it as short-lived Kubernetes Jobs in namespace hatchyard-build (the
 // hardened clone, kaniko and trivy pods of internal/engine/build), pushes
-// the image to the stack's registry, and hands it to the repository's
-// ArgoCD application as the Jenkins pipeline does. Nothing runs between
-// builds. The queue lives in the gateway's store, so a restart picks up
-// what was running.
+// the image to the stack's registry and scans it. The image goes live
+// only when the commit's change does: the gateway's release calls
+// ReleaseImage, which pins the repository's ArgoCD application to the
+// commit and the image's digest. Nothing runs between builds. The queue
+// lives in the gateway's store, so a restart picks up what was running.
 package builds
 
 import (
@@ -38,6 +39,12 @@ type Gateway interface {
 	// RecordScan stores a scan result where scans.latest and the console
 	// read it (Gateway.RecordScan).
 	RecordScan(ctx context.Context, sc gateway.Scan) (gateway.Scan, error)
+	// OpenCodeChange opens the change that puts a pushed commit live, or
+	// finds the one already open for it (Gateway.OpenCodeChange).
+	OpenCodeChange(ctx context.Context, p gateway.CodePush) (model.Change, error)
+	// BuildEnded gives the change of repo at commit what its builds made,
+	// once they all ended (Gateway.BuildEnded).
+	BuildEnded(ctx context.Context, repo, commit string) error
 }
 
 const (

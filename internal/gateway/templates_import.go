@@ -455,13 +455,6 @@ func (g *Gateway) startImportBuild(ctx context.Context, run *templateRun, sp *te
 	return err == nil
 }
 
-// isImport reports whether the run's plan brings the team's own code: a
-// copy of its repository or an upload of its files.
-func isImport(p *templates.Plan) bool {
-	st := planStep(p, templates.StepRepo, 0)
-	return st != nil && st.Repo.Brought()
-}
-
 // importFailed is a copy Gitea refused. Gitea answers 422 when it cannot
 // clone the address: the repository is private, not there, or the server
 // cannot reach it. Only public repositories are copied for now.

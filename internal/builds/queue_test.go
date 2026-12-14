@@ -71,12 +71,25 @@ func TestWebhookToDeploy(t *testing.T) {
 		t.Fatalf("%d jobs left", len(left.Items))
 	}
 
-	// ArgoCD: the image override for this image only, the commit, a sync.
+	// The build moved nothing: the push opened a change, which has the
+	// image by digest and waits for approval (the pusher is not known).
+	if len(h.api.patches) != 0 || h.api.syncs != 0 {
+		t.Fatalf("the build deployed: patches %v syncs %d", h.api.patches, h.api.syncs)
+	}
+	ch := h.onlyChange()
+	if ch.Kind != model.ChangeKindCode || ch.Commit != testCommit || ch.State != model.ChangeWaitingApproval || len(ch.Candidates) != 1 ||
+		ch.Candidates[0].Digest != testDigest || ch.Candidates[0].Image != "registry.registry.svc.cluster.local:5000/yard/site" {
+		t.Fatalf("change %+v", ch)
+	}
+	// Approved, the change puts it live: the image override for this image
+	// only, pinned to the commit, marked with the change, and a sync.
+	h.goLive(ch.Number)
 	if len(h.api.patches) != 1 || h.api.syncs != 1 {
 		t.Fatalf("patches %v syncs %d", h.api.patches, h.api.syncs)
 	}
 	p, _ := json.Marshal(h.api.patches[0])
 	for _, s := range []string{`"hatchyard.dev/deployed-sha":"` + testCommit, `"hatchyard.dev/rolled-back-from":null`, `"other=other@sha256:1"`,
+		`"targetRevision":"` + testCommit, `"hatchyard.dev/change":"` + itoa(ch.Number) + `"`,
 		`"registry.registry.svc.cluster.local:5000/yard/site=registry.registry.svc.cluster.local:5000/yard/site@` + testDigest} {
 		if !strings.Contains(string(p), s) {
 			t.Fatalf("patch %s lacks %s", p, s)
@@ -179,7 +192,6 @@ func TestBadPipelineFile(t *testing.T) {
 func TestComponents(t *testing.T) {
 	h := newHarness(t)
 	h.api.pipeline = "components:\n  - name: web\n    context: web\n  - name: api\n    context: api\n"
-	h.api.app = nil // no application: built and scanned, not deployed
 	h.start(h.svc)
 	id, _ := h.svc.queuePush(context.Background(), "yard/site", "refs/heads/main", testCommit)
 	h.waitFinal(id)
@@ -190,9 +202,13 @@ func TestComponents(t *testing.T) {
 	h.waitFinal(all[1].ID)
 	for _, b := range all {
 		b, _ = h.st.GetBuild(b.ID)
-		if b.State != model.BuildFailed || !strings.Contains(b.Message, "could not read application yard-site-"+b.Component) {
+		if b.State != model.BuildSucceeded || b.Message != BuiltMessage {
 			t.Fatalf("%s: %s %s", b.Component, b.State, b.Message)
 		}
+	}
+	// One change for the commit, with both images, once both ended.
+	if ch := h.onlyChange(); len(ch.Candidates) != 2 || ch.State != model.ChangeWaitingApproval {
+		t.Fatalf("change %+v", ch)
 	}
 	contexts := map[string]bool{}
 	for _, s := range h.statuses() {
@@ -201,7 +217,7 @@ func TestComponents(t *testing.T) {
 	if !contexts["hatchyard/build-web"] || !contexts["hatchyard/build-api"] || !contexts["hatchyard/build"] {
 		t.Fatalf("statuses %v", h.statuses())
 	}
-	if last := h.statuses()[len(h.statuses())-1]; last["context"] != "hatchyard/build" || last["state"] != "failure" {
+	if last := h.statuses()[len(h.statuses())-1]; last["context"] != "hatchyard/build" || last["state"] != "success" {
 		t.Fatalf("summary %v", last)
 	}
 }
@@ -226,60 +242,36 @@ func TestScanBlocks(t *testing.T) {
 	}
 }
 
-// Two pushes build side by side and neither has deployed: the older one
-// sees main has moved on and leaves the deploy to the head's build, so it
-// cannot finish last and put the old version back.
-func TestPushBehindItsBranchDoesNotDeploy(t *testing.T) {
-	h := newHarness(t)
-	h.api.app = siteApp("")
-	h.api.branchHead = newer
-	h.start(h.svc)
-	id, _ := h.svc.queuePush(context.Background(), "yard/site", "refs/heads/main", testCommit)
-	if h.waitFinal(id) != model.BuildSucceeded {
-		t.Fatal("failed")
-	}
-	if b, _ := h.st.GetBuild(id); !strings.Contains(b.Message, "branch main has moved on to "+newer[:8]) || len(h.api.patches) != 0 {
-		t.Fatalf("%s %v", b.Message, h.api.patches)
-	}
-}
-
-// A push build does not deploy over an application running a newer
-// commit; one started by hand does.
-func TestSupersededPushDoesNotDeploy(t *testing.T) {
+// A push that changes only the manifests deploys nothing by itself: the
+// application stays pinned to the commit it runs until the push's change
+// goes live (the build gives the change its image; the change decides).
+func TestPushChangesNothingWithoutItsChange(t *testing.T) {
 	h := newHarness(t)
 	h.api.app = siteApp(newer)
-	h.api.ahead[testCommit+"..."+newer] = 2
-	h.api.ahead[newer+"..."+testCommit] = 0
 	h.start(h.svc)
 	id, _ := h.svc.queuePush(context.Background(), "yard/site", "refs/heads/main", testCommit)
 	if h.waitFinal(id) != model.BuildSucceeded {
 		t.Fatal("failed")
 	}
-	if b, _ := h.st.GetBuild(id); !strings.Contains(b.Message, "already runs a newer commit") || len(h.api.patches) != 0 {
-		t.Fatalf("%s %v", b.Message, h.api.patches)
+	if len(h.api.patches) != 0 || h.api.syncs != 0 {
+		t.Fatalf("a push moved the application: %v", h.api.patches)
 	}
-	out, err := h.svc.toolStart(context.Background(), json.RawMessage(`{"repo":"yard/site","commit":"`+testCommit+`"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var started struct{ ID int64 }
-	json.Unmarshal(out, &started)
-	if h.waitFinal(started.ID) != model.BuildSucceeded || len(h.api.patches) != 1 {
-		t.Fatalf("a build by hand did not deploy: %v", h.api.patches)
+	ch := h.onlyChange()
+	if ch.State != model.ChangeWaitingApproval || ch.RequestedBy.Role != model.ChangeRequesterUnknown {
+		t.Fatalf("change %+v", ch)
 	}
 }
 
-// The deploy refuses an application that is not this repository's.
-func TestDeployRefusesForeignApp(t *testing.T) {
+// A release refuses an application that is not this repository's.
+func TestReleaseRefusesForeignApp(t *testing.T) {
 	h := newHarness(t)
 	app := siteApp("")
 	app["metadata"].(map[string]any)["annotations"] = map[string]string{"hatchyard.dev/source-repo": "yard/other"}
 	h.api.app = app
-	h.start(h.svc)
-	id, _ := h.svc.queuePush(context.Background(), "yard/site", "refs/heads/main", testCommit)
-	h.waitFinal(id)
-	if b, _ := h.st.GetBuild(id); b.State != model.BuildFailed || !strings.Contains(b.Message, "not this repository's") || len(h.api.patches) != 0 {
-		t.Fatalf("%+v", b)
+	err := h.svc.ReleaseImage(context.Background(), model.ReleaseImage{App: "yard-site", Repo: "yard/site", Commit: testCommit,
+		Image: "registry.registry.svc.cluster.local:5000/yard/site", Digest: testDigest, Change: 1})
+	if err == nil || !strings.Contains(err.Error(), "is not yard/site's") || len(h.api.patches) != 0 {
+		t.Fatalf("%v %v", err, h.api.patches)
 	}
 }
 
@@ -458,12 +450,13 @@ func TestHookKeeper(t *testing.T) {
 	if len(list) != 1 || list[0].Commit != testCommit {
 		t.Fatalf("first build %+v", list)
 	}
-	// Where Jenkins is installed the keeper leaves Gitea alone.
+	// Where Jenkins is installed the keeper still keeps the hooks: every
+	// push opens its change, whoever builds it.
 	h.gw.bundles["jenkins"] = true
 	h.svc.hooked = map[string]time.Time{}
 	h.api.hooks = nil
-	if err := h.svc.syncHooks(context.Background()); err == nil || len(h.api.hooks) != 0 {
-		t.Fatal("hooks made beside Jenkins")
+	if err := h.svc.syncHooks(context.Background()); err != nil || len(h.api.hooks) != 1 {
+		t.Fatalf("hooks beside Jenkins: %v %v", err, h.api.hooks)
 	}
 }
 

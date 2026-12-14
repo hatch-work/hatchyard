@@ -54,7 +54,7 @@ func ChangesBundle(g *Gateway) Bundle {
 		`"preview_url":{"type":"string","description":"An https link where approvers can see it first"},` +
 		`"client_ref":{"type":"string","description":"Your own id for this change: asking again with it gives the same change"}` +
 		`},"required":["kind","app","summary"],"additionalProperties":false}`)
-	note := " " + model.ChangeNotEnforcedNote
+	note := " " + model.ChangeWaitsNote
 	return Bundle{
 		Name: model.ChangesBundleName,
 		Tools: []Tool{
@@ -198,7 +198,7 @@ func requestMessage(ch model.Change, existing bool) string {
 	if existing {
 		msg = fmt.Sprintf("This is change #%d, asked for before with the same client_ref: %s", ch.Number, ch.StateReason)
 	}
-	return msg + " " + model.ChangeNotEnforcedNote
+	return msg
 }
 
 // changeAnswer is a tool's answer: the change and a sentence.

@@ -11,12 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // fakeBuilds is the build queue's tools as sites.publish calls them.
 type fakeBuilds struct {
 	mu sync.Mutex
+	// gw gets what the build queue tells the change queue: the images
+	// of a build that ended, or that it failed.
+	gw *Gateway
 	f  *fakeForge
 	// webhook: a push queues a build of the head at once, as Gitea's
 	// webhook does; else builds.start must be called.
@@ -73,10 +77,11 @@ func (b *fakeBuilds) bundle() Bundle {
 			if b.result == "running" {
 				return map[string]any{"state": "running", "id": a["id"], "phase": "build"}
 			}
-			msg := "built, scanned and deployed"
+			msg := "built and scanned: it goes live when its change does (changes.list)"
 			if b.result == "failed" {
 				msg = "the build failed (exit 1); read the log with builds.log"
 			}
+			b.ended(a["_head"].(string))
 			return map[string]any{"state": "finished", "id": a["id"], "result": b.result, "message": msg,
 				"commit": a["_head"], "log_tail": "step 1\nstep 2"}
 		}),
@@ -89,13 +94,64 @@ func (b *fakeBuilds) bundle() Bundle {
 		"read": {"builds.list", "builds.get"}, "build": {"builds.start", "builds.wait"}}}
 }
 
+// ended tells the change queue the build of commit ended, as the real
+// build queue does (BuildEnded): its image, or that it failed.
+func (b *fakeBuilds) ended(commit string) {
+	if b.gw == nil || (b.result != "succeeded" && b.result != "failed") {
+		return
+	}
+	ctx := context.Background()
+	if b.result == "failed" {
+		_ = b.gw.FailBuild(ctx, "yard/site", commit, "exit 1")
+		return
+	}
+	_ = b.gw.OfferCandidates(ctx, "yard/site", commit, []model.ChangeCandidate{{Image: "registry.example.test/yard/site",
+		Digest: "sha256:" + strings.Repeat("d", 64), Scan: model.ChangeScanPassed}})
+	go b.gw.goLiveNow(ctx, 0)
+}
+
+// fakeImages puts images live in memory, as the build queue's
+// ReleaseImage would in ArgoCD.
+type fakeImages struct {
+	mu       sync.Mutex
+	released []model.ReleaseImage
+	pinned   []string
+	apps     []BaselineApp
+}
+
+func (f *fakeImages) ReleaseImage(_ context.Context, ri model.ReleaseImage) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.released = append(f.released, ri)
+	return nil
+}
+
+func (f *fakeImages) BaselineApps(context.Context) ([]BaselineApp, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]BaselineApp(nil), f.apps...), nil
+}
+
+func (f *fakeImages) PinRevision(_ context.Context, app, repo, commit string, change int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pinned = append(f.pinned, app+"@"+commit)
+	return nil
+}
+
+func (f *fakeImages) releases() []model.ReleaseImage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]model.ReleaseImage(nil), f.released...)
+}
+
 // siteHarness is a website install called acme, made by an AI with
 // templates.install, with the sites tools and a fake build queue.
 func siteHarness(t *testing.T) (appsHarness, *fakeForge, *fakeBuilds) {
 	t.Helper()
 	h, f := templateHarness(t)
 	ctx := context.Background()
-	fb := &fakeBuilds{f: f, webhook: true, result: "succeeded"}
+	fb := &fakeBuilds{gw: h.g, f: f, webhook: true, result: "succeeded"}
 	for _, b := range []Bundle{fb.bundle(), SitesBundle(h.g)} {
 		if err := h.g.RegisterBundle(ctx, b); err != nil {
 			t.Fatal(err)

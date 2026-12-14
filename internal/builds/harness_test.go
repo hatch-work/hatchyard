@@ -88,6 +88,14 @@ func (f *fakeGateway) RecordScan(ctx context.Context, sc gateway.Scan) (gateway.
 	return f.real.RecordScan(ctx, sc)
 }
 
+func (f *fakeGateway) OpenCodeChange(ctx context.Context, p gateway.CodePush) (model.Change, error) {
+	return f.real.OpenCodeChange(ctx, p)
+}
+
+func (f *fakeGateway) BuildEnded(ctx context.Context, repo, commit string) error {
+	return f.real.BuildEnded(ctx, repo, commit)
+}
+
 func (f *fakeGateway) Record(_ context.Context, c gateway.Call) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -192,6 +200,9 @@ func (f *fakeAPIs) handler(t *testing.T) http.Handler {
 			f.syncs++
 		case strings.HasPrefix(p, "/api/v1/applications/") && r.Method == "GET":
 			http.NotFound(w, r)
+		case p == "/api/v1/applications" && r.Method == "GET":
+			// The first start's baseline reads the applications: none.
+			w.Write([]byte(`{"items":[]}`))
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, p)
 			http.NotFound(w, r)
@@ -424,6 +435,44 @@ func (h *harness) waitFinal(id int64) string {
 	b, _ := h.st.GetBuild(id)
 	h.t.Fatalf("build %d did not end: %+v", id, b)
 	return ""
+}
+
+// onlyChange is the one change the gateway has.
+func (h *harness) onlyChange() model.Change {
+	h.t.Helper()
+	list, err := h.gw.real.ListChanges(context.Background(), gateway.ChangeQuery{All: true})
+	if err != nil || len(list.Changes) != 1 {
+		h.t.Fatalf("changes %+v %v", list.Changes, err)
+	}
+	v, err := h.gw.real.GetChange(context.Background(), list.Changes[0].Number)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return v.Change
+}
+
+// goLive approves change n as the operator and runs the change queue, with
+// this build queue as what puts images live, until n is live.
+func (h *harness) goLive(n int64) {
+	h.t.Helper()
+	h.gw.real.SetImageReleaser(h.svc)
+	if _, err := h.gw.real.ApproveChange(context.Background(), model.ChangeActor{Operator: true}, n, "ok"); err != nil {
+		h.t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go h.gw.real.RunChanges(ctx)
+	for range 2000 {
+		v, err := h.gw.real.GetChange(context.Background(), n)
+		if err == nil && v.Change.State == model.ChangeLive {
+			return
+		}
+		if err == nil && !v.Change.State.Open() && v.Change.State != model.ChangeGoingLive {
+			h.t.Fatalf("change %d ended %s: %s", n, v.Change.State, v.Change.StateReason)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.t.Fatalf("change %d did not go live", n)
 }
 
 func (h *harness) statuses() []map[string]string {

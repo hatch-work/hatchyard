@@ -31,10 +31,13 @@ type EnvVersion struct {
 // the one the last restart used, whether the deploy file reads it
 // (ReadOK, once ReadChecked), when the gateway last committed the line
 // that loads it, and the failed writes in a row with the last reason.
+// ReleasedVersion is the version a change put live: the one the agent
+// writes; a newer saved version waits for its change.
 type EnvState struct {
 	App              string
 	Component        string
 	SavedVersion     int
+	ReleasedVersion  int
 	WrittenVersion   int
 	WrittenMAC       string
 	WrittenAt        time.Time
@@ -64,9 +67,9 @@ func (s *Store) AppendEnvVersion(v *EnvVersion, base, keep int) error {
 		return err
 	}
 	defer tx.Rollback()
-	var saved, written, restarted int
-	err = tx.QueryRow(`SELECT saved_version, written_version, restarted_version FROM app_env_state WHERE app_id = ? AND component = ?`, v.App, v.Component).
-		Scan(&saved, &written, &restarted)
+	var saved, released, written, restarted int
+	err = tx.QueryRow(`SELECT saved_version, released_version, written_version, restarted_version FROM app_env_state WHERE app_id = ? AND component = ?`, v.App, v.Component).
+		Scan(&saved, &released, &written, &restarted)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -82,8 +85,8 @@ func (s *Store) AppendEnvVersion(v *EnvVersion, base, keep int) error {
 		ON CONFLICT (app_id, component) DO UPDATE SET saved_version = excluded.saved_version`, v.App, v.Component, v.Version); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM app_env_versions WHERE app_id = ? AND component = ? AND version <= ? AND version NOT IN (?, ?)`,
-		v.App, v.Component, v.Version-keep, written, restarted); err != nil {
+	if _, err := tx.Exec(`DELETE FROM app_env_versions WHERE app_id = ? AND component = ? AND version <= ? AND version NOT IN (?, ?, ?)`,
+		v.App, v.Component, v.Version-keep, released, written, restarted); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -128,12 +131,12 @@ func (s *Store) ListEnvVersions(app, component string) ([]EnvVersion, error) {
 	return out, rows.Err()
 }
 
-const envStateColumns = `app_id, component, saved_version, written_version, written_mac, written_at, restarted_version, read_ok, read_checked, wired_at, failures, problem`
+const envStateColumns = `app_id, component, saved_version, released_version, written_version, written_mac, written_at, restarted_version, read_ok, read_checked, wired_at, failures, problem`
 
 func scanEnvState(row interface{ Scan(...any) error }) (EnvState, error) {
 	var st EnvState
 	var writtenAt, wiredAt string
-	if err := row.Scan(&st.App, &st.Component, &st.SavedVersion, &st.WrittenVersion, &st.WrittenMAC, &writtenAt, &st.RestartedVersion,
+	if err := row.Scan(&st.App, &st.Component, &st.SavedVersion, &st.ReleasedVersion, &st.WrittenVersion, &st.WrittenMAC, &writtenAt, &st.RestartedVersion,
 		&st.ReadOK, &st.ReadChecked, &wiredAt, &st.Failures, &st.Problem); err != nil {
 		return st, err
 	}
@@ -181,6 +184,19 @@ func (s *Store) SetEnvWritten(app, component string, version int, mac string, at
 	}
 	return s.updateEnvState(`UPDATE app_env_state SET written_version = ?, written_mac = ?, written_at = ?, read_ok = ?, read_checked = 1, failures = 0, problem = ''
 		WHERE app_id = ? AND component = ?`, version, mac, at.UTC().Format(timeLayout), *readOK, app, component)
+}
+
+// SetEnvReleased puts version of a component live: the agent writes it to
+// the Secret next. An older version than the one released changes
+// nothing (ok false), nor does one that was never saved.
+func (s *Store) SetEnvReleased(app, component string, version int) (ok bool, err error) {
+	res, err := s.db.Exec(`UPDATE app_env_state SET released_version = ? WHERE app_id = ? AND component = ? AND released_version < ? AND saved_version >= ?`,
+		version, app, component, version, version)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
 }
 
 // SetEnvRead records whether the deploy file reads the component's Secret,

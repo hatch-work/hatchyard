@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/templates"
 	"github.com/hatch-work/hatchyard/internal/upload"
 )
@@ -211,6 +212,15 @@ func (g *Gateway) startTemplateInstall(ctx context.Context, ask installAsk) (ins
 			}
 		}
 		run.Key = keyName
+		if !hasStep(run, stepAwait) {
+			// Started before the change queue: its steps are made again in
+			// the order that waits for a change; the repository and builds
+			// made already are found again by their steps.
+			run.Steps = installRunSteps(run.Plan)
+		}
+		if err := g.openRunChange(ctx, run, a); err != nil {
+			return installStarted{}, err
+		}
 		if err := g.retryRun(run); err != nil {
 			return installStarted{}, asServerError("the install could not be started again", err)
 		}
@@ -270,18 +280,21 @@ func (g *Gateway) startTemplateInstall(ctx context.Context, ask installAsk) (ins
 	}
 	now := g.now().UTC()
 	run := &templateRun{App: a.ID, Key: keyName, Action: runInstall, Plan: p, Steps: installRunSteps(p), State: runRunning, Started: now}
+	if err := g.openRunChange(ctx, run, a); err != nil {
+		return undo(err)
+	}
 	if err := g.saveRun(run); err != nil {
 		return undo(asServerError("the install could not be recorded", err))
 	}
 	g.kickTemplates()
-	msg := "The install has started: it prepares the install's space on the server, then its ArgoCD application and its repository, whose push builds and releases it. It takes a few minutes; follow it with apps.get."
+	msg := "The install has started: it makes its repository, whose push builds and scans it; once its change is live it prepares the install's space on the server and its ArgoCD application. Follow it with apps.get."
 	switch {
 	case srcRepo != "":
-		msg = "The install has started: it prepares the install's space on the server and its ArgoCD application, then copies " + srcRepo +
-			" into Gitea and adds the build files it lacks, whose push builds, scans and releases it. It takes a few minutes; follow it with apps.get."
+		msg = "The install has started: it copies " + srcRepo + " into Gitea and adds the build files it lacks, whose push builds and scans it; " +
+			"once its change is live it prepares the install's space on the server and its ArgoCD application. Follow it with apps.get."
 	case uploaded != nil:
-		msg = fmt.Sprintf("The install has started: your %d files are the first commit of %s. It prepares the install's space on the server and its ArgoCD application, "+
-			"then adds the build files your upload lacks, whose push builds, scans and releases it. It takes a few minutes; follow it with apps.get.", uploaded.Files, uploaded.Repo)
+		msg = fmt.Sprintf("The install has started: your %d files are the first commit of %s. It adds the build files your upload lacks, whose push builds and scans it; "+
+			"once its change is live it prepares the install's space on the server and its ArgoCD application. Follow it with apps.get.", uploaded.Files, uploaded.Repo)
 		if note := skippedNote(uploaded); note != "" {
 			msg += " " + note
 		}
@@ -343,6 +356,15 @@ func (g *Gateway) templateAnswer(ctx context.Context, id, msg string, up *Upload
 	ans := map[string]any{"app": g.viewOf(a), "message": msg}
 	if up != nil {
 		ans["upload"] = up
+	}
+	if run, err := g.loadRun(id); err == nil && run != nil && run.Change > 0 {
+		if ch, err := g.store.Change(run.Change); err == nil {
+			addChange(ans, ch)
+			ans["done"] = false
+			if ch.State != model.ChangeLive {
+				ans["message"] = msg + " " + fmt.Sprintf("It goes ahead with change #%d: %s", ch.Number, model.AnswerOf(ch).Words)
+			}
+		}
 	}
 	return json.Marshal(ans)
 }
@@ -567,23 +589,40 @@ func (g *Gateway) takenByTools(ctx context.Context, keyName string) (repos, argo
 	return repos, argoApps, nil
 }
 
-// installRunSteps are an install's steps, in the console's order: the
-// cluster work, then the ArgoCD applications, the repository and the
-// first builds.
+// installRunSteps are an install's steps: the repository and the first
+// builds, then the wait for the install's change, then the cluster work,
+// the ArgoCD applications (pinned to the build) and each one running.
+// Nothing runs on the server before the change is live.
 func installRunSteps(p *templates.Plan) []templateStep {
-	out := []templateStep{{Kind: stepCluster, Title: "Prepare the install's own space on the server, its settings and its address", State: runWaiting}}
-	for _, kind := range []templates.StepKind{templates.StepDeploy, templates.StepRepo, templates.StepBuild} {
+	var out []templateStep
+	add := func(kind templates.StepKind, step string) {
 		n := 0
 		for _, st := range p.Steps {
 			if st.Kind != kind {
 				continue
 			}
-			out = append(out, templateStep{Kind: map[templates.StepKind]string{templates.StepDeploy: stepDeploy, templates.StepRepo: stepRepo, templates.StepBuild: stepBuild}[kind],
-				N: n, Title: st.Title, State: runWaiting})
+			out = append(out, templateStep{Kind: step, N: n, Title: st.Title, State: runWaiting})
+			n++
+		}
+	}
+	add(templates.StepRepo, stepRepo)
+	add(templates.StepBuild, stepBuild)
+	out = append(out, templateStep{Kind: stepAwait, Title: "Wait for the install's change to be approved and go live", State: runWaiting},
+		templateStep{Kind: stepCluster, Title: "Prepare the install's own space on the server, its settings and its address", State: runWaiting})
+	add(templates.StepDeploy, stepDeploy)
+	n := 0
+	for _, st := range p.Steps {
+		if st.Kind == templates.StepDeploy && st.Deploy != nil {
+			out = append(out, templateStep{Kind: stepLive, N: n, Title: "Wait for " + st.Deploy.App + " to run", State: runWaiting})
 			n++
 		}
 	}
 	return out
+}
+
+// hasStep reports whether a run has a step of kind.
+func hasStep(run *templateRun, kind string) bool {
+	return slices.ContainsFunc(run.Steps, func(s templateStep) bool { return s.Kind == kind })
 }
 
 // removeRunSteps are a remove's steps.
@@ -594,6 +633,7 @@ func removeRunSteps(purge bool) []templateStep {
 		what, ref = "Remove the install's space on the server and delete its data", "purge"
 	}
 	return []templateStep{
+		{Kind: stepAwait, Title: "Wait for the remove's change to be approved and go live", State: runWaiting},
 		{Kind: stepUndeploy, Title: "Stop ArgoCD deploying the install", State: runWaiting},
 		{Kind: stepUncluster, Title: what, State: runWaiting, Ref: ref},
 		{Kind: stepForget, Title: "Forget the install's record when nothing of it is kept", State: runWaiting},
@@ -622,6 +662,9 @@ func (g *Gateway) removeTemplateApp(ctx context.Context, keyName string, a App, 
 		return nil, refuse(http.StatusConflict, "%s is already removed", a.Name)
 	}
 	next := &templateRun{App: a.ID, Key: keyName, Action: runRemove, Purge: purge, Plan: run.Plan, Steps: removeRunSteps(purge), State: runRunning, Started: g.now().UTC()}
+	if err := g.openRunChange(ctx, next, a); err != nil {
+		return nil, err
+	}
 	if err := g.saveRun(next); err != nil {
 		return nil, fmt.Errorf("the remove could not be recorded: %w", err)
 	}

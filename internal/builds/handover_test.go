@@ -2,6 +2,7 @@ package builds
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -17,77 +18,75 @@ const unreachable = `application spec for yard-site is invalid: InvalidSpecError
 	`rpc error: code = Unknown desc = error testing repository connectivity: Get "https://gitea.example.com/yard/site.git/info/refs?service=git-upload-pack": ` +
 	`tls: failed to verify certificate: x509: certificate signed by unknown authority`
 
-func (h *harness) pushBuild() model.Build {
+// release puts the test commit's image live on yard-site as change 7.
+func (h *harness) release() error {
 	h.t.Helper()
-	id, why := h.svc.queuePush(context.Background(), "yard/site", "refs/heads/main", testCommit)
-	if id == 0 {
-		h.t.Fatalf("not queued: %s", why)
-	}
-	h.waitFinal(id)
-	b, _ := h.st.GetBuild(id)
-	return b
+	return h.svc.ReleaseImage(context.Background(), model.ReleaseImage{App: "yard-site", Repo: "yard/site", Commit: testCommit,
+		Image: "registry.registry.svc.cluster.local:5000/yard/site", Digest: testDigest, Change: 7})
 }
 
 // ArgoCD refuses the image while it cannot reach the repository; the
-// hand-over tries again and succeeds once it can.
-func TestHandOverWaitsForRepository(t *testing.T) {
+// release tries again and succeeds once it can.
+func TestReleaseWaitsForRepository(t *testing.T) {
 	h := newHarness(t)
 	h.api.refuse, h.api.refusal = 2, unreachable
-	h.start(h.svc)
-	b := h.pushBuild()
+	err := h.release()
 	h.api.mu.Lock()
 	defer h.api.mu.Unlock()
-	if b.State != model.BuildSucceeded || h.api.patchTries != 3 || len(h.api.patches) != 1 || h.api.syncs != 1 {
-		t.Fatalf("tries %d patches %d syncs %d: %+v", h.api.patchTries, len(h.api.patches), h.api.syncs, b)
+	if err != nil || h.api.patchTries != 3 || len(h.api.patches) != 1 || h.api.syncs != 1 {
+		t.Fatalf("tries %d patches %d syncs %d: %v", h.api.patchTries, len(h.api.patches), h.api.syncs, err)
 	}
 }
 
 // When ArgoCD still cannot reach the repository after HandoverWait, the
-// build fails, saying what to check, and its message keeps ArgoCD's cause
-// (the end of its answer), readable and bounded.
-func TestHandOverGivesUp(t *testing.T) {
+// release fails, saying what to check, with ArgoCD's cause.
+func TestReleaseGivesUp(t *testing.T) {
 	h := newHarness(t)
-	h.api.refuse, h.api.refusal = 1<<20, unreachable+strings.Repeat(" padding", 300)+" x509: certificate signed by unknown authority"
-	h.start(h.svc)
-	b := h.pushBuild()
-	if b.State != model.BuildFailed {
-		t.Fatalf("%+v", b)
-	}
-	for _, s := range []string{"built and scanned, but not deployed: ArgoCD could not reach the repository of application yard-site",
-		"builds.start", clipMark, "x509: certificate signed by unknown authority"} {
-		if !strings.Contains(b.Message, s) {
-			t.Errorf("the message lacks %q: %s", s, b.Message)
-		}
-	}
-	if n := utf8.RuneCountInString(b.Message); n > maxMessage || strings.Contains(b.Message, "\\u00") || strings.Contains(b.Message, `{"error"`) {
-		t.Errorf("message of %d characters, or with JSON left in it: %s", n, b.Message)
+	h.api.refuse, h.api.refusal = 1<<20, unreachable
+	err := h.release()
+	if err == nil || !strings.Contains(err.Error(), "ArgoCD could not reach the repository of application yard-site") ||
+		!strings.Contains(err.Error(), "x509: certificate signed by unknown authority") {
+		t.Fatalf("%v", err)
 	}
 	h.api.mu.Lock()
-	tries := h.api.patchTries
-	h.api.mu.Unlock()
-	if tries < 2 || h.api.syncs != 0 {
-		t.Fatalf("%d tries, %d syncs", tries, h.api.syncs)
-	}
-	// The commit status holds the start and the cause too, within Gitea's 250.
-	st := h.statuses()
-	last := st[len(st)-1]
-	if last["state"] != "failure" || utf8.RuneCountInString(last["description"]) > 250 ||
-		!strings.HasPrefix(last["description"], "built and scanned") || !strings.HasSuffix(last["description"], "unknown authority") {
-		t.Fatalf("status %v", last)
+	defer h.api.mu.Unlock()
+	if h.api.patchTries < 2 || h.api.syncs != 0 {
+		t.Fatalf("%d tries, %d syncs", h.api.patchTries, h.api.syncs)
 	}
 }
 
-// Any other refusal ends the build at once.
-func TestHandOverOtherRefusal(t *testing.T) {
+// Any other refusal ends the release at once.
+func TestReleaseOtherRefusal(t *testing.T) {
 	h := newHarness(t)
 	h.api.refuse, h.api.refusal = 1, "permission denied: applications, update, site/yard-site"
-	h.start(h.svc)
-	b := h.pushBuild()
+	err := h.release()
 	h.api.mu.Lock()
 	defer h.api.mu.Unlock()
-	if b.State != model.BuildFailed || h.api.patchTries != 1 ||
-		b.Message != "built and scanned, but ArgoCD did not accept the image for application yard-site: ArgoCD answered 400: permission denied: applications, update, site/yard-site" {
-		t.Fatalf("%d tries: %+v", h.api.patchTries, b)
+	if err == nil || h.api.patchTries != 1 || !strings.Contains(err.Error(), "ArgoCD did not accept the change of application yard-site") {
+		t.Fatalf("%d tries: %v", h.api.patchTries, err)
+	}
+}
+
+// The first start's pin moves only targetRevision (to the commit already
+// applied) and marks the change: no image, so the pod template stays as
+// it is and nothing restarts.
+func TestPinRevisionTouchesNoImage(t *testing.T) {
+	h := newHarness(t)
+	if err := h.svc.PinRevision(context.Background(), "yard-site", "yard/site", testCommit, 3); err != nil {
+		t.Fatal(err)
+	}
+	h.api.mu.Lock()
+	defer h.api.mu.Unlock()
+	if len(h.api.patches) != 1 || h.api.syncs != 0 {
+		t.Fatalf("patches %v syncs %d", h.api.patches, h.api.syncs)
+	}
+	p, _ := json.Marshal(h.api.patches[0])
+	want := `{"metadata":{"annotations":{"hatchyard.dev/change":"3"}},"spec":{"source":{"targetRevision":"` + testCommit + `"}}}`
+	if string(p) != want {
+		t.Fatalf("patch %s, want %s", p, want)
+	}
+	if err := h.svc.PinRevision(context.Background(), "yard-site", "yard/site", "main", 3); err == nil {
+		t.Fatal("pinned to a branch")
 	}
 }
 

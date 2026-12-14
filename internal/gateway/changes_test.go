@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -55,7 +56,24 @@ func newChangesHarness(t *testing.T) changesHarness {
 	}
 	ch := changesHarness{apiHarness: h, clk: clk}
 	ch.policy(t, 1, func(p *model.ChangePolicy) {})
+	// The queue's own rules, without what a release does
+	// (changes_release_test.go tests that).
+	h.g.SetReleaser(&recordingReleaser{})
 	return ch
+}
+
+// recordingReleaser puts nothing live, and remembers which changes it was
+// given.
+type recordingReleaser struct {
+	mu       sync.Mutex
+	released []int64
+}
+
+func (r *recordingReleaser) Release(ctx context.Context, ch model.Change) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.released = append(r.released, ch.Number)
+	return nil
 }
 
 // policy sends the test team's policy at version v, edited.
@@ -253,7 +271,7 @@ func TestChangeCodeCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := h.get(t, third.Number)
-	if v.Change.State != model.ChangeFailed || !strings.Contains(v.Change.Error, "did not pass") || len(v.Change.Candidates) != 1 {
+	if v.Change.State != model.ChangeFailed || !strings.Contains(v.Change.Error, "didn't pass") || len(v.Change.Candidates) != 1 {
 		t.Fatalf("blocked: %+v", v.Change)
 	}
 	// An admin's commit goes from building straight to scheduled.
@@ -608,7 +626,7 @@ func TestChangesTools(t *testing.T) {
 		t.Fatalf("env:write asks for a removal: %s", text)
 	}
 	m, text, isErr := box(model.ChangesRequestTool, map[string]any{"kind": "settings", "app": "shop", "summary": "Raise the upload limit", "client_ref": "r1"})
-	if isErr || m["change"].(map[string]any)["state"] != "scheduled" || !strings.Contains(m["message"].(string), "not enforced yet") {
+	if isErr || m["change"].(map[string]any)["state"] != "scheduled" {
 		t.Fatalf("box key requests: %s", text)
 	}
 	if m["change"].(map[string]any)["client_id"] != "key:box-ai" {
@@ -797,7 +815,7 @@ func TestChangeReleasedAgainAfterRestart(t *testing.T) {
 	if !h.g.WaitBackground(context.Background()) {
 		t.Fatal("the release did not end")
 	}
-	h.g.chg.init()
+	h.g.chg.init(h.g)
 	h.g.SetReleaser(r)
 	h.clk.Add(model.ChangeLiveTimeout + time.Minute)
 	h.g.changesTick(context.Background())

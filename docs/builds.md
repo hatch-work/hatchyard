@@ -141,23 +141,26 @@ What a build does, as the Jenkins pipeline did:
    `registry.registry.svc.cluster.local:5000/<org>/<repo>[--c-<component>]:<commit>`.
    The pod spec, images, limits and Secret handling are the ones above.
 3. The scan Job, as above; the install's `scans.block_on` decides.
-4. The deploy: the gateway sets the image (by digest) on the ArgoCD
-   application `<org>-<repo>[-<component>]` and asks ArgoCD to sync, as the
-   Jenkins pipeline did. Only an application whose annotation
-   `hatchyard.dev/source-repo` names this repository, that deploys into a
-   namespace a build may write to (never a platform namespace), and that is
-   not a Helm source. A push build does not deploy when its branch has
-   since moved on to another commit (that commit's build deploys instead, so
-   two builds running side by side cannot finish in the wrong order), nor
-   over an application that already runs a newer commit. A build started by
-   hand always deploys. The Jenkins pipeline follows the same rules.
-   ArgoCD tests the application's repository (at its `repoURL`, the public
-   Gitea name) on every change, and refuses the image while it cannot reach
-   it, for example while a new install's certificate is being issued. The
-   gateway then tries again for up to 3 minutes before the build fails; the
-   build's message keeps the start and the end of ArgoCD's answer, where
-   the cause is.
-5. The commit gets the status `hatchyard/build` (and
+4. The build ends there: built and scanned. It never deploys. Every push
+   (and every `builds.start`) opens a code change for its commit, or joins
+   the one already open for it; once every component's build of the commit
+   has ended, the change gets the images by digest and waits for approval
+   (see "Changes" in [connect-your-ai.md](connect-your-ai.md)). A failed or
+   cancelled build fails the change: the site keeps the version before.
+5. When the change goes live, the gateway pins the ArgoCD application
+   `<org>-<repo>[-<component>]` to the commit (`targetRevision`, never a
+   branch) and sets the image by digest, then asks ArgoCD to sync. Only an
+   application whose annotation `hatchyard.dev/source-repo` names this
+   repository, that deploys into a namespace a build may write to (never a
+   platform namespace), and that is not a Helm source. The application is
+   marked with `hatchyard.dev/change`, the change that put it live. ArgoCD
+   tests the application's repository (at its `repoURL`, the public Gitea
+   name) on every change, and refuses the image while it cannot reach it,
+   for example while a new install's certificate is being issued. The
+   gateway then tries again for up to 3 minutes before the change fails.
+   Because the application is pinned to a commit, a push that changes only
+   the manifests in `deploy/` runs nothing until its change goes live.
+6. The commit gets the status `hatchyard/build` (and
    `hatchyard/build-<component>` per component): pending, then success or
    failure, or error for a cancel or a timeout.
 
@@ -181,13 +184,16 @@ The tools (grant `builds:read` and `builds:build`):
 | `builds.list` | recent builds, of one repository or all |
 | `builds.get` | one build, with the last 50 lines of its log |
 | `builds.log` | the whole stored log |
-| `builds.start` | build a commit by hand (default: the head of the default branch) |
+| `builds.start` | build a commit by hand (default: the head of the default branch); answers with its change |
 | `builds.wait` | wait up to 300 seconds for a build; call again while it says `running` |
 | `builds.cancel` | cancel a queued or running build; its Job is deleted |
 
 Where the Jenkins building block is installed, Jenkins builds pushes, as
-before, and the queue leaves Gitea's webhooks alone; `builds.start` still
-works. `builds.list` then also lists Jenkins' builds under `jenkins_builds`, each
+before. The gateway still keeps its webhook on each repository, so every
+push opens its change; Jenkins reports the images it built and scanned to
+`POST /api/changes/candidates` with its `changes:report` grant, and only the
+change puts them live. Jenkins no longer holds an ArgoCD token. `builds.start`
+still works. `builds.list` then also lists Jenkins' builds under `jenkins_builds`, each
 with the id minus its Jenkins number (build 10 is id -10), and `builds.get`
 and `builds.log` read one by that id, so the builds tools see what a push did. Templates no longer need Jenkins: they need Gitea, the registry and
 ArgoCD. Install Jenkins only if you want it.

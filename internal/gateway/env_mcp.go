@@ -20,6 +20,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // The env bundle's scopes, and so its grants env:read and env:write.
@@ -77,7 +79,7 @@ func EnvBundle(g *Gateway) Bundle {
 					return json.Marshal(map[string]any{"versions": list})
 				}},
 			{Name: EnvSetTool, InputSchema: setSchema,
-				Description: "Set or remove a site's environment variables, read by the app when it runs (not while it is built). The change is saved as a new version and put on the server at once; the running app takes it at its next restart, which this does not do: call apps.restart when the person wants it now. " +
+				Description: "Set or remove a site's environment variables, read by the app when it runs (not while it is built). The change is saved as a new version and put on the server when its change goes live (" + model.ChangeWaitsNote + "); the running app takes it at its next restart, which this does not do: call apps.restart when the person wants it now. " +
 					"Names use capital letters, digits and _; names the site's template sets are refused. Names with words such as KEY, TOKEN or SECRET are secret by default; a secret's value is never shown again. " +
 					"Your team may keep secret values out of AI chats: then add the secret's name with no value and ask the person to paste it in the console under Environment.",
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
@@ -105,7 +107,7 @@ func EnvBundle(g *Gateway) Bundle {
 					return envToolAnswer(env, fmt.Sprintf("Saved as version %d. The app uses these from its next restart (apps.restart), or when it next starts.", env.SavedVersion))
 				}},
 			{Name: EnvUseTool, InputSchema: useSchema,
-				Description: "Use an earlier version of a site's environment again, from env.versions: it is saved as a new version with that content and put on the server; the running app takes it at its next restart (apps.restart).",
+				Description: "Use an earlier version of a site's environment again, from env.versions: it is saved as a new version with that content and put on the server when its change goes live (" + model.ChangeWaitsNote + "); the running app takes it at its next restart (apps.restart).",
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						App       string `json:"app"`
@@ -162,5 +164,16 @@ func envToolAnswer(env AppEnv, msg string) (json.RawMessage, error) {
 	if env.Problem != "" {
 		msg += " " + env.Problem
 	}
-	return json.Marshal(map[string]any{"environment": env, "message": msg})
+	out := map[string]any{"environment": env}
+	if env.Change != nil {
+		// The version waits for its change: written to the server once
+		// the change goes live.
+		out["change"], out["state"], out["state_words"], out["done"] = env.Change.Change, env.Change.State, env.Change.Words, false
+		if !env.Change.GoesLiveAt.IsZero() {
+			out["goes_live_at"] = env.Change.GoesLiveAt
+		}
+		msg += fmt.Sprintf(" It goes on the server when change #%d goes live: %s", env.Change.Change, env.Change.Words)
+	}
+	out["message"] = msg
+	return json.Marshal(out)
 }

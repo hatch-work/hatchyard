@@ -112,7 +112,7 @@ func AppsBundle(g *Gateway) Bundle {
 				}},
 			{Name: "apps.incidents", Description: "The times an app's public address was not answering, newest first: when each started and ended (no ended_at: still open), why (cause: not_found, server_error, client_error, timeout, tls, dns, refused or no_deploy), a sentence saying what was seen, the last HTTP status and how many checks failed. Hatchyard checks each running app's address every minute; three failed checks in a row open an incident and two good ones end it. Ended incidents are kept 90 days.", InputSchema: incidentsSchema,
 				Handler: g.mcpIncidents},
-			{Name: "apps.install", Description: "Install an app from a recipe, or install again an app that was removed. Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.", InputSchema: installSchema,
+			{Name: "apps.install", Description: "Install an app from a recipe, or install again an app that was removed. " + model.ChangeWaitsNote + " Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.", InputSchema: installSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Recipe  string            `json:"recipe"`
@@ -127,7 +127,7 @@ func AppsBundle(g *Gateway) Bundle {
 					defer clear(in.Secrets)
 					return g.mcpInstall(ctxOf(ctx), in.Recipe, in.Name, in.Size, in.Config, in.Secrets)
 				}},
-			{Name: "apps.set_secret", Description: "Set one secret setting of an app, such as admin_password: the value is stored sealed and never shown or logged. An app that is installed is deployed again to take it.", InputSchema: setSecretSchema,
+			{Name: "apps.set_secret", Description: "Set one secret setting of an app, such as admin_password: the value is stored sealed and never shown or logged. An app that is installed is deployed again to take it. " + model.ChangeWaitsNote, InputSchema: setSecretSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						App   string `json:"app"`
@@ -173,7 +173,7 @@ func AppsBundle(g *Gateway) Bundle {
 				Handler: g.mcpAppControl("stop", g.StopApp, "The app is stopped. Start it with apps.start.")},
 			{Name: "apps.start", Description: "Start an app that was stopped. Nothing happens for an app that runs.", InputSchema: controlSchema,
 				Handler: g.mcpAppControl("start", g.StartApp, "The app is starting; check on it with apps.get.")},
-			{Name: "apps.remove", Description: "Remove an app, or a template install made with templates.install (the ArgoCD applications it made go first; its Git repository stays; one made in the console is removed there). With purge its data is deleted at once; without, its data is kept until it is removed again with purge.", InputSchema: removeSchema,
+			{Name: "apps.remove", Description: "Remove an app, or a template install made with templates.install (the ArgoCD applications it made go first; its Git repository stays; one made in the console is removed there). With purge its data is deleted at once; without, its data is kept until it is removed again with purge. A removal waits for approval, unless you act as an admin, then goes live at once, outside the change windows but never during a freeze.", InputSchema: removeSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Name  string `json:"name"`
@@ -190,11 +190,12 @@ func AppsBundle(g *Gateway) Bundle {
 					if a.Template != "" {
 						return g.removeTemplateApp(c, mcpKeyName(c), a, in.Purge)
 					}
-					req, err := g.QueueInstall(c, mcpKeyName(c), InstallInput{Kind: "recipe", Action: "remove", App: a.ID, Purge: in.Purge, RequestedBy: RequestedByMCP + mcpKeyName(c)})
+					hc := withInstallHold(c, model.ChangeKindRemove, "Remove "+a.Name+".")
+					req, err := g.QueueInstall(hc, mcpKeyName(c), InstallInput{Kind: "recipe", Action: "remove", App: a.ID, Purge: in.Purge, RequestedBy: RequestedByMCP + mcpKeyName(c)})
 					if err != nil {
 						return nil, err
 					}
-					return json.Marshal(map[string]any{"app": g.viewOf(a), "request": req.ID, "message": "The remove is queued; the agent on the box runs it."})
+					return g.requestAnswer(map[string]any{"app": g.viewOf(a), "request": req.ID}, req, "The remove is queued; the agent on the box runs it.")
 				}},
 		},
 		Scopes: map[string][]string{"read": read, "deploy": deploy, "admin": admin},
@@ -239,7 +240,7 @@ func (g *Gateway) mcpAllowFrom(ctx context.Context, name string, mode *string, f
 			list = []AllowEntry{}
 		}
 	}
-	res, err := g.SetAppAllow(ctx, k.Name, a.ID, m, list)
+	res, err := g.SetAppAllow(withInstallHold(ctx, model.ChangeKindLockdown, "Change who can reach "+a.Name+"."), k.Name, a.ID, m, list)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +342,7 @@ func (g *Gateway) mcpAccess(ctx context.Context, name string, access, scope *str
 	if err != nil {
 		return nil, err
 	}
-	res, err := g.SetAppAccess(ctx, k.Name, a.ID, AccessChange{Access: access, MemberScope: scope, Members: ids, MembersAdd: addIDs, MembersRemove: removeIDs})
+	res, err := g.SetAppAccess(withInstallHold(ctx, model.ChangeKindLockdown, "Change who can open "+a.Name+"."), k.Name, a.ID, AccessChange{Access: access, MemberScope: scope, Members: ids, MembersAdd: addIDs, MembersRemove: removeIDs})
 	if err != nil {
 		return nil, err
 	}
@@ -549,11 +550,12 @@ func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, con
 			return nil, err
 		}
 	}
-	req, err := g.QueueInstall(ctx, keyName, InstallInput{Kind: "recipe", Action: "add", App: a.ID, RequestedBy: RequestedByMCP + keyName})
+	hc := withInstallHold(ctx, model.ChangeKindInstall, "Install "+a.Name+" ("+a.Recipe+").")
+	req, err := g.QueueInstall(hc, keyName, InstallInput{Kind: "recipe", Action: "add", App: a.ID, RequestedBy: RequestedByMCP + keyName})
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"app": g.viewOf(a), "request": req.ID, "message": "The install is queued; the agent on the box runs it. Check on it with apps.get."})
+	return g.requestAnswer(map[string]any{"app": g.viewOf(a), "request": req.ID}, req, "The install is queued; the agent on the box runs it. Check on it with apps.get.")
 }
 
 func isNotFound(err error) bool {
@@ -618,10 +620,15 @@ func (g *Gateway) mcpSetSecret(ctx context.Context, appName, name, value string)
 		return nil, err
 	}
 	msg := "Saved. It is used when the app is installed."
+	var held InstallRequest
 	switch a.State {
 	case "running", "needs-setup", "sleeping", "starting", "stopped":
-		_, err := g.QueueInstall(ctx, keyName, InstallInput{Kind: "recipe", Action: "upgrade", App: a.ID, RequestedBy: RequestedByMCP + keyName + ", for its secret setting " + n})
+		hc := withInstallHold(ctx, model.ChangeKindSettings, "Deploy "+a.Name+" again with its secret setting "+n+".")
+		req, err := g.QueueInstall(hc, keyName, InstallInput{Kind: "recipe", Action: "upgrade", App: a.ID, RequestedBy: RequestedByMCP + keyName + ", for its secret setting " + n})
 		switch {
+		case err == nil && req.ChangeID > 0:
+			held = req
+			msg = "Saved. The app is deployed again to take it once its change goes live."
 		case err == nil:
 			msg = "Saved. The app is being deployed again to take it; check on it with apps.get. An app that made its admin on its first start keeps that admin's password: change it in the app."
 		case RefusalReason(err) == ReasonAppStopped:
@@ -634,5 +641,5 @@ func (g *Gateway) mcpSetSecret(ctx context.Context, appName, name, value string)
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"app": g.viewOf(a), "secret": n, "message": msg})
+	return g.requestAnswer(map[string]any{"app": g.viewOf(a), "secret": n}, held, msg)
 }

@@ -44,7 +44,7 @@ func (s *Service) Bundle() gateway.Bundle {
 				InputSchema: schema(idSchema), Handler: s.toolGet},
 			{Name: "builds.log", Description: "The log of one build: the clone, kaniko and trivy output (the end of it, at most 256 KiB), with its tokens taken out.",
 				InputSchema: schema(idSchema), Handler: s.toolLog},
-			{Name: "builds.start", Description: "Build a commit of a repository on the Gitea by hand: build the image, push it, scan it, and hand it to the repository's ArgoCD application (named <org>-<repo>, with dots and underscores written --d- and --u-, created with source_repo) when the policy allows. A build started by hand always deploys. Returns the build's id for builds.wait.",
+			{Name: "builds.start", Description: "Build a commit of a repository on the Gitea by hand: build the image, push it and scan it. It goes live through the commit's change (opened as you, or the one already open for the commit), which puts it on the repository's ArgoCD application (named <org>-<repo>, with dots and underscores written --d- and --u-). " + model.ChangeWaitsNote + " Returns the build's id for builds.wait and the change's number.",
 				InputSchema: schema(`{"type":"object","properties":{` +
 					`"repo":{"type":"string","description":"org/repo on the Gitea"},` +
 					`"commit":{"type":"string","description":"The commit, 40 hex characters; default the head of the default branch"},` +
@@ -270,19 +270,25 @@ func (s *Service) toolStart(h gateway.HandlerContext, args json.RawMessage) (jso
 	if k, ok := gateway.KeyFromContext(ctx); ok {
 		who = k.Name
 	}
+	// The build's image goes live only through the commit's change: opened
+	// here as the caller, or the one already open for the commit.
+	ch, err := s.gw.OpenCodeChange(ctx, gateway.CodePush{Repo: in.Repo, Commit: in.Commit, Ref: in.Ref})
+	if err != nil {
+		return nil, err
+	}
 	id, err := s.st.InsertBuild(model.Build{Repo: in.Repo, Commit: in.Commit, Ref: in.Ref, Component: in.Component,
 		Dockerfile: in.Dockerfile, Context: in.Context, Trigger: model.TriggerManual, RequestedBy: who, RequestID: obs.RequestID(ctx)})
 	if errors.Is(err, store.ErrBuildOpen) {
-		return json.Marshal(map[string]any{"id": id, "state": "already queued or building",
-			"note": "This commit is already queued or building; pass id to builds.wait."})
+		return json.Marshal(map[string]any{"id": id, "state": "already queued or building", "change": ch.Number,
+			"note": fmt.Sprintf("This commit is already queued or building; pass id to builds.wait. It goes live with change #%d.", ch.Number)})
 	}
 	if err != nil {
 		return nil, err
 	}
 	s.Wake()
 	s.KickHooks()
-	return json.Marshal(map[string]any{"id": id, "state": model.BuildQueued, "commit": in.Commit,
-		"note": "Pass id to builds.wait to wait for the result."})
+	return json.Marshal(map[string]any{"id": id, "state": model.BuildQueued, "commit": in.Commit, "change": ch.Number,
+		"note": fmt.Sprintf("Pass id to builds.wait to wait for the result. The image goes live with change #%d, once it is approved (changes.get).", ch.Number)})
 }
 
 func (s *Service) toolWait(h gateway.HandlerContext, args json.RawMessage) (json.RawMessage, error) {

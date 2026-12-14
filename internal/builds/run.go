@@ -132,6 +132,11 @@ func (s *Service) run(ctx context.Context, b model.Build) {
 	}
 	if ferr == nil && ended {
 		s.log.InfoContext(ctx, "build queue: build ended", "build", b.ID, "repo", b.Repo, "state", end.state)
+		// The change of this commit gets its candidates once every
+		// component's build has ended, or fails with the first that failed.
+		if err := s.gw.BuildEnded(bg, b.Repo, b.Commit); err != nil {
+			s.log.WarnContext(ctx, "build queue: could not tell the change queue a build ended", "build", b.ID, "repo", b.Repo, "err", err.Error())
+		}
 		if s.cfg.OnEnd != nil {
 			last := r.b
 			last.Message = end.message
@@ -224,11 +229,15 @@ func (r *runner) do(ctx context.Context) error {
 			return err
 		}
 	}
-	if st := r.cancelled(); st != nil {
-		return st
-	}
-	return r.deployPhase(ctx)
+	// A build ends here: built and scanned. Its image goes live only when
+	// its change does (the gateway's release, ReleaseImage), never from the
+	// build itself.
+	r.done = BuiltMessage
+	return nil
 }
+
+// BuiltMessage is a successful build's message.
+const BuiltMessage = "built and scanned: it goes live when its change does (changes.list)"
 
 // cancelled reads the build again and returns the end of a cancelled
 // build, or nil when no cancel was asked for.
@@ -629,147 +638,6 @@ func (r *runner) scanPhase(ctx context.Context) error {
 		return failed("not deployed: the image scan found what the policy blocks (scans.block_on: %s), or the scan could not run; read the log with builds.log", r.s.cfg.BlockOn)
 	}
 	return nil
-}
-
-// deployPhase hands the image to the repository's ArgoCD application, as
-// the Jenkins pipeline's deploy step does: only an application named for
-// this repository, marked as its own, deploying into a namespace a build
-// may write to; the kustomize image override for this image only, and the
-// deployed commit; then a sync. A build started by a push does not deploy
-// over an application that runs a newer commit.
-func (r *runner) deployPhase(ctx context.Context) error {
-	r.phase = model.PhaseDeploy
-	if err := r.s.st.SetBuildPhase(r.b.ID, model.PhaseDeploy, "", false); err != nil {
-		return err
-	}
-	r.note("handing the image to ArgoCD")
-	argoTok, err := r.s.secret(ctx, "argocd", "ci-token")
-	if err != nil {
-		return failed("built and scanned, but not deployed: %s", err.Error())
-	}
-	name := r.b.App
-	if isPlatform(name) {
-		return failed("built and scanned, but not deployed: %q is a name the stack keeps for itself", name)
-	}
-	app, err := r.s.argo.get(ctx, argoTok, name)
-	if err != nil {
-		return failed("built and scanned, but not deployed: could not read application %s from ArgoCD (%s); create it for %s (annotation %s: %s) with that name",
-			name, err.Error(), r.b.Repo, templates.SourceRepoAnnotation, r.b.Repo)
-	}
-	if app.Metadata.Name != name {
-		return failed("built and scanned, but not deployed: ArgoCD answered for %q, not %q", app.Metadata.Name, name)
-	}
-	if said := app.Metadata.Annotations[templates.SourceRepoAnnotation]; !strings.EqualFold(said, r.b.Repo) {
-		return failed("built and scanned, but not deployed: application %s is not this repository's to deploy to (%s is %q)", name, templates.SourceRepoAnnotation, said)
-	}
-	if ns := app.Spec.Destination.Namespace; !nsRe.MatchString(ns) || isPlatform(ns) {
-		return failed("built and scanned, but not deployed: application %s deploys into %q, which a build may not write to", name, ns)
-	}
-	src := app.Spec.Source
-	if src == nil || src.Chart != "" || (len(src.Helm) > 0 && string(src.Helm) != "null") {
-		return failed("built and scanned, but not deployed: application %s cannot take an image override (a Helm source takes no kustomize image)", name)
-	}
-	deployed := app.Metadata.Annotations["hatchyard.dev/deployed-sha"]
-	if r.b.Trigger == model.TriggerPush {
-		if why := r.superseded(ctx, name, deployed); why != "" {
-			r.done = "built and scanned; not deployed: " + why
-			return nil
-		}
-	}
-	image := strings.TrimSuffix(r.b.Image, ":"+r.b.Commit)
-	ref := image + "@" + r.b.Digest
-	var images []string
-	if src.Kustomize != nil {
-		for _, i := range src.Kustomize.Images {
-			if n, _, _ := strings.Cut(i, "="); n != image {
-				images = append(images, i)
-			}
-		}
-	}
-	images = append(images, image+"="+ref)
-	// The commit deployed; a rollback's note of the commit to restore goes
-	// (the argocd tools' hatchyard.dev/rolled-back-from), as this one is now
-	// what the spec deploys.
-	patch := map[string]any{
-		"metadata": map[string]any{"annotations": map[string]any{"hatchyard.dev/deployed-sha": r.b.Commit, "hatchyard.dev/rolled-back-from": nil}},
-		"spec":     map[string]any{"source": map[string]any{"kustomize": map[string]any{"images": images}}},
-	}
-	if err := r.handOver(ctx, argoTok, name, patch); err != nil {
-		return err
-	}
-	if _, err := r.s.argo.sync(ctx, argoTok, name); err != nil {
-		return failed("built and scanned, and the image is set, but ArgoCD did not start the sync of application %s: %s", name, err.Error())
-	}
-	r.done = "built, scanned and handed to ArgoCD: application " + name + " is being updated to " + ref
-	return nil
-}
-
-// handOver patches the application. ArgoCD tests the application's
-// repository from its repo server on every change and refuses the change
-// while it cannot reach it; the build is ready in a minute, sooner than a
-// new install's certificate or a CA ArgoCD was just given may be usable
-// there. So a refusal for that reason is tried again, every
-// HandoverWait/6 (at most 10 s), for HandoverWait; any other refusal ends
-// the build at once.
-func (r *runner) handOver(ctx context.Context, argoTok, name string, patch any) error {
-	deadline := time.Now().Add(r.s.cfg.HandoverWait)
-	every := min(r.s.cfg.HandoverWait/6, 10*time.Second)
-	for {
-		err := r.s.argo.patch(ctx, argoTok, name, patch)
-		if err == nil {
-			return nil
-		}
-		if !repoUnreachable(err) {
-			return failed("built and scanned, but ArgoCD did not accept the image for application %s: %s", name, err.Error())
-		}
-		if time.Now().After(deadline) {
-			st := failed("built and scanned, but not deployed: ArgoCD could not reach the repository of application %s for %s, and refuses changes to the application until it can. "+
-				"Check that ArgoCD reaches Gitea at the application's repoURL (its name, certificate and the credential for it), then start the build again with builds.start. ArgoCD said: %s",
-				name, r.s.cfg.HandoverWait, err.Error())
-			st.platform = true
-			return st
-		}
-		r.note("ArgoCD cannot reach the repository of application " + name + " yet; trying again")
-		if st := r.cancelled(); st != nil {
-			return st
-		}
-		select {
-		case <-ctx.Done():
-			return errGone
-		case <-time.After(every):
-		}
-	}
-}
-
-// superseded says why a push build does not deploy, or "" when it does:
-//   - the pushed branch has moved on, so its head's own build deploys. Two
-//     builds that run side by side have neither deployed when both check,
-//     so without this the older one could finish last and win;
-//   - the application runs a commit that is a descendant of this one.
-//
-// Any doubt (no token, Gitea not answering) deploys.
-func (r *runner) superseded(ctx context.Context, app, deployed string) string {
-	tok, err := r.s.secret(ctx, "gitea", "ci-token")
-	if err != nil {
-		return ""
-	}
-	if branch, ok := strings.CutPrefix(r.b.Ref, "refs/heads/"); ok && branch != "" {
-		if head, err := r.s.gitea.branchHead(ctx, tok, r.b.Repo, branch); err == nil && commitRe.MatchString(head) && head != r.b.Commit {
-			return fmt.Sprintf("branch %s has moved on to %s, whose build deploys instead", branch, head[:8])
-		}
-	}
-	if !commitRe.MatchString(deployed) || deployed == r.b.Commit {
-		return ""
-	}
-	ahead, err := r.s.gitea.aheadBy(ctx, tok, r.b.Repo, r.b.Commit, deployed)
-	if err != nil {
-		return ""
-	}
-	mine, err := r.s.gitea.aheadBy(ctx, tok, r.b.Repo, deployed, r.b.Commit)
-	if err != nil || ahead == 0 || mine != 0 {
-		return ""
-	}
-	return fmt.Sprintf("application %s already runs a newer commit (%s)", app, deployed[:8])
 }
 
 // giteaCloneHost is the host of build.GiteaCloneBase, the one host the

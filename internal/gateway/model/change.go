@@ -7,8 +7,8 @@ package model
 // A change is anything that puts new code or new settings live. It is
 // requested, approved (by a person with the right, or at once when the
 // requester has free rein), scheduled into the team's next change window
-// and then released. In this version the release itself does nothing yet:
-// deploys still happen the way they did (ChangeNotEnforcedNote).
+// and then released: only the release moves what runs
+// (gateway/changes_release.go).
 
 import (
 	"encoding/json"
@@ -132,7 +132,7 @@ var ChangeStateWords = map[ChangeState]string{
 	ChangeGoingLive:       "going live",
 	ChangeLive:            "live",
 	ChangeDeclined:        "declined",
-	ChangeFailed:          "failed",
+	ChangeFailed:          "didn't go live",
 	ChangeCancelled:       "cancelled",
 	ChangeSuperseded:      "replaced by a newer change",
 	ChangeExpired:         "expired",
@@ -234,12 +234,131 @@ const (
 	MaxChangePolicyHash   = 128
 	ChangeOperatorClient  = "operator"
 	ChangeKeyClientPrefix = "key:"
+	// ChangePushClient asks for the change of a push to Gitea, as its
+	// pusher; ChangeGatewayClient for the changes the gateway opens
+	// itself (the first start's).
+	ChangePushClient    = "push"
+	ChangeGatewayClient = "gateway"
 )
 
-// ChangeNotEnforcedNote says, in plain words, what this version of the
-// queue does not do yet. It is shown with the tools and the docs until the
-// holds put every deploy through the queue.
-const ChangeNotEnforcedNote = "The change queue is not enforced yet: changes are recorded, approved and scheduled here, but going live does not deploy anything yet, and deploys still happen the way they did."
+// ChangeWaitsNote says, in plain words, how a change goes live. Every tool
+// that puts code or settings live says it in its description.
+const ChangeWaitsNote = "Changes wait for approval by an admin or an approver, unless you act as an admin; approved changes go live in the team's change windows, never during a freeze."
+
+// ChangeRelease is what going live does (Change.Release): at most one of
+// its parts is set. A code or rollback change's images are its
+// candidates, not here.
+type ChangeRelease struct {
+	// InstallRequest is an install request held for the change: going
+	// live hands it to the installer on the box.
+	InstallRequest string `json:"install_request,omitempty"`
+	// EnvComponent and EnvVersion are a saved version of a built
+	// component's settings: going live writes it to the component's
+	// Secret. The app takes it at its next restart.
+	EnvComponent string `json:"env_component,omitempty"`
+	EnvVersion   int    `json:"env_version,omitempty"`
+	// TemplateRun: a template install or remove run by the gateway waits
+	// for the change, and carries on once it is live.
+	TemplateRun bool `json:"template_run,omitempty"`
+}
+
+// ReleaseOf reads a change's release; an empty or unreadable one is none.
+func ReleaseOf(ch Change) ChangeRelease {
+	var r ChangeRelease
+	if len(ch.Release) > 0 {
+		_ = json.Unmarshal(ch.Release, &r)
+	}
+	return r
+}
+
+// Raw is r as a change keeps it.
+func (r ChangeRelease) Raw() json.RawMessage {
+	b, _ := json.Marshal(r)
+	return b
+}
+
+// ReleaseImage is one built component put live: its ArgoCD application
+// pinned to Commit, with Image (no tag) at Digest. Only the gateway's
+// release asks for it (gateway.ImageReleaser).
+type ReleaseImage struct {
+	// App is the ArgoCD application; Repo the org/name it is built from.
+	App    string
+	Repo   string
+	Commit string
+	Image  string
+	Digest string
+	// Change is the change that puts it live, for the application's
+	// annotation (ChangeAnnotation).
+	Change int64
+}
+
+// ReleaseRecord is what one change put live for one component of an app:
+// a rollback puts it back.
+type ReleaseRecord struct {
+	AppID     string    `json:"app_id"`
+	Component string    `json:"component"`
+	Change    int64     `json:"change"`
+	Commit    string    `json:"commit"`
+	Image     string    `json:"image"`
+	Digest    string    `json:"digest"`
+	At        time.Time `json:"at"`
+}
+
+// The change queue's marks on what it releases, and its other names.
+const (
+	// ChangeAnnotation is on an ArgoCD application: the change that last
+	// put it live.
+	ChangeAnnotation = "hatchyard.dev/change"
+	// DeployedSHAAnnotation is on an ArgoCD application: the commit its
+	// image was built from.
+	DeployedSHAAnnotation = "hatchyard.dev/deployed-sha"
+	// RolledBackFromAnnotation is an older rollback's note, removed by a
+	// release.
+	RolledBackFromAnnotation = "hatchyard.dev/rolled-back-from"
+	// SourceRepoAnnotation marks an ArgoCD application as one Gitea
+	// repository's (org/name).
+	SourceRepoAnnotation = "hatchyard.dev/source-repo"
+	// ChangeRepoAppPrefix starts the app id of a change to a repository
+	// that no app of this server is built from (an ArgoCD application made
+	// by hand): "repo:<org>/<name>".
+	ChangeRepoAppPrefix = "repo:"
+	// InstallHeld is the state of an install request that waits for its
+	// change: the installer never gets it until the change goes live.
+	InstallHeld = "held"
+	// ChangeRequesterUnknown is who pushed a commit no member of the team
+	// is known by.
+	ChangeRequesterUnknown = "someone the team's members list doesn't name"
+	// ChangeBaselineSummary is the summary of the change that records what
+	// ran when the queue started (changes_baseline.go).
+	ChangeBaselineSummary = "What ran when the change queue started."
+	// ChangeBaselineAheadSummary is the change the queue opens on its
+	// first start for an app whose branch is ahead of what runs.
+	ChangeBaselineAheadSummary = "Commits pushed before the change queue started that weren't live yet."
+	// ChangeBaselineFirstSummary is the change for an app that never ran.
+	ChangeBaselineFirstSummary = "The first release of an app that wasn't running when the change queue started."
+	// ChangeBaselineRetry is how often the first start's pinning is tried
+	// again while ArgoCD can't be read.
+	ChangeBaselineRetry = time.Minute
+)
+
+// ChangeAnswer is what a tool that opened or joined a change answers with:
+// the change, where it stands and when it goes live.
+type ChangeAnswer struct {
+	Change     int64       `json:"change"`
+	State      ChangeState `json:"state"`
+	GoesLiveAt time.Time   `json:"goes_live_at,omitzero"`
+	// Words is State in plain words, with why.
+	Words string `json:"state_words"`
+}
+
+// AnswerOf is ch as a tool answers it.
+func AnswerOf(ch Change) ChangeAnswer {
+	w := ch.State.Words()
+	if ch.StateReason != "" {
+		w = ch.StateReason
+	}
+	return ChangeAnswer{Change: ch.Number, State: ch.State, GoesLiveAt: ch.GoesLiveAt, Words: w}
+}
 
 // ChangeEventWhat names what happened to a change, in its history.
 type ChangeEventWhat string
@@ -418,8 +537,9 @@ type Change struct {
 	RollbackOf   int64             `json:"rollback_of,omitempty"`
 	SupersededBy int64             `json:"superseded_by,omitempty"`
 	Candidates   []ChangeCandidate `json:"candidates"`
-	// Release is what going live does (images, an environment version, an
-	// install request); empty in this version.
+	// Release is what going live does besides the candidates' images
+	// (ChangeRelease: an environment version, an install request, a
+	// template run).
 	Release json.RawMessage `json:"release,omitempty"`
 	// GoesLiveAt is when an approved change goes live: the next window
 	// open to it.

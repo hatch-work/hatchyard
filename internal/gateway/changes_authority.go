@@ -8,8 +8,10 @@ package gateway
 // box (no owner), or a member whose role says admin: the token's role or
 // the console's acting body, and, once the console has sent a policy, the
 // policy's role too (a member the policy no longer lists is no admin).
-// Approvers are the policy's members with Approver set. With no policy
-// yet, only admins approve.
+// Approvers are the policy's developers with Approver set: a contributor
+// (a time-limited outsider) never approves, and an admin approves by role,
+// so the mark counts for developers only. With no policy yet, only admins
+// approve.
 //
 // An AI approves only as an admin's key whose owner turned on may_approve
 // (owner decision, 2026-12-14). A token (an OAuth client such as Hatch)
@@ -41,13 +43,20 @@ func isAdmin(a model.ChangeActor, p model.ChangePolicy) bool {
 	return true
 }
 
-// isApprover reports whether a is one of p's approvers.
+// isApprover reports whether a is one of p's approvers: a developer the
+// policy marks as one.
 func isApprover(a model.ChangeActor, p model.ChangePolicy) bool {
 	if p.Version < 1 {
 		return false
 	}
 	m, ok := p.Member(a.Member)
-	return ok && m.Approver
+	return ok && approverCounts(m)
+}
+
+// approverCounts reports whether m's approver mark counts: only a
+// developer's does.
+func approverCounts(m model.ChangeMember) bool {
+	return m.Approver && m.Role == model.RoleDeveloper
 }
 
 // freeRein reports whether a's own changes need no approval under p: the

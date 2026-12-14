@@ -75,6 +75,12 @@ type pushEvent struct {
 		FullName      string `json:"full_name"`
 		DefaultBranch string `json:"default_branch"`
 	} `json:"repository"`
+	// Pusher is who pushed, as Gitea knows them: the change of the commit
+	// is asked for as the team member with that email.
+	Pusher struct {
+		Email string `json:"email"`
+		Login string `json:"login"`
+	} `json:"pusher"`
 }
 
 // Handler is the webhook Gitea delivers pushes to (gateway.BuildHookPattern).
@@ -125,7 +131,7 @@ func (s *Service) Handler() http.Handler {
 			writeJSON(w, http.StatusAccepted, map[string]string{"ignored": "only pushes to the repository's default branch build"})
 			return
 		}
-		id, why := s.queuePush(r.Context(), ev.Repository.FullName, ev.Ref, ev.After)
+		id, why := s.queueEvent(r.Context(), ev)
 		if why != "" {
 			writeJSON(w, http.StatusAccepted, map[string]string{"ignored": why})
 			return
@@ -134,13 +140,14 @@ func (s *Service) Handler() http.Handler {
 	})
 }
 
-// queuePush queues a push build, or says why the push builds nothing.
-func (s *Service) queuePush(ctx context.Context, repo, ref, commit string) (int64, string) {
+// queueEvent opens the change of a push's commit (or joins the one open for
+// it) and queues its build, or says why the push builds nothing. Where
+// Jenkins builds pushes the change is still opened here: Jenkins reports
+// the images it built to it, and only the change puts them live.
+func (s *Service) queueEvent(ctx context.Context, ev pushEvent) (int64, string) {
+	repo, ref, commit := ev.Repository.FullName, ev.Ref, ev.After
 	if err := watched(repo); err != nil {
 		return 0, err.Error()
-	}
-	if s.gw.HasBundle("jenkins") {
-		return 0, "Jenkins builds pushes on this server"
 	}
 	branch, ok := strings.CutPrefix(ref, "refs/heads/")
 	if !ok || !contains(autoBranches, branch) {
@@ -148,6 +155,12 @@ func (s *Service) queuePush(ctx context.Context, repo, ref, commit string) (int6
 	}
 	if !commitRe.MatchString(commit) || strings.Trim(commit, "0") == "" {
 		return 0, "the push deleted the branch"
+	}
+	if _, err := s.gw.OpenCodeChange(ctx, gateway.CodePush{Repo: repo, Commit: commit, Ref: ref, PusherEmail: ev.Pusher.Email, PusherLogin: ev.Pusher.Login, Push: true}); err != nil {
+		s.log.WarnContext(ctx, "build queue: could not open the change of a push", "kind", "changes", "repo", repo, "commit", commit, "err", err.Error())
+	}
+	if s.gw.HasBundle("jenkins") {
+		return 0, "Jenkins builds pushes on this server"
 	}
 	id, err := s.st.InsertBuild(model.Build{Repo: repo, Commit: commit, Ref: ref, Trigger: model.TriggerPush, RequestedBy: "gitea",
 		RequestID: obs.RequestID(ctx)})
@@ -181,7 +194,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // keepHooks gives every repository of the watched organisations its push
 // webhook, now and every HookEvery, until ctx ends. Where Jenkins is
-// installed it does nothing: Jenkins builds pushes there.
+// installed too: Jenkins builds there, but each push still opens its
+// change here.
 func (s *Service) keepHooks(ctx context.Context) {
 	for {
 		if err := s.syncHooks(ctx); err != nil && ctx.Err() == nil {
@@ -223,8 +237,8 @@ func (s *Service) ToolDone(tool string) {
 // first push made before the webhook existed (a template's starter) still
 // builds.
 func (s *Service) syncHooks(ctx context.Context) error {
-	if s.gw.HasBundle("jenkins") || !s.gw.HasBundle("gitea") {
-		return errors.New("no Gitea, or Jenkins builds pushes")
+	if !s.gw.HasBundle("gitea") {
+		return errors.New("no Gitea")
 	}
 	tok, err := s.secret(ctx, "gitea", "api-token")
 	if err != nil {
@@ -319,4 +333,12 @@ func (s *Service) firstBuild(ctx context.Context, tok string, rp giteaRepo) {
 		return
 	}
 	s.queuePush(ctx, rp.FullName, "refs/heads/"+branch, sha)
+}
+
+// queuePush is queueEvent for a push of commit to ref of repo by no one
+// known (a repository's first build).
+func (s *Service) queuePush(ctx context.Context, repo, ref, commit string) (int64, string) {
+	var ev pushEvent
+	ev.Repository.FullName, ev.Ref, ev.After = repo, ref, commit
+	return s.queueEvent(ctx, ev)
 }

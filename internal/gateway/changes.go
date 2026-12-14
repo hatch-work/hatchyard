@@ -16,11 +16,13 @@ package gateway
 // supersedes an older one; of two approved ones due together, the newer
 // goes live. Waiting too long expires a change.
 //
-// In this version nothing deploys through the queue yet
-// (model.ChangeNotEnforcedNote): the Releaser records, and deploys still
-// happen the way they did.
+// The queue is enforced: only a release moves what runs
+// (changes_release.go). Builds stop after the scan, pushes and tools open
+// changes, install requests and saved settings wait for theirs, and
+// ArgoCD applications are made and moved only by a release.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,21 +50,6 @@ type Releaser interface {
 	Release(ctx context.Context, ch model.Change) error
 }
 
-// recordingReleaser is the Releaser of this version: it puts nothing
-// live, and only remembers which changes it was given.
-type recordingReleaser struct {
-	mu       sync.Mutex
-	released []int64
-}
-
-func (r *recordingReleaser) Release(ctx context.Context, ch model.Change) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.released = append(r.released, ch.Number)
-	slog.Default().InfoContext(ctx, "changes: a change went live without a release; the queue is not enforced yet", "kind", "changes", "change", ch.Number, "app", ch.AppID)
-	return nil
-}
-
 // changeState is the queue's in-memory part.
 type changeState struct {
 	// mu makes every state change one at a time.
@@ -75,11 +62,19 @@ type changeState struct {
 	releaser  Releaser
 	releasing map[int64]bool
 	started   map[int64]time.Time
+	// images puts built images live, and pins what runs on the first
+	// start (the build queue); nil where there is none.
+	images ImageReleaser
+	// baselineMu makes the first start's pinning run once at a time.
+	baselineMu sync.Mutex
+	// baselineNext is when a first start that failed tries again.
+	baselineNext time.Time
 }
 
-func (c *changeState) init() {
+// init readies the queue, releasing through g (changes_release.go).
+func (c *changeState) init(g *Gateway) {
 	c.kick = make(chan struct{}, 1)
-	c.releaser = &recordingReleaser{}
+	c.releaser = gatewayReleaser{g: g}
 	c.releasing = map[int64]bool{}
 	c.started = map[int64]time.Time{}
 }
@@ -153,6 +148,14 @@ func (g *Gateway) PutChangePolicy(ctx context.Context, keyName string, in model.
 	}
 	if in.Members == nil {
 		in.Members = []model.ChangeMember{}
+	}
+	// The approver mark counts for developers only (approverCounts): any
+	// other is taken off, so what this server holds is what it enforces.
+	for i, m := range in.Members {
+		if m.Approver && !approverCounts(m) {
+			in.Members[i].Approver = false
+			g.changeLog().WarnContext(ctx, "changes: an approver mark on a member who isn't a developer was ignored", "account", m.Account, "role", m.Role)
+		}
 	}
 	g.chg.mu.Lock()
 	defer g.chg.mu.Unlock()
@@ -258,7 +261,7 @@ func (g *Gateway) ListChanges(ctx context.Context, q ChangeQuery) (ChangeList, e
 	if err != nil {
 		return ChangeList{}, asServerError("the changes could not be read", err)
 	}
-	out := ChangeList{Changes: list, Seq: seq, Note: model.ChangeNotEnforcedNote}
+	out := ChangeList{Changes: list, Seq: seq, Note: model.ChangeWaitsNote}
 	if pol, err := g.ChangePolicy(); err == nil {
 		now := g.now()
 		if at, err := NextLiveTime(pol, now); err == nil {
@@ -461,22 +464,43 @@ func (g *Gateway) RequestChange(ctx context.Context, actor model.ChangeActor, ap
 		RequestedBy: actor, ApprovalNeeded: !freeRein(actor, pol), ApproverSet: approverSet,
 		RollbackOf: in.RollbackTo, OpenedAt: now, Candidates: []model.ChangeCandidate{},
 	}
-	if ch.Kind == model.ChangeKindCode {
+	if ch.Kind == model.ChangeKindCode || ch.Kind == model.ChangeKindRollback {
 		ch.Repo = g.changeAppRepo(a)
 	}
+	err = g.insertChange(&ch, pol, now)
+	if errors.Is(err, store.ErrChangeRefTaken) {
+		return model.Change{}, false, refuse(http.StatusConflict, "client_ref %s is already taken.", in.ClientRef)
+	}
+	if err != nil {
+		return model.Change{}, false, asServerError("the change could not be saved", err)
+	}
+	g.kickChanges()
+	if ch.State == model.ChangeBuilding {
+		// Its builds may have ended already.
+		repo, commit := ch.Repo, ch.Commit
+		g.goBackground(func() { _ = g.BuildEnded(context.WithoutCancel(ctx), repo, commit) })
+	}
+	return ch, false, nil
+}
+
+// insertChange saves ch, new, under the queue's lock: building when its
+// kind builds, else ready (approved at once for free rein); the older
+// changes of its app and group still waiting are superseded.
+func (g *Gateway) insertChange(ch *model.Change, pol model.ChangePolicy, now time.Time) error {
+	actor := ch.RequestedBy
 	opened := model.ChangeEvent{At: now, What: model.ChangeEventOpened, Actor: &actor, Detail: ch.Summary}
 	var auto *model.ChangeEvent
 	if model.ChangeKindRules[ch.Kind].Builds {
 		ch.State, ch.StateReason = model.ChangeBuilding, fmt.Sprintf("Waits for the build of %s.", shortCommit(ch.Commit))
 	} else {
-		auto = ready(&ch, pol, now)
+		auto = ready(ch, pol, now)
 	}
-	older, err := g.store.ListChanges(store.ChangeFilter{AppID: a.ID, States: []model.ChangeState{model.ChangeBuilding, model.ChangeWaitingApproval}})
+	older, err := g.store.ListChanges(store.ChangeFilter{AppID: ch.AppID, States: []model.ChangeState{model.ChangeBuilding, model.ChangeWaitingApproval}})
 	if err != nil {
-		return model.Change{}, false, asServerError("the changes could not be read", err)
+		return err
 	}
-	err = g.store.Changes(func(tx *store.ChangeTx) error {
-		if err := tx.Insert(&ch); err != nil {
+	return g.store.Changes(func(tx *store.ChangeTx) error {
+		if err := tx.Insert(ch); err != nil {
 			return err
 		}
 		opened.Change = ch.Number
@@ -500,14 +524,6 @@ func (g *Gateway) RequestChange(ctx context.Context, actor model.ChangeActor, ap
 		}
 		return nil
 	})
-	if errors.Is(err, store.ErrChangeRefTaken) {
-		return model.Change{}, false, refuse(http.StatusConflict, "client_ref %s is already taken.", in.ClientRef)
-	}
-	if err != nil {
-		return model.Change{}, false, asServerError("the change could not be saved", err)
-	}
-	g.kickChanges()
-	return ch, false, nil
 }
 
 // shortCommit is a commit's first 12 characters.
@@ -589,8 +605,8 @@ func (g *Gateway) OfferCandidates(ctx context.Context, repo, commit string, cand
 		return refuse(http.StatusBadRequest, "no candidates were given")
 	}
 	for _, c := range cands {
-		if c.Component == "" || c.Image == "" || c.Digest == "" || !slices.Contains([]string{model.ChangeScanPassed, model.ChangeScanBlocked, model.ChangeScanError}, c.Scan) {
-			return refuse(http.StatusBadRequest, "each candidate needs component, image, digest and scan (passed, blocked or error)")
+		if c.Image == "" || c.Digest == "" || !slices.Contains([]string{model.ChangeScanPassed, model.ChangeScanBlocked, model.ChangeScanError}, c.Scan) {
+			return refuse(http.StatusBadRequest, "each candidate needs image, digest and scan (passed, blocked or error)")
 		}
 	}
 	return g.changesOfCommit(repo, commit, func(tx *store.ChangeTx, ch model.Change, pol model.ChangePolicy, now time.Time) error {
@@ -606,7 +622,7 @@ func (g *Gateway) OfferCandidates(ctx context.Context, repo, commit string, cand
 		}
 		for _, c := range cands {
 			if c.Scan != model.ChangeScanPassed {
-				return fail(tx, ch, now, fmt.Sprintf("The scan of %s did not pass (%s), so it can't go live.", c.Component, c.Scan))
+				return fail(tx, ch, now, fmt.Sprintf("The scan of %s didn't pass (%s), so it can't go live.", cmp.Or(c.Component, "the image"), scanWords(c.Scan)))
 			}
 		}
 		auto := ready(&ch, pol, now)
@@ -628,8 +644,19 @@ func (g *Gateway) OfferCandidates(ctx context.Context, repo, commit string, cand
 // did not finish.
 func (g *Gateway) FailBuild(ctx context.Context, repo, commit, why string) error {
 	return g.changesOfCommit(repo, commit, func(tx *store.ChangeTx, ch model.Change, _ model.ChangePolicy, now time.Time) error {
-		return fail(tx, ch, now, "The build did not finish: "+why)
+		return fail(tx, ch, now, "The build didn't finish: "+why)
 	})
+}
+
+// scanWords is a candidate's scan result in a customer's words.
+func scanWords(scan string) string {
+	switch scan {
+	case model.ChangeScanBlocked:
+		return "the security policy blocks it"
+	case model.ChangeScanError:
+		return "it couldn't be scanned"
+	}
+	return scan
 }
 
 // changesOfCommit runs fn on each code change building repo at commit.
@@ -833,11 +860,14 @@ func (g *Gateway) currentDecider(ch model.Change, pol model.ChangePolicy) (model
 // approval check at go-live, and the releases of changes going live. A
 // policy that cannot be read moves nothing.
 func (g *Gateway) changesTick(ctx context.Context) {
+	g.baselineTick(ctx)
+	g.checkBuilding(ctx)
 	for _, ch := range g.advanceUnderLock(ctx) {
 		g.goBackground(func() {
 			obs.Safely(ctx, "the release of a change", func() { g.release(ctx, ch) })
 		})
 	}
+	g.sweepHeld(ctx)
 }
 
 // advanceUnderLock reads the policy and moves the queue on, under the
@@ -1077,7 +1107,7 @@ func wentLive(tx *store.ChangeTx, cur model.Change, now time.Time) error {
 	if err := tx.Update(cur, model.ChangeGoingLive); err != nil {
 		return err
 	}
-	if err := tx.Event(model.ChangeEvent{Change: cur.Number, At: now, What: model.ChangeEventLive, Detail: model.ChangeNotEnforcedNote}); err != nil {
+	if err := tx.Event(model.ChangeEvent{Change: cur.Number, At: now, What: model.ChangeEventLive}); err != nil {
 		return err
 	}
 	if err := supersedeOlder(tx, cur, now); err != nil {

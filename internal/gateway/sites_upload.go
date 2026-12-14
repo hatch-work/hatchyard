@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/templates"
 	"github.com/hatch-work/hatchyard/internal/upload"
 	templatesfs "github.com/hatch-work/hatchyard/templates"
@@ -66,7 +67,7 @@ func sitesUploadTool(g *Gateway) Tool {
 		Description: "Replace all the files of a website (an install of the website template, or another template built from one repository) with a new upload, in one commit on its main branch: " +
 			"files the upload does not hold are deleted, except Hatchyard's own " + strings.Join(templates.HatchyardFolders, " and ") + ". " +
 			"An upload without a Dockerfile gets the template's build files (of " + strings.Join(templates.BuildFiles, ", ") + ", those it has), in place of any earlier ones. " +
-			"The push builds, scans and deploys it as any push does. The answer's build is the build of the upload's commit (state waiting when it has not started within seconds); " +
+			"The push builds and scans it as any push does, and it goes live through its change: the answer has change, state and goes_live_at. " + model.ChangeWaitsNote + " The answer's build is the build of the upload's commit (state waiting when it has not started within seconds); " +
 			"follow it with apps.get, whose build shows its state and, when it failed, the end of its log (the site keeps the version before). " +
 			"The website template serves files: an npm project with a build script is built first, and an upload that looks like a server app rather than a website is refused, with what to do instead. " +
 			"An install of the app or app-postgres template builds the upload's own Dockerfile: an upload without one is refused, and its server keeps listening on the port in PORT, which an upload does not change. " +
@@ -181,7 +182,17 @@ func (g *Gateway) replaceSiteFiles(ctx context.Context, keyName string, a App, s
 		}
 	}
 	g.audit(ctx, keyName, SitesUploadTool, fmt.Sprintf(`{"app":%q,"name":%q,"repo":%q,"commit":%q,"files":%d,"changes":%d}`, a.ID, a.Name, tg.full(), sha, len(set.Files), len(ops)), StatusOK, "")
-	return set.Result(tg.full(), sha), nil
+	res := set.Result(tg.full(), sha)
+	if len(ops) > 0 {
+		// The commit goes live through its change, opened as the caller.
+		ch, err := g.OpenCodeChange(ctx, CodePush{Repo: tg.full(), Commit: sha, Ref: "refs/heads/" + s.branch})
+		if err != nil {
+			return UploadResult{}, fmt.Errorf("the files are committed (%s), but their change could not be opened: %w", shortCommit(sha), err)
+		}
+		ans := model.AnswerOf(ch)
+		res.Change, res.State, res.StateWords, res.GoesLiveAt = ans.Change, ans.State, ans.Words, ans.GoesLiveAt
+	}
+	return res, nil
 }
 
 // orNoHead is err, or the error of a branch that has no commit.

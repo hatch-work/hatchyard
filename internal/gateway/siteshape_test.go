@@ -74,7 +74,7 @@ func TestTemplatesInstallRefusesServerUpload(t *testing.T) {
 // sites.upload refuses a server app for a website and commits nothing.
 func TestSitesUploadRefusesServerApp(t *testing.T) {
 	h, f := templateHarness(t)
-	fb := &fakeBuilds{f: f, webhook: true, result: "succeeded"}
+	fb := &fakeBuilds{gw: h.g, f: f, webhook: true, result: "succeeded"}
 	for _, b := range []Bundle{fb.bundle(), SitesBundle(h.g)} {
 		if err := h.g.RegisterBundle(context.Background(), b); err != nil {
 			t.Fatal(err)

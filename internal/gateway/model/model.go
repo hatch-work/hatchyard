@@ -386,9 +386,12 @@ type InstallRequest struct {
 	Purge       bool              `json:"purge"`
 	RequestedBy string            `json:"requested_by"`
 	KeyName     string            `json:"key_name"`
-	State       string            `json:"state"` // pending, running, done or failed
-	Progress    string            `json:"progress,omitempty"`
-	Message     string            `json:"message,omitempty"`
+	State       string            `json:"state"` // held, pending, running, done or failed
+	// ChangeID is the change a held request (InstallHeld) waits for; 0
+	// for a request no change holds.
+	ChangeID int64  `json:"change,omitempty"`
+	Progress string `json:"progress,omitempty"`
+	Message  string `json:"message,omitempty"`
 	// Blocks, on an upgrade request the agent finished, is what the
 	// upgrade did to each building block with a newer version: upgraded or
 	// failed. Empty when none was newer, and on other requests.
@@ -979,6 +982,14 @@ type UploadResult struct {
 	// Build is the newest build of the repository after the upload, in
 	// sites.upload's answer: its commit tells whether it is the upload's.
 	Build *AppBuild `json:"build,omitempty"`
+	// Change is the change that puts the commit live (none when the site
+	// held these files already), State where it stands and GoesLiveAt
+	// when it goes live; Done is false until it is live.
+	Change     int64       `json:"change,omitempty"`
+	State      ChangeState `json:"state,omitempty"`
+	StateWords string      `json:"state_words,omitempty"`
+	GoesLiveAt time.Time   `json:"goes_live_at,omitzero"`
+	Done       bool        `json:"done"`
 }
 
 // TemplateInstallStart is POST /api/templates/install: what

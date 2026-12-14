@@ -308,6 +308,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 				return fail(io, fmt.Errorf("the built-in sites tools could not be registered: %v", err))
 			}
 			g.SetBuildHook(q.Handler())
+			// Only the change queue's release puts images live, and its
+			// first start pins what runs, through the build queue.
+			g.SetImageReleaser(q)
 			g.SetToolDone(q.ToolDone)
 			keepRunning("the build queue", q.Run)
 		}

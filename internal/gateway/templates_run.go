@@ -5,16 +5,20 @@ package gateway
 // install from the console is run by the console (console/templates_run.go);
 // these are run here, with the same steps and the same tools:
 //
-//   - install: the {kind: template} request with the plan's cluster work
-//     (the namespace, its limits and network rules, the AppProject, the
-//     recipe parts and the hosts), which the agent on the box runs; then
-//     each ArgoCD application (argocd.app_create); then the repository in
-//     Gitea with the starter code (gitea.create_org_repo and
-//     gitea.repo_change_files; or, for a repository the team brought,
-//     gitea.repo_migrate and the build files it lacks, templates_import.go),
-//     whose push starts the build; then each
-//     first build is followed until ArgoCD runs it, Healthy and Synced.
-//   - remove: ArgoCD's applications of the install are deleted with
+//   - install: the repository in Gitea with the starter code
+//     (gitea.create_org_repo and gitea.repo_change_files; or, for a
+//     repository the team brought, gitea.repo_migrate and the build files
+//     it lacks, templates_import.go), whose push starts the build; each
+//     first build is followed until it is built and scanned; then the
+//     install waits for its change (run.Change, opened when the install was
+//     asked for) to go live; then the {kind: template} request with the
+//     plan's cluster work (the namespace, its limits and network rules, the
+//     AppProject, the recipe parts and the hosts), which the agent on the
+//     box runs; then each ArgoCD application (argocd.app_create, pinned to
+//     the built commit and its images by digest: the release's own call);
+//     then each is followed until it runs, Healthy and Synced.
+//   - remove: the remove waits for its change; then ArgoCD's applications
+//     of the install are deleted with
 //     cascade and waited for (only then may the namespace's limits and
 //     network rules go); then the {kind: template} remove request, with
 //     purge or not; then a purged install's record is forgotten. A remove
@@ -80,6 +84,10 @@ const (
 	stepUndeploy  = "undeploy"
 	stepUncluster = "uncluster"
 	stepForget    = "forget"
+	// stepAwait waits for the run's change to go live; stepLive follows
+	// one ArgoCD application until it runs.
+	stepAwait = "await"
+	stepLive  = "live"
 )
 
 // templateRun is one install or remove of a template install, run by the
@@ -91,12 +99,15 @@ type templateRun struct {
 	Purge  bool   `json:"purge,omitempty"`
 	// Plan is the install's plan; a remove of an install the console made
 	// has none, and goes by the install's namespace.
-	Plan    *templates.Plan `json:"plan,omitempty"`
-	Steps   []templateStep  `json:"steps"`
-	State   string          `json:"state"`
-	Detail  string          `json:"detail,omitempty"`
-	Started time.Time       `json:"started"`
-	Updated time.Time       `json:"updated"`
+	Plan  *templates.Plan `json:"plan,omitempty"`
+	Steps []templateStep  `json:"steps"`
+	// Change is the change the run waits for (stepAwait); 0 for a run
+	// from before the change queue.
+	Change  int64     `json:"change,omitempty"`
+	State   string    `json:"state"`
+	Detail  string    `json:"detail,omitempty"`
+	Started time.Time `json:"started"`
+	Updated time.Time `json:"updated"`
 }
 
 // templateStep is one step of a run.
@@ -259,6 +270,10 @@ func (g *Gateway) runTemplateStep(ctx context.Context, run *templateRun, sp *tem
 		return g.stepRemoveWork(ctx, run, sp)
 	case stepForget:
 		return g.stepForgetRecord(ctx, run, sp)
+	case stepAwait:
+		return g.stepAwaitChange(ctx, run, sp)
+	case stepLive:
+		return g.stepAppLive(ctx, run, sp)
 	}
 	return runResult{state: runFailed, detail: "The step " + sp.Kind + " is not one this gateway knows; this is a bug in hatchyard."}
 }
@@ -592,15 +607,24 @@ func (g *Gateway) stepArgoApp(ctx context.Context, run *templateRun, sp *templat
 		return runResult{state: runFailed, detail: "The plan has no such deploy step; this is a bug in hatchyard."}
 	}
 	d := st.Deploy
-	_, err := g.runTool(ctx, run.Key, "argocd.app_create", map[string]any{"name": d.App, "repo_url": d.RepoURL, "path": d.Path,
-		"namespace": d.Namespace, "project": d.Project, "source_repo": d.SourceRepo})
+	if run.Change == 0 {
+		return runResult{state: runFailed, detail: "This install started before changes went through the change queue, so it can't make its application now. Call templates.install again to carry on."}
+	}
+	commit, images, err := g.runRelease(ctx, run, sp.N)
+	if err != nil {
+		return runResult{state: runFailed, detail: sentenceOf(err)}
+	}
+	// Only the change queue's release makes applications: this step is
+	// it, once the run's change went live (stepAwait).
+	_, err = g.runTool(withReleaseCap(ctx), run.Key, "argocd.app_create", map[string]any{"name": d.App, "repo_url": d.RepoURL, "path": d.Path,
+		"namespace": d.Namespace, "project": d.Project, "source_repo": d.SourceRepo, "revision": commit, "images": images, "change": run.Change})
 	if err != nil {
 		cur, gerr := g.runTool(ctx, run.Key, "argocd.app_get", map[string]any{"name": d.App})
 		if gerr != nil || !argoAppIs(cur, d) {
 			return toolProblem("ArgoCD did not take the application "+d.App, err)
 		}
 	}
-	return runResult{state: runDone, detail: "ArgoCD deploys " + d.App + " from the repository."}
+	return runResult{state: runDone, detail: "ArgoCD runs " + d.App + " at commit " + shortCommit(commit) + "."}
 }
 
 // argoProject is an ArgoCD application's project.
@@ -756,7 +780,7 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 	if bs == nil || ds == nil || bs.Build == nil || ds.Deploy == nil {
 		return runResult{state: runFailed, detail: "The plan has no such build step; this is a bug in hatchyard."}
 	}
-	b, d := bs.Build, ds.Deploy
+	b := bs.Build
 	owner, repo, _ := strings.Cut(b.Repo, "/")
 	switch {
 	case sp.Ref == "":
@@ -785,7 +809,7 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 			return runResult{state: runFailed, ref: sp.Ref, detail: "The build of " + b.Repo + " did not pass (" + capText(strings.TrimSuffix(buildWhy, "."), 200) +
 				"). Find it with builds.list and read its log with builds.log, fix it and push, then call templates.install again."}
 		case build == "success":
-			return runResult{state: runRunning, ref: "built:" + sha, detail: "Built and scanned. Waiting for ArgoCD to run " + b.Component + "."}
+			return runResult{state: runDone, ref: "built:" + sha, detail: "Built and scanned " + b.Component + "."}
 		case build != "":
 			return runResult{state: runRunning, ref: sp.Ref, detail: "Building, scanning and releasing."}
 		}
@@ -794,9 +818,27 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 		}
 		return runResult{state: runRunning, ref: sp.Ref, detail: "Waiting for the build to start."}
 	case strings.HasPrefix(sp.Ref, "built:"):
+		return runResult{state: runDone, ref: sp.Ref, detail: "Built and scanned " + b.Component + "."}
+	}
+	return runResult{state: runRunning, detail: "Waiting for the build to start."}
+}
+
+// stepAppLive follows the ArgoCD application of deploy step N until it
+// runs the commit its release pinned, Healthy and Synced.
+func (g *Gateway) stepAppLive(ctx context.Context, run *templateRun, sp *templateStep) runResult {
+	ds := planStep(run.Plan, templates.StepDeploy, sp.N)
+	if ds == nil || ds.Deploy == nil {
+		return runResult{state: runFailed, detail: "The plan has no such deploy step; this is a bug in hatchyard."}
+	}
+	d := ds.Deploy
+	what := d.App
+	if bs := planStep(run.Plan, templates.StepBuild, sp.N); bs != nil && bs.Build != nil && bs.Build.Component != "" {
+		what = bs.Build.Component
+	}
+	{
 		out, err := g.runTool(ctx, run.Key, "argocd.app_get", map[string]any{"name": d.App})
 		if isNotThere(err) {
-			return runResult{state: runRunning, ref: sp.Ref, detail: "ArgoCD has no application " + d.App + "; waiting. If it was deleted, remove the install and install it again."}
+			return runResult{state: runFailed, ref: sp.Ref, detail: "ArgoCD has no application " + d.App + ". If it was deleted, remove the install and install it again."}
 		}
 		if err != nil {
 			return runResult{state: runRunning, ref: sp.Ref, detail: "ArgoCD could not be read just now; trying again."}
@@ -808,26 +850,18 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 		syncSt, _ := status["sync"].(map[string]any)
 		h, _ := health["status"].(string)
 		sy, _ := syncSt["status"].(string)
-		// The starter, or a commit pushed on top of it since: either is
-		// the install running.
-		deployed, _ := notes[deployedSHAAnnotation].(string)
-		if deployed != "" && isImport(run.Plan) && deployed != strings.TrimPrefix(sp.Ref, "built:") {
-			// A copy runs only a build of main: the commit built, or main's
-			// head since.
-			if head, _, err := g.branchHead(ctx, run.Key, planStep(run.Plan, templates.StepRepo, 0).Repo, templates.SiteBranch); err != nil || head != deployed {
-				deployed = ""
-			}
-		}
-		if deployed != "" && h == "Healthy" && sy == "Synced" {
-			return runResult{state: runDone, ref: sp.Ref, detail: b.Component + " runs."}
+		// The release pinned it; a later change may have moved it on since:
+		// either is the install running.
+		_, pinned := notes[changeAnnotation].(string)
+		if pinned && h == "Healthy" && sy == "Synced" {
+			return runResult{state: runDone, ref: sp.Ref, detail: what + " runs."}
 		}
 		detail := "Waiting for ArgoCD to run the new version."
 		if h == "Degraded" {
-			detail = "ArgoCD reports " + b.Component + " as not healthy yet; waiting. Look with argocd.app_get if this stays."
+			detail = "ArgoCD reports " + what + " as not healthy yet; waiting. Look with argocd.app_get if this stays."
 		}
 		return runResult{state: runRunning, ref: sp.Ref, detail: detail}
 	}
-	return runResult{state: runRunning, detail: "Waiting for the build to start."}
 }
 
 // stepUndeployArgo deletes the install's ArgoCD applications with cascade

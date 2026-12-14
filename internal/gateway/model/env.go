@@ -151,16 +151,20 @@ type EnvVar struct {
 // stands: saved, written to its Secret, used by the last restart, and
 // whether the deploy file reads it.
 type AppEnv struct {
-	App              string   `json:"app"`
-	Component        string   `json:"component"`
-	Vars             []EnvVar `json:"vars"`
-	Reserved         []string `json:"reserved"`
-	SavedVersion     int      `json:"saved_version"`
-	WrittenVersion   int      `json:"written_version"`
-	RestartedVersion int      `json:"restarted_version"`
-	ReadOK           bool     `json:"read_ok"`
-	State            string   `json:"state"` // EnvState*
-	Problem          string   `json:"problem,omitempty"`
+	App          string   `json:"app"`
+	Component    string   `json:"component"`
+	Vars         []EnvVar `json:"vars"`
+	Reserved     []string `json:"reserved"`
+	SavedVersion int      `json:"saved_version"`
+	// ReleasedVersion is the version a change put live, the one written
+	// next; a newer saved version waits for Change.
+	ReleasedVersion  int           `json:"released_version"`
+	WrittenVersion   int           `json:"written_version"`
+	RestartedVersion int           `json:"restarted_version"`
+	ReadOK           bool          `json:"read_ok"`
+	State            string        `json:"state"` // EnvState*
+	Problem          string        `json:"problem,omitempty"`
+	Change           *ChangeAnswer `json:"change,omitempty"`
 }
 
 // EnvChange is one variable in a save: a new value, and whether it is

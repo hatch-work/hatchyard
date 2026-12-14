@@ -400,8 +400,14 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 			if f.argo[str(a, "name")] != nil {
 				return nil, &UpstreamError{Status: 409, Body: "ArgoCD already has an application called " + str(a, "name") + " that deploys something else"}
 			}
-			f.argo[str(a, "name")] = argoApp(str(a, "name"), str(a, "project"), str(a, "namespace"), str(a, "repo_url"), str(a, "source_repo"))
-			return f.argo[str(a, "name")], nil
+			app := argoApp(str(a, "name"), str(a, "project"), str(a, "namespace"), str(a, "repo_url"), str(a, "source_repo"))
+			// As the real tool: pinned to the commit, marked with the change.
+			app["spec"].(map[string]any)["source"].(map[string]any)["targetRevision"] = str(a, "revision")
+			if n, _ := a["change"].(float64); n > 0 {
+				app["metadata"].(map[string]any)["annotations"].(map[string]any)[changeAnnotation] = fmt.Sprint(int64(n))
+			}
+			f.argo[str(a, "name")] = app
+			return app, nil
 		}),
 		// app_get and app_list are http-kind tools, as in
 		// bundles/argocd/tools.yaml: the gateway's own HTTP executor calls
@@ -441,6 +447,8 @@ func templateHarness(t *testing.T) (appsHarness, *fakeForge) {
 	t.Helper()
 	h := newAppsHarness(t)
 	h.g.opts.Domain = "d.example"
+	// What the build queue does when a change goes live, in memory.
+	h.g.SetImageReleaser(&fakeImages{})
 	ctx := context.Background()
 	if err := h.g.RegisterBundle(ctx, TemplatesBundle(h.g)); err != nil {
 		t.Fatal(err)
@@ -475,7 +483,17 @@ func templateHarness(t *testing.T) (appsHarness, *fakeForge) {
 // template with action, it is reported done, and the app gets state.
 func (h appsHarness) agentRuns(t *testing.T, action, state string, status map[string]any) {
 	t.Helper()
-	req, ok, err := h.g.NextInstall(context.Background(), "agent", time.Second)
+	// The install's repository, build and change come first: the runner
+	// moves on until it hands the agent the cluster work.
+	var req InstallRequest
+	var ok bool
+	var err error
+	for range 100 {
+		h.g.TemplateTick(context.Background())
+		if req, ok, err = h.g.NextInstall(context.Background(), "agent", 20*time.Millisecond); ok || err != nil {
+			break
+		}
+	}
 	if err != nil || !ok {
 		t.Fatalf("next: %v %v", ok, err)
 	}
@@ -494,12 +512,31 @@ func (h appsHarness) agentRuns(t *testing.T, action, state string, status map[st
 	}
 }
 
+// serveAgent does the cluster work the runner asks the agent for, if it
+// asks: placed, done.
+func (h appsHarness) serveAgent(t *testing.T) {
+	t.Helper()
+	req, ok, err := h.g.NextInstall(context.Background(), "agent", time.Millisecond)
+	if err != nil || !ok || req.Kind != "template" {
+		return
+	}
+	if req.Action == "add" {
+		if code, _, raw := h.do(t, h.agent, "POST", "/api/apps/"+req.App+"/status", map[string]any{"state": "running", "placed": true}); code != http.StatusOK {
+			t.Fatalf("report: %d %s", code, raw)
+		}
+	}
+	if _, err := h.g.ReportInstall(context.Background(), "agent", req.ID, InstallUpdate{State: "done"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // ticksUntil runs the template runner until the run of app is in state.
 func (h appsHarness) ticksUntil(t *testing.T, id, state string) *templateRun {
 	t.Helper()
 	for range 40 {
 		time.Sleep(2 * time.Millisecond) // a copy runs in the background
 		h.g.TemplateTick(context.Background())
+		h.serveAgent(t)
 		run, err := h.g.loadRun(id)
 		if err != nil {
 			t.Fatal(err)
@@ -625,7 +662,6 @@ func TestTemplatesInstallRetriesAFailedStep(t *testing.T) {
 	f.mu.Lock()
 	f.built = false
 	f.mu.Unlock()
-	h.agentRuns(t, "add", "running", map[string]any{"placed": true})
 	for range 5 {
 		h.g.TemplateTick(ctx)
 	}
@@ -712,7 +748,7 @@ func TestTemplatesRemoveLeavesOtherArgoAppsAlone(t *testing.T) {
 		t.Fatalf("ArgoCD deletes: %q (yard-site kept %v, intruder kept %v)", deleted, site, intruder)
 	}
 	run, _ := h.g.loadRun(a.ID)
-	if run == nil || run.Steps[0].State != runDone {
+	if run == nil || run.Steps[1].State != runDone {
 		t.Fatalf("the undeploy step: %+v", run)
 	}
 }

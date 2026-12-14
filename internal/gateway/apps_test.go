@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -256,11 +257,32 @@ func TestReportAppRemovedDropsValues(t *testing.T) {
 	}
 }
 
+// appsSession is an MCP session for a box key with grants that acts as an
+// admin, so what it asks for goes live at once (heldSession is one whose
+// changes wait for approval).
 func appsSession(t *testing.T, h appsHarness, grants ...string) *mcp.ClientSession {
 	t.Helper()
+	return keySession(t, h, model.ChangeModeAdmin, grants...)
+}
+
+// heldSession is an MCP session for a box key with grants whose changes
+// wait for approval.
+func heldSession(t *testing.T, h appsHarness, grants ...string) *mcp.ClientSession {
+	t.Helper()
+	return keySession(t, h, model.ChangeModeRequest, grants...)
+}
+
+func keySession(t *testing.T, h appsHarness, mode string, grants ...string) *mcp.ClientSession {
+	t.Helper()
 	name := "ai-" + strings.ReplaceAll(strings.Join(grants, "-"), ":", "-")
+	if mode == model.ChangeModeRequest {
+		name = "held-" + name
+	}
 	key, _, err := h.g.CreateKey(context.Background(), name, grants)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.SetKeyChange(context.Background(), name, KeyChangePatch{ChangeMode: &mode}); err != nil {
 		t.Fatal(err)
 	}
 	cs, err := mcpSession(t, h.srv.URL, key)

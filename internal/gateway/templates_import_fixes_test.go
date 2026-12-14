@@ -25,8 +25,6 @@ func startOwn(t *testing.T, h appsHarness, inputs map[string]any) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.g.TemplateTick(ctx)
-	h.agentRuns(t, "add", "running", map[string]any{"placed": true})
 	return a.ID
 }
 
@@ -207,26 +205,5 @@ func TestTemplatesInstallOwnRepoRetriesALookup(t *testing.T) {
 	if run.State != runRunning || !strings.Contains(run.Detail, "could not be looked up just now") {
 		t.Fatalf("run: %+v", run)
 	}
-	h.ticksUntil(t, id, runDone)
-}
-
-// The install is done only when ArgoCD runs a build of main: a build of
-// something else (the copy's old default branch) does not count.
-func TestTemplatesInstallOwnRepoWaitsForMainsBuild(t *testing.T) {
-	h, f := ownRepoHarness(t)
-	f.sources[ownSite] = fakeSource{files: map[string]string{"index.html": "x"}}
-	f.deployed = strings.Repeat("9", 40)
-	id := startOwn(t, h, map[string]any{"source_repo": ownSite})
-	for range 30 {
-		time.Sleep(2 * time.Millisecond)
-		h.g.TemplateTick(context.Background())
-	}
-	run, _ := h.g.loadRun(id)
-	if run.State != runRunning || !strings.Contains(run.Detail, "Waiting for ArgoCD to run the new version") {
-		t.Fatalf("run: %+v", run)
-	}
-	f.mu.Lock()
-	f.deployed = ""
-	f.mu.Unlock()
 	h.ticksUntil(t, id, runDone)
 }

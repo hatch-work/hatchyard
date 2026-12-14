@@ -135,20 +135,6 @@ func (g gitea) postStatus(ctx context.Context, token, repo, sha, state, contextN
 	return call(ctx, g.http, "Gitea", "POST", g.url(repoPath(repo)+"/statuses/"+url.PathEscape(sha), nil), "token "+token, body, nil)
 }
 
-// aheadBy is how many commits head has that base does not.
-func (g gitea) aheadBy(ctx context.Context, token, repo, base, head string) (int, error) {
-	var out struct {
-		TotalCommits *int `json:"total_commits"`
-	}
-	if err := call(ctx, g.http, "Gitea", "GET", g.url(repoPath(repo)+"/compare/"+url.PathEscape(base+"..."+head), nil), "token "+token, nil, &out); err != nil {
-		return 0, err
-	}
-	if out.TotalCommits == nil {
-		return 0, errors.New("Gitea's comparison held no count")
-	}
-	return *out.TotalCommits, nil
-}
-
 // giteaRepo is what the queue reads of a repository.
 type giteaRepo struct {
 	FullName      string `json:"full_name"`
@@ -235,13 +221,30 @@ type application struct {
 			Namespace string `json:"namespace"`
 		} `json:"destination"`
 		Source *struct {
-			Chart     string          `json:"chart"`
-			Helm      json.RawMessage `json:"helm"`
-			Kustomize *struct {
+			RepoURL        string          `json:"repoURL"`
+			TargetRevision string          `json:"targetRevision"`
+			Chart          string          `json:"chart"`
+			Helm           json.RawMessage `json:"helm"`
+			Kustomize      *struct {
 				Images []string `json:"images"`
 			} `json:"kustomize"`
 		} `json:"source"`
 	} `json:"spec"`
+	Status struct {
+		Sync struct {
+			Status   string `json:"status"`
+			Revision string `json:"revision"`
+		} `json:"sync"`
+	} `json:"status"`
+}
+
+// list reads every application the token may see.
+func (a argo) list(ctx context.Context, token string) ([]application, error) {
+	var out struct {
+		Items []application `json:"items"`
+	}
+	err := call(ctx, a.http, "ArgoCD", "GET", strings.TrimRight(a.base, "/")+"/api/v1/applications", "Bearer "+token, nil, &out)
+	return out.Items, err
 }
 
 func (a argo) get(ctx context.Context, token, name string) (application, error) {

@@ -8,7 +8,7 @@ import (
 )
 
 // The team in these tests: 1 is an admin, 2 a developer who approves, 3 a
-// developer who doesn't, 4 a contributor who approves.
+// developer who doesn't, 4 a contributor marked as approver (a mark that never counts).
 var testPolicy = model.ChangePolicy{Version: 3, ContentHash: "h", TimeZone: "UTC", AnyTime: true, Members: []model.ChangeMember{
 	{Account: "1", Role: model.RoleAdmin},
 	{Account: "2", Role: model.RoleDeveloper, Approver: true},
@@ -50,7 +50,7 @@ func TestMayApprove(t *testing.T) {
 		{"the operator", model.ChangeActor{Operator: true}, byDev, testPolicy, ""},
 		{"an admin", person("1", model.RoleAdmin), byDev, testPolicy, ""},
 		{"an approver", person("2", model.RoleDeveloper), byDev, testPolicy, ""},
-		{"a contributor who approves", person("4", model.RoleContributor), byDev, testPolicy, ""},
+		{"a contributor marked as approver: contributors never approve", person("4", model.RoleContributor), byDev, testPolicy, "aren't an approver"},
 		{"a developer who doesn't approve", dev3, byApprover, testPolicy, "aren't an approver"},
 		{"self-approval", person("2", model.RoleDeveloper), byApprover, testPolicy, "someone else decides"},
 		{"an admin approves their own", person("1", model.RoleAdmin), waiting(person("1", model.RoleAdmin), model.ChangeApproversAny), testPolicy, ""},

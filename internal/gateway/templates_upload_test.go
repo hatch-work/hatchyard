@@ -114,7 +114,7 @@ func TestTemplatesInstallUploadWithoutDockerfile(t *testing.T) {
 	if !strings.Contains(desc, repoMarker(run.App)) || strings.Contains(desc, templates.CopyingMarker) || f.defaults["yard/site"] != templates.SiteBranch {
 		t.Fatalf("description %q, default %q", desc, f.defaults["yard/site"])
 	}
-	if !strings.Contains(run.Steps[2].Title, "your upload lacks") {
+	if !strings.Contains(run.Steps[0].Title, "your upload lacks") {
 		t.Fatalf("steps: %+v", run.Steps)
 	}
 }
@@ -209,7 +209,7 @@ func TestTemplatesInstallUploadRefusals(t *testing.T) {
 // without a Dockerfile of its own gets the template's.
 func TestSitesUploadReplacesFiles(t *testing.T) {
 	h, f := templateHarness(t)
-	fb := &fakeBuilds{f: f, webhook: true, result: "succeeded"}
+	fb := &fakeBuilds{gw: h.g, f: f, webhook: true, result: "succeeded"}
 	for _, b := range []Bundle{fb.bundle(), SitesBundle(h.g)} {
 		if err := h.g.RegisterBundle(context.Background(), b); err != nil {
 			t.Fatal(err)

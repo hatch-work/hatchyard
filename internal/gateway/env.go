@@ -270,7 +270,7 @@ func envStateOf(st store.EnvState, vars int, now time.Time) (string, string) {
 		return model.EnvStateOK, ""
 	case st.Failures >= model.EnvProblemAfter:
 		return model.EnvStateProblem, "The settings could not be written on the server (" + strings.TrimSuffix(st.Problem, ".") + "). Your app keeps running with the ones it has."
-	case st.WrittenVersion != st.SavedVersion || !st.ReadChecked:
+	case st.WrittenVersion != st.ReleasedVersion || !st.ReadChecked:
 		return model.EnvStateWriting, ""
 	case vars == 0 || st.ReadOK:
 		return model.EnvStateOK, ""
@@ -297,7 +297,58 @@ func (g *Gateway) envAnswer(t envTarget, st store.EnvState, names envNames, plai
 		out.Vars = append(out.Vars, ev)
 	}
 	out.State, out.Problem = envStateOf(st, len(names.Vars), g.now())
+	out.ReleasedVersion = st.ReleasedVersion
+	if st.SavedVersion > st.ReleasedVersion {
+		out.Change = g.envWaitingChange(t)
+	}
 	return out
+}
+
+// envWaitingChange is the open change that puts the newest saved version
+// of t live, or nil.
+func (g *Gateway) envWaitingChange(t envTarget) *model.ChangeAnswer {
+	open, err := g.store.ListChanges(store.ChangeFilter{AppID: t.app.ID, Open: true})
+	if err != nil {
+		return nil
+	}
+	for _, ch := range open {
+		if r := model.ReleaseOf(ch); ch.Kind == model.ChangeKindSettings && r.EnvVersion > 0 && r.EnvComponent == t.component {
+			a := model.AnswerOf(ch)
+			return &a
+		}
+	}
+	return nil
+}
+
+// envChangeSummary is the summary of the change a save waits in: which
+// names it adds, changes and removes, never a value.
+func envChangeSummary(t envTarget, names envNames, version int) string {
+	what := t.app.Name
+	if t.component != "" {
+		what += " (" + t.component + ")"
+	}
+	s := fmt.Sprintf("Put version %d of the settings of %s live", version, what)
+	var parts []string
+	for _, p := range []struct {
+		verb string
+		list []string
+	}{{"adds", names.Added}, {"changes", names.Changed}, {"removes", names.Removed}} {
+		if len(p.list) > 0 {
+			parts = append(parts, p.verb+" "+strings.Join(p.list, ", "))
+		}
+	}
+	if len(parts) > 0 {
+		s += ": " + strings.Join(parts, "; ")
+	}
+	return clipRunes(s+".", model.MaxChangeSummary)
+}
+
+// clipRunes is s cut to at most n characters.
+func clipRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
+	}
+	return s
 }
 
 // AppEnv reads one built component's environment.
@@ -547,6 +598,17 @@ func (g *Gateway) saveEnv(ctx context.Context, who envChanger, t envTarget, base
 	if err != nil {
 		return 0, asServerError("the settings of "+t.app.Name+" could not be saved", err)
 	}
+	// A key's or a token's save waits for its change (H9): the agent
+	// writes only the released version. The operator's and the console's
+	// go out at once, as before.
+	if callerHeld(ctx) {
+		if _, err := g.openToolChange(ctx, model.ChangeKindSettings, t.app, envChangeSummary(t, names, v.Version),
+			model.ChangeRelease{EnvComponent: t.component, EnvVersion: v.Version}); err != nil {
+			return 0, err
+		}
+	} else if _, err := g.store.SetEnvReleased(t.app.ID, t.component, v.Version); err != nil {
+		return 0, asServerError("the settings of "+t.app.Name+" could not be saved", err)
+	}
 	summary, _ := json.Marshal(map[string]any{"app": t.app.ID, "name": t.app.Name, "component": t.component, "version": v.Version,
 		"added": names.Added, "changed": names.Changed, "removed": names.Removed, "by": who.by})
 	g.audit(ctx, who.key, EnvSetTool, string(summary), StatusOK, "")
@@ -691,9 +753,11 @@ func (g *Gateway) envWork(ctx context.Context) (EnvWork, error) {
 		if !a.Placed || a.State == "removed" || a.State == "removing" {
 			continue
 		}
+		// The agent writes the released version: a newer saved one waits
+		// for its change (SavedVersion is what the agent is to write).
 		w.Items = append(w.Items, EnvWorkItem{App: a.ID, Namespace: a.Namespace, Component: st.Component,
-			SavedVersion: st.SavedVersion, WrittenVersion: st.WrittenVersion, WrittenMAC: st.WrittenMAC})
-		if st.SavedVersion != st.WrittenVersion {
+			SavedVersion: st.ReleasedVersion, WrittenVersion: st.WrittenVersion, WrittenMAC: st.WrittenMAC})
+		if st.ReleasedVersion != st.WrittenVersion {
 			w.Pending = true
 		}
 	}

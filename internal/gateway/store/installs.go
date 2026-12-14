@@ -11,7 +11,8 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
-// ErrOpenRequest is a second open (pending or running) request for a bundle.
+// ErrOpenRequest is a second open (held, pending or running) request for a
+// bundle or an app.
 var ErrOpenRequest = errors.New("an open request exists for this building block")
 
 // InstallID returns the install's id, storing newID first if there is none
@@ -25,7 +26,7 @@ func (s *Store) InstallID(newID string) (string, error) {
 	return id, err
 }
 
-const installColumns = `id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, progress, message, heartbeats, created_at, updated_at, lease_until_ns, finished_at, started_at, heartbeat_at, kind, app_id, recipe, payload_json, trace_id, recipe_sha256, request_id, blocks_json`
+const installColumns = `id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, progress, message, heartbeats, created_at, updated_at, lease_until_ns, finished_at, started_at, heartbeat_at, kind, app_id, recipe, payload_json, trace_id, recipe_sha256, request_id, blocks_json, change_id`
 
 func scanInstall(row interface{ Scan(...any) error }) (model.InstallRequest, error) {
 	var r model.InstallRequest
@@ -35,7 +36,7 @@ func scanInstall(row interface{ Scan(...any) error }) (model.InstallRequest, err
 	var finished, started, beat sql.NullString
 	if err := row.Scan(&r.ID, &r.Nonce, &r.Action, &r.Bundle, &set, &purge, &r.RequestedBy, &r.KeyName, &r.State,
 		&r.Progress, &r.Message, &r.Heartbeats, &created, &updated, &lease, &finished, &started, &beat,
-		&r.Kind, &r.App, &r.Recipe, &payload, &r.TraceID, &r.RecipeSHA256, &r.RequestID, &blocks); err != nil {
+		&r.Kind, &r.App, &r.Recipe, &payload, &r.TraceID, &r.RecipeSHA256, &r.RequestID, &blocks, &r.ChangeID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return r, ErrNotFound
 		}
@@ -112,10 +113,10 @@ func (s *Store) InsertInstallRequest(r model.InstallRequest) error {
 		}
 		payload = string(b)
 	}
-	_, err := s.db.Exec(`INSERT INTO install_requests (id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, created_at, updated_at, kind, app_id, recipe, target, payload_json, trace_id, recipe_sha256, request_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.Exec(`INSERT INTO install_requests (id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, created_at, updated_at, kind, app_id, recipe, target, payload_json, trace_id, recipe_sha256, request_id, change_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Nonce, r.Action, r.Bundle, string(sj), purge, r.RequestedBy, r.KeyName, r.State, fmtTime(r.CreatedAt), fmtTime(r.CreatedAt),
-		kind, r.App, r.Recipe, target, payload, r.TraceID, r.RecipeSHA256, r.RequestID)
+		kind, r.App, r.Recipe, target, payload, r.TraceID, r.RecipeSHA256, r.RequestID, r.ChangeID)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: install_requests.target") {
 		return ErrOpenRequest
 	}
@@ -306,6 +307,83 @@ func (s *Store) ConsoleLink() (string, error) {
 // must exist (InstallID).
 func (s *Store) SetConsoleLink(v string) error {
 	res, err := s.db.Exec(`UPDATE install SET console_link = ? WHERE one = 1`, v)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errors.New("the install has no id yet")
+	}
+	return nil
+}
+
+// ReleaseHeldRequest hands request id, held for change, to the installer:
+// held becomes pending. ok is false when it is not held for that change
+// any more (released already, or ended).
+func (s *Store) ReleaseHeldRequest(id string, change int64, at time.Time) (ok bool, err error) {
+	res, err := s.db.Exec(`UPDATE install_requests SET state = 'pending', updated_at = ? WHERE id = ? AND change_id = ? AND state = ?`,
+		fmtTime(at), id, change, model.InstallHeld)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// SetHeldChange names the change held request id waits for.
+func (s *Store) SetHeldChange(id string, change int64) error {
+	_, err := s.db.Exec(`UPDATE install_requests SET change_id = ? WHERE id = ? AND state = ?`, change, id, model.InstallHeld)
+	return err
+}
+
+// HeldRequests are the requests waiting for their change, oldest first.
+func (s *Store) HeldRequests() ([]model.InstallRequest, error) {
+	rows, err := s.db.Query(`SELECT `+installColumns+` FROM install_requests WHERE state = ? ORDER BY seq`, model.InstallHeld)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.InstallRequest
+	for rows.Next() {
+		r, err := scanInstall(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// EndHeldRequest ends a held request that will never go live: failed,
+// with why. ok is false when it is not held any more.
+func (s *Store) EndHeldRequest(id, why string, at time.Time) (ok bool, err error) {
+	res, err := s.db.Exec(`UPDATE install_requests SET state = 'failed', message = ?, updated_at = ?, finished_at = ? WHERE id = ? AND state = ?`,
+		why, fmtTime(at), fmtTime(at), id, model.InstallHeld)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// BaselineAt is when the change queue's first start pinned what ran, or
+// the zero time when it has not yet.
+func (s *Store) BaselineAt() (time.Time, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT baseline_at FROM install WHERE one = 1`).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && v == "" {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	t, _ := time.Parse(timeLayout, v)
+	return t, nil
+}
+
+// SetBaselineAt records when the first start pinned what ran. The
+// install's row must exist (InstallID).
+func (s *Store) SetBaselineAt(at time.Time) error {
+	res, err := s.db.Exec(`UPDATE install SET baseline_at = ? WHERE one = 1`, fmtTime(at))
 	if err != nil {
 		return err
 	}

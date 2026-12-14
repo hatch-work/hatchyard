@@ -346,6 +346,14 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 	if recipeReq.Kind == "backup" || recipeReq.Kind == "policy" || recipeReq.Kind == "upgrade" || recipeReq.Kind == "park" {
 		r.Kind = recipeReq.Kind
 	}
+	// An app request an AI asks for through a tool that changes what runs
+	// waits for its change (H8): held, never handed to the installer until
+	// the change goes live.
+	hold, holding := installHoldOf(ctx)
+	holding = holding && callerHeld(ctx) && (r.Kind == "recipe" || r.Kind == "template") && r.App != ""
+	if holding {
+		r.State = model.InstallHeld
+	}
 	if err := g.store.InsertInstallRequest(r); err != nil {
 		if errors.Is(err, store.ErrOpenRequest) {
 			what := in.Bundle
@@ -365,6 +373,14 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 			return InstallRequest{}, refuse(http.StatusConflict, "a request for %s is already waiting or running", what)
 		}
 		return InstallRequest{}, fmt.Errorf("the request could not be stored: %w", err)
+	}
+	if holding {
+		ch, err := g.holdForChange(ctx, r, hold)
+		if err != nil {
+			_, _ = g.store.EndHeldRequest(r.ID, "Its change could not be opened.", g.now())
+			return InstallRequest{}, err
+		}
+		r.ChangeID = ch.Number
 	}
 	g.auditInstall(ctx, keyName, "installs.create", r, fmt.Sprintf(`,"requested_by":%q`, r.RequestedBy))
 	if r.Kind == "recipe" {
