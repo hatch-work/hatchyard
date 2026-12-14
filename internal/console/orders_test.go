@@ -80,6 +80,8 @@ type fakeDO struct {
 	lostRestoreAnswer  error
 	deletedVolumes     []string
 	deletedSnapshots   []string
+	// deleteVolumeErr fails DeleteArchivedVolume.
+	deleteVolumeErr error
 }
 
 func newFakeDO() *fakeDO {

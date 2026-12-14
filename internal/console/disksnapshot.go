@@ -175,42 +175,55 @@ func (s *Server) snapshotFailed(ctx context.Context, o *Order, what string, err 
 
 // archiveDisk takes the stopped order o's kept disk one step towards an
 // archive: ask for its snapshot, check it, or delete the disk once it is
-// finished. Every other way keeps the disk.
+// finished. Every other way keeps the disk. The snapshot is read again,
+// and found finished, right before every delete.
 func (s *Server) archiveDisk(ctx context.Context, do diskArchiveDO, o *Order, snaps []orderSnapshot) {
-	since := o.VolumeDetachedAt
-	if since == nil {
-		since = o.StoppedAt
+	problem := func(detail string) {
+		s.raiseProblem(ctx, diskArchiveKey(o.ID), problemDiskArchive, o.TeamID, detail)
 	}
-	if since == nil {
+	if o.VolumeDetachedAt == nil {
+		// Without the time the disk was kept, no snapshot can be known to
+		// hold its newest data (a start set back to stopped by hand).
 		s.log.WarnContext(ctx, "sweep: a stopped server's disk has no time it was kept, so it is not archived", "order_id", o.ID)
+		problem(fmt.Sprintf("The data disk of stopped order %s (volume %s) has no time it was kept, so it is not archived and stays as it is. "+
+			"If a person set the order back to stopped by hand, set its volume_detached_at to when its last server was removed.", o.ID, o.VolumeName))
 		return
 	}
-	if s.now().Sub(*since) < snapshotAfterStopped {
+	since := *o.VolumeDetachedAt
+	if s.now().Sub(since) < snapshotAfterStopped {
 		return
 	}
 	late := func(why string) {
-		if s.now().Sub(*since) < snapshotAfterStopped+snapshotGiveUpAfter {
+		if s.now().Sub(since) < snapshotAfterStopped+snapshotGiveUpAfter {
 			return
 		}
-		s.raiseProblem(ctx, diskArchiveKey(o.ID), problemDiskArchive, o.TeamID,
-			fmt.Sprintf("The data disk of order %s (volume %s) has been kept since %s and is not archived yet: %s. Nothing was deleted; the console tries again every sweep.",
-				o.ID, o.VolumeName, day(*since), why))
+		problem(fmt.Sprintf("The data disk of order %s (volume %s) has been kept since %s and is not archived yet: %s. Nothing was deleted; the console tries again every sweep.",
+			o.ID, o.VolumeName, day(since), why))
 	}
-	// This stop's snapshot: of this disk, asked for since it was kept.
+	// This stop's snapshot: of this disk, asked for since it was kept and
+	// since the order's last start began (that server may have written
+	// to it).
+	from := since
+	if o.RestartStartedAt != nil && o.RestartStartedAt.After(from) {
+		from = *o.RestartStartedAt
+	}
 	var cur *orderSnapshot
 	for i := range snaps {
-		if snaps[i].VolumeID == o.VolumeID && !snaps[i].RequestedAt.Before(*since) {
+		if snaps[i].VolumeID == o.VolumeID && !snaps[i].RequestedAt.Before(from) {
 			cur = &snaps[i]
 		}
 	}
 	v, found, err := s.volumeByName(ctx, o.VolumeName, o.Region)
 	if err != nil {
-		s.snapshotFailed(ctx, o, "DigitalOcean did not say whether the disk is there", err)
+		// A refusal here is the block storage scope, not the snapshot
+		// one: this order's problem says what DigitalOcean answered.
+		s.log.ErrorContext(ctx, "sweep: DigitalOcean did not say whether a stopped server's disk is there; it is kept", "order_id", o.ID, "err", err)
+		problem(fmt.Sprintf("The data disk of stopped order %s (volume %s) is kept as it is: DigitalOcean did not say whether it is there: %s. Nothing was deleted; the console tries again every sweep.",
+			o.ID, o.VolumeName, shorten(obs.HidePII(err.Error()))))
 		return
 	}
 	if found && v.ID != o.VolumeID {
-		s.raiseProblem(ctx, diskArchiveKey(o.ID), problemDiskArchive, o.TeamID,
-			fmt.Sprintf("The data disk of order %s is recorded as volume %s, but DigitalOcean has another one named %s. Nothing was changed; check it.", o.ID, o.VolumeID, o.VolumeName))
+		problem(fmt.Sprintf("The data disk of order %s is recorded as volume %s, but DigitalOcean has another one named %s. Nothing was changed; check it.", o.ID, o.VolumeID, o.VolumeName))
 		return
 	}
 	if found && len(v.DropletIDs) > 0 {
@@ -220,53 +233,28 @@ func (s *Server) archiveDisk(ctx context.Context, do diskArchiveDO, o *Order, sn
 	}
 	if cur == nil {
 		if !found {
-			s.raiseProblem(ctx, diskArchiveKey(o.ID), problemDiskArchive, o.TeamID,
-				fmt.Sprintf("The kept data disk of order %s (volume %s) is not at DigitalOcean in %s, and no snapshot of it was made. Check it.", o.ID, o.VolumeName, o.Region))
+			problem(fmt.Sprintf("The kept data disk of order %s (volume %s) is not at DigitalOcean in %s, and no snapshot of it was made. Check it.", o.ID, o.VolumeName, o.Region))
 			return
 		}
-		s.askSnapshot(ctx, do, o, v, *since, snaps)
+		s.askSnapshot(ctx, do, o, v, from, snaps)
 		late("its snapshot was only just asked for")
 		return
 	}
-	if cur.DoneAt == nil {
-		if !found {
-			s.raiseProblem(ctx, diskArchiveKey(o.ID), problemDiskArchive, o.TeamID,
-				fmt.Sprintf("The kept data disk of order %s (volume %s) is gone from DigitalOcean while its snapshot %s is not finished. Check it.", o.ID, o.VolumeName, cur.ID))
-			return
-		}
-		sn, err := do.VolumeSnapshot(ctx, cur.ID)
-		if errors.Is(err, errDropletGone) {
-			// It is gone: forget it, so the next sweep asks for another.
-			s.log.WarnContext(ctx, "sweep: a disk's snapshot is gone before it finished; another is asked for", "order_id", o.ID, "snapshot", cur.ID)
-			if err := s.store.ForgetOrderSnapshot(cur.ID); err != nil && !errors.Is(err, ErrNotFound) {
-				s.log.ErrorContext(ctx, "sweep: a gone snapshot could not be forgotten", "order_id", o.ID, "err", err)
-			}
-			late("its snapshot disappeared before it finished")
-			return
-		}
-		if err != nil {
-			s.snapshotFailed(ctx, o, "its snapshot could not be read", err)
-			return
-		}
-		s.clearProblem(ctx, snapshotNoAccessKey)
-		if !snapshotFinished(sn, v) {
-			late(fmt.Sprintf("its snapshot %s is not finished", cur.ID))
-			return
-		}
-		now := s.now()
-		if err := s.store.SnapshotDone(cur.ID, sn.SizeGB, now); err != nil && !errors.Is(err, ErrNotFound) {
-			s.log.ErrorContext(ctx, "sweep: a finished snapshot could not be recorded; the disk is kept", "order_id", o.ID, "err", err)
-			return
-		}
-		cur.DoneAt, cur.UsedGB = &now, sn.SizeGB
-	}
-	// The snapshot is finished: only now is the disk deleted.
 	if found {
+		if !s.snapshotStillFinished(ctx, do, o, v, cur, late) {
+			return
+		}
+		// Finished, read just now: only now is the disk deleted.
 		if err := do.DeleteArchivedVolume(ctx, v.ID); err != nil {
 			s.snapshotFailed(ctx, o, "the disk could not be deleted after its snapshot finished", err)
 			return
 		}
+	} else if cur.DoneAt == nil {
+		problem(fmt.Sprintf("The kept data disk of order %s (volume %s) is gone from DigitalOcean while its snapshot %s is not finished. Check it.", o.ID, o.VolumeName, cur.ID))
+		return
 	}
+	// The disk is gone (deleted just now, or by a sweep that could not
+	// record it) and its snapshot was finished.
 	if err := s.store.ArchiveDisk(o.ID, o.VolumeID, cur.ID, cur.UsedGB, s.now()); err != nil {
 		s.log.ErrorContext(ctx, "sweep: a disk was deleted after its snapshot finished, but the order could not record it; the next sweep does", "order_id", o.ID, "err", err)
 		return
@@ -277,6 +265,62 @@ func (s *Server) archiveDisk(ctx context.Context, do diskArchiveDO, o *Order, sn
 	s.clearProblem(ctx, snapshotNoAccessKey)
 	o.VolumeState, o.VolumeID, o.SnapshotID = volumeArchived, "", cur.ID
 	s.dropOtherSnapshots(ctx, do, o, snaps, cur.ID)
+}
+
+// snapshotStillFinished reads the snapshot cur of the kept disk v from
+// DigitalOcean now and reports whether it is finished, recording it so.
+// Anything else keeps the disk: a snapshot gone is forgotten (the archive
+// starts over) and the operators are told; one that no longer reads as
+// finished has its done mark cleared.
+func (s *Server) snapshotStillFinished(ctx context.Context, do diskArchiveDO, o *Order, v Volume, cur *orderSnapshot, late func(string)) bool {
+	wasDone := cur.DoneAt != nil
+	unmark := func() {
+		if !wasDone {
+			return
+		}
+		if err := s.store.SnapshotNotDone(cur.ID); err != nil && !errors.Is(err, ErrNotFound) {
+			s.log.ErrorContext(ctx, "sweep: a snapshot's done mark could not be cleared; the disk is kept", "order_id", o.ID, "err", err)
+		}
+	}
+	sn, err := do.VolumeSnapshot(ctx, cur.ID)
+	if errors.Is(err, errDropletGone) {
+		s.log.WarnContext(ctx, "sweep: a disk's snapshot is gone; the disk is kept and another is asked for", "order_id", o.ID, "snapshot", cur.ID)
+		if err := s.store.ForgetOrderSnapshot(cur.ID); err != nil && !errors.Is(err, ErrNotFound) {
+			s.log.ErrorContext(ctx, "sweep: a gone snapshot could not be forgotten", "order_id", o.ID, "err", err)
+			unmark()
+		}
+		s.raiseProblem(ctx, diskArchiveKey(o.ID), problemDiskArchive, o.TeamID,
+			fmt.Sprintf("The snapshot %s of the data disk of stopped order %s (volume %s) is gone from DigitalOcean, so the disk is kept and a new snapshot is asked for. Check why it went.",
+				cur.ID, o.ID, o.VolumeName))
+		return false
+	}
+	if err != nil {
+		unmark()
+		s.snapshotFailed(ctx, o, "its snapshot could not be read", err)
+		return false
+	}
+	s.clearProblem(ctx, snapshotNoAccessKey)
+	if !snapshotFinished(sn, v) {
+		if wasDone {
+			unmark()
+			s.raiseProblem(ctx, diskArchiveKey(o.ID), problemDiskArchive, o.TeamID,
+				fmt.Sprintf("The snapshot %s of the data disk of stopped order %s (volume %s) read as finished before and does not now, so the disk is kept. Check it.",
+					cur.ID, o.ID, o.VolumeName))
+			return false
+		}
+		late(fmt.Sprintf("its snapshot %s is not finished", cur.ID))
+		return false
+	}
+	if !wasDone {
+		now := s.now()
+		if err := s.store.SnapshotDone(cur.ID, sn.SizeGB, now); err != nil && !errors.Is(err, ErrNotFound) {
+			s.log.ErrorContext(ctx, "sweep: a finished snapshot could not be recorded; the disk is kept", "order_id", o.ID, "err", err)
+			return false
+		}
+		cur.DoneAt = &now
+	}
+	cur.UsedGB = sn.SizeGB
+	return true
 }
 
 // askSnapshot asks for the snapshot of the stopped order o's kept disk v,
@@ -406,7 +450,12 @@ func diskWords(o Order) (words, snapshot string) {
 	case o.VolumeState == volumeKept && o.VolumeID != "":
 		return "kept", ""
 	case o.VolumeState == volumeArchived:
-		return fmt.Sprintf("archived (%s GB used)", strings.TrimSuffix(fmt.Sprintf("%.1f", o.SnapshotUsedGB), ".0")), o.SnapshotID
+		return "archived (" + usedGB(o.SnapshotUsedGB) + " used)", o.SnapshotID
 	}
 	return "", ""
+}
+
+// usedGB is the data a snapshot holds in GB, to a tenth: "1.5 GB", "2 GB".
+func usedGB(gb float64) string {
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", gb), ".0") + " GB"
 }

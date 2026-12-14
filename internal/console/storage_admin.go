@@ -56,8 +56,13 @@ type storageRow struct {
 	StateSince             time.Time
 	Disk                   string
 	SnapshotTaken          *time.Time
-	SafetyCopyRemovedOn    *time.Time
-	Payment                string
+	// SnapshotPending is true while a snapshot newer than SnapshotTaken
+	// is being made.
+	SnapshotPending bool
+	// archived is the disk kept as a snapshot, for the sort.
+	archived            bool
+	SafetyCopyRemovedOn *time.Time
+	Payment             string
 	// CostUSD is what the order's disk and snapshots cost us a month.
 	CostUSD  float64
 	Deletion string
@@ -66,7 +71,12 @@ type storageRow struct {
 
 // Since and the other dates as the page shows them.
 func (r storageRow) Since() string { return day(r.StateSince) }
-func (r storageRow) Taken() string { return optDay(r.SnapshotTaken) }
+func (r storageRow) Taken() string {
+	if r.SnapshotPending {
+		return "pending"
+	}
+	return optDay(r.SnapshotTaken)
+}
 func (r storageRow) SafetyOn() string {
 	return optDay(r.SafetyCopyRemovedOn)
 }
@@ -93,17 +103,39 @@ func optDay(t *time.Time) string {
 }
 
 // usd is a dollar amount to the cent.
-func usd(v float64) string { return fmt.Sprintf("$%.2f", math.Round(v*100)/100) }
+func usd(v float64) string { return fmt.Sprintf("$%.2f", cents(v)) }
 
 // storageView is the card: the rows still there, the removed ones, and the
-// totals.
+// totals. CostUSD totals the rows shown; RemovedUSD the removed ones,
+// folded away. Each adds the rows' costs as shown, to the cent.
 type storageView struct {
-	Rows, Removed    []storageRow
-	Running, Stopped int
-	CostUSD          float64
+	Rows, Removed       []storageRow
+	Running, Stopped    int
+	CostUSD, RemovedUSD float64
 }
 
-func (v *storageView) Cost() string { return usd(v.CostUSD) }
+func (v *storageView) Cost() string        { return usd(v.CostUSD) }
+func (v *storageView) RemovedCost() string { return usd(v.RemovedUSD) }
+
+// cents is v rounded to the cent.
+func cents(v float64) float64 { return math.Round(v*100) / 100 }
+
+// add puts row r in the card and its totals.
+func (v *storageView) add(r storageRow) {
+	switch r.State {
+	case storageRunning:
+		v.Running++
+	case storageStopped:
+		v.Stopped++
+	}
+	if r.Removed {
+		v.Removed = append(v.Removed, r)
+		v.RemovedUSD += cents(r.CostUSD)
+		return
+	}
+	v.Rows = append(v.Rows, r)
+	v.CostUSD += cents(r.CostUSD)
+}
 
 // The card's note, from the constants it explains.
 func (v *storageView) DiskDays() int         { return int(snapshotAfterStopped.Hours() / 24) }
@@ -162,7 +194,7 @@ func storageState(o Order) (string, time.Time) {
 func storageDisk(o Order, now time.Time) string {
 	switch {
 	case o.VolumeState == volumeArchived:
-		return fmt.Sprintf("Archived, %s GB used", strings.TrimSuffix(fmt.Sprintf("%.1f", o.SnapshotUsedGB), ".0"))
+		return "Archived, " + usedGB(o.SnapshotUsedGB) + " used"
 	case o.VolumeID == "" || o.VolumeState == volumeMoved:
 		return "No data disk"
 	case o.Restarting:
@@ -235,12 +267,11 @@ func (s *Server) storageView(all []adminOrder) (*storageView, error) {
 		}
 		state, since := storageState(o)
 		r := storageRow{ID: o.ID, Server: o.Name, Team: t[0], Plan: t[1], State: state, StateSince: since, Disk: storageDisk(o, now),
-			Payment: t[2], CostUSD: storageCost(o, snaps[o.ID]), Deletion: dataDeletionOf(o), Removed: state == storageRemoved}
+			Payment: t[2], CostUSD: storageCost(o, snaps[o.ID]), Deletion: dataDeletionOf(o), Removed: state == storageRemoved,
+			archived: o.VolumeState == volumeArchived}
+		taken := snapshotTaken(snaps[o.ID])
+		r.SnapshotTaken, r.SnapshotPending = taken.at, taken.pending
 		for _, sn := range snaps[o.ID] {
-			at := sn.RequestedAt
-			if r.SnapshotTaken == nil || at.After(*r.SnapshotTaken) {
-				r.SnapshotTaken = &at
-			}
 			if sn.SpareSince != nil && state == storageRunning {
 				on := sn.SpareSince.Add(snapshotKeepAfterStart)
 				if r.SafetyCopyRemovedOn == nil || on.Before(*r.SafetyCopyRemovedOn) {
@@ -248,18 +279,7 @@ func (s *Server) storageView(all []adminOrder) (*storageView, error) {
 				}
 			}
 		}
-		v.CostUSD += r.CostUSD
-		switch state {
-		case storageRunning:
-			v.Running++
-		case storageStopped:
-			v.Stopped++
-		}
-		if r.Removed {
-			v.Removed = append(v.Removed, r)
-		} else {
-			v.Rows = append(v.Rows, r)
-		}
+		v.add(r)
 	}
 	sortStorage(v.Rows)
 	sortStorage(v.Removed)
@@ -273,8 +293,8 @@ func sortStorage(rows []storageRow) {
 			return storageRank[a.State] < storageRank[b.State]
 		}
 		// Archived first among the stopped.
-		if aa, ba := strings.HasPrefix(a.Disk, "Archived"), strings.HasPrefix(b.Disk, "Archived"); aa != ba {
-			return aa
+		if a.archived != b.archived {
+			return a.archived
 		}
 		return a.Server < b.Server
 	})
@@ -287,7 +307,8 @@ var storageCSVHeader = []string{"order_id", "server", "team", "plan", "state", "
 // csvCell is a value as a CSV cell, never read as a formula by a
 // spreadsheet: names come from customers.
 func csvCell(s string) string {
-	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+	// Some spreadsheets trim leading spaces before they read a formula.
+	if t := strings.TrimLeft(s, " "); t != "" && strings.ContainsRune("=+-@\t\r", rune(t[0])) {
 		return "'" + s
 	}
 	return s
@@ -317,8 +338,37 @@ func (s *Server) adminStorageCSV(w http.ResponseWriter, r *http.Request) {
 	cw := csv.NewWriter(w)
 	cw.Write(storageCSVHeader)
 	for _, row := range append(append([]storageRow(nil), v.Rows...), v.Removed...) {
+		taken := isoOpt(row.SnapshotTaken)
+		if row.SnapshotPending {
+			taken = "pending"
+		}
 		cw.Write([]string{row.ID, csvCell(row.Server), csvCell(row.Team), csvCell(row.Plan), row.State, isoOpt(&row.StateSince), row.Disk,
-			isoOpt(row.SnapshotTaken), isoOpt(row.SafetyCopyRemovedOn), row.Payment, fmt.Sprintf("%.2f", math.Round(row.CostUSD*100)/100), row.Deletion})
+			taken, isoOpt(row.SafetyCopyRemovedOn), row.Payment, fmt.Sprintf("%.2f", cents(row.CostUSD)), row.Deletion})
 	}
 	cw.Flush()
+	if err := cw.Error(); err != nil {
+		// The answer is cut short; the admin downloads it again.
+		s.log.WarnContext(r.Context(), "the servers and storage CSV could not be written in full", "err", err)
+	}
+}
+
+// takenSnapshot is the Snapshot taken column's value.
+type takenSnapshot struct {
+	at      *time.Time
+	pending bool
+}
+
+// snapshotTaken is when the newest finished snapshot of snaps (oldest
+// first) was found finished, and whether a newer one is being made.
+func snapshotTaken(snaps []orderSnapshot) takenSnapshot {
+	var t takenSnapshot
+	for _, sn := range snaps {
+		if sn.DoneAt != nil {
+			at := *sn.DoneAt
+			t.at, t.pending = &at, false
+		} else {
+			t.pending = true
+		}
+	}
+	return t
 }

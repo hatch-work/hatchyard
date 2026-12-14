@@ -115,18 +115,23 @@ func (c *doAPI) VolumeSnapshots(ctx context.Context, volumeID string) ([]VolumeS
 	if !volumeIDShape.MatchString(volumeID) {
 		return nil, fmt.Errorf("%w: that is not a volume id", errNotSent)
 	}
-	var resp struct {
-		Snapshots []doSnapshot `json:"snapshots"`
+	var out []VolumeSnapshot
+	for page := 1; page <= doMaxPages; page++ {
+		var resp struct {
+			Snapshots []doSnapshot `json:"snapshots"`
+		}
+		path := "/v2/volumes/" + volumeID + "/snapshots?" + url.Values{"per_page": {strconv.Itoa(doPageSize)}, "page": {strconv.Itoa(page)}}.Encode()
+		if err := c.do(ctx, "list snapshots", http.MethodGet, path, nil, &resp, http.StatusOK); err != nil {
+			return nil, err
+		}
+		for _, sn := range resp.Snapshots {
+			out = append(out, toSnapshot(sn))
+		}
+		if len(resp.Snapshots) < doPageSize {
+			return out, nil
+		}
 	}
-	path := "/v2/volumes/" + volumeID + "/snapshots?" + url.Values{"per_page": {strconv.Itoa(doPageSize)}}.Encode()
-	if err := c.do(ctx, "list snapshots", http.MethodGet, path, nil, &resp, http.StatusOK); err != nil {
-		return nil, err
-	}
-	out := make([]VolumeSnapshot, 0, len(resp.Snapshots))
-	for _, sn := range resp.Snapshots {
-		out = append(out, toSnapshot(sn))
-	}
-	return out, nil
+	return nil, errors.New("DigitalOcean list snapshots: more pages than the console reads")
 }
 
 func (c *doAPI) VolumeSnapshot(ctx context.Context, id string) (VolumeSnapshot, error) {

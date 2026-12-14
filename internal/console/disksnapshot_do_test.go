@@ -3,7 +3,9 @@ package console
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -115,5 +117,33 @@ func TestDOClientSnapshotGuards(t *testing.T) {
 		if r.Method == "DELETE" {
 			t.Fatalf("a delete reached DigitalOcean: %s", r.URL.Path)
 		}
+	}
+}
+
+// Every page of a volume's snapshots is read.
+func TestDOClientListsEverySnapshotPage(t *testing.T) {
+	_, c := newDOServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/volumes/"+testVolID+"/snapshots" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		n := doPageSize
+		if r.URL.Query().Get("page") == "2" {
+			n = 1
+		}
+		var b strings.Builder
+		b.WriteString(`{"snapshots":[`)
+		for i := range n {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			fmt.Fprintf(&b, `{"id":"p%s-%d","name":"hatchyard-snap-x"}`, r.URL.Query().Get("page"), i)
+		}
+		b.WriteString(`]}`)
+		w.Write([]byte(b.String()))
+	})
+	list, err := c.VolumeSnapshots(context.Background(), testVolID)
+	if err != nil || len(list) != doPageSize+1 || list[doPageSize].ID != "p2-0" {
+		t.Fatalf("%d snapshots, %v", len(list), err)
 	}
 }

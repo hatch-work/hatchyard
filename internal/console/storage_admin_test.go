@@ -71,7 +71,7 @@ func TestStorageSort(t *testing.T) {
 		{Server: "a", State: storageRunning},
 		{Server: "b", State: storageStopped, Disk: "Kept, 20 GB"},
 		{Server: "c", State: storageStarting},
-		{Server: "d", State: storageStopped, Disk: "Archived, 1 GB used"},
+		{Server: "d", State: storageStopped, Disk: "Archived, 1 GB used", archived: true},
 	}
 	sortStorage(rows)
 	var got []string
@@ -84,7 +84,7 @@ func TestStorageSort(t *testing.T) {
 }
 
 func TestCSVCellNeverAFormula(t *testing.T) {
-	for in, want := range map[string]string{"=1+1": "'=1+1", "+x": "'+x", "-x": "'-x", "@x": "'@x", "Team server": "Team server", "": ""} {
+	for in, want := range map[string]string{"=1+1": "'=1+1", "+x": "'+x", "-x": "'-x", "@x": "'@x", "Team server": "Team server", "": "", " =HYPERLINK(1)": "' =HYPERLINK(1)", "\t@x": "'\t@x"} {
 		if got := csvCell(in); got != want {
 			t.Errorf("%q: %q", in, got)
 		}
@@ -176,5 +176,47 @@ func TestStorageCSVOnlyForSiteAdmins(t *testing.T) {
 	anon := e.browser("192.0.2.92")
 	if rec := anon.do("GET", "/admin/servers/storage.csv", nil); rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), o.ID) {
 		t.Fatalf("signed out: %d", rec.Code)
+	}
+}
+
+// The Total counts the rows shown, not the removed ones folded away; those
+// have their own total. Rows and totals are rounded to the cent alike.
+func TestStorageTotalLeavesOutRemoved(t *testing.T) {
+	e := newOrderEnv(t)
+	_, _, o := e.archivedServer()
+	removed := o
+	removed.ID, removed.Name, removed.State, removed.DeletedAt = strings.Repeat("e", 32), "Old server", orderDeleted, e.clock.Now()
+	removed.VolumeState, removed.VolumeID, removed.VolumeGB = volumeKept, "v", 20
+	all := []adminOrder{{Order: o}, {Order: removed}}
+	v, err := e.srv.storageView(all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Cost() != "$0.09" || v.RemovedCost() != "$2.00" || len(v.Removed) != 1 {
+		t.Fatalf("total %s, removed %s", v.Cost(), v.RemovedCost())
+	}
+	// Three rows of 1/3 cent... each rounds to $0.00, and so does the total.
+	odd := storageView{}
+	for range 3 {
+		odd.add(storageRow{CostUSD: 0.004})
+	}
+	if odd.Cost() != "$0.00" {
+		t.Fatalf("rounded total %s", odd.Cost())
+	}
+}
+
+// Snapshot taken is when the newest finished snapshot was confirmed, and
+// "pending" while a newer one is being made.
+func TestStorageSnapshotTaken(t *testing.T) {
+	a := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	b := a.Add(48 * time.Hour)
+	if r := snapshotTaken([]orderSnapshot{{RequestedAt: a.Add(-time.Hour), DoneAt: &a}}); r.at == nil || !r.at.Equal(a) || r.pending {
+		t.Fatalf("finished: %+v", r)
+	}
+	if r := snapshotTaken([]orderSnapshot{{RequestedAt: a, DoneAt: &a}, {RequestedAt: b}}); !r.pending {
+		t.Fatalf("a newer one being made: %+v", r)
+	}
+	if r := snapshotTaken(nil); r.at != nil || r.pending {
+		t.Fatalf("none: %+v", r)
 	}
 }

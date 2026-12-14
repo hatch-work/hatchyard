@@ -109,6 +109,9 @@ func (f *fakeDO) DeleteArchivedVolume(_ context.Context, id string) error {
 	if f.snapshotErr != nil {
 		return f.snapshotErr
 	}
+	if f.deleteVolumeErr != nil {
+		return f.deleteVolumeErr
+	}
 	v, ok := f.volumes[id]
 	if !ok {
 		return nil
@@ -543,5 +546,102 @@ func TestSnapshotWaitsAWeekAfterStop(t *testing.T) {
 	}
 	if snapshotAfterStopped != 7*24*time.Hour {
 		t.Fatal("the week changed")
+	}
+}
+
+// A snapshot found finished is read again right before every delete of
+// its disk: one gone since (after a delete that failed) keeps the disk,
+// the archive starts over, and the operators are told.
+func TestDiskDeleteReadsSnapshotAgain(t *testing.T) {
+	e := newOrderEnv(t)
+	_, acct, o := e.longStoppedServer()
+	e.sweep() // asks
+	e.do.set(func(f *fakeDO) { f.deleteVolumeErr = &doError{op: "delete volume", status: 500} })
+	e.sweep() // finished, recorded; the delete fails
+	made, _, _ := e.do.snapshotIDs()
+	if len(made) != 1 || !e.do.hasVolume(o.VolumeID) {
+		t.Fatalf("made %v", made)
+	}
+	e.do.set(func(f *fakeDO) { f.deleteVolumeErr = nil; delete(f.snapshots, made[0]) })
+	e.sweep()
+	if !e.do.hasVolume(o.VolumeID) || e.order(acct, o.ID).VolumeState != volumeKept || !e.problemOpen(diskArchiveKey(o.ID)) {
+		t.Fatal("the disk was deleted with no snapshot behind it, or nobody was told")
+	}
+	if snaps, _ := e.store.OrderSnapshots(o.ID); len(snaps) != 0 {
+		t.Fatalf("the gone snapshot is still recorded: %+v", snaps)
+	}
+	// The archive starts over: a new snapshot, then the disk goes.
+	e.sweep()
+	e.sweep()
+	made, _, _ = e.do.snapshotIDs()
+	if got := e.order(acct, o.ID); len(made) != 2 || got.VolumeState != volumeArchived || got.SnapshotID != made[1] {
+		t.Fatalf("made %v, order %+v", made, got)
+	}
+}
+
+// A finished verdict from an earlier sweep does not hold when the snapshot
+// reads as unfinished now: the disk is kept and the mark cleared.
+func TestDiskDeleteRefusedWhenSnapshotNoLongerFinished(t *testing.T) {
+	e := newOrderEnv(t)
+	_, acct, o := e.longStoppedServer()
+	e.sweep()
+	e.do.set(func(f *fakeDO) { f.deleteVolumeErr = &doError{op: "delete volume", status: 500} })
+	e.sweep()
+	made, _, _ := e.do.snapshotIDs()
+	e.do.set(func(f *fakeDO) { f.deleteVolumeErr = nil; f.snapshots[made[0]].SizeGB = 0 })
+	e.sweep()
+	if !e.do.hasVolume(o.VolumeID) || e.order(acct, o.ID).VolumeState != volumeKept {
+		t.Fatal("the disk was deleted on an old verdict")
+	}
+	if snaps, _ := e.store.OrderSnapshots(o.ID); len(snaps) != 1 || snaps[0].DoneAt != nil {
+		t.Fatalf("the done mark stays: %+v", snaps)
+	}
+}
+
+// A disk with no time it was kept is never archived (one problem), and a
+// snapshot asked for before the order's last start is never taken for
+// it: the path of a failed start a person set back to stopped by hand.
+func TestNoArchiveAfterFailedStartSetBackByHand(t *testing.T) {
+	e := newOrderEnv(t)
+	b, acct, o := e.longStoppedServer()
+	e.do.set(func(f *fakeDO) { f.snapshotsPending = true })
+	e.sweep()
+	made, _, _ := e.do.snapshotIDs()
+	if len(made) != 1 {
+		t.Fatalf("made %v", made)
+	}
+	e.clock.Advance(time.Minute)
+	if rec := startServer(t, b, o.InstallRow); rec.Code != http.StatusSeeOther {
+		t.Fatalf("start: %d", rec.Code)
+	}
+	// The start failed after it may have mounted the disk; a person
+	// removed its server and set the order back to stopped by hand.
+	e.do.DeleteDropletsByTag(context.Background(), orderTag(o.ID))
+	if _, err := e.store.db.Exec(`UPDATE orders SET state = ?, restarting = 0, volume_state = ?, droplet_id = 0 WHERE id = ?`,
+		orderStopped, volumeKept, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.do.finishSnapshots()
+	e.clock.Advance(time.Hour)
+	e.sweep()
+	e.sweep()
+	got := e.order(acct, o.ID)
+	if got.VolumeDetachedAt != nil || !e.do.hasVolume(o.VolumeID) || got.VolumeState != volumeKept || !e.problemOpen(diskArchiveKey(o.ID)) {
+		t.Fatalf("archived with no time kept: %+v", got)
+	}
+	// The person also gives it a kept time from before the start: the old
+	// snapshot is still not this disk's.
+	e.stoppedFor(acct, o.ID, snapshotAfterStopped+time.Hour)
+	e.sweep()
+	if !e.do.hasVolume(o.VolumeID) {
+		t.Fatal("the disk was deleted on a snapshot from before the start")
+	}
+	if m, _, _ := e.do.snapshotIDs(); len(m) != 2 {
+		t.Fatalf("no new snapshot: %v", m)
+	}
+	e.do.finishSnapshots()
+	e.sweep()
+	if got := e.order(acct, o.ID); got.VolumeState != volumeArchived || got.SnapshotID == made[0] {
+		t.Fatalf("archived on the old snapshot: %+v", got)
 	}
 }

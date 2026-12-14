@@ -23,10 +23,10 @@
   {{if .Rows}}<div class="table-wrap"><table>
     {{template "storage-head"}}
     <tbody>{{range .Rows}}{{template "storage-row" .}}{{end}}</tbody>
-    <tfoot><tr><th scope="row">Total</th><td colspan="5">{{.Running}} running, {{.Stopped}} stopped</td><td class="num"><strong>{{.Cost}}</strong></td><td></td></tr></tfoot>
+    <tfoot><tr><th scope="row">Total{{if .Removed}} <small class="hint">(removed servers not counted)</small>{{end}}</th><td colspan="5">{{.Running}} running, {{.Stopped}} stopped</td><td class="num"><strong>{{.Cost}}</strong></td><td></td></tr></tfoot>
   </table></div>{{else}}<p class="hint">No servers yet.</p>{{end}}
   {{if .Removed}}<details class="tech">
-    <summary>Removed ({{len .Removed}})</summary>
+    <summary>Removed ({{len .Removed}}, storage {{.RemovedCost}} a month)</summary>
     <div class="table-wrap"><table>
       {{template "storage-head"}}
       <tbody>{{range .Removed}}{{template "storage-row" .}}{{end}}</tbody>

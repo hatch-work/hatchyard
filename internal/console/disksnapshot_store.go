@@ -117,6 +117,12 @@ func (s *Store) SnapshotDone(id string, usedGB float64, at time.Time) error {
 	return oneRow(s.db.Exec(`UPDATE order_snapshots SET done_at = ?, used_gb = ? WHERE id = ? AND done_at IS NULL`, ts(at), usedGB, id))
 }
 
+// SnapshotNotDone clears the done mark of snapshot id: it no longer reads
+// as finished, so its disk is kept until it does again.
+func (s *Store) SnapshotNotDone(id string) error {
+	return oneRow(s.db.Exec(`UPDATE order_snapshots SET done_at = NULL, used_gb = 0 WHERE id = ? AND done_at IS NOT NULL`, id))
+}
+
 // ForgetOrderSnapshot removes snapshot id's row, once DigitalOcean no
 // longer has it. The snapshot an archived disk is in is never forgotten.
 func (s *Store) ForgetOrderSnapshot(id string) error {
