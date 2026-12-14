@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -337,15 +338,16 @@ func TestOfficeFailsOverPastAHungConnector(t *testing.T) {
 	c3, _ := r.addConnector(t, netip.MustParseAddr("100.96.1.3"), []string{sys}, nil)
 	waitFor(t, "connector 3", 10*time.Second, func() bool { _, hs := c3.Status(); return !hs.IsZero() })
 	time.Sleep(50 * time.Millisecond)
-	// Connector 4 is tried first, and its route to the system hangs: it
-	// would answer only after its own dial timeout.
-	hang := func(ctx context.Context, _, _ string) (net.Conn, error) { <-ctx.Done(); return nil, ctx.Err() }
+	// Connector 4 is tried first, and it hangs: it never answers.
+	never := make(chan struct{})
+	t.Cleanup(func() { close(never) })
+	hang := func(ctx context.Context, _, _ string) (net.Conn, error) { <-never; return nil, context.Canceled }
 	c4, _ := r.addConnector(t, netip.MustParseAddr("100.96.1.4"), []string{sys}, hang)
 	waitFor(t, "connector 4", 10*time.Second, func() bool { _, hs := c4.Status(); return !hs.IsZero() })
 
-	// The budget is shorter than connector 4's dial timeout: it must be
-	// shared, not spent on the first connector.
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	// The budget covers two tries; the hung connector may not spend it all.
+	budget := 2 * (tunnel.OfficeDialTimeout + tunnel.OfficeAttemptMargin)
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	start := time.Now()
 	c, err := r.srv.DialOffice(ctx, workspace, tunnel.PublicKey{}, sys)
@@ -355,8 +357,44 @@ func TestOfficeFailsOverPastAHungConnector(t *testing.T) {
 	if got, err := talk(t, c); err != nil || got != "echo: hello" {
 		t.Fatalf("%q %v", got, err)
 	}
-	if took := time.Since(start); took > 4*time.Second {
+	if took := time.Since(start); took > budget {
 		t.Fatalf("took %v", took)
+	}
+}
+
+func TestOfficeStreamsEndWhenTheConnectorMovesOrGoes(t *testing.T) {
+	sys := echoSystem(t)
+	r := newRig(t, rigOpts{mode: ModeUDP, allow: []string{sys}})
+	waitTransport(t, r, tunnel.TransportUDP)
+	open := func() net.Conn {
+		t.Helper()
+		c, err := dialOffice(r, r.connKey.Public(), sys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	ended := func(c net.Conn) bool {
+		_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		_, err := c.Read(make([]byte, 1))
+		var ne net.Error
+		return err != nil && !(errors.As(err, &ne) && ne.Timeout())
+	}
+	moved := open()
+	if err := r.srv.SetDevice(tunnel.Device{PublicKey: r.connKey.Public(), Addr: connAddr, Workspace: "team-b", Kind: tunnel.KindConnector}); err != nil {
+		t.Fatal(err)
+	}
+	if !ended(moved) {
+		t.Fatal("an office stream outlived its connector's move to another workspace")
+	}
+	_ = r.srv.SetDevice(tunnel.Device{PublicKey: r.connKey.Public(), Addr: connAddr, Workspace: workspace, Kind: tunnel.KindConnector})
+	gone := open()
+	if err := r.srv.RemovePeer(r.connKey.Public()); err != nil {
+		t.Fatal(err)
+	}
+	if !ended(gone) {
+		t.Fatal("an office stream outlived its connector's removal")
 	}
 }
 

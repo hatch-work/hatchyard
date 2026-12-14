@@ -17,6 +17,14 @@
 // still answers on the server's address: ICMP echo, a TCP reset on other
 // ports and an ICMP unreachable for UDP. None of it reaches anything else.
 //
+// Deployment requirement: run the tunnel pod with dnsPolicy: Default, so
+// its resolv.conf names the node's resolver and not the cluster's CoreDNS.
+// The resolver already never forwards the cluster domain, single labels,
+// reverse names of private ranges or unusual record types (dns.go); the
+// policy is the second wall, so no device can read cluster names even if
+// the cluster domain isn't the default. Where there is no resolv.conf,
+// --dns-upstream is required.
+//
 // Deployment requirement: the fallback's plain HTTP listener (default
 // :8080) must be reachable only by Traefik. A NetworkPolicy in kube-system
 // admits that port from Traefik's pods alone, the same way as for
@@ -67,10 +75,15 @@ type Config struct {
 	// DNSUpstream is where the tunnel's resolver sends names that aren't
 	// private, as host:port. Empty means it answers only private names.
 	DNSUpstream string
+	// NoForwardDomains are never forwarded, nor any name under them. Nil
+	// means DefaultNoForwardDomain. List the cluster's domain if it isn't
+	// the default.
+	NoForwardDomains []string
 
 	// For tests: shorter limits, a clock and the resolv.conf path. Zero
 	// means the constant.
 	resolvConf   string
+	dnsWorkers   int
 	clock        func() time.Time
 	officeDial   time.Duration
 	officeCap    int
@@ -117,9 +130,11 @@ type Server struct {
 	dnsUDP     net.PacketConn
 	dnsTCP     net.Listener
 	dnsLim     dnsLimiters
-	dnsWork    chan struct{}        // UDP queries being answered
-	dnsConns   map[netip.Addr]int   // open TCP connections per device, under dnsLim.mu
-	refusedLog map[string]time.Time // office refusals logged, under mu
+	dnsWork    chan struct{}                          // UDP queries being answered
+	dnsConns   map[netip.Addr]int                     // open TCP connections per device, under dnsLim.mu
+	dnsBusy    map[netip.Addr]int                     // queries in flight per device, under dnsLim.mu
+	refusedLog map[string]time.Time                   // office refusals logged, under mu
+	ostreams   map[PublicKey]map[*officeConn]struct{} // office streams per connector, under mu
 	wg         sync.WaitGroup
 	closing    atomic.Bool
 
@@ -167,6 +182,12 @@ func New(cfg Config) (*Server, error) {
 	if cfg.UDPAddr == "" {
 		cfg.UDPAddr = ":" + strconv.Itoa(UDPPort)
 	}
+	if cfg.NoForwardDomains == nil {
+		cfg.NoForwardDomains = []string{DefaultNoForwardDomain}
+	}
+	for i, d := range cfg.NoForwardDomains {
+		cfg.NoForwardDomains[i] = dnsName(d)
+	}
 	if cfg.DNSUpstream == "" {
 		path := cfg.resolvConf
 		if path == "" {
@@ -176,7 +197,8 @@ func New(cfg Config) (*Server, error) {
 		if cfg.DNSUpstream = resolvConfUpstream(string(b)); cfg.DNSUpstream == "" {
 			return nil, fmt.Errorf("the tunnel's name resolver has nowhere to send names other than the workspace's own: "+
 				"%s names no resolver; set --dns-upstream (HATCHYARD_TUNNEL_DNS_UPSTREAM) to one, as host:port. "+
-				"Without it, people on the VPN could not reach any other website", path)
+				"It is needed wherever there is no %s, such as on Windows. "+
+				"Without it, people on the VPN could not reach any other website", path, ResolvConf)
 		}
 	}
 	if cfg.streamIdle == 0 {
@@ -204,6 +226,7 @@ func New(cfg Config) (*Server, error) {
 		office:     map[officeKey]net.Listener{},
 		ostream:    map[string]int{},
 		refusedLog: map[string]time.Time{},
+		ostreams:   map[PublicKey]map[*officeConn]struct{}{},
 		streams:    map[netip.Addr]map[*stream]struct{}{},
 	}
 	if cfg.handshakeDue != 0 {
@@ -302,6 +325,7 @@ func (s *Server) SetDevice(d Device) error {
 	// the old address or the old workspace end.
 	if had && (old.Addr != d.Addr || old.Workspace != d.Workspace) {
 		s.closeStreams(func(a netip.Addr) bool { return a == old.Addr })
+		s.closeOffice(d.PublicKey)
 	}
 	return nil
 }
@@ -323,6 +347,7 @@ func (s *Server) RemovePeer(pub PublicKey) error {
 	delete(s.devices, pub)
 	s.mu.Unlock()
 	s.closeStreams(func(a netip.Addr) bool { return a == addr })
+	s.closeOffice(pub)
 	return nil
 }
 

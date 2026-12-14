@@ -149,24 +149,23 @@ func (s *Server) DialOffice(ctx context.Context, workspace string, connector Pub
 			candidates = append(candidates, d)
 		}
 	}
+	// Each connector gets its share of the time, so one that hangs can't
+	// spend it all; when the time is short, fewer are tried.
+	dl, hasDeadline := ctx.Deadline()
+	tries, share := officeShares(time.Until(dl), hasDeadline, len(candidates))
+	if s.cfg.officeDial != 0 && s.cfg.officeDial < share {
+		share = s.cfg.officeDial
+	}
 	var tried []string
-	for i, d := range candidates {
-		// Each connector gets its share of the time left, so one that
-		// hangs can't spend it all.
-		share := OfficeAttemptTimeout
-		if s.cfg.officeDial != 0 {
-			share = s.cfg.officeDial
-		}
-		if dl, ok := ctx.Deadline(); ok {
-			if left := time.Until(dl) / time.Duration(len(candidates)-i); left < share {
-				share = left
-			}
-		}
+	for _, d := range candidates[:tries] {
 		actx, cancel := context.WithTimeout(ctx, share)
 		c, status, err := s.dialConnector(actx, d, target)
 		cancel()
 		if err == nil {
-			return &officeConn{Conn: c, release: release}, nil
+			if oc := s.trackOffice(d, c, release); oc != nil {
+				return oc, nil
+			}
+			return nil, fmt.Errorf("%s moved while connecting", officeName(d))
 		}
 		tried = append(tried, officeWords(d, status, err))
 		if ctx.Err() != nil {
@@ -180,11 +179,73 @@ func (s *Server) DialOffice(ctx context.Context, workspace string, connector Pub
 	return nil, fmt.Errorf("%s could not be reached: %s", target, strings.Join(tried, "; "))
 }
 
-func officeWords(d Device, status byte, err error) string {
-	name := d.Name
-	if name == "" {
-		name = d.Addr.String()
+// officeShares says how many of n connectors to try within left, and how
+// long each try may take: at least the connector's own dial and a margin,
+// at most OfficeAttemptTimeout. Too little time for that tries just one.
+func officeShares(left time.Duration, hasDeadline bool, n int) (tries int, share time.Duration) {
+	if n == 0 {
+		return 0, 0
 	}
+	if !hasDeadline {
+		return n, OfficeAttemptTimeout
+	}
+	floor := OfficeDialTimeout + OfficeAttemptMargin
+	tries = min(n, max(1, int(left/floor)))
+	return tries, min(OfficeAttemptTimeout, left/time.Duration(tries))
+}
+
+// trackOffice records an office stream under its connector, so the stream
+// ends when the connector moves to another workspace or is removed. When
+// that already happened during the dial, it closes c and returns nil.
+func (s *Server) trackOffice(d Device, c net.Conn, release func()) net.Conn {
+	connector := d.PublicKey
+	oc := &officeConn{Conn: c}
+	oc.release = func() {
+		s.mu.Lock()
+		delete(s.ostreams[connector], oc)
+		if len(s.ostreams[connector]) == 0 {
+			delete(s.ostreams, connector)
+		}
+		s.mu.Unlock()
+		release()
+	}
+	s.mu.Lock()
+	if now, ok := s.devices[connector]; !ok || now.Workspace != d.Workspace || now.Addr != d.Addr {
+		s.mu.Unlock()
+		c.Close()
+		release()
+		return nil
+	}
+	if s.ostreams[connector] == nil {
+		s.ostreams[connector] = map[*officeConn]struct{}{}
+	}
+	s.ostreams[connector][oc] = struct{}{}
+	s.mu.Unlock()
+	return oc
+}
+
+// closeOffice ends every office stream through a connector.
+func (s *Server) closeOffice(connector PublicKey) {
+	s.mu.Lock()
+	var open []*officeConn
+	for oc := range s.ostreams[connector] {
+		open = append(open, oc)
+	}
+	s.mu.Unlock()
+	for _, oc := range open {
+		oc.Close()
+	}
+}
+
+func officeName(d Device) string {
+	if d.Name != "" {
+		return d.Name
+	}
+	return d.Addr.String()
+}
+
+func officeWords(d Device, status byte, err error) string {
+	name := officeName(d)
 	switch status {
 	case StatusNotAllowed:
 		return name + " does not allow it"

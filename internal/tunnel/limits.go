@@ -102,7 +102,12 @@ const (
 	// connectors still to try. OfficeConnectBudget is a listener's whole
 	// time to find a connector that reaches the target.
 	OfficeAttemptTimeout = OfficeDialTimeout + 3*time.Second
-	OfficeConnectBudget  = 20 * time.Second
+
+	// OfficeAttemptMargin is added to the connector's dial time for the
+	// least a connector's try gets; when the time can't give every
+	// connector that much, fewer are tried, the most recently heard first.
+	OfficeAttemptMargin = time.Second
+	OfficeConnectBudget = 20 * time.Second
 
 	// OfficeRefusedLogEvery limits the log line for a caller refused at an
 	// office listener: once per workspace and source in this time.
@@ -131,6 +136,15 @@ const (
 	// are dropped, and the device's resolver asks again.
 	MaxDNSConnsPerDevice = 8
 	DNSUDPWorkers        = 256
+
+	// MaxDNSForwardsPerDevice caps one device's queries in flight, taken
+	// before a shared worker; past it the device gets REFUSED at once, so
+	// one device can't hold the workers every other device needs.
+	MaxDNSForwardsPerDevice = 16
+
+	// DefaultNoForwardDomain is the cluster's own domain: never forwarded,
+	// whatever the upstream is.
+	DefaultNoForwardDomain = "cluster.local"
 
 	// ResolvConf is where the pod's own resolver is found when no DNS
 	// upstream is set.

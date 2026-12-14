@@ -160,7 +160,8 @@ func runTunnel(args []string, io IO) int {
 			"Example: the pod network, such as 10.42.0.0/16, only when a NetworkPolicy lets nothing but Traefik reach this port")
 	dnsUpstream := fs.String("dns-upstream", envOr("HATCHYARD_TUNNEL_DNS_UPSTREAM", ""),
 		"host:port of the resolver that answers names other than the workspace's own, for VPN devices (or HATCHYARD_TUNNEL_DNS_UPSTREAM). "+
-			"Empty: the first nameserver in "+tunnel.ResolvConf+", the pod's own resolver")
+			"Empty: the first nameserver in "+tunnel.ResolvConf+", the pod's own resolver. "+
+			"Needed where there is no "+tunnel.ResolvConf+", such as on Windows, or the tunnel won't start")
 	peers := peerFlags{}
 	fs.Var(peers, "peer", "<public key>=<address>: a device allowed in, for testing by hand; repeatable. Devices normally come from the gateway")
 	if err := fs.Parse(args); err != nil {

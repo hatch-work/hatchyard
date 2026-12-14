@@ -58,6 +58,32 @@ func TestOfficeRequestRefusesBadOnes(t *testing.T) {
 	}
 }
 
+func TestOfficeShares(t *testing.T) {
+	floor := OfficeDialTimeout + OfficeAttemptMargin
+	cases := []struct {
+		left     time.Duration
+		deadline bool
+		n, tries int
+		share    time.Duration
+	}{
+		{0, false, 3, 3, OfficeAttemptTimeout},               // no deadline: each gets the most
+		{60 * time.Second, true, 2, 2, OfficeAttemptTimeout}, // plenty: capped
+		{14 * time.Second, true, 2, 2, 7 * time.Second},      // shared
+		{20 * time.Second, true, 5, 3, 20 * time.Second / 3}, // too many: fewer, never under the floor
+		{3 * time.Second, true, 4, 1, 3 * time.Second},       // too little for even one: try the best
+		{0, true, 0, 0, 0},
+	}
+	for _, c := range cases {
+		tries, share := officeShares(c.left, c.deadline, c.n)
+		if tries != c.tries || share != c.share {
+			t.Errorf("officeShares(%v, %v, %d) = %d, %v; want %d, %v", c.left, c.deadline, c.n, tries, share, c.tries, c.share)
+		}
+		if tries > 1 && share < floor {
+			t.Errorf("share %v under the floor %v", share, floor)
+		}
+	}
+}
+
 func TestNormalTarget(t *testing.T) {
 	good := map[string]string{
 		"ERP.Example.test.:8080": "erp.example.test:8080",

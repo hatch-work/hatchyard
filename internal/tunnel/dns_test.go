@@ -3,12 +3,14 @@ package tunnel
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +23,8 @@ import (
 type fakeUpstreamDNS struct {
 	pc    net.PacketConn
 	count atomic.Int64
+	mu    sync.Mutex
+	names []string // what it was asked, "name type"
 }
 
 func newFakeUpstreamDNS(t *testing.T) *fakeUpstreamDNS {
@@ -47,6 +51,12 @@ func newFakeUpstreamDNS(t *testing.T) *fakeUpstreamDNS {
 			q, err := p.Question()
 			if err != nil {
 				continue
+			}
+			f.mu.Lock()
+			f.names = append(f.names, q.Name.String()+" "+q.Type.String())
+			f.mu.Unlock()
+			if strings.HasPrefix(q.Name.String(), "slow.") {
+				continue // never answers
 			}
 			b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true})
 			_ = b.StartQuestions()
@@ -336,6 +346,104 @@ func TestDNSOverTCPIsCappedPerDevice(t *testing.T) {
 	_ = extra.SetReadDeadline(time.Now().Add(3 * time.Second))
 	if n, _ := extra.Read(make([]byte, 2)); n != 0 {
 		t.Fatal("a device held more TCP connections to the resolver than the cap")
+	}
+}
+
+func TestDNSNeverForwardsInternalNames(t *testing.T) {
+	s, _, up := dnsRig(t, Config{NoForwardDomains: []string{"cluster.local", "corp.example.test"}})
+	refused := []struct {
+		name string
+		typ  dnsmessage.Type
+	}{
+		{"kubernetes.default.svc.cluster.local.", dnsmessage.TypeA},
+		{"app.team-b.svc.cluster.local.", dnsmessage.TypeAAAA},
+		{"cluster.local.", dnsmessage.TypeSOA},
+		{"CLUSTER.LOCAL.", dnsmessage.TypeA},
+		{"db.corp.example.test.", dnsmessage.TypeA},
+		{"intranet.", dnsmessage.TypeA},
+		{"10.0.43.10.in-addr.arpa.", dnsmessage.TypePTR},
+		{"43.10.in-addr.arpa.", dnsmessage.TypePTR},
+		{"10.in-addr.arpa.", dnsmessage.TypePTR},
+		{"in-addr.arpa.", dnsmessage.TypePTR},
+		{"1.0.16.172.in-addr.arpa.", dnsmessage.TypePTR},
+		{"1.1.168.192.in-addr.arpa.", dnsmessage.TypePTR},
+		{"1.0.64.100.in-addr.arpa.", dnsmessage.TypePTR},
+		{"1.0.96.100.in-addr.arpa.", dnsmessage.TypePTR},
+		{"1.0.254.169.in-addr.arpa.", dnsmessage.TypePTR},
+		{"1.0.0.127.in-addr.arpa.", dnsmessage.TypePTR},
+		{"junk.10.in-addr.arpa.", dnsmessage.TypePTR},
+		{"d.f.ip6.arpa.", dnsmessage.TypePTR},
+		{"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.e.f.ip6.arpa.", dnsmessage.TypePTR},
+		{"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.", dnsmessage.TypePTR},
+		{"www.example.org.", dnsmessage.TypeAXFR},
+		{"www.example.org.", dnsmessage.TypeALL},
+		{"www.example.org.", dnsmessage.TypePTR},
+		{"www.example.org.", dnsmessage.TypeNS},
+		{"www.example.org.", dnsmessage.Type(251)}, // IXFR
+	}
+	for i, c := range refused {
+		resp := s.answerDNS(dnsQuery(t, uint16(100+i), c.name, c.typ), addrA, "udp")
+		if got := parseAnswer(t, resp); got.rcode != dnsmessage.RCodeRefused {
+			t.Errorf("%s %v: rcode %v", c.name, c.typ, got.rcode)
+		}
+	}
+	if up.count.Load() != 0 {
+		t.Fatalf("internal names reached the upstream: %v", up.names)
+	}
+	// Ordinary names and public reverse lookups still go out.
+	allowed := []struct {
+		name string
+		typ  dnsmessage.Type
+	}{
+		{"www.example.org.", dnsmessage.TypeA}, {"www.example.org.", dnsmessage.TypeAAAA},
+		{"example.org.", dnsmessage.TypeMX}, {"example.org.", dnsmessage.TypeTXT},
+		{"_sip._tcp.example.org.", dnsmessage.TypeSRV}, {"www.example.org.", dnsmessage.TypeHTTPS},
+		{"www.example.org.", dnsmessage.TypeSVCB}, {"example.org.", dnsmessage.Type(257)},
+		{"www.example.org.", dnsmessage.TypeCNAME}, {"notcluster.local.", dnsmessage.TypeA},
+		{"5.2.0.192.in-addr.arpa.", dnsmessage.TypePTR}, {"8.b.d.0.1.0.0.2.ip6.arpa.", dnsmessage.TypePTR},
+	}
+	for i, c := range allowed {
+		resp := s.answerDNS(dnsQuery(t, uint16(200+i), c.name, c.typ), addrA, "udp")
+		if got := parseAnswer(t, resp); got.rcode == dnsmessage.RCodeRefused {
+			t.Errorf("%s %v refused", c.name, c.typ)
+		}
+	}
+	if up.count.Load() != int64(len(allowed)) {
+		t.Fatalf("upstream saw %d of %d", up.count.Load(), len(allowed))
+	}
+}
+
+func TestDNSOneDeviceCantStarveAnother(t *testing.T) {
+	s, devA, up := dnsRig(t, Config{dnsWorkers: MaxDNSForwardsPerDevice + 4})
+	kb, _ := GenerateKey()
+	if err := s.SetDevice(Device{PublicKey: kb.Public(), Addr: addrB, Workspace: "team-b", Kind: KindPerson}); err != nil {
+		t.Fatal(err)
+	}
+	devB := testDevice(t, s, kb, addrB)
+	// A floods with names the upstream never answers.
+	c, err := devA.DialUDPAddrPort(netip.AddrPort{}, netip.AddrPortFrom(ServerAddr, DNSPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for i := 0; i < 3*MaxDNSForwardsPerDevice; i++ {
+		_, _ = c.Write(dnsQuery(t, uint16(i), fmt.Sprintf("slow.n%d.example.org.", i), dnsmessage.TypeA))
+	}
+	// A's queries past its cap are refused at once.
+	_ = c.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 512)
+	n, err := c.Read(buf)
+	if err != nil || parseAnswer(t, buf[:n]).rcode != dnsmessage.RCodeRefused {
+		t.Fatalf("A's excess was not refused at once: %v", err)
+	}
+	waitUntil(t, "A's forwards to be in flight", 3*time.Second, func() bool { return up.count.Load() >= MaxDNSForwardsPerDevice })
+	// B still gets answers while A's forwards hang.
+	got := parseAnswer(t, askUDP(t, devB, dnsQuery(t, 999, "www.example.org.", dnsmessage.TypeA), 2*time.Second))
+	if len(got.a) != 1 {
+		t.Fatalf("B starved: %+v", got)
+	}
+	if up.count.Load() > MaxDNSForwardsPerDevice+1 {
+		t.Fatalf("A had %d forwards in flight", up.count.Load()-1)
 	}
 }
 

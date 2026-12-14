@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -103,7 +104,12 @@ func (s *Server) allowDNS(a netip.Addr) bool {
 func (s *Server) startDNS() error {
 	s.dnsLim.m = map[netip.Addr]*rate.Limiter{}
 	s.dnsConns = map[netip.Addr]int{}
-	s.dnsWork = make(chan struct{}, DNSUDPWorkers)
+	s.dnsBusy = map[netip.Addr]int{}
+	workers := s.cfg.dnsWorkers
+	if workers == 0 {
+		workers = DNSUDPWorkers
+	}
+	s.dnsWork = make(chan struct{}, workers)
 	udp, err := s.tnet.ListenUDPAddrPort(netip.AddrPortFrom(ServerAddr, DNSPort))
 	if err != nil {
 		return err
@@ -131,14 +137,21 @@ func (s *Server) startDNS() error {
 			if !ok {
 				continue
 			}
+			q := append([]byte(nil), buf[:n]...)
+			if !s.takeDNSSlot(src.Addr()) {
+				if resp := refusedReply(q); resp != nil {
+					_, _ = udp.WriteTo(resp, from)
+				}
+				continue
+			}
 			select {
 			case s.dnsWork <- struct{}{}:
 			default:
+				s.giveDNSSlot(src.Addr())
 				continue // busy: dropped, and the device asks again
 			}
-			q := append([]byte(nil), buf[:n]...)
 			go func() {
-				defer func() { <-s.dnsWork }()
+				defer func() { <-s.dnsWork; s.giveDNSSlot(src.Addr()) }()
 				if resp := s.answerDNS(q, src.Addr(), "udp"); resp != nil {
 					_, _ = udp.WriteTo(resp, from)
 				}
@@ -160,6 +173,48 @@ func (s *Server) startDNS() error {
 		}
 	}()
 	return nil
+}
+
+// takeDNSSlot counts one more query in flight for a device, unless it
+// already has MaxDNSForwardsPerDevice.
+func (s *Server) takeDNSSlot(a netip.Addr) bool {
+	s.dnsLim.mu.Lock()
+	defer s.dnsLim.mu.Unlock()
+	if s.dnsBusy[a] >= MaxDNSForwardsPerDevice {
+		return false
+	}
+	s.dnsBusy[a]++
+	return true
+}
+
+func (s *Server) giveDNSSlot(a netip.Addr) {
+	s.dnsLim.mu.Lock()
+	defer s.dnsLim.mu.Unlock()
+	if s.dnsBusy[a]--; s.dnsBusy[a] <= 0 {
+		delete(s.dnsBusy, a)
+	}
+}
+
+// refusedReply is REFUSED for query q, or nil when q isn't a query.
+func refusedReply(q []byte) []byte {
+	var p dnsmessage.Parser
+	h, err := p.Start(q)
+	if err != nil || h.Response {
+		return nil
+	}
+	qq, err := p.Question()
+	if err != nil {
+		return nil
+	}
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, OpCode: h.OpCode,
+		RecursionDesired: h.RecursionDesired, RecursionAvailable: true, RCode: dnsmessage.RCodeRefused})
+	_ = b.StartQuestions()
+	_ = b.Question(qq)
+	out, err := b.Finish()
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 func udpAddrPort(a net.Addr) (netip.AddrPort, bool) {
@@ -201,7 +256,13 @@ func (s *Server) serveDNSTCP(c net.Conn) {
 		if _, err := io.ReadFull(c, q); err != nil {
 			return
 		}
-		resp := s.answerDNS(q, src.Addr(), "tcp")
+		var resp []byte
+		if s.takeDNSSlot(src.Addr()) {
+			resp = s.answerDNS(q, src.Addr(), "tcp")
+			s.giveDNSSlot(src.Addr())
+		} else {
+			resp = refusedReply(q)
+		}
 		if resp == nil {
 			return
 		}
@@ -266,7 +327,7 @@ func (s *Server) answerDNS(q []byte, from netip.Addr, network string) []byte {
 	case others:
 		return reply(dnsmessage.RCodeRefused, nil)
 	}
-	if s.cfg.DNSUpstream == "" {
+	if s.cfg.DNSUpstream == "" || !s.forwardable(name, qq) {
 		return reply(dnsmessage.RCodeRefused, nil)
 	}
 	if !s.allowDNS(from) {
@@ -277,6 +338,103 @@ func (s *Server) answerDNS(q []byte, from netip.Addr, network string) []byte {
 		return reply(dnsmessage.RCodeServerFailure, nil)
 	}
 	return resp
+}
+
+// forwardTypes are the record types a device may have forwarded: what
+// browsing and mail need. Zone transfers, ANY, NS and the rest stay home;
+// PTR only through the reverse-name check below.
+var forwardTypes = map[dnsmessage.Type]bool{
+	dnsmessage.TypeA: true, dnsmessage.TypeAAAA: true, dnsmessage.TypeCNAME: true, dnsmessage.TypeMX: true,
+	dnsmessage.TypeTXT: true, dnsmessage.TypeSRV: true, dnsmessage.TypeHTTPS: true, dnsmessage.TypeSVCB: true,
+	257: true, // CAA
+}
+
+// noReverse are the ranges whose reverse names are never forwarded: the
+// cluster's, the tunnel's and the offices' own addresses.
+var noReverse = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	Range,
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("::/127"),
+	netip.MustParsePrefix("::ffff:0:0/96"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+}
+
+// forwardable says whether a name that isn't private may go upstream.
+// Deny by default: only the listed types; never a single label, a name
+// under a no-forward domain, or a reverse name inside a private range.
+func (s *Server) forwardable(name string, q dnsmessage.Question) bool {
+	if q.Class != dnsmessage.ClassINET || !strings.Contains(name, ".") {
+		return false
+	}
+	for _, d := range s.cfg.NoForwardDomains {
+		if name == d || strings.HasSuffix(name, "."+d) {
+			return false
+		}
+	}
+	if p, ok := reversePrefix(name); ok {
+		for _, r := range noReverse {
+			if p.Overlaps(r) {
+				return false
+			}
+		}
+		return q.Type == dnsmessage.TypePTR
+	}
+	if name == "arpa" || strings.HasSuffix(name, ".arpa") {
+		return false // reverse names it can't read, and the rest of arpa
+	}
+	return forwardTypes[q.Type]
+}
+
+// reversePrefix reads a reverse name, x.y.in-addr.arpa or n.n.ip6.arpa,
+// as the range it covers; a partial name covers a wider range.
+func reversePrefix(name string) (netip.Prefix, bool) {
+	switch {
+	case name == "in-addr.arpa":
+		return netip.MustParsePrefix("0.0.0.0/0"), true
+	case name == "ip6.arpa":
+		return netip.MustParsePrefix("::/0"), true
+	case strings.HasSuffix(name, ".in-addr.arpa"):
+		labels := strings.Split(strings.TrimSuffix(name, ".in-addr.arpa"), ".")
+		if len(labels) > 4 {
+			return netip.Prefix{}, false
+		}
+		var b [4]byte
+		for i, l := range labels {
+			n, err := strconv.Atoi(l)
+			if err != nil || n < 0 || n > 255 || (len(l) > 1 && l[0] == '0') {
+				return netip.Prefix{}, false
+			}
+			b[len(labels)-1-i] = byte(n)
+		}
+		return netip.PrefixFrom(netip.AddrFrom4(b), 8*len(labels)), true
+	case strings.HasSuffix(name, ".ip6.arpa"):
+		labels := strings.Split(strings.TrimSuffix(name, ".ip6.arpa"), ".")
+		if len(labels) > 32 {
+			return netip.Prefix{}, false
+		}
+		var b [16]byte
+		for i, l := range labels {
+			n, err := strconv.ParseUint(l, 16, 8)
+			if err != nil || len(l) != 1 {
+				return netip.Prefix{}, false
+			}
+			pos := len(labels) - 1 - i // nibble index from the left
+			if pos%2 == 0 {
+				b[pos/2] |= byte(n) << 4
+			} else {
+				b[pos/2] |= byte(n)
+			}
+		}
+		return netip.PrefixFrom(netip.AddrFrom16(b), 4*len(labels)), true
+	}
+	return netip.Prefix{}, false
 }
 
 // forwardDNS sends q to the upstream and returns its answer, checked to be
