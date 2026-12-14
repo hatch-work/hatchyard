@@ -34,7 +34,6 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
@@ -135,7 +134,7 @@ func wakerHeaders(w http.ResponseWriter) {
 // serveWaker answers one request for app host e.
 func (g *Gateway) serveWaker(w http.ResponseWriter, r *http.Request, e wakerEntry) {
 	wakerHeaders(w)
-	if !model.AllowsAddr(e.AllowMode, e.AllowFrom, clientAddr(r)) {
+	if !g.reachAllowed(r, e.AllowMode, e.AllowFrom) {
 		// First: someone outside the app's networks learns nothing, and
 		// starts nothing.
 		serveRefused(w, r)

@@ -123,12 +123,17 @@ type networkState struct {
 
 	joinMu  sync.Mutex
 	joinLim map[string]*rate.Limiter
+
+	// block is the workspace's block as the tunnel last said
+	// (network_entry.go).
+	block rangeCache
 }
 
 // SetNetworkTunnel gives the gateway the machine's tunnel and its own
 // workspace key there (its namespace). Without it the network can be read
 // and switched, but no device can be added or joined.
 func (g *Gateway) SetNetworkTunnel(t NetworkTunnel, workspace string) {
+	g.net.block.Store(nil)
 	if t == nil || workspace == "" {
 		g.net.tunnel.Store(nil)
 		return

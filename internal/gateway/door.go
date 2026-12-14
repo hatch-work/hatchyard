@@ -610,7 +610,7 @@ func (g *Gateway) serveDoor(w http.ResponseWriter, r *http.Request, e doorEntry)
 	wakerHeaders(w)
 	w.Header().Set(model.DoorHeader, model.DoorHeaderValue)
 	q := doorRequest{host: hostOnly(r.Host), uri: requestURI(r), method: r.Method, html: acceptsHTML(r)}
-	if !model.AllowsAddr(e.App.AllowMode, e.App.AllowFrom, clientAddr(r)) {
+	if !g.reachAllowed(r, e.App.AllowMode, e.App.AllowFrom) {
 		// The door Ingress has no ipAllowList: the network is checked here.
 		serveRefused(w, r)
 		return
