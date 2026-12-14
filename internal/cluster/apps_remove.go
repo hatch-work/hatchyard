@@ -210,6 +210,33 @@ func (k *Kube) RemoveApp(ctx context.Context, ns, appID string, purge bool) (kep
 	return true, k.markKept(ctx, ns, appID)
 }
 
+// StopWorkloads deletes what runs in a template install's namespace (its
+// Deployments, Rollouts and Services, whoever labelled them: the team's
+// own manifests ArgoCD applied carry no app id), when the namespace is the
+// install's. Its volumes, and everything else, stay: a removal that keeps
+// the data stops the install without deleting any of it.
+func (k *Kube) StopWorkloads(ctx context.Context, ns, appID string) error {
+	found, err := k.ownedNamespace(ctx, ns, appID)
+	if err != nil || !found {
+		return err
+	}
+	for _, kind := range k.appKinds() {
+		if kind.kind != "Deployment" && kind.kind != "Rollout" && kind.kind != "Service" {
+			continue
+		}
+		names, err := kind.list(ctx, ns, "")
+		if err != nil {
+			return fmt.Errorf("could not list the %s objects in namespace %s: %w", kind.kind, ns, err)
+		}
+		for _, n := range names {
+			if err := kind.del(ctx, ns, n); err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("could not delete %s/%s in namespace %s: %w", kind.kind, n, ns, err)
+			}
+		}
+	}
+	return nil
+}
+
 // PruneApp deletes the app's objects an upgrade no longer renders. keep
 // names every rendered object as "<Kind>/<name>". Only objects labelled
 // with this app id are looked at; volumes and the team's own variables

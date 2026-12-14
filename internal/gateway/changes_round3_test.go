@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/templates"
@@ -124,4 +125,53 @@ func TestEnvChangeOvertakenEndsSuperseded(t *testing.T) {
 	if got := h.agentWrites(t, true); got["OWN_VAR"] != "own" || got["HELD_VAR"] != "" {
 		t.Fatalf("written: %v", got)
 	}
+}
+
+// A template install's removal removes its ArgoCD applications (its own
+// project, deploying to its own namespace) before the box deletes its
+// project and namespace: with the data, what they deployed goes too
+// (cascade); keeping it, they are only forgotten (the box stops what ran
+// and keeps the volumes). Other applications are left alone. The
+// operator's removal, never held, does the same when it is queued.
+func TestTemplateRemovalRemovesItsArgoApps(t *testing.T) {
+	h, f := templateHarness(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	a := App{ID: randomHex(16), Name: "acme", Template: "website", Namespace: AppNamespace("acme"), State: "running", CreatedAt: now, UpdatedAt: now}
+	if err := h.g.store.InsertApp(a, "k"); err != nil {
+		t.Fatal(err)
+	}
+	reset := func() {
+		f.mu.Lock()
+		f.argo = map[string]map[string]any{
+			"acme-web": argoApp("acme-web", a.Namespace, a.Namespace, "https://gitea.d.example/yard/acme.git", "yard/acme"),
+			"other":    argoApp("other", "app-other", "app-other", "https://gitea.d.example/yard/other.git", "yard/other"),
+			"intruder": argoApp("intruder", "default", a.Namespace, "https://git.example.com/x.git", ""),
+		}
+		f.deleted, f.forgot = nil, nil
+		f.mu.Unlock()
+	}
+	check := func(deleted, forgot string) {
+		t.Helper()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if strings.Join(f.deleted, ",") != deleted || strings.Join(f.forgot, ",") != forgot || f.argo["other"] == nil || f.argo["intruder"] == nil {
+			t.Fatalf("deleted %v forgot %v left %v", f.deleted, f.forgot, f.argo)
+		}
+	}
+	reset()
+	if err := h.g.removeInstallArgoApps(ctx, a.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	check("acme-web", "")
+	reset()
+	if err := h.g.removeInstallArgoApps(ctx, a.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	check("", "acme-web")
+	reset()
+	if _, err := h.g.QueueInstall(asOperator(ctx), "ops", InstallInput{Kind: "template", Action: "remove", App: a.ID}); err != nil {
+		t.Fatal(err)
+	}
+	check("", "acme-web")
 }

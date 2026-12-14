@@ -131,6 +131,11 @@ func (r gatewayReleaser) Release(ctx context.Context, ch model.Change) error {
 		return g.releaseConsoleDeploy(ctx, ch, rel.Deploy)
 	}
 	if rel.InstallRequest != "" {
+		if req, err := g.store.InstallRequest(rel.InstallRequest); err == nil && req.Kind == "template" && req.Action == "remove" && req.State == model.InstallHeld {
+			if err := g.removeInstallArgoApps(ctx, req.App, req.Purge); err != nil {
+				return err
+			}
+		}
 		ok, busy, err := g.store.ReleaseHeldRequest(rel.InstallRequest, ch.Number, g.now())
 		if err != nil {
 			return fmt.Errorf("the install request could not be handed on: %w", err)
@@ -443,6 +448,53 @@ func (g *Gateway) expectedPushOf(p CodePush) (expectedPush, bool) {
 	defer g.chg.expectMu.Unlock()
 	e, ok := g.chg.expect[strings.ToLower(p.Repo)+"@"+p.Ref]
 	return e, ok && g.now().Before(e.until)
+}
+
+// removeInstallArgoApps removes template install app's ArgoCD
+// applications, the ones in its own project deploying to its own
+// namespace, before its removal is handed to the box (which deletes its
+// project and namespace). With purge, what they deployed goes with them
+// (cascade); keeping the data, they are only forgotten, and the box stops
+// what they ran and keeps the volumes. A server without ArgoCD has none.
+func (g *Gateway) removeInstallArgoApps(ctx context.Context, appID string, purge bool) error {
+	if _, ok := g.Tool("argocd.app_list"); !ok {
+		return nil
+	}
+	a, err := g.GetApp(ctx, appID)
+	if err != nil || a.Namespace == "" {
+		return nil // gone already: nothing of it runs
+	}
+	out, err := g.runTool(ctx, model.ChangeGatewayClient, "argocd.app_list", map[string]any{})
+	if err != nil {
+		return fmt.Errorf("ArgoCD could not be read to remove %s's applications: %s", a.Name, sentenceOf(err))
+	}
+	items, _ := out["items"].([]any)
+	for _, it := range items {
+		m, _ := it.(map[string]any)
+		meta, _ := m["metadata"].(map[string]any)
+		name, _ := meta["name"].(string)
+		if name == "" {
+			continue
+		}
+		cur, err := g.runTool(ctx, model.ChangeGatewayClient, "argocd.app_get", map[string]any{"name": name})
+		if isNotThere(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("ArgoCD could not be read to remove %s's applications: %s", a.Name, sentenceOf(err))
+		}
+		spec, _ := cur["spec"].(map[string]any)
+		dest, _ := spec["destination"].(map[string]any)
+		project, _ := spec["project"].(string)
+		ns, _ := dest["namespace"].(string)
+		if project != a.Namespace || ns != a.Namespace {
+			continue
+		}
+		if _, err := g.runTool(ctx, model.ChangeGatewayClient, "argocd.app_delete", map[string]any{"name": name, "cascade": purge}); err != nil && !isNotThere(err) {
+			return fmt.Errorf("ArgoCD did not remove the application %s: %s", name, sentenceOf(err))
+		}
+	}
+	return nil
 }
 
 // errReleaseOvertaken is a release that can no longer move what runs

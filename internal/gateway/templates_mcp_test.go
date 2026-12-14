@@ -24,7 +24,9 @@ type fakeForge struct {
 	head    map[string][2]string         // "org/name" -> sha, message
 	argo    map[string]map[string]any    // name -> app
 	deleted []string
-	built   bool
+	// forgot are applications deleted without cascade.
+	forgot []string
+	built  bool
 	// commits counts the commits repo_change_files made; lastChange is
 	// the last one's body.
 	commits    int
@@ -416,7 +418,9 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 		f.httpTool(t, "argocd.app_list", "/api/v1/applications"),
 		f.tool("argocd.app_delete", func(a map[string]any) (any, error) {
 			if a["cascade"] != true {
-				return nil, fmt.Errorf("not a cascade delete")
+				delete(f.argo, str(a, "name"))
+				f.forgot = append(f.forgot, str(a, "name"))
+				return map[string]any{}, nil
 			}
 			delete(f.argo, str(a, "name"))
 			f.deleted = append(f.deleted, str(a, "name"))

@@ -428,3 +428,31 @@ func TestPruneAppDeletesTheAllowList(t *testing.T) {
 		t.Fatal("another app id's middleware was pruned")
 	}
 }
+
+// StopWorkloads stops what runs in an install's namespace, unlabelled
+// workloads included, and keeps its volumes; a namespace it does not own
+// is left alone.
+func TestStopWorkloadsKeepsVolumes(t *testing.T) {
+	k, typed := appKube(
+		ownedNS("site", idA, nil),
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "app-site"}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "app-site"}},
+		&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "app-site"}},
+	)
+	ctx := context.Background()
+	if err := k.StopWorkloads(ctx, "app-site", idA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := typed.AppsV1().Deployments("app-site").Get(ctx, "web", metav1.GetOptions{}); err == nil {
+		t.Fatal("the Deployment still runs")
+	}
+	if _, err := typed.CoreV1().Services("app-site").Get(ctx, "web", metav1.GetOptions{}); err == nil {
+		t.Fatal("the Service is still there")
+	}
+	if _, err := typed.CoreV1().PersistentVolumeClaims("app-site").Get(ctx, "data", metav1.GetOptions{}); err != nil {
+		t.Fatal("the volume was deleted")
+	}
+	if err := k.StopWorkloads(ctx, "app-site", "b"+idA[1:]); err == nil || !strings.Contains(err.Error(), "leaves it alone") {
+		t.Fatalf("another app's namespace: %v", err)
+	}
+}

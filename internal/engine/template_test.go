@@ -24,6 +24,7 @@ type projectFake struct {
 	*fakeCluster
 	projects map[string]map[string]any
 	deleted  []string
+	stopped  []string
 }
 
 func (p *projectFake) ApplyAppProject(ctx context.Context, appID string, obj map[string]any) error {
@@ -37,6 +38,11 @@ func (p *projectFake) ApplyAppProject(ctx context.Context, appID string, obj map
 
 func (p *projectFake) DeleteAppProject(ctx context.Context, name, appID string) error {
 	p.deleted = append(p.deleted, name)
+	return nil
+}
+
+func (p *projectFake) StopWorkloads(ctx context.Context, ns, appID string) error {
+	p.stopped = append(p.stopped, ns)
 	return nil
 }
 
@@ -290,5 +296,21 @@ func TestTemplateRemove(t *testing.T) {
 	}
 	if len(pf.deleted) != 1 || pf.deleted[0] != "app-acme" || !h.c.purged || h.c.removed[0] != "app-acme/"+appID {
 		t.Fatalf("deleted %v removed %v purged %v", pf.deleted, h.c.removed, h.c.purged)
+	}
+	if len(pf.stopped) != 0 {
+		t.Fatalf("stopped %v with purge: the namespace goes whole", pf.stopped)
+	}
+}
+
+// A removal that keeps the data stops what runs in the namespace, the
+// team's own workloads included; its volumes stay.
+func TestTemplateRemoveKeepingData(t *testing.T) {
+	h, pf, req := templateHarness(t, "website", "acme")
+	req.Action, req.Template, req.Purge = "remove", nil, false
+	if _, err := h.e.RunTemplate(context.Background(), req, templatesfs.FS); err != nil {
+		t.Fatal(err)
+	}
+	if len(pf.stopped) != 1 || pf.stopped[0] != "app-acme" || h.c.purged {
+		t.Fatalf("stopped %v purged %v", pf.stopped, h.c.purged)
 	}
 }

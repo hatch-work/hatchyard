@@ -30,11 +30,12 @@ import (
 )
 
 // ProjectCluster is what a template install needs beyond Cluster: the
-// install's ArgoCD AppProject, through its own closed path. *cluster.Kube
-// is one.
+// install's ArgoCD AppProject, through its own closed path, and stopping
+// what runs in its namespace. *cluster.Kube is one.
 type ProjectCluster interface {
 	ApplyAppProject(ctx context.Context, appID string, obj map[string]any) error
 	DeleteAppProject(ctx context.Context, name, appID string) error
+	StopWorkloads(ctx context.Context, ns, appID string) error
 }
 
 // RunTemplate carries out one template request: add (also how it is run
@@ -78,8 +79,17 @@ func (e *Engine) runTemplate(ctx context.Context, req gateway.InstallRequest, tm
 	}
 	switch req.Action {
 	case "remove":
+		// The gateway removed the install's ArgoCD applications when the
+		// removal went live: with the data (purge) what they deployed
+		// went with them; keeping it, they were only forgotten, and what
+		// they ran is stopped here, its volumes kept.
 		if err := pc.DeleteAppProject(ctx, app.Namespace, app.ID); err != nil {
 			return Result{}, errors.New(r.scrub(err.Error()))
+		}
+		if !req.Purge {
+			if err := pc.StopWorkloads(ctx, app.Namespace, app.ID); err != nil {
+				return Result{}, errors.New(r.scrub(err.Error()))
+			}
 		}
 		return Result{}, e.remove(ctx, r, app, req.Purge)
 	case "add":

@@ -353,6 +353,12 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 	holding = holding && g.callerHeld(ctx) && (r.Kind == "recipe" || r.Kind == "template") && r.App != ""
 	if holding {
 		r.State = model.InstallHeld
+	} else if r.Kind == "template" && r.Action == "remove" && r.App != "" {
+		// Not held (the operator's): the install's ArgoCD applications go
+		// now, as a released removal's do (removeInstallArgoApps).
+		if err := g.removeInstallArgoApps(ctx, r.App, r.Purge); err != nil {
+			return InstallRequest{}, refuse(http.StatusConflict, "%s", sentenceOf(err))
+		}
 	}
 	if err := g.store.InsertInstallRequest(r); err != nil {
 		if errors.Is(err, store.ErrOpenRequest) {
