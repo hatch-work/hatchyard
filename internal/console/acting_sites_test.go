@@ -59,31 +59,37 @@ var actingSites = map[string]string{
 // until it is classed, so none goes out as the operator's by mistake.
 func TestActingSitesAreAllKnown(t *testing.T) {
 	fs := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fs, ".", func(fi os.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}
-	for _, p := range pkgs {
-		for name, f := range p.Files {
-			for _, d := range f.Decls {
-				fd, ok := d.(*ast.FuncDecl)
-				if !ok {
-					continue
-				}
-				ast.Inspect(fd, func(n ast.Node) bool {
-					if c, ok := n.(*ast.CallExpr); ok {
-						if se, ok := c.Fun.(*ast.SelectorExpr); ok && slices.Contains(actingMethods, se.Sel.Name) {
-							site := name[strings.LastIndexAny(name, `/\`)+1:] + " " + fd.Name.Name
-							seen[site] = true
-							if _, ok := actingSites[site]; !ok {
-								t.Errorf("%s calls %s and is not in actingSites: send acting for a person, or class it as the console's own", site, se.Sel.Name)
-							}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fs, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			ast.Inspect(fd, func(n ast.Node) bool {
+				if c, ok := n.(*ast.CallExpr); ok {
+					if se, ok := c.Fun.(*ast.SelectorExpr); ok && slices.Contains(actingMethods, se.Sel.Name) {
+						site := name + " " + fd.Name.Name
+						seen[site] = true
+						if _, ok := actingSites[site]; !ok {
+							t.Errorf("%s calls %s and is not in actingSites: send acting for a person, or class it as the console's own", site, se.Sel.Name)
 						}
 					}
-					return true
-				})
-			}
+				}
+				return true
+			})
 		}
 	}
 	for site := range actingSites {
