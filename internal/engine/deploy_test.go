@@ -43,6 +43,7 @@ type fakeCluster struct {
 	removed      []string
 	purged       bool
 	ensureErr    error
+	nsHeld       string
 	nsAppID      string
 	nothingThere bool
 	kept         map[string]bool
@@ -85,14 +86,14 @@ func (c *fakeCluster) note(s string) {
 	c.mu.Unlock()
 }
 
-func (c *fakeCluster) EnsureAppNamespace(ctx context.Context, ns, appID string, labels map[string]string) error {
+func (c *fakeCluster) EnsureAppNamespace(ctx context.Context, ns, appID string, labels map[string]string) (string, error) {
 	c.note("namespace " + ns)
 	c.nsAppID = appID
 	if c.nsLabels == nil {
 		c.nsLabels = map[string]map[string]string{}
 	}
 	c.nsLabels[ns] = labels
-	return c.ensureErr
+	return c.nsHeld, c.ensureErr
 }
 
 func (c *fakeCluster) Apply(ctx context.Context, ns string, manifests []byte) error {

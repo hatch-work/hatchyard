@@ -30,6 +30,15 @@ func TestExposedPort(t *testing.T) {
 		{"a range: its first", "FROM x\nEXPOSE 8000-8010\n", 8000, ""},
 		{"continued line and comments", "# build\nFROM x\nEXPOSE \\\n  # the web port\n  7000\n", 7000, ""},
 		{"last stage only", "FROM x AS build\nEXPOSE 9999\nFROM y\nEXPOSE 8080\n", 8080, ""},
+		{"inherited from the stage it is built from", "FROM x AS base\nEXPOSE 3000\nFROM base\nCMD [\"srv\"]\n", 3000, ""},
+		{"inherited through two stages, any case", "FROM x AS Base\nEXPOSE 3003\nFROM base AS mid\nRUN true\nFROM MID\n", 3003, ""},
+		{"FROM with a platform", "FROM --platform=linux/amd64 x AS base\nEXPOSE 3002\nFROM base\n", 3002, ""},
+		{"a heredoc body is not instructions", "FROM x\nRUN <<EOF\nEXPOSE 9999\nEOF\nEXPOSE 3000\n", 3000, ""},
+		{"a quoted heredoc with tabs", "FROM x\nRUN <<-'EOT'\n\tEXPOSE 9999\n\tEOT\nEXPOSE 3001\n", 3001, ""},
+		{"two heredocs on a line", "FROM x\nCOPY <<A <<\"B\" /x/\nEXPOSE 1111\nA\nEXPOSE 2222\nB\nEXPOSE 3004\n", 3004, ""},
+		{"empty and comment lines in a continuation", "FROM x\nEXPOSE \\\n\n  # web\n  4000\n", 4000, ""},
+		{"the escape directive", "# escape=`\nFROM x\nEXPOSE `\n  5001\n", 5001, ""},
+		{"an escape directive after a comment is a comment", "# hi\n# escape=`\nFROM x\nEXPOSE `\n  5002\n", 0, "is not a port"},
 		{"only an earlier stage: the default", "FROM x AS build\nEXPOSE 9999\nFROM y\nCMD [\"srv\"]\n", templates.DefaultPort, ""},
 		{"none: the default", "FROM x\nCMD [\"srv\"]\n", templates.DefaultPort, ""},
 		{"only udp: the default", "FROM x\nEXPOSE 5353/udp\n", templates.DefaultPort, ""},
@@ -376,6 +385,26 @@ func TestWorkCarriesTheCodePort(t *testing.T) {
 
 // A copied or uploaded repository gets only Hatchyard's files: never
 // build files, and code without a Dockerfile is refused.
+// FileMap reads exact paths; Misnamed finds a top-level name in another
+// case, the same one every time.
+func TestFileMapExactAndMisnamed(t *testing.T) {
+	m := templates.FileMap{"Dockerfile": []byte("exact"), "dockerfile": []byte("lower"), "DOCKERFILE": []byte("upper"), "sub/dockerfile": nil}
+	for range 20 {
+		if d, _ := m.Read("Dockerfile"); string(d) != "exact" {
+			t.Fatalf("read %q", d)
+		}
+		if n, _ := m.Misnamed("Dockerfile"); n != "DOCKERFILE" {
+			t.Fatalf("misnamed %q", n)
+		}
+	}
+	if ok, _ := (templates.FileMap{"dockerfile": nil}).Has("Dockerfile"); ok {
+		t.Fatal("Has matched another case")
+	}
+	if n, _ := (templates.FileMap{"Dockerfile": nil, "sub/dockerfile": nil}).Misnamed("Dockerfile"); n != "" {
+		t.Fatalf("misnamed %q", n)
+	}
+}
+
 func TestImportFilesOwnDockerfile(t *testing.T) {
 	rs := &templates.RepoStep{Import: "https://github.com/example/app", Files: map[string]string{"deploy/rollout.yaml": "r"}}
 	has := func(paths ...string) func(string) (bool, error) {

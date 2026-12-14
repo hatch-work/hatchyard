@@ -13,6 +13,9 @@ import (
 // for every template.
 const needsDockerfile = "This is an app that runs on a server. Add a Dockerfile that starts it, or ask Hatch to write one."
 
+// needsDockerfileSite is the website's: the same, and where to install it.
+const needsDockerfileSite = needsDockerfile + " Then install it with the app template, which builds your Dockerfile and runs your server."
+
 // toApp is the website's refusal of a server app with its Dockerfile.
 const toApp = "This is an app that runs on a server, not a website: it has package.json with a start script and no build script, and a Dockerfile. Install it with the app template, which builds your Dockerfile and runs your server."
 
@@ -43,7 +46,11 @@ func TestTemplatesInstallRefusesServerUpload(t *testing.T) {
 			{{"path": "go.mod", "content": "module x"}, {"path": "main.go", "content": "package main"}},
 		} {
 			text, isErr := callText(t, ai, TemplatesInstallTool, map[string]any{"template": tmpl, "name": "acme", "files": files})
-			if !isErr || text != needsDockerfile {
+			want := needsDockerfile
+			if tmpl == "website" {
+				want = needsDockerfileSite
+			}
+			if !isErr || text != want {
 				t.Errorf("%s %v: %s", tmpl, files[0]["path"], text)
 			}
 		}
@@ -78,7 +85,7 @@ func TestSitesUploadRefusesServerApp(t *testing.T) {
 	commits := f.commits
 	f.mu.Unlock()
 	pub := publisher(t, h)
-	for files, want := range map[string]string{"plain": needsDockerfile, "docker": toApp} {
+	for files, want := range map[string]string{"plain": needsDockerfileSite, "docker": toApp} {
 		up := nodeAPI()
 		if files == "docker" {
 			up = withDockerfile(up, "FROM x\n")
@@ -101,7 +108,7 @@ func TestTemplatesInstallOwnRepoRefusesServerApp(t *testing.T) {
 	h, f := ownRepoHarness(t)
 	f.sources[ownSite] = fakeSource{files: map[string]string{"server.js": "x", "package.json": `{"dependencies":{"koa":"^2"}}`}}
 	run := installOwn(t, h, map[string]any{"source_repo": ownSite}, runFailed)
-	if run.Detail != needsDockerfile+" Remove this install with apps.remove first." {
+	if run.Detail != needsDockerfileSite+" Remove this install with apps.remove first." {
 		t.Fatalf("run: %+v", run)
 	}
 	f.mu.Lock()

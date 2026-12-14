@@ -10,9 +10,10 @@ and backed up: install the `app-postgres` template instead.
 
 ## What your code needs
 
-- A `Dockerfile` at the top of your code, named `Dockerfile`. Hatchyard
-  builds it as it is: it adds no build files of its own and never looks at
-  your code's language. Code that runs on a server and has no Dockerfile
+- A `Dockerfile` at the top of your code, named `Dockerfile` with a
+  capital D (a `dockerfile` is refused, with a request to rename it).
+  Hatchyard builds it as it is: it adds no build files of its own and
+  never looks at your code's language. Code that runs on a server and has no Dockerfile
   is refused: "This is an app that runs on a server. Add a Dockerfile that
   starts it, or ask Hatch to write one."
 - One server. One Dockerfile is one service. A database or another service
@@ -24,12 +25,16 @@ and backed up: install the `app-postgres` template instead.
   EXPOSEs, such as `EXPOSE 3000`; else on 8080. Hatchyard sets `PORT` to
   that port, so a server that listens on `PORT` just works. A port written
   with a variable (`EXPOSE $PORT`) is not known before the build, so give
-  the `port` input then. Hatchyard checks that
-  the port takes a connection before it sends visitors to a new release.
+  the `port` input then. Hatchyard checks that the port takes a
+  connection before it sends visitors to a new release.
 - Nothing that needs root. The app always runs as user 10001, with no
-  extra privileges; a Dockerfile that switches to `USER root` is refused.
-  Write files under `/tmp`, or in folders your Dockerfile gives to user
-  10001: files the image keeps for root can be read, not changed.
+  extra privileges: its pod says so (`runAsUser: 10001`, `runAsNonRoot`),
+  and the install's space on the server refuses any pod that would run as
+  root, whatever the image or your `deploy/` files say. A Dockerfile that
+  switches to `USER root` is refused as advice, before the build: an image
+  written for root usually fails when it starts as another user. Write
+  files under `/tmp`, or in folders your Dockerfile gives to user 10001:
+  files the image keeps for root can be read, not changed.
 
 ## Where the code comes from
 

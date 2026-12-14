@@ -84,12 +84,12 @@ func pipelineFile(built []Component) string {
 	b.WriteString("# Written by Hatchyard for this template: what a push builds.\non_push: build+scan+deploy\n")
 	if len(built) == 1 {
 		c := built[0]
-		fmt.Fprintf(&b, "dockerfile: %s\ncontext: %s\n", orDefault(c.Build.Dockerfile, "Dockerfile"), orDefault(c.Build.Context, "."))
+		fmt.Fprintf(&b, "dockerfile: %s\ncontext: %s\n", orDefault(c.Build.Dockerfile, DockerfileName), orDefault(c.Build.Context, "."))
 		return b.String()
 	}
 	b.WriteString("components:\n")
 	for _, c := range built {
-		fmt.Fprintf(&b, "  - name: %s\n    dockerfile: %s\n    context: %s\n", c.Name, orDefault(c.Build.Dockerfile, "Dockerfile"), orDefault(c.Build.Context, "."))
+		fmt.Fprintf(&b, "  - name: %s\n    dockerfile: %s\n    context: %s\n", c.Name, orDefault(c.Build.Dockerfile, DockerfileName), orDefault(c.Build.Context, "."))
 	}
 	return b.String()
 }

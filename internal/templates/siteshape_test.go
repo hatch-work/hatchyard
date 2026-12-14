@@ -80,7 +80,7 @@ func TestRefuseCode(t *testing.T) {
 		code templates.FileMap
 		want string // "" for taken
 	}{
-		{"website: server app without a Dockerfile", site, api, needs},
+		{"website: server app without a Dockerfile", site, api, needs + " Then install it with the app template, which builds your Dockerfile and runs your server."},
 		{"app: server app without a Dockerfile", app, api, needs},
 		{"app-postgres: server app without a Dockerfile", appDB, api, needs},
 		{"website: python without a Dockerfile", site, templates.FileMap{"app.py": nil}, needs},
@@ -88,7 +88,12 @@ func TestRefuseCode(t *testing.T) {
 		{"website: site", site, templates.FileMap{"index.html": nil}, ""},
 		{"website: site with its own Dockerfile", site, templates.FileMap{"index.html": nil, "Dockerfile": []byte("FROM x")}, ""},
 		{"app: server app with a Dockerfile", app, apiDocker, ""},
-		{"app: dockerfile in lower case", app, templates.FileMap{"dockerfile": []byte("FROM x\nEXPOSE 8080\n"), "go.mod": nil}, ""},
+		{"app: dockerfile in lower case", app, templates.FileMap{"dockerfile": []byte("FROM x\nEXPOSE 8080\n"), "go.mod": nil}, "Rename dockerfile to Dockerfile, with a capital D."},
+		{"website: DockerFile in another case", site, templates.FileMap{"DockerFile": []byte("FROM x"), "index.html": nil}, "Rename DockerFile to Dockerfile, with a capital D."},
+		{"app: a dockerfile in a folder is not it", app, templates.FileMap{"Dockerfile": []byte("FROM x\n"), "docs/dockerfile": nil, "go.mod": nil}, ""},
+		{"app: USER 00", app, withDockerfile(api, "FROM x\nUSER 00\n"), "Your Dockerfile switches to USER 00"},
+		{"app: root inherited from the stage it is built from", app, withDockerfile(api, "FROM x AS base\nUSER root\nFROM base\nCMD [\"srv\"]\n"), "USER root"},
+		{"app: a line too long", app, withDockerfile(api, "FROM x\nRUN "+strings.Repeat("a", templates.MaxDockerfileLine)+"\n"), "Line 2 of your Dockerfile is longer than 64 KiB"},
 		{"app: no Dockerfile at all", app, templates.FileMap{"index.html": nil}, noDocker},
 		{"app: USER root", app, withDockerfile(api, "FROM x\nUSER root\nEXPOSE 3000\n"), "Your Dockerfile switches to USER root, but apps here never run as root: they run as user 10001, with no extra privileges."},
 		{"app: USER 0:0 in the last stage", app, withDockerfile(api, "FROM x AS b\nUSER 1000\nFROM y\nUSER 0:0\n"), "USER 0:0"},

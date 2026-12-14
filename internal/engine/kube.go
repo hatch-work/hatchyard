@@ -179,7 +179,7 @@ func (e *Engine) placeKube(ctx context.Context, r *run, p placement) (_ Result, 
 		topNode.objects = kept
 	}
 	r.logf("Preparing namespace %s…", app.Namespace)
-	if err := e.Cluster.EnsureAppNamespace(ctx, app.Namespace, app.ID, nsLabels); err != nil {
+	if _, err := e.Cluster.EnsureAppNamespace(ctx, app.Namespace, app.ID, nsLabels); err != nil {
 		return Result{}, err
 	}
 	e.report(ctx, r, app.ID, gateway.AppStatus{State: "installing", Message: "namespace ready", Placed: true})

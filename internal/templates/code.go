@@ -8,8 +8,6 @@ package templates
 // language, and builds the Dockerfile as it is.
 
 import (
-	"bufio"
-	"bytes"
 	"fmt"
 	"path"
 	"strconv"
@@ -49,6 +47,12 @@ const (
 	// NeedsDockerfileText refuses code that runs on a server and has no
 	// Dockerfile, for every template.
 	NeedsDockerfileText = "This is an app that runs on a server. Add a Dockerfile that starts it, or ask Hatch to write one."
+	// thenServerText follows NeedsDockerfileText for a template that
+	// serves a website as files: where the app goes once it has one.
+	thenServerText = " Then install it with the %s template, which builds your Dockerfile and runs your server."
+	// renameDockerfileText refuses a Dockerfile whose name is in another
+	// case: builds look for Dockerfile exactly.
+	renameDockerfileText = "Rename %s to " + DockerfileName + ", with a capital D."
 	// noDockerfileText refuses code without a Dockerfile for a template
 	// that builds the team's own (source.own_dockerfile).
 	noDockerfileText = "The %s template builds the Dockerfile at the top of your code, and there is none. Add a Dockerfile that starts your server, or ask Hatch to write one."
@@ -58,11 +62,17 @@ const (
 	// needsCodeText refuses an install of a source.own_dockerfile
 	// template that brings no code.
 	needsCodeText = "The %s template builds your own code: send its files, or give %s, the https address of its public Git repository."
-	// rootUserText refuses a Dockerfile that switches to root.
+	// rootUserText refuses a Dockerfile that switches to root. The pod's
+	// runAsUser is what keeps the app from running as root; this tells
+	// the team before the build that their image expects it.
 	rootUserText = "Your Dockerfile switches to USER %s, but apps here never run as root: they run as %s, with no extra privileges. Remove that line, and keep what your server writes under /tmp or in folders that user owns."
 	// portInputText ends a refusal of a port that is not known, for a
 	// template that takes the port as an input.
 	portInputText = " or give the input %s"
+	// The refusals of an EXPOSE.
+	exposeVariableText = "Your Dockerfile's EXPOSE %s uses a variable, so the port is not known before the build. Write the port as a number, such as EXPOSE %d%s."
+	exposeNotPortText  = "Your Dockerfile's EXPOSE %s is not a port: write a number from %d to %d, such as EXPOSE %d%s."
+	exposeLowText      = "Your Dockerfile EXPOSEs port %d, but apps here never run as root, and only root can listen below %d. Make your server listen on a port from %d up, such as %d, and EXPOSE that port."
 )
 
 // portInputHint is what to add to a port refusal when the template takes
@@ -74,64 +84,19 @@ func portInputHint(input string) string {
 	return fmt.Sprintf(portInputText, input)
 }
 
-// dockerLine is one instruction of a Dockerfile: its upper-case command,
-// its arguments and its first line.
-type dockerLine struct {
-	line int
-	cmd  string
-	args []string
-}
-
-// finalStage is the instructions of the Dockerfile's last stage, the one
-// the build makes the image of, with continued lines joined.
-func finalStage(data []byte) []dockerLine {
-	var out []dockerLine
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 64<<10), MaxFile)
-	n, start := 0, 0
-	var cur strings.Builder
-	flush := func() {
-		f := strings.Fields(cur.String())
-		cur.Reset()
-		if len(f) == 0 {
-			return
-		}
-		cmd := strings.ToUpper(f[0])
-		if cmd == "FROM" {
-			out = out[:0]
-		}
-		out = append(out, dockerLine{line: start, cmd: cmd, args: f[1:]})
-	}
-	for sc.Scan() {
-		n++
-		text := strings.TrimSpace(sc.Text())
-		if cur.Len() == 0 {
-			if text == "" || strings.HasPrefix(text, "#") {
-				continue
-			}
-			start = n
-		} else if strings.HasPrefix(text, "#") {
-			continue // a comment inside a continued instruction
-		}
-		if body, more := strings.CutSuffix(text, "\\"); more {
-			cur.WriteString(body + " ")
-			continue
-		}
-		cur.WriteString(text)
-		flush()
-	}
-	flush()
-	return out
-}
-
-// ExposedPort is the first TCP port the Dockerfile's last stage EXPOSEs,
-// DefaultPort when it EXPOSEs none (or only UDP ports), or a plain
-// refusal of an EXPOSE that cannot be read before the build (a variable,
-// not a number) or of a port below MinPort. input, when not empty, is the
-// input that can give the port instead, named in the refusal.
+// ExposedPort is the first TCP port the image the Dockerfile builds
+// EXPOSEs (its last stage, after the stage it is built FROM), DefaultPort
+// when it EXPOSEs none (or only UDP ports), or a plain refusal of an
+// EXPOSE that cannot be read before the build (a variable, not a number)
+// or of a port below MinPort. input, when not empty, is the input that
+// can give the port instead, named in the refusal.
 func ExposedPort(dockerfile []byte, input string) (int, error) {
 	hint := portInputHint(input)
-	for _, in := range finalStage(dockerfile) {
+	lines, err := finalStage(dockerfile)
+	if err != nil {
+		return 0, err
+	}
+	for _, in := range lines {
 		if in.cmd != "EXPOSE" {
 			continue
 		}
@@ -141,18 +106,15 @@ func ExposedPort(dockerfile []byte, input string) (int, error) {
 				continue
 			}
 			if strings.Contains(a, "$") {
-				return 0, refuseCode("Your Dockerfile's EXPOSE %s uses a variable, so the port is not known before the build. Write the port as a number, such as EXPOSE 8080%s.", a, hint)
-			}
-			if proto != "" && !strings.EqualFold(proto, "tcp") {
-				return 0, refuseCode("Your Dockerfile's EXPOSE %s is not a port: write a number, such as EXPOSE 8080%s.", a, hint)
+				return 0, refuseCode(exposeVariableText, a, DefaultPort, hint)
 			}
 			first, _, _ := strings.Cut(port, "-") // a range: its first port
 			p, err := strconv.Atoi(first)
 			switch {
-			case err != nil || p < 1 || p > MaxPort:
-				return 0, refuseCode("Your Dockerfile's EXPOSE %s is not a port: write a number from %d to %d, such as EXPOSE 8080%s.", a, MinPort, MaxPort, hint)
+			case err != nil || p < 1 || p > MaxPort || proto != "" && !strings.EqualFold(proto, "tcp"):
+				return 0, refuseCode(exposeNotPortText, a, MinPort, MaxPort, DefaultPort, hint)
 			case p < MinPort:
-				return 0, refuseCode("Your Dockerfile EXPOSEs port %d, but apps here never run as root, and only root can listen below %d. Make your server listen on a port from %d up, such as 8080, and EXPOSE that port.", p, MinPort, MinPort)
+				return 0, refuseCode(exposeLowText, p, MinPort, MinPort, DefaultPort)
 			}
 			return p, nil
 		}
@@ -160,21 +122,26 @@ func ExposedPort(dockerfile []byte, input string) (int, error) {
 	return DefaultPort, nil
 }
 
-// RootUser is the user the Dockerfile's last stage ends with when it is
-// root (root or 0, with or without a group), "" otherwise. A user given
-// by a variable cannot be told and is not reported.
-func RootUser(dockerfile []byte) string {
+// RootUser is the user the image the Dockerfile builds ends with when it
+// is root (root, or uid 0 written any way: 0, 00), with or without a
+// group; "" otherwise. A user given by a variable cannot be told and is
+// not reported.
+func RootUser(dockerfile []byte) (string, error) {
+	lines, err := finalStage(dockerfile)
+	if err != nil {
+		return "", err
+	}
 	user := ""
-	for _, in := range finalStage(dockerfile) {
+	for _, in := range lines {
 		if in.cmd == "USER" && len(in.args) > 0 {
 			user = in.args[0]
 		}
 	}
 	name, _, _ := strings.Cut(user, ":")
-	if name == "root" || name == "0" {
-		return user
+	if uid, err := strconv.ParseUint(name, 10, 64); name == "root" || err == nil && uid == 0 {
+		return user, nil
 	}
-	return ""
+	return "", nil
 }
 
 // InputPort reads a port given as the input name.
@@ -225,6 +192,9 @@ func (t *Template) CodePorts(r RepoFiles, inputs map[string]string) (map[string]
 			return nil, err
 		}
 		if !ok {
+			if err := refuseMisnamed(r); err != nil {
+				return nil, err
+			}
 			return nil, refuseCode(noDockerfileText, t.Name)
 		}
 		data, err := r.Read(df)
@@ -302,19 +272,26 @@ func (t *Template) NeedsCode() error {
 // for a template that takes it (TakesOwnRepo), with what to do; nil for
 // code it takes and for every other template:
 //
+//   - a Dockerfile named in another case (dockerfile), for every template:
+//     builds look for Dockerfile exactly;
 //   - code that runs on a server (ServerShape) without a Dockerfile, for
-//     every template: NeedsDockerfileText;
+//     every template: NeedsDockerfileText, and for a template that serves
+//     a website as files, where to install it once it has one;
 //   - code without a Dockerfile, for a template that builds the team's own
 //     (source.own_dockerfile);
 //   - a server app with its Dockerfile, for a template that serves a
 //     website as files (source.static_site): its server_template runs it;
 //   - a Dockerfile that switches to root, for a template that builds the
-//     team's own: the app never runs as root.
+//     team's own: the pod runs as its own user whatever the image says
+//     (run.user, runAsNonRoot), so this tells the team before the build.
 //
 // Errors other than a CodeRefusal are the code's reads that failed.
 func (t *Template) RefuseCode(r RepoFiles) error {
 	if !t.TakesOwnRepo() {
 		return nil
+	}
+	if err := refuseMisnamed(r); err != nil {
+		return err
 	}
 	hasDockerfile, err := r.Has(DockerfileName)
 	if err != nil {
@@ -324,13 +301,16 @@ func (t *Template) RefuseCode(r RepoFiles) error {
 	if err != nil {
 		return err
 	}
+	site := t.Source.StaticSite
 	switch {
+	case found != "" && !hasDockerfile && site != nil:
+		return refuseCode(NeedsDockerfileText+thenServerText, site.ServerTemplate)
 	case found != "" && !hasDockerfile:
 		return &CodeRefusal{Msg: NeedsDockerfileText}
 	case t.OwnDockerfile() && !hasDockerfile:
 		return refuseCode(noDockerfileText, t.Name)
-	case t.Source.StaticSite != nil && found != "":
-		return refuseCode(serverNotSiteText, found, t.Source.StaticSite.ServerTemplate)
+	case site != nil && found != "":
+		return refuseCode(serverNotSiteText, found, site.ServerTemplate)
 	}
 	if !t.OwnDockerfile() {
 		return nil
@@ -348,7 +328,11 @@ func (t *Template) RefuseCode(r RepoFiles) error {
 		if err != nil {
 			return err
 		}
-		if u := RootUser(data); u != "" {
+		u, err := RootUser(data)
+		if err != nil {
+			return err
+		}
+		if u != "" {
 			uid := "a user that is not root"
 			if c.Run != nil && c.Run.User != nil {
 				uid = "user " + strconv.FormatInt(*c.Run.User, 10)
@@ -357,4 +341,13 @@ func (t *Template) RefuseCode(r RepoFiles) error {
 		}
 	}
 	return nil
+}
+
+// refuseMisnamed refuses a top-level Dockerfile named in another case.
+func refuseMisnamed(r RepoFiles) error {
+	n, err := r.Misnamed(DockerfileName)
+	if err != nil || n == "" {
+		return err
+	}
+	return refuseCode(renameDockerfileText, n)
 }

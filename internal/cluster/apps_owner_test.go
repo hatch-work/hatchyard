@@ -39,7 +39,7 @@ func owned(name, id string) metav1.ObjectMeta {
 func TestEnsureAppNamespaceCreatesWithLabels(t *testing.T) {
 	k, typed := appKube()
 	ctx := context.Background()
-	if err := k.EnsureAppNamespace(ctx, "app-status", idA, appLabels("status")); err != nil {
+	if _, err := k.EnsureAppNamespace(ctx, "app-status", idA, appLabels("status")); err != nil {
 		t.Fatal(err)
 	}
 	ns, err := typed.CoreV1().Namespaces().Get(ctx, "app-status", metav1.GetOptions{})
@@ -47,7 +47,7 @@ func TestEnsureAppNamespaceCreatesWithLabels(t *testing.T) {
 		ns.Labels[AppLabel] != "status" || ns.Labels[AppIDLabel] != idA {
 		t.Fatalf("namespace %+v %v", ns.Labels, err)
 	}
-	if err := k.EnsureAppNamespace(ctx, "app-status", idA, appLabels("status")); err != nil {
+	if _, err := k.EnsureAppNamespace(ctx, "app-status", idA, appLabels("status")); err != nil {
 		t.Fatalf("again: %v", err)
 	}
 }
@@ -75,7 +75,7 @@ func TestEnsureAppNamespaceIsAClosedException(t *testing.T) {
 		{"app-x", idA, sneakyID, "from the app id only"},
 		{"app-taken", idA, appLabels("taken"), "not app taken's"},
 	} {
-		err := k.EnsureAppNamespace(ctx, tc.ns, tc.id, tc.labels)
+		_, err := k.EnsureAppNamespace(ctx, tc.ns, tc.id, tc.labels)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s %v: err %v, want %q", tc.ns, tc.labels, err, tc.want)
 		}
@@ -85,7 +85,7 @@ func TestEnsureAppNamespaceIsAClosedException(t *testing.T) {
 func TestEnsureAppNamespaceNeverLowersAndClearsRetention(t *testing.T) {
 	k, typed := appKube(ownedNS("status", idA, map[string]string{"pod-security.kubernetes.io/enforce": "restricted", DataKeptLabel: "true", DeleteAfterLabel: "2026-12-01"}))
 	ctx := context.Background()
-	if err := k.EnsureAppNamespace(ctx, "app-status", idA, appLabels("status")); err != nil {
+	if _, err := k.EnsureAppNamespace(ctx, "app-status", idA, appLabels("status")); err != nil {
 		t.Fatal(err)
 	}
 	ns, _ := typed.CoreV1().Namespaces().Get(ctx, "app-status", metav1.GetOptions{})
@@ -100,6 +100,65 @@ func TestEnsureAppNamespaceNeverLowersAndClearsRetention(t *testing.T) {
 	}
 }
 
+// An existing namespace goes to enforce restricted only when every pod
+// running there meets it; otherwise it keeps baseline, warn and audit go
+// to restricted, and the answer says which pod holds it. Finished pods
+// do not count.
+func TestEnsureAppNamespaceRaisesToRestrictedOnlyWhenPodsMeetIt(t *testing.T) {
+	restricted := appLabels("status")
+	restricted["pod-security.kubernetes.io/enforce"] = "restricted"
+	good := corev1.PodSpec{
+		SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: ptrTo(true), SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+		Containers: []corev1.Container{{Name: "web", Image: "x", SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: ptrTo(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}}},
+	}
+	bad := corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "x"}}}
+	pod := func(name string, spec corev1.PodSpec, phase corev1.PodPhase) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "app-status"}, Spec: spec, Status: corev1.PodStatus{Phase: phase}}
+	}
+	cases := []struct {
+		name    string
+		pods    []runtime.Object
+		enforce string
+	}{
+		{"no pods", nil, "restricted"},
+		{"restricted pods", []runtime.Object{pod("web-1", good, corev1.PodRunning)}, "restricted"},
+		{"a finished pod that is not", []runtime.Object{pod("web-1", good, corev1.PodRunning), pod("job-1", bad, corev1.PodSucceeded)}, "restricted"},
+		{"a running pod that is not", []runtime.Object{pod("web-1", good, corev1.PodRunning), pod("web-2", bad, corev1.PodRunning)}, "baseline"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			k, typed := appKube(append([]runtime.Object{ownedNS("status", idA, nil)}, c.pods...)...)
+			ctx := context.Background()
+			held, err := k.EnsureAppNamespace(ctx, "app-status", idA, restricted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ns, _ := typed.CoreV1().Namespaces().Get(ctx, "app-status", metav1.GetOptions{})
+			l := ns.Labels
+			if l["pod-security.kubernetes.io/enforce"] != c.enforce || l["pod-security.kubernetes.io/warn"] != "restricted" || l["pod-security.kubernetes.io/audit"] != "restricted" {
+				t.Fatalf("labels %v", l)
+			}
+			switch {
+			case c.enforce == "restricted" && held != "":
+				t.Fatalf("held: %s", held)
+			case c.enforce == "baseline" && (!strings.Contains(held, "pod web-2: ") || !strings.Contains(held, "container web must set securityContext.runAsNonRoot: true") || strings.Contains(held, "web-1")):
+				t.Fatalf("held: %s", held)
+			}
+		})
+	}
+	// A new namespace is made restricted at once.
+	k, typed := appKube()
+	if held, err := k.EnsureAppNamespace(context.Background(), "app-status", idA, restricted); err != nil || held != "" {
+		t.Fatalf("new: %q %v", held, err)
+	}
+	if ns, _ := typed.CoreV1().Namespaces().Get(context.Background(), "app-status", metav1.GetOptions{}); ns.Labels["pod-security.kubernetes.io/enforce"] != "restricted" {
+		t.Fatalf("new labels %v", ns.Labels)
+	}
+}
+
+func ptrTo[T any](v T) *T { return &v }
+
 func TestANewAppNeverAdoptsAnOldOnesData(t *testing.T) {
 	// The data-kept mark, and the legacy delete-after mark of a server
 	// upgraded from an older version.
@@ -110,7 +169,7 @@ func TestANewAppNeverAdoptsAnOldOnesData(t *testing.T) {
 		}
 		k, typed := appKube(ownedNS("status", idA, mark), &corev1.PersistentVolumeClaim{ObjectMeta: pvcMeta})
 		ctx := context.Background()
-		err := k.EnsureAppNamespace(ctx, "app-status", idB, appLabels("status"))
+		_, err := k.EnsureAppNamespace(ctx, "app-status", idB, appLabels("status"))
 		if err == nil || !strings.Contains(err.Error(), "its data is kept") || !strings.Contains(err.Error(), "purge") || strings.Contains(err.Error(), "2026") {
 			t.Fatalf("%v: err %v", mark, err)
 		}
@@ -144,7 +203,7 @@ func TestANewAppNeverAdoptsAnOldOnesData(t *testing.T) {
 // kept mark) is refused too, with the same way out.
 func TestANewAppIsRefusedAnEarlierAppsNamespace(t *testing.T) {
 	k, _ := appKube(ownedNS("status", idA, nil))
-	err := k.EnsureAppNamespace(context.Background(), "app-status", idB, appLabels("status"))
+	_, err := k.EnsureAppNamespace(context.Background(), "app-status", idB, appLabels("status"))
 	if err == nil || !strings.Contains(err.Error(), "taken by an earlier app named status") || !strings.Contains(err.Error(), "purge") {
 		t.Fatalf("err %v", err)
 	}

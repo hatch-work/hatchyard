@@ -564,7 +564,10 @@ func TestPublishWarnsWhenTheSettingsLineGoes(t *testing.T) {
 	if _, err := h.c.PatchAppEnv(ctx, h.id, "", model.EnvPatch{Set: map[string]model.EnvChange{"SITE_TITLE": {Value: strp("Acme")}}}); err != nil {
 		t.Fatal(err)
 	}
-	bare := "apiVersion: argoproj.io/v1alpha1\nkind: Rollout\nmetadata:\n  name: acme\nspec:\n  template:\n    spec:\n      containers:\n        - name: web\n          image: x\n"
+	bare := "apiVersion: argoproj.io/v1alpha1\nkind: Rollout\nmetadata:\n  name: acme\nspec:\n  template:\n    spec:\n" +
+		"      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }\n" +
+		"      containers:\n        - name: web\n          image: x\n" +
+		"          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }\n"
 	pub := publisher(t, h.appsHarness)
 	ans, text, isErr := publish(t, pub, map[string]any{"name": "acme", "files": map[string]any{"deploy/rollout.yaml": bare}})
 	if isErr || len(ans.Warnings) != 1 || !strings.Contains(ans.Warnings[0], "web-vars") || !strings.Contains(ans.Message, "Add it under Environment") {

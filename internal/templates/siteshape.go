@@ -16,6 +16,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"slices"
+	"strings"
 )
 
 // SiteBuildScript is the starter's script that makes the folder a website
@@ -93,10 +95,13 @@ func ServerMarkerFiles() []string {
 }
 
 // RepoFiles is what the shape check reads of a repository: whether a file
-// is there, and a file's content (asked only for a file that is there).
+// is there, and a file's content (asked only for a file that is there),
+// both by its exact path; and Misnamed, the top-level file whose name is
+// name in another case ("dockerfile" for Dockerfile), "" when none is.
 type RepoFiles interface {
 	Has(path string) (bool, error)
 	Read(path string) ([]byte, error)
+	Misnamed(name string) (string, error)
 }
 
 // ServerShape answers what makes the repository look like an app that
@@ -156,31 +161,27 @@ func joinAll(dirs []string, name string) []string {
 // FileMap is RepoFiles over files in memory, by path.
 type FileMap map[string][]byte
 
-// Has reports whether p is in the map; the Dockerfile in any case
-// (IsDockerfile), as everywhere else.
+// Has reports whether p is in the map, by its exact path.
 func (m FileMap) Has(p string) (bool, error) {
-	if _, ok := m[p]; ok {
-		return true, nil
-	}
-	if IsDockerfile(p) {
-		for k := range m {
-			if IsDockerfile(k) {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+	_, ok := m[p]
+	return ok, nil
 }
 
-// Read is p's content; the Dockerfile's in any case, as Has finds it.
-func (m FileMap) Read(p string) ([]byte, error) {
-	if d, ok := m[p]; ok || !IsDockerfile(p) {
-		return d, nil
-	}
-	for k, d := range m {
-		if IsDockerfile(k) {
-			return d, nil
+// Read is p's content, by its exact path.
+func (m FileMap) Read(p string) ([]byte, error) { return m[p], nil }
+
+// Misnamed is the first top-level path, in order, that is name in another
+// case; "" when there is none.
+func (m FileMap) Misnamed(name string) (string, error) {
+	var out []string
+	for k := range m {
+		if k != name && !strings.Contains(k, "/") && strings.EqualFold(k, name) {
+			out = append(out, k)
 		}
 	}
-	return nil, nil
+	slices.Sort(out)
+	if len(out) == 0 {
+		return "", nil
+	}
+	return out[0], nil
 }

@@ -508,10 +508,18 @@ connected through settings the console shows.
   after the install starts, so its EXPOSE cannot be read: with it `port` is
   needed. Hatchyard checks that the port takes a connection before a new
   release gets visitors.
-- **Never root.** The app runs as user 10001 with no extra privileges,
-  whatever the Dockerfile's `USER`; a Dockerfile that switches to
-  `USER root` (or `USER 0`) is refused with what to change. It writes under
-  `/tmp`, or in folders its Dockerfile gives to that user.
+- **Never root.** The app's pod runs as user 10001 with no extra
+  privileges (`runAsUser`, `runAsNonRoot`), whatever the Dockerfile's
+  `USER`, and the install's namespace enforces Kubernetes' restricted pod
+  security, so no pod there runs as root, including one from the team's
+  own `deploy/` files: a `deploy/` file whose pod lacks a setting is
+  refused before anything is committed, naming the setting. A Dockerfile
+  that switches to `USER root` (or `USER 0`) is refused as advice, before
+  the build. It writes under `/tmp`, or in folders its Dockerfile gives to
+  that user.
+- **The name.** The file is `Dockerfile`, with a capital D, at the top of
+  the code. A `dockerfile` in another case is refused, for every template
+  that takes code: "Rename dockerfile to Dockerfile, with a capital D."
 - **Settings.** The app reads its settings from its environment. The
   team's own variables go on the app's Environment page in the console or
   through `env.set`; a restart loads them. Hatchyard sets `PORT` and

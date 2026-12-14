@@ -2,14 +2,19 @@ package engine
 
 import (
 	"context"
+	"io/fs"
+	"path"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 
 	recipesfs "github.com/hatch-work/hatchyard/recipes"
 	templatesfs "github.com/hatch-work/hatchyard/templates"
 
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/podsecurity"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
@@ -39,6 +44,15 @@ const titleValue = "The guest book of Acme"
 
 func templateHarness(t *testing.T, tmpl, name string) (harness, *projectFake, gateway.InstallRequest) {
 	t.Helper()
+	h, pf, req, _ := templateHarnessPlan(t, tmpl, name)
+	return h, pf, req
+}
+
+// templateHarnessPlan is templateHarness with the plan too. A template
+// that builds the team's own Dockerfile is planned as from an upload, on
+// the default port.
+func templateHarnessPlan(t *testing.T, tmpl, name string) (harness, *projectFake, gateway.InstallRequest, *templates.Plan) {
+	t.Helper()
 	app := gateway.App{ID: appID, Name: name, Template: tmpl, Namespace: "app-" + name, State: "new", Config: map[string]string{}}
 	h := newHarness(t, app)
 	h.g.secrets = gateway.AppSecrets{HashKey: "private-hash-key-of-the-install", Creds: map[string]map[string]string{
@@ -53,7 +67,14 @@ func templateHarness(t *testing.T, tmpl, name string) (harness, *projectFake, ga
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := ts[tmpl].Plan(templates.PlanInput{Name: name, Domain: "example.com", Installed: []string{"gitea", "jenkins", "argocd", "rollouts"}, Catalog: all})
+	in := templates.PlanInput{Name: name, Domain: "example.com", Installed: []string{"gitea", "jenkins", "argocd", "rollouts"}, Catalog: all}
+	if tm := ts[tmpl]; tm.OwnDockerfile() {
+		in.Upload, in.Ports = true, map[string]int{}
+		for _, c := range tm.BuiltComponents() {
+			in.Ports[c.Name] = templates.DefaultPort
+		}
+	}
+	p, err := ts[tmpl].Plan(in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +82,84 @@ func templateHarness(t *testing.T, tmpl, name string) (harness, *projectFake, ga
 	if err != nil {
 		t.Fatal(err)
 	}
-	return h, pf, gateway.InstallRequest{ID: "r1", Kind: "template", Action: "add", App: appID, Template: w}
+	return h, pf, gateway.InstallRequest{ID: "r1", Kind: "template", Action: "add", App: appID, Template: w}, p
+}
+
+// A namespace held at baseline (a running pod does not meet restricted)
+// is logged, and the install goes on.
+func TestTemplateInstallLogsAHeldNamespace(t *testing.T) {
+	h, _, req := templateHarness(t, "website", "acme")
+	h.c.nsHeld = "namespace app-acme keeps pod security baseline enforced"
+	if _, err := h.e.RunTemplate(context.Background(), req, templatesfs.FS); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !strings.Contains(h.logs.String(), h.c.nsHeld) {
+		t.Fatalf("logs:\n%s", h.logs)
+	}
+}
+
+// Every pod a template install runs meets pod security restricted, which
+// its namespace enforces: the building blocks it pulls in, their setup
+// jobs, and the deploy files Hatchyard writes for its built components.
+func TestTemplatePodsAreRestricted(t *testing.T) {
+	names, err := fs.Glob(templatesfs.FS, "*/template.yaml")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("templates: %v", err)
+	}
+	all, err := recipes.LoadAll(recipesfs.FS, recipes.BuiltinTypes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, err := templates.LoadShipped(templatesfs.FS, all, recipes.BuiltinTypes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range names {
+		tmpl := path.Dir(f)
+		if ts[tmpl].KindName() != templates.KindTemplate {
+			continue // an app stack: each of its apps installs as an app, in its own namespace
+		}
+		t.Run(tmpl, func(t *testing.T) {
+			h, _, req, p := templateHarnessPlan(t, tmpl, "acme")
+			if _, err := h.e.RunTemplate(context.Background(), req, templatesfs.FS); err != nil {
+				t.Fatalf("run: %v\nlogs:\n%s", err, h.logs)
+			}
+			if l := h.c.nsLabels["app-acme"]; l["pod-security.kubernetes.io/enforce"] != podsecurity.RestrictedLevel {
+				t.Fatalf("namespace labels %v", l)
+			}
+			pods := 0
+			check := func(where string, d map[string]any) {
+				spec := podsecurity.PodSpec(d)
+				if spec == nil {
+					return
+				}
+				pods++
+				for _, msg := range podsecurity.Restricted(spec) {
+					t.Errorf("%s %v: %s", where, podsecurity.Nested(d, "metadata", "name"), msg)
+				}
+			}
+			for _, a := range h.c.applies {
+				for _, d := range a.docs {
+					check("applied", d)
+				}
+			}
+			for _, s := range p.Steps {
+				if s.Repo == nil {
+					continue
+				}
+				for name, body := range s.Repo.Files {
+					var d map[string]any
+					if err := yaml.Unmarshal([]byte(body), &d); err != nil {
+						continue // kustomization and other files that are not one object
+					}
+					check(name, d)
+				}
+			}
+			if pods == 0 {
+				t.Fatal("no pods checked")
+			}
+		})
+	}
 }
 
 func TestTemplateInstallOnTheBox(t *testing.T) {
@@ -78,7 +176,7 @@ func TestTemplateInstallOnTheBox(t *testing.T) {
 	if h.c.calls[0] != "namespace app-guests" || h.c.nsAppID != appID {
 		t.Fatalf("calls %v", h.c.calls)
 	}
-	if l := h.c.nsLabels["app-guests"]; l["pod-security.kubernetes.io/enforce"] != "baseline" || l["hatchyard.dev/app"] != "guests" {
+	if l := h.c.nsLabels["app-guests"]; l["pod-security.kubernetes.io/enforce"] != "restricted" || l["hatchyard.dev/app"] != "guests" {
 		t.Fatalf("namespace labels %v", l)
 	}
 	proj := pf.projects["app-guests"]

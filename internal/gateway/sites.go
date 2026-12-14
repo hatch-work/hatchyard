@@ -29,7 +29,8 @@ package gateway
 // through it. A contributor never gets it (console/mcp_scope.go). Files
 // under deploy/ are checked as ArgoCD's project checks them: an Ingress,
 // or any kind the install may not deploy, is refused before anything is
-// committed. Hatchyard owns the public addresses.
+// committed. Hatchyard owns the public addresses. A pod in them must meet
+// pod security restricted, which the install's namespace enforces.
 
 import (
 	"bytes"
@@ -50,6 +51,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/hatch-work/hatchyard/internal/podsecurity"
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
@@ -117,7 +119,7 @@ func sitesPublishTool(g *Gateway) Tool {
 			"name is the install's name: find it with apps.list or hatchyard.where, do not guess it. " +
 			"files maps a path in the repository (such as index.html) to its new content: text as a string, or {\"base64\": \"...\"} for an image or other binary file. " +
 			"delete lists paths to remove. Paths are relative, with no .. and nothing under .git. " +
-			"Hatchyard owns the site's public addresses: an Ingress in deploy/ is refused; add a domain on the Domains page of the console. " +
+			"Hatchyard owns the site's public addresses: an Ingress in deploy/ is refused; add a domain on the Domains page of the console. A pod in deploy/ must meet Kubernetes' restricted pod security (non-root, no privilege escalation, every capability dropped, seccomp RuntimeDefault), or it is refused with the setting it lacks. " +
 			"At most 100 files and 512 KiB in one call. It needs gitea:write and builds:build as well.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"name":{"type":"string","description":"The install's name, from apps.list or hatchyard.where, such as acme"},` +
@@ -256,7 +258,8 @@ func checkSitePath(p string) error {
 
 // checkDeployFile refuses a YAML file under deploy/ that holds a kind the
 // install's ArgoCD project would refuse (templates.DeployKindAllowed),
-// first of all an Ingress.
+// first of all an Ingress, or a pod that does not meet pod security
+// restricted (podsecurity.Restricted), which the namespace enforces.
 func checkDeployFile(p string, data []byte) error {
 	if !strings.HasPrefix(p, templates.DeployFolder) {
 		return nil
@@ -289,6 +292,16 @@ func checkDeployFile(p string, data []byte) error {
 		}
 		if !templates.DeployKindAllowed(doc.APIVersion, doc.Kind) {
 			return fmt.Errorf("%s holds a %s, which ArgoCD does not deploy for an install: deploy/ may hold only Deployments, Rollouts, Services, ConfigMaps, volume claims and its kustomization.yaml. Nothing was committed", p, doc.Kind)
+		}
+		var obj map[string]any
+		if node.Content[0].Decode(&obj) != nil {
+			continue
+		}
+		if spec := podsecurity.PodSpec(obj); spec != nil {
+			if msgs := podsecurity.Restricted(spec); len(msgs) > 0 {
+				return fmt.Errorf("%s: in the %s %v, %s. An install's pods run under Kubernetes' restricted pod security: never as root, with no extra privileges, so the cluster would refuse them. Nothing was committed; the %s Hatchyard wrote shows the settings it needs",
+					p, doc.Kind, podsecurity.Nested(obj, "metadata", "name"), strings.Join(msgs, "; "), templates.DeployFolder+templates.RolloutFile)
+			}
 		}
 	}
 }

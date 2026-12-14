@@ -14,14 +14,16 @@ template's database is kept and backed up.
 
 The same as the `app` template:
 
-- A `Dockerfile` at the top of your code, named `Dockerfile`, built as it
-  is. Code that runs on a server and has no Dockerfile is refused: "This is
+- A `Dockerfile` at the top of your code, named `Dockerfile` with a
+  capital D, built as it is. Code that runs on a server and has no Dockerfile is refused: "This is
   an app that runs on a server. Add a Dockerfile that starts it, or ask
   Hatch to write one."
 - One server, listening on the port in `PORT`: the `port` input, else the
   first TCP port the Dockerfile EXPOSEs (from 1024 up), else 8080.
-- Nothing that needs root: the app runs as user 10001, with no extra
-  privileges.
+- Nothing that needs root: the app's pod runs as user 10001, with no
+  extra privileges, and the install's space refuses any pod that would run
+  as root. A Dockerfile that switches to `USER root` is refused as advice,
+  before the build.
 
 ## The database
 

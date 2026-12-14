@@ -208,6 +208,13 @@ func TestSecurityProperties(t *testing.T) {
 				for _, msg := range podsecurity.Check(spec, opts) {
 					t.Error(msg)
 				}
+				// A recipe that does not run as root meets restricted, so
+				// a template install's namespace can run it.
+				if !c.res.Recipe.RunsAsRoot() {
+					for _, msg := range podsecurity.Restricted(spec) {
+						t.Errorf("restricted: %s", msg)
+					}
+				}
 				if spec["automountServiceAccountToken"] != false {
 					t.Error("pod mounts a service account token")
 				}

@@ -281,26 +281,46 @@ func (t *treeFiles) dir(folder string) (map[string]treeEntry, error) {
 }
 
 // has reports whether a file is at p; the Dockerfile is matched in any
-// case (templates.IsDockerfile).
+// case (templates.IsDockerfile), so a team's dockerfile gets no starter
+// Dockerfile next to it (ImportFiles). RefuseCode, through giteaFiles,
+// reads exact paths and refuses a misnamed one.
 func (t *treeFiles) has(p string) (bool, error) {
-	_, ok, err := t.find(p)
-	return ok, err
+	if ok, err := t.exact(p); ok || err != nil || !templates.IsDockerfile(p) {
+		return ok, err
+	}
+	n, err := t.misnamed(p)
+	return n != "", err
 }
 
-// find is the path of the file at p as the tree spells it (the
-// Dockerfile in any case), and whether there is one.
-func (t *treeFiles) find(p string) (string, bool, error) {
+// exact reports whether a file is at exactly p.
+func (t *treeFiles) exact(p string) (bool, error) {
 	folder, name := path.Split(p)
 	d, err := t.dir(strings.TrimSuffix(folder, "/"))
 	if err != nil {
-		return "", false, err
+		return false, err
 	}
+	e, ok := d[name]
+	return ok && e.kind == treeBlob, nil
+}
+
+// misnamed is the first top-level file, in order, whose name is name in
+// another case; "" when there is none.
+func (t *treeFiles) misnamed(name string) (string, error) {
+	d, err := t.dir("")
+	if err != nil {
+		return "", err
+	}
+	var out []string
 	for n, e := range d {
-		if e.kind == treeBlob && (n == name || folder == "" && templates.IsDockerfile(name) && templates.IsDockerfile(n)) {
-			return folder + n, true, nil
+		if e.kind == treeBlob && n != name && strings.EqualFold(n, name) {
+			out = append(out, n)
 		}
 	}
-	return "", false, nil
+	slices.Sort(out)
+	if len(out) == 0 {
+		return "", nil
+	}
+	return out[0], nil
 }
 
 // giteaFiles is templates.RepoFiles over a repository in Gitea at a
@@ -311,15 +331,12 @@ type giteaFiles struct {
 	tree *treeFiles
 }
 
-func (f *giteaFiles) Has(p string) (bool, error) { return f.tree.has(p) }
+func (f *giteaFiles) Has(p string) (bool, error) { return f.tree.exact(p) }
+
+func (f *giteaFiles) Misnamed(name string) (string, error) { return f.tree.misnamed(name) }
 
 func (f *giteaFiles) Read(p string) ([]byte, error) {
 	t := f.tree
-	if found, ok, err := t.find(p); err != nil {
-		return nil, err
-	} else if ok {
-		p = found
-	}
 	cur, err := t.g.runTool(t.ctx, t.key, "gitea.repo_get_contents", map[string]any{"owner": t.org, "repo": t.repo, "filepath": p, "ref": t.ref})
 	if err != nil {
 		return nil, err

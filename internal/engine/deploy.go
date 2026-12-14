@@ -30,7 +30,9 @@ import (
 
 // Cluster is what the engine does to the cluster. *cluster.Kube is one.
 type Cluster interface {
-	EnsureAppNamespace(ctx context.Context, ns, appID string, labels map[string]string) error
+	// EnsureAppNamespace returns why an existing namespace stays below the
+	// pod security level labels ask for, "" when it does not.
+	EnsureAppNamespace(ctx context.Context, ns, appID string, labels map[string]string) (held string, err error)
 	Apply(ctx context.Context, ns string, manifests []byte) error
 	IngressHosts(ctx context.Context) ([]cluster.IngressHost, error)
 	NodeIPs(ctx context.Context) ([]string, error)

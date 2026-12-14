@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
+	"github.com/hatch-work/hatchyard/internal/podsecurity"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
 
@@ -141,13 +142,17 @@ func TemplateGuards(ns, install string, q TemplateQuota, deps []*recipes.Resolve
 }
 
 // TemplateNamespaceLabels are the labels of a template install's namespace,
-// set through cluster.EnsureAppNamespace: pod security enforcing baseline
-// and warning at restricted, as for every app.
+// set through cluster.EnsureAppNamespace: pod security enforcing
+// restricted. The team's own deploy/ files can change its pods, so the
+// namespace, not only Hatchyard's files, keeps them non-root with no
+// extra privileges. Every pod Hatchyard runs there meets it
+// (TestTemplatePodsAreRestricted); an existing namespace whose running
+// pods do not stays at baseline (cluster.EnsureAppNamespace).
 func TemplateNamespaceLabels(install string) map[string]string {
 	return map[string]string{
-		"pod-security.kubernetes.io/enforce": "baseline",
-		"pod-security.kubernetes.io/warn":    "restricted",
-		"pod-security.kubernetes.io/audit":   "restricted",
+		"pod-security.kubernetes.io/enforce": podsecurity.RestrictedLevel,
+		"pod-security.kubernetes.io/warn":    podsecurity.RestrictedLevel,
+		"pod-security.kubernetes.io/audit":   podsecurity.RestrictedLevel,
 		"app.kubernetes.io/managed-by":       "hatchyard",
 		LabelApp:                             install,
 	}

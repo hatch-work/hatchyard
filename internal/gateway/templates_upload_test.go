@@ -289,12 +289,12 @@ func TestSitesUploadReplacesFiles(t *testing.T) {
 	}
 	f.mu.Unlock()
 
-	// A dockerfile in another case is the upload's own: the template's is
-	// not added next to it.
+	// A dockerfile in another case is refused: builds look for
+	// Dockerfile exactly. Nothing changes.
 	_, text, isErr = upload1([]map[string]any{{"path": "dockerfile", "content": "FROM lower"}, {"path": "index.html", "content": "y"}}, nil)
 	f.mu.Lock()
 	files = f.files["yard/site"]
-	if isErr || string(files["dockerfile"]) != "FROM lower" || files["Dockerfile"] != nil || files[".dockerignore"] != nil {
+	if !isErr || !strings.Contains(text, "Rename dockerfile to Dockerfile, with a capital D.") || files["dockerfile"] != nil || files["Dockerfile"] == nil {
 		f.mu.Unlock()
 		t.Fatalf("a lower-case dockerfile: %s %v", text, keysOf(files))
 	}

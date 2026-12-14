@@ -17,8 +17,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/hatch-work/hatchyard/internal/podsecurity"
 )
 
 // Labels on app objects. They match internal/engine/generate.
@@ -85,32 +88,35 @@ var appNamespaceLabels = map[string]map[string]bool{
 // nothing applied may set pod security labels: the namespace must be
 // app-<name>, the labels may only be the pod security levels (baseline or
 // restricted), managed-by hatchyard and the app label, and a level already
-// stricter is never lowered. A namespace of the same name that Hatchyard
+// stricter is never lowered. An existing namespace is raised to enforce
+// restricted only when every pod running there meets it; otherwise it
+// keeps enforcing baseline, warn and audit go to restricted, and held
+// says why (heldLevel). A namespace of the same name that Hatchyard
 // did not make for this app is refused, and so is one made for an earlier
 // app of the same name (another app id), even when it only holds that
 // app's kept data: a new app never takes over another's volumes.
-func (k *Kube) EnsureAppNamespace(ctx context.Context, ns, appID string, labels map[string]string) error {
+func (k *Kube) EnsureAppNamespace(ctx context.Context, ns, appID string, labels map[string]string) (held string, err error) {
 	if !appNamespaceRe.MatchString(ns) || reservedNamespace(ns) {
-		return fmt.Errorf("%s is not an app namespace (app-<name>)", ns)
+		return "", fmt.Errorf("%s is not an app namespace (app-<name>)", ns)
 	}
 	if !appIDRe.MatchString(appID) {
-		return fmt.Errorf("%q is not an app id", appID)
+		return "", fmt.Errorf("%q is not an app id", appID)
 	}
 	if _, ok := labels[AppIDLabel]; ok {
-		return fmt.Errorf("the app namespace's %s label is set from the app id only", AppIDLabel)
+		return "", fmt.Errorf("the app namespace's %s label is set from the app id only", AppIDLabel)
 	}
 	for key, v := range labels {
 		allowed, ok := appNamespaceLabels[key]
 		if !ok {
-			return fmt.Errorf("the app namespace may not carry the label %s", key)
+			return "", fmt.Errorf("the app namespace may not carry the label %s", key)
 		}
 		if allowed != nil && !allowed[v] {
-			return fmt.Errorf("the app namespace label %s may not be %q", key, v)
+			return "", fmt.Errorf("the app namespace label %s may not be %q", key, v)
 		}
 	}
 	app := labels[AppLabel]
 	if labels[ManagedByLabel] != "hatchyard" || app == "" || labels[podSecurityEnforce] == "" {
-		return errors.New("the app namespace needs the managed-by, app and pod security enforce labels")
+		return "", errors.New("the app namespace needs the managed-by, app and pod security enforce labels")
 	}
 	nss := k.typed.CoreV1().Namespaces()
 	got, err := nss.Get(ctx, ns, metav1.GetOptions{})
@@ -122,27 +128,30 @@ func (k *Kube) EnsureAppNamespace(ctx context.Context, ns, appID string, labels 
 		l[AppIDLabel] = appID
 		_, err = nss.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: l}}, metav1.CreateOptions{FieldManager: fieldManager})
 		if err != nil {
-			return fmt.Errorf("could not create namespace %s: %w", ns, err)
+			return "", fmt.Errorf("could not create namespace %s: %w", ns, err)
 		}
-		return nil
+		return "", nil
 	}
 	if err != nil {
-		return fmt.Errorf("could not look up namespace %s: %w", ns, err)
+		return "", fmt.Errorf("could not look up namespace %s: %w", ns, err)
 	}
 	if got.Status.Phase == corev1.NamespaceTerminating {
-		return fmt.Errorf("namespace %s is still being deleted. Wait a minute and try again", ns)
+		return "", fmt.Errorf("namespace %s is still being deleted. Wait a minute and try again", ns)
 	}
 	if got.Labels[ManagedByLabel] != "hatchyard" || got.Labels[AppLabel] != app {
-		return fmt.Errorf("namespace %s already exists and is not app %s's; choose another app name", ns, app)
+		return "", fmt.Errorf("namespace %s already exists and is not app %s's; choose another app name", ns, app)
 	}
 	if got.Labels[AppIDLabel] != appID {
 		if keptData(got.Labels) {
-			return fmt.Errorf("the name %s is taken: an earlier app named %s was removed and its data is kept. Choose another app name, or remove that app again with its data deleted (purge) to free the name", app, app)
+			return "", fmt.Errorf("the name %s is taken: an earlier app named %s was removed and its data is kept. Choose another app name, or remove that app again with its data deleted (purge) to free the name", app, app)
 		}
-		return fmt.Errorf("the name %s is taken by an earlier app named %s. Choose another app name, or remove that app with its data deleted (purge) to free the name", app, app)
+		return "", fmt.Errorf("the name %s is taken by an earlier app named %s. Choose another app name, or remove that app with its data deleted (purge) to free the name", app, app)
 	}
 	if got.Labels == nil {
 		got.Labels = map[string]string{}
+	}
+	if held, err = k.heldLevel(ctx, ns, got.Labels[podSecurityEnforce], labels[podSecurityEnforce]); err != nil {
+		return "", err
 	}
 	for key, v := range labels {
 		if strings.HasPrefix(key, podSecurityPrefix) {
@@ -150,14 +159,66 @@ func (k *Kube) EnsureAppNamespace(ctx context.Context, ns, appID string, labels 
 				continue // never lower
 			}
 		}
+		if key == podSecurityEnforce && held != "" {
+			// Held below restricted, never below baseline; warn and
+			// audit still rise, since they refuse nothing.
+			if r, ok := podSecurityRank[got.Labels[key]]; !ok || r < podSecurityRank[podsecurity.BaselineLevel] {
+				got.Labels[key] = podsecurity.BaselineLevel
+			}
+			continue
+		}
 		got.Labels[key] = v
 	}
 	delete(got.Labels, DataKeptLabel)
 	delete(got.Labels, DeleteAfterLabel)
 	if _, err := nss.Update(ctx, got, metav1.UpdateOptions{FieldManager: fieldManager}); err != nil {
-		return fmt.Errorf("could not label namespace %s: %w", ns, err)
+		return "", fmt.Errorf("could not label namespace %s: %w", ns, err)
 	}
-	return nil
+	return held, nil
+}
+
+// heldLevel says why the pod security level an existing namespace
+// enforces (old) is not raised to restricted (want): a pod running there
+// does not meet it, and admission would refuse its next restart or
+// rollout. "" when the level is not raised to restricted, or every pod
+// meets it. Admission checks new pods only, so raising the level never
+// touches a running one; holding it back keeps the app able to restart.
+func (k *Kube) heldLevel(ctx context.Context, ns, old, want string) (string, error) {
+	if want != podsecurity.RestrictedLevel || podSecurityRank[old] >= podSecurityRank[want] {
+		return "", nil
+	}
+	pods, err := k.typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", fmt.Errorf("could not list the pods of namespace %s: %w", ns, err)
+	}
+	var why []string
+	for _, p := range pods.Items {
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue // finished: it never starts again
+		}
+		spec, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&p.Spec)
+		if err != nil {
+			return "", err
+		}
+		if msgs := podsecurity.Restricted(spec); len(msgs) > 0 {
+			why = append(why, fmt.Sprintf("pod %s: %s", p.Name, strings.Join(msgs, "; ")))
+		}
+	}
+	if len(why) == 0 {
+		return "", nil
+	}
+	sort.Strings(why)
+	return fmt.Sprintf("namespace %s keeps pod security %s enforced, warning and auditing at %s, because a pod running there does not meet %s: %s",
+		ns, orBaseline(old), want, want, strings.Join(why, " | ")), nil
+}
+
+// orBaseline is a namespace's enforced level as it reads: baseline when
+// the label is missing (EnsureAppNamespace always sets one).
+func orBaseline(level string) string {
+	if level == "" {
+		return podsecurity.BaselineLevel
+	}
+	return level
 }
 
 // IngressHost is one host an Ingress in the cluster serves.

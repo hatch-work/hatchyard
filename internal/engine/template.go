@@ -297,8 +297,14 @@ func (e *Engine) template(ctx context.Context, r *run, pc ProjectCluster, app ga
 	// Apply: the namespace through its own closed path, the project
 	// through its own, then the rest in order.
 	r.logf("Preparing namespace %s…", ns)
-	if err := e.Cluster.EnsureAppNamespace(ctx, ns, app.ID, generate.TemplateNamespaceLabels(app.Name)); err != nil {
+	held, err := e.Cluster.EnsureAppNamespace(ctx, ns, app.ID, generate.TemplateNamespaceLabels(app.Name))
+	if err != nil {
 		return Result{}, err
+	}
+	if held != "" {
+		// An install from before restricted, whose running pods (its
+		// team's own deploy/ files) would not start again under it.
+		r.logf("%s", held)
 	}
 	e.report(ctx, r, app.ID, gateway.AppStatus{State: "installing", Message: "namespace ready", Placed: true})
 	if err := e.Cluster.KeepAppData(ctx, ns, app.ID); err != nil {
