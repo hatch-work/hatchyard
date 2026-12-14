@@ -14,8 +14,9 @@ images, and `hatchyard up` cannot pull the gateway.
    workflow run, so do this once after the first `release` run and the first
    `jenkins-image` run. On GitHub, open your organisation's Packages tab, open
    `hatchyard`, then Package settings, scroll to the Danger Zone, and choose
-   "Change visibility" then Public. Do the same for `hatchyard-console` and
-   `hatchyard-jenkins`.
+   "Change visibility" then Public. Do the same for `hatchyard-console`,
+   `hatchyard-connector` (offices pull it with the console's docker run line)
+   and `hatchyard-jenkins`.
 3. Check from a machine that is not signed in to GitHub:
    `curl -fsSIL https://github.com/hatch-work/hatchyard/releases/latest/download/SHA256SUMS`,
    `curl -fsSIL https://github.com/hatch-work/hatchyard/releases/latest/download/install.sh`
