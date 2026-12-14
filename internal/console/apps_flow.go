@@ -1039,9 +1039,11 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 	}
 	fields := rec.CredentialFields()
 	var failed bool
+	// Deleting the values is the owner's change too: it goes as theirs.
+	dctx := client.WithActing(ctx, s.actingFor(r, in))
 	for _, n := range needs {
 		for _, f := range fields[n] {
-			if err := cl.DeleteAppCredential(ctx, appID, n+"."+f); err != nil && client.StatusCode(err) != http.StatusNotFound {
+			if err := cl.DeleteAppCredential(dctx, appID, n+"."+f); err != nil && client.StatusCode(err) != http.StatusNotFound {
 				log.Warn("a revoked credential's value could not be deleted from the workspace", "field", n+"."+f, "gateway_status", client.StatusCode(err), "err", errText(err))
 				failed = true
 			}
