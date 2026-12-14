@@ -1,7 +1,7 @@
 recipe: 1
 name: twenty
-version: "2.67.0"
-revision: 5
+version: "2.70.0"
+revision: 1
 title: Twenty
 summary: A customer relationship manager for contacts, companies and deals, with custom fields, views, tasks, notes and workflows, with its data in Postgres and its job queue in Valkey.
 headline: Keep track of customers, contacts and deals
@@ -16,7 +16,7 @@ homepage: https://twenty.com
 license: AGPL-3.0-only
 maintainers: [hatch-work]
 source:
-  image: docker.io/twentycrm/twenty:v2.67.0@sha256:7e65ad8af74b3ede622595d68c180519ad3152054854a47bcefd2bfb7ce0fb29
+  image: docker.io/twentycrm/twenty:v2.70.0@sha256:3f86c5152487c15c03a38f39532099f28a40f87c91a284737e1c2232c79361c9
 run:
   user: 1000         # the image's own user
   ports:
