@@ -250,8 +250,23 @@ func (s *Server) archiveDisk(ctx context.Context, do diskArchiveDO, o *Order, sn
 			return
 		}
 	} else if cur.DoneAt == nil {
-		problem(fmt.Sprintf("The kept data disk of order %s (volume %s) is gone from DigitalOcean while its snapshot %s is not finished. Check it.", o.ID, o.VolumeName, cur.ID))
-		return
+		// The disk is gone (a delete whose answer was lost): the order is
+		// archived only on a snapshot read now as finished for it.
+		gone := Volume{ID: o.VolumeID, SizeGB: cur.VolumeGB}
+		if gone.SizeGB == 0 {
+			gone.SizeGB = o.VolumeGB
+		}
+		sn, err := do.VolumeSnapshot(ctx, cur.ID)
+		if err != nil || !snapshotFinished(sn, gone) {
+			problem(fmt.Sprintf("The kept data disk of order %s (volume %s) is gone from DigitalOcean while its snapshot %s is not finished. Check it.", o.ID, o.VolumeName, cur.ID))
+			return
+		}
+		now := s.now()
+		if err := s.store.SnapshotDone(cur.ID, sn.SizeGB, now); err != nil && !errors.Is(err, ErrNotFound) {
+			s.log.ErrorContext(ctx, "sweep: a finished snapshot could not be recorded", "order_id", o.ID, "err", err)
+			return
+		}
+		cur.DoneAt, cur.UsedGB = &now, sn.SizeGB
 	}
 	// The disk is gone (deleted just now, or by a sweep that could not
 	// record it) and its snapshot was finished.
@@ -271,7 +286,7 @@ func (s *Server) archiveDisk(ctx context.Context, do diskArchiveDO, o *Order, sn
 // DigitalOcean now and reports whether it is finished, recording it so.
 // Anything else keeps the disk: a snapshot gone is forgotten (the archive
 // starts over) and the operators are told; one that no longer reads as
-// finished has its done mark cleared.
+// finished has its done mark cleared. A read that fails changes no mark.
 func (s *Server) snapshotStillFinished(ctx context.Context, do diskArchiveDO, o *Order, v Volume, cur *orderSnapshot, late func(string)) bool {
 	wasDone := cur.DoneAt != nil
 	unmark := func() {
@@ -295,7 +310,8 @@ func (s *Server) snapshotStillFinished(ctx context.Context, do diskArchiveDO, o 
 		return false
 	}
 	if err != nil {
-		unmark()
+		// A read that failed says nothing about the snapshot: its mark
+		// stays, the disk too, and the next sweep reads it again.
 		s.snapshotFailed(ctx, o, "its snapshot could not be read", err)
 		return false
 	}

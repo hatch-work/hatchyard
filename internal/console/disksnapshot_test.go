@@ -57,6 +57,9 @@ func (f *fakeDO) VolumeSnapshot(_ context.Context, id string) (VolumeSnapshot, e
 	if f.snapshotErr != nil {
 		return VolumeSnapshot{}, f.snapshotErr
 	}
+	if f.readSnapshotErr != nil {
+		return VolumeSnapshot{}, f.readSnapshotErr
+	}
 	sn, ok := f.snapshots[id]
 	if !ok {
 		return VolumeSnapshot{}, fmt.Errorf("%w: no such snapshot", errDropletGone)
@@ -643,5 +646,65 @@ func TestNoArchiveAfterFailedStartSetBackByHand(t *testing.T) {
 	e.sweep()
 	if got := e.order(acct, o.ID); got.VolumeState != volumeArchived || got.SnapshotID == made[0] {
 		t.Fatalf("archived on the old snapshot: %+v", got)
+	}
+}
+
+// A read of the snapshot that fails for a moment keeps the disk and its
+// finished mark; the next sweep reads it again and deletes the disk.
+func TestSnapshotReadErrorKeepsFinishedMark(t *testing.T) {
+	e := newOrderEnv(t)
+	_, acct, o := e.longStoppedServer()
+	e.sweep() // asks
+	e.do.set(func(f *fakeDO) { f.deleteVolumeErr = &doError{op: "delete volume", status: 500} })
+	e.sweep() // finished, recorded; the delete fails
+	e.do.set(func(f *fakeDO) {
+		f.deleteVolumeErr, f.readSnapshotErr = nil, &doError{op: "read snapshot", status: 503}
+	})
+	e.sweep()
+	if !e.do.hasVolume(o.VolumeID) || !e.problemOpen(diskArchiveKey(o.ID)) {
+		t.Fatal("a read error deleted the disk, or told nobody")
+	}
+	if snaps, _ := e.store.OrderSnapshots(o.ID); len(snaps) != 1 || snaps[0].DoneAt == nil {
+		t.Fatalf("a read error cleared the finished mark: %+v", snaps)
+	}
+	e.do.set(func(f *fakeDO) { f.readSnapshotErr = nil })
+	e.sweep()
+	if got := e.order(acct, o.ID); e.do.hasVolume(o.VolumeID) || got.VolumeState != volumeArchived || e.problemOpen(diskArchiveKey(o.ID)) {
+		t.Fatalf("after a good read: %+v", got)
+	}
+}
+
+// A delete that went through though its answer was lost, then a read
+// error, then the disk gone: the order is archived, not stuck.
+func TestLostDeleteThenReadErrorNotStuck(t *testing.T) {
+	e := newOrderEnv(t)
+	_, acct, o := e.longStoppedServer()
+	e.sweep()
+	e.do.set(func(f *fakeDO) { f.deleteVolumeErr = &doError{op: "delete volume", status: 504} })
+	e.sweep() // finished; the delete's answer is lost (DigitalOcean still lists it)
+	e.do.set(func(f *fakeDO) {
+		f.deleteVolumeErr, f.readSnapshotErr = nil, &doError{op: "read snapshot", status: 503}
+	})
+	e.sweep() // the read fails
+	// DigitalOcean finishes the delete it was asked for.
+	e.do.set(func(f *fakeDO) { f.readSnapshotErr = nil; delete(f.volumes, o.VolumeID) })
+	e.sweep()
+	if got := e.order(acct, o.ID); got.VolumeState != volumeArchived || e.problemOpen(diskArchiveKey(o.ID)) {
+		t.Fatalf("stuck: %+v", got)
+	}
+}
+
+// A disk gone while its snapshot is not marked finished: the snapshot is
+// read, and when it is finished for that disk the order is archived.
+func TestDiskGoneSnapshotFinishedIsArchived(t *testing.T) {
+	e := newOrderEnv(t)
+	_, acct, o := e.longStoppedServer()
+	e.do.set(func(f *fakeDO) { f.snapshotsPending = true })
+	e.sweep()
+	e.do.finishSnapshots()
+	e.do.set(func(f *fakeDO) { delete(f.volumes, o.VolumeID) })
+	e.sweep()
+	if got := e.order(acct, o.ID); got.VolumeState != volumeArchived {
+		t.Fatalf("not archived: %+v", got)
 	}
 }
