@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"strings"
 	"testing"
 
@@ -237,6 +238,9 @@ func TestSitesUploadReplacesFiles(t *testing.T) {
 	if isErr || r.Repo != "yard/site" || r.Files != 2 || len(r.Skipped) != 1 || r.Skipped[0].Reason != UploadSkipArchive {
 		t.Fatalf("upload: %s", text)
 	}
+	if r.Change == 0 || r.State == "" || r.Done != (r.State == model.ChangeLive) {
+		t.Fatalf("upload's change: %s", text) // done only once live
+	}
 	f.mu.Lock()
 	files := f.files["yard/site"]
 	if string(files["index.html"]) != "<h1>New</h1>" || string(files["about.html"]) != "about" || files["img/logo.png"] != nil || files["notes.tar"] != nil {
@@ -264,6 +268,9 @@ func TestSitesUploadReplacesFiles(t *testing.T) {
 	f.mu.Lock()
 	if isErr || f.commits != commits || r.Commit != f.head["yard/site"][0] {
 		t.Fatalf("again: %s, %d commits", text, f.commits-commits)
+	}
+	if !r.Done || r.Change != 0 || r.State != "" || strings.Contains(text, `"change"`) {
+		t.Fatalf("again, nothing to wait for: %s", text)
 	}
 	f.mu.Unlock()
 

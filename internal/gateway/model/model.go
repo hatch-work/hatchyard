@@ -984,7 +984,9 @@ type UploadResult struct {
 	Build *AppBuild `json:"build,omitempty"`
 	// Change is the change that puts the commit live (none when the site
 	// held these files already), State where it stands and GoesLiveAt
-	// when it goes live; Done is false until it is live.
+	// when it goes live; Done is true once it is live, or at once when
+	// nothing changed (no change). Callers read State, not Done, to tell
+	// held from on its way.
 	Change     int64       `json:"change,omitempty"`
 	State      ChangeState `json:"state,omitempty"`
 	StateWords string      `json:"state_words,omitempty"`

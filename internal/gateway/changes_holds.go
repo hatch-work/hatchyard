@@ -75,12 +75,16 @@ func (g *Gateway) requestAnswer(fields map[string]any, req InstallRequest, msg s
 // addChange puts where change ch stands into a tool's answer (the answer
 // contract callers build on):
 //
-//   - live within the call: done true, with change and state "live";
-//   - waiting: done false, always with change, state and state_words;
+//   - change, state and state_words, always;
+//   - done true only when the change is live within the call; false
+//     while it waits for approval, waits for its time or is still going
+//     live;
 //   - goes_live_at, RFC3339 UTC, only when it is approved and scheduled
 //     with a time; omitted (never null or a zero time) otherwise.
 //
-// Callers tell the two apart by done alone.
+// Callers read state to tell held (waiting_approval, scheduled) from on
+// its way, and from didn't go live (ChangeStateWords); done only says
+// nothing more will happen. An answer with no change has nothing held.
 func addChange(fields map[string]any, ch model.Change) {
 	a := model.AnswerOf(ch)
 	fields["change"], fields["state"], fields["state_words"] = a.Change, a.State, a.Words

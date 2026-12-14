@@ -183,6 +183,7 @@ func (g *Gateway) replaceSiteFiles(ctx context.Context, keyName string, a App, s
 	}
 	g.audit(ctx, keyName, SitesUploadTool, fmt.Sprintf(`{"app":%q,"name":%q,"repo":%q,"commit":%q,"files":%d,"changes":%d}`, a.ID, a.Name, tg.full(), sha, len(set.Files), len(ops)), StatusOK, "")
 	res := set.Result(tg.full(), sha)
+	res.Done = len(ops) == 0 // nothing changed: nothing to wait for
 	if len(ops) > 0 {
 		// The commit goes live through its change, opened as the caller.
 		ch, err := g.OpenCodeChange(ctx, CodePush{Repo: tg.full(), Commit: sha, Ref: "refs/heads/" + s.branch})
@@ -191,6 +192,7 @@ func (g *Gateway) replaceSiteFiles(ctx context.Context, keyName string, a App, s
 		}
 		ans := model.AnswerOf(ch)
 		res.Change, res.State, res.StateWords, res.GoesLiveAt = ans.Change, ans.State, ans.Words, ans.GoesLiveAt
+		res.Done = ch.State == model.ChangeLive
 	}
 	return res, nil
 }
