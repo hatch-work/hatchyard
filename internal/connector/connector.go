@@ -67,17 +67,14 @@ const (
 	// back-off below, which is shorter.
 	UDPRetryEvery = 10 * time.Minute
 
-	// HandshakeRetry is the device's wait between handshake attempts, and
-	// MissedHandshakes how many unanswered ones mean a dead path.
-	HandshakeRetry   = 5 * time.Second
-	MissedHandshakes = 3
-
 	// ProbeEvery: when nothing has come back from the server for this
-	// long, the connector pings the server's address. DeadAfter: a path
-	// that sent and got nothing back for this long is dead, that is, about
-	// MissedHandshakes probes went unanswered.
-	ProbeEvery = HandshakeRetry
-	DeadAfter  = (MissedHandshakes + 1) * HandshakeRetry
+	// long, the connector pings the server's address, again every
+	// ProbeEvery. DeadAfter: a path that sent and got nothing back for this
+	// long is dead, that is, MissedProbes pings in a row went unanswered.
+	// Five, not three, so a lossy link doesn't flap to the fallback.
+	ProbeEvery   = 5 * time.Second
+	MissedProbes = 5
+	DeadAfter    = (MissedProbes + 1) * ProbeEvery
 
 	// RetryBackoffMin and RetryBackoffMax bound the pause between rounds
 	// of attempts while the server can't be reached at all, and between
@@ -138,7 +135,7 @@ type Config struct {
 
 type timings struct {
 	firstWait, udpRetry, probeEvery, deadAfter, tick, serverDial time.Duration
-	backoffMin, backoffMax                                       time.Duration
+	backoffMin, backoffMax, fallbackDial                         time.Duration
 	keepalive                                                    int // seconds
 }
 
@@ -152,6 +149,8 @@ var defaultTimings = timings{
 	backoffMin: RetryBackoffMin,
 	backoffMax: RetryBackoffMax,
 	keepalive:  tunnel.KeepaliveSeconds,
+
+	fallbackDial: FallbackDialTimeout,
 }
 
 // Connector is a configured connector, listening on the office network.
@@ -488,6 +487,11 @@ func (c *Connector) supervise(ctx context.Context) {
 		current = t
 		c.switchTo(ctx, t)
 		h.reset(time.Now())
+		if t == tunnel.TransportWebSocket && !c.bind.hasWebSocket() {
+			// The connection is still being dialed; its 5 s start when
+			// wsReady arrives, so a slow dial is no false alarm.
+			h.grace = c.t.fallbackDial
+		}
 	}
 	start(first)
 	connected, warned := false, false

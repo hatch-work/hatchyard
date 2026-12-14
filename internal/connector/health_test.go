@@ -89,8 +89,57 @@ func TestFreshSessionWaitsForItsHandshake(t *testing.T) {
 	}
 }
 
-func TestDeadAfterIsMissedHandshakes(t *testing.T) {
-	if DeadAfter < MissedHandshakes*HandshakeRetry {
-		t.Fatalf("DeadAfter %s is shorter than %d handshake retries", DeadAfter, MissedHandshakes)
+func TestDeadAfterCoversMissedProbes(t *testing.T) {
+	if DeadAfter < MissedProbes*ProbeEvery {
+		t.Fatalf("DeadAfter %s is shorter than %d probes", DeadAfter, MissedProbes)
+	}
+}
+
+// A lossy link: each probe's answer is lost with the given pattern. Fewer
+// than MissedProbes losses in a row never fail the path.
+func TestLossyLinkNeedsMissedProbesInARow(t *testing.T) {
+	start := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	tm := defaultTimings
+	run := func(lostInARow int) bool {
+		var h pathHealth
+		h.reset(start)
+		var rx, tx uint64
+		lost := 0
+		for s := 1; s <= 600; s++ {
+			now := start.Add(time.Duration(s) * time.Second)
+			v, probe := h.observe(now, start, rx, tx, tm)
+			if v == failed {
+				return true
+			}
+			if probe {
+				tx += 100
+				if lost < lostInARow {
+					lost++ // this answer is lost
+				} else {
+					lost = 0
+					rx += 100
+				}
+			}
+		}
+		return false
+	}
+	if run(MissedProbes - 1) {
+		t.Fatalf("%d lost probes in a row failed the path", MissedProbes-1)
+	}
+	if !run(MissedProbes + 1) {
+		t.Fatalf("%d lost probes in a row did not fail the path", MissedProbes+1)
+	}
+}
+
+func TestFallbackDialGetsGrace(t *testing.T) {
+	start := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	var h pathHealth
+	h.reset(start)
+	h.grace = FallbackDialTimeout
+	if v, _ := h.observe(start.Add(FirstHandshakeWait+time.Second), time.Time{}, 0, 0, defaultTimings); v != pending {
+		t.Fatalf("a slow fallback dial counted as failed: %v", v)
+	}
+	if v, _ := h.observe(start.Add(FirstHandshakeWait+FallbackDialTimeout), time.Time{}, 0, 0, defaultTimings); v != failed {
+		t.Fatalf("no failure after the grace: %v", v)
 	}
 }

@@ -166,6 +166,12 @@ func (b *clientBind) useWebSocket() {
 	b.mu.Unlock()
 }
 
+func (b *clientBind) hasWebSocket() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.ws != nil
+}
+
 func (b *clientBind) transport() tunnel.Transport {
 	b.mu.Lock()
 	defer b.mu.Unlock()

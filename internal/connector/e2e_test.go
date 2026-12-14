@@ -124,7 +124,7 @@ func fastTimings() *timings {
 		firstWait: 1500 * time.Millisecond, udpRetry: time.Hour,
 		probeEvery: 200 * time.Millisecond, deadAfter: time.Second,
 		tick: 100 * time.Millisecond, serverDial: 2 * time.Second,
-		backoffMin: 200 * time.Millisecond, backoffMax: time.Second,
+		backoffMin: 200 * time.Millisecond, backoffMax: time.Second, fallbackDial: time.Second,
 		keepalive: 1, // so an idle path keeps sending with no answer
 	}
 }

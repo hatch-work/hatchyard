@@ -23,6 +23,7 @@ type pathHealth struct {
 	lastRx    time.Time // when rx last grew
 	rx, txAtR uint64
 	lastProbe time.Time
+	grace     time.Duration // extra wait for the first handshake
 }
 
 func (h *pathHealth) reset(now time.Time) {
@@ -43,7 +44,7 @@ func (h *pathHealth) observe(now, handshake time.Time, rx, tx uint64, t timings)
 		h.lastProbe = now
 	}
 	if handshake.IsZero() || handshake.Before(h.since) {
-		if now.Sub(h.since) >= t.firstWait {
+		if now.Sub(h.since) >= t.firstWait+h.grace {
 			return failed, probe
 		}
 		return pending, probe
