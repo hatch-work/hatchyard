@@ -832,3 +832,19 @@ func TestNetworkTickRemovesConnectorsThatNeverJoined(t *testing.T) {
 		t.Fatalf("no audit of the removal: %s", a)
 	}
 }
+
+// The docker run line pins the connector to the gateway's own release;
+// a local build names the image without a tag. Never :latest.
+func TestConnectorDockerRunPinsTheRelease(t *testing.T) {
+	for v, want := range map[string]string{
+		"v0.3.40":     " " + ConnectorImage + ":v0.3.40",
+		"dev":         " " + ConnectorImage,
+		"":            " " + ConnectorImage,
+		"v0.3.40-rc1": " " + ConnectorImage,
+	} {
+		got := ConnectorDockerRun("connect.team-a.example.test", "CODE", v)
+		if !strings.HasSuffix(got, want) || strings.Contains(got, ":latest") {
+			t.Errorf("%q: %s", v, got)
+		}
+	}
+}

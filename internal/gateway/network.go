@@ -472,13 +472,23 @@ func pickAddr(block netip.Prefix) func(used []string) (string, error) {
 
 // ConnectorDockerRun is the line that starts a connector with its join
 // code, on a Linux machine of the office (design §10 "Names and joining").
-func ConnectorDockerRun(endpoint, code string) string {
+// The image is pinned to version, the gateway's own release, so an
+// office runs the connector built with this gateway; a local build (not
+// vX.Y.Z) names the image without a tag.
+func ConnectorDockerRun(endpoint, code, version string) string {
+	image := ConnectorImage
+	if releaseTag.MatchString(version) {
+		image += ":" + version
+	}
 	return "docker run -d --name hatchyard-connector --restart unless-stopped --network host" +
 		" -v hatchyard-connector:/data" +
 		" -e HATCHYARD_ENDPOINT=" + endpoint +
 		" -e HATCHYARD_JOIN=" + code +
-		" " + ConnectorImage
+		" " + image
 }
+
+// releaseTag is a release's version, such as v0.3.40.
+var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 
 // joinCodeHash is the sha256 of a join code, in hex: all that is kept.
 func joinCodeHash(code string) string {
@@ -533,7 +543,7 @@ func (g *Gateway) addConnector(ctx context.Context, name string) (ConnectorJoin,
 	code := base64.RawURLEncoding.EncodeToString(raw)
 	now := g.now().UTC()
 	j := ConnectorJoin{ID: newDeviceID(), JoinCode: code, ExpiresAt: now.Add(JoinCodeTTL).Truncate(time.Second),
-		DockerRun: ConnectorDockerRun(info.Endpoint, code)}
+		DockerRun: ConnectorDockerRun(info.Endpoint, code, g.opts.Version)}
 	if err := g.store.AddConnector(j.ID, name, now, joinCodeHash(code), j.ExpiresAt); err != nil {
 		return ConnectorJoin{}, asServerError("the connector could not be saved", err)
 	}
