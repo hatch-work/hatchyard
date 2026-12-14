@@ -21,6 +21,11 @@
 # set includes it, so the run line needs no --cap-add. The capcheck stage
 # fails the build when the capability did not survive the copy.
 #
+# Two Docker settings stop it: no-new-privileges (on the run line or in
+# daemon.json) makes the kernel ignore the file capability, and rootless
+# Docker's host network is not the machine's, so the connector would
+# report an address nobody in the office can reach. Neither is supported.
+#
 # BUILDPLATFORM has a default so the classic builder (no BuildKit) can build
 # this file too; BuildKit sets it to the machine doing the build.
 ARG BUILDPLATFORM=linux/amd64

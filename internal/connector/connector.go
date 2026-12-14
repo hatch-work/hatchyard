@@ -281,7 +281,7 @@ func portTaken(addr string, err error, why string) error {
 		return fmt.Errorf("%s on this machine is already used by another program; stop that program or run the connector on another machine (%s)", addr, why)
 	}
 	if errors.Is(err, syscall.EACCES) || strings.Contains(err.Error(), "permission denied") {
-		return fmt.Errorf("the connector may not listen on %s on this machine (%s); run it with Docker as the setup page shows", addr, why)
+		return fmt.Errorf("the connector may not listen on %s on this machine (%s). Run it with Docker exactly as the setup page shows, as root Docker (not rootless) and without the no-new-privileges setting: that setting, on the run line or in Docker's daemon.json, takes away the one permission the connector needs for ports 443 and 80", addr, why)
 	}
 	return fmt.Errorf("the connector could not listen on %s: %w", addr, err)
 }

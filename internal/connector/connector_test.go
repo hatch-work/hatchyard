@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/hatch-work/hatchyard/internal/tunnel"
@@ -158,5 +159,15 @@ func TestNameSetSuffix(t *testing.T) {
 	}
 	if newNameSet(nil, []string{"."}).empty() != true {
 		t.Error("a bare dot counts as a suffix")
+	}
+}
+
+// A refused port says what usually takes the permission away.
+func TestPortTakenPermissionNamesTheDockerSettings(t *testing.T) {
+	err := portTaken(":443", syscall.EACCES, "private app names need port 443")
+	for _, want := range []string{":443", "no-new-privileges", "rootless"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("%q lacks %q", err, want)
+		}
 	}
 }
