@@ -101,6 +101,14 @@ func (g *Gateway) wireEnv(ctx context.Context, who envChanger, t envTarget) (boo
 			}
 			g.audit(ctx, who.key, envWireAudit, fmt.Sprintf(`{"app":%q,"name":%q,"component":%q,"repo":%q,"file":%q,"commit":%q,"by":%q}`,
 				t.app.ID, t.app.Name, t.component, tg.full(), p, commitOf(res, "sha"), who.by), StatusOK, "")
+			// The commit's change is the caller's, not the push's (made
+			// with the gateway's own Gitea account): an admin's or the
+			// operator's goes by their rules, anyone else's waits.
+			if c := commitOf(res, "sha"); g.chg.images != nil && fullCommitRe.MatchString(c) {
+				if _, err := g.OpenCodeChange(ctx, CodePush{Repo: tg.full(), Commit: c, Ref: "refs/heads/" + s.branch}); err != nil {
+					g.changeLog().WarnContext(ctx, "changes: the settings line's change could not be opened", "repo", tg.full(), "err", err.Error())
+				}
+			}
 		}
 		if err := g.store.SetEnvWired(t.app.ID, t.component, g.now()); err != nil {
 			return false, asServerError("the settings of "+t.app.Name+" could not be saved", err)

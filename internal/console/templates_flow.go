@@ -887,6 +887,10 @@ func (s *Server) templateRetry(w http.ResponseWriter, r *http.Request, in *Insta
 			state = "removing"
 		}
 	}
+	// The run acts for whoever retried it from here on.
+	if err := s.store.SetTemplateAccount(ti.ID, member(r).AccountID); err != nil {
+		panic(err)
+	}
 	if err := s.store.RetryTemplate(ti.ID, state, refs, s.now()); err != nil {
 		if errors.Is(err, errTemplateMoved) {
 			s.renderTemplateRun(w, r, in, ti, http.StatusConflict, "The install changed while you asked; look at it again.")
@@ -940,6 +944,10 @@ func (s *Server) templateRemove(w http.ResponseWriter, r *http.Request, in *Inst
 		// Stopped while installing building blocks: nothing of the install
 		// is in the workspace yet, only its record. The blocks stay.
 		steps = []templateStep{{Idx: 0, Kind: runForget, Title: "Forget the install's record and credentials", State: "waiting"}}
+	}
+	// The removal acts for the person removing it.
+	if err := s.store.SetTemplateAccount(ti.ID, member(r).AccountID); err != nil {
+		panic(err)
 	}
 	if err := s.store.ReplaceTemplateSteps(ti.ID, ti.State, "removing", steps, s.now()); err != nil {
 		if errors.Is(err, errTemplateMoved) {

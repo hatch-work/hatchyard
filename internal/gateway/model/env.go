@@ -7,6 +7,7 @@ package model
 // sides check lives here, once.
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -165,6 +166,14 @@ type AppEnv struct {
 	State            string        `json:"state"` // EnvState*
 	Problem          string        `json:"problem,omitempty"`
 	Change           *ChangeAnswer `json:"change,omitempty"`
+	// Waiting, on a save that went live at once, says a change to the
+	// settings still waits for approval and the save doesn't include it.
+	Waiting string `json:"waiting,omitempty"`
+}
+
+// EnvWaitingWords is AppEnv.Waiting for change n.
+func EnvWaitingWords(n int64) string {
+	return fmt.Sprintf("A change to these settings is waiting for approval (#%d); this save doesn't include it.", n)
 }
 
 // EnvChange is one variable in a save: a new value, and whether it is

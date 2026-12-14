@@ -109,6 +109,7 @@ func (g *Gateway) SetAppAccess(ctx context.Context, keyName, id string, ch Acces
 	if err != nil {
 		return AppAccessResult{}, err
 	}
+	ctx = accessHold(ctx, model.AccessTightens(p.cur.Access, curScope(p.cur), p.access, p.scope, len(p.add)))
 	return g.applyAccess(ctx, p, true)
 }
 

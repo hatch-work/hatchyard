@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
@@ -91,7 +92,6 @@ func (g *Gateway) recordEmergencyRollback(ctx context.Context, args json.RawMess
 		RequestedBy: by, DecidedBy: &by, ApproverSet: model.ChangeApproversAny, OpenedAt: now, ReadyAt: now, DecidedAt: now,
 		GoingLiveAt: now, LiveAt: now, Candidates: []model.ChangeCandidate{}}
 	g.chg.mu.Lock()
-	defer g.chg.mu.Unlock()
 	err := g.store.Changes(func(tx *store.ChangeTx) error {
 		if err := tx.Insert(&ch); err != nil {
 			return err
@@ -101,7 +101,68 @@ func (g *Gateway) recordEmergencyRollback(ctx context.Context, args json.RawMess
 		}
 		return tx.Event(model.ChangeEvent{Change: ch.Number, At: now, What: model.ChangeEventLive, Detail: summary})
 	})
+	g.chg.mu.Unlock()
 	if err != nil {
 		g.changeLog().WarnContext(ctx, "changes: the operator's rollback could not be recorded", "argocd_app", in.Name, "err", err.Error())
+		return
 	}
+	// What it put live is a release of its own, so a later rollback can
+	// put it back.
+	if recs := g.rolledBackTo(ctx, in.Name, in.ID, ch); len(recs) > 0 {
+		if err := g.putReleases(ctx, ch, recs); err != nil {
+			g.changeLog().WarnContext(ctx, "changes: what the operator's rollback put live could not be recorded", "argocd_app", in.Name, "err", err.Error())
+		}
+	}
+}
+
+// rolledBackTo is what an operator's rollback of ArgoCD application app
+// to its history entry id put live, as release records of ch: the
+// entry's commit and, for each component the queue released to app
+// before, its image by digest. None when the entry can't be read.
+func (g *Gateway) rolledBackTo(ctx context.Context, app string, id any, ch model.Change) []model.ReleaseRecord {
+	last, err := g.store.LastReleases()
+	if err != nil {
+		return nil
+	}
+	cur, err := g.runTool(ctx, model.ChangeGatewayClient, "argocd.app_get", map[string]any{"name": app})
+	if err != nil {
+		return nil
+	}
+	status, _ := cur["status"].(map[string]any)
+	history, _ := status["history"].([]any)
+	var revision string
+	var images []string
+	for _, h := range history {
+		e, _ := h.(map[string]any)
+		if fmt.Sprint(e["id"]) != fmt.Sprint(id) {
+			continue
+		}
+		revision, _ = e["revision"].(string)
+		src, _ := e["source"].(map[string]any)
+		k, _ := src["kustomize"].(map[string]any)
+		list, _ := k["images"].([]any)
+		for _, im := range list {
+			if v, ok := im.(string); ok {
+				images = append(images, v)
+			}
+		}
+	}
+	if !fullCommitRe.MatchString(revision) {
+		return nil
+	}
+	var out []model.ReleaseRecord
+	for _, r := range last {
+		if r.ArgoApp != app || r.AppID != ch.AppID {
+			continue
+		}
+		rec := model.ReleaseRecord{AppID: r.AppID, Component: r.Component, Change: ch.Number, ArgoApp: app, Commit: revision, Image: r.Image, At: g.now()}
+		for _, im := range images {
+			n, ref, _ := strings.Cut(im, "=")
+			if img, digest, ok := strings.Cut(ref, "@"); ok && n == r.Image && strings.HasPrefix(digest, "sha256:") {
+				rec.Image, rec.Digest = img, digest
+			}
+		}
+		out = append(out, rec)
+	}
+	return out
 }

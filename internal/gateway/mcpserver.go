@@ -420,6 +420,17 @@ func (g *Gateway) executeSafely(ctx context.Context, tool Tool, args json.RawMes
 	if tool.Name == "argocd.app_rollback" && !hasReleaseCap(ctx) {
 		g.recordEmergencyRollback(ctx, args)
 	}
+	if tool.Name == "gitea.admin_create_user" {
+		// An account an admin made is never credited as a member's push.
+		var in struct {
+			Username string `json:"username"`
+		}
+		if json.Unmarshal(args, &in) == nil && in.Username != "" {
+			if err := g.store.MarkGiteaLoginMade(strings.ToLower(in.Username), g.now()); err != nil {
+				g.changeLog().WarnContext(ctx, "changes: a Gitea account an admin made could not be recorded", "err", err.Error())
+			}
+		}
+	}
 	return filterGiteaAnswer(tool.Name, out)
 }
 

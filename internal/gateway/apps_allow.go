@@ -90,6 +90,7 @@ func (g *Gateway) SetAppAllow(ctx context.Context, keyName, id, mode string, fro
 	if err != nil {
 		return AppAllowResult{}, err
 	}
+	ctx = accessHold(ctx, model.AllowTightens(p.cur.AllowMode, p.cur.AllowFrom, p.mode, p.from))
 	return g.applyAllow(ctx, p)
 }
 

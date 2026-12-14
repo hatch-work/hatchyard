@@ -282,6 +282,18 @@ type ChangeRelease struct {
 	// pending: going live makes the pending value the one deploys read,
 	// and deploys a running app again to take it.
 	Secret string `json:"secret,omitempty"`
+	// Replay is a console call held as a whole (a route whose work has no
+	// pending form of its own): going live makes the call, as the person
+	// who asked. It never holds a secret value.
+	Replay *ChangeReplay `json:"replay,omitempty"`
+}
+
+// ChangeReplay is a held call: its route (method and pattern), the app id
+// in its path, and its JSON body ("" for none).
+type ChangeReplay struct {
+	Route string          `json:"route"`
+	ID    string          `json:"id"`
+	Body  json.RawMessage `json:"body,omitempty"`
 }
 
 // SupersedeGroup is the group two changes of one app must share to
@@ -289,10 +301,14 @@ type ChangeRelease struct {
 // component's saved settings or the same secret setting. "" never.
 func SupersedeGroup(ch Change) string {
 	grp := ChangeKindRules[ch.Kind].Group
+	rel := ReleaseOf(ch)
+	if grp != "" && rel.Deploy != nil {
+		// A console deploy replaces only its own application's.
+		return grp + "/deploy:" + rel.Deploy.App
+	}
 	if grp == "" || ch.Kind != ChangeKindSettings {
 		return grp
 	}
-	rel := ReleaseOf(ch)
 	switch {
 	case rel.Secret != "":
 		return grp + "/secret:" + rel.Secret
@@ -305,7 +321,10 @@ func SupersedeGroup(ch Change) string {
 // ConsoleDeploy is the ArgoCD application a console template install
 // makes, as its plan's deploy step names it.
 type ConsoleDeploy struct {
-	Install    string `json:"install,omitempty"`
+	Install string `json:"install,omitempty"`
+	// Component is the plan's component the application runs; "" for
+	// all of the commit's images.
+	Component  string `json:"component,omitempty"`
 	App        string `json:"app"`
 	RepoURL    string `json:"repo_url"`
 	Path       string `json:"path"`
@@ -469,6 +488,9 @@ const (
 	ChangeEventLive         ChangeEventWhat = "live"
 	ChangeEventFailed       ChangeEventWhat = "failed"
 	ChangeEventRolledBack   ChangeEventWhat = "rolled_back"
+	// ChangeEventChangedOutside marks an app's latest change when what
+	// runs moved outside the queue (ArgoCD changed by hand).
+	ChangeEventChangedOutside ChangeEventWhat = "changed_outside"
 )
 
 // ChangeActor is who did something to a change: a person through the

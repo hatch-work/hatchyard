@@ -513,17 +513,17 @@ func (g *Gateway) PutAppCredential(ctx context.Context, keyName, id, name string
 
 // SetAppCredential is PutAppCredential for a caller whose work on what
 // runs waits for a change (a key, a token, a person acting through the
-// console who is not the operator): on an app that is deployed, the value
-// is saved as pending and a settings change opened, returned; it goes
-// live with the change. For anyone else (the operator) it is
-// PutAppCredential, and the change is nil.
+// console who is not the operator): the value is saved as pending and a
+// settings change opened, returned; it goes live with the change. Only an
+// app never placed (new, or removed with nothing placed) takes it at
+// once: nothing of it runs or deploys. For anyone else (the operator) it
+// is PutAppCredential, and the change is nil.
 func (g *Gateway) SetAppCredential(ctx context.Context, keyName, id, name string, value []byte) (*model.Change, error) {
 	a, err := g.GetApp(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	deployed := slices.Contains([]string{"running", "needs-setup", "sleeping", "starting", "stopped"}, a.State)
-	if !deployed || !g.callerHeld(ctx) {
+	if neverPlaced(a) || !g.callerHeld(ctx) {
 		return nil, g.PutAppCredential(ctx, keyName, id, name, value)
 	}
 	if err := g.putAppCredential(ctx, keyName, id, name, value, true); err != nil {
@@ -534,6 +534,18 @@ func (g *Gateway) SetAppCredential(ctx context.Context, keyName, id, name string
 		return nil, err
 	}
 	return &ch, nil
+}
+
+// neverPlaced reports whether nothing of app a was ever placed on the box:
+// new, or removed with nothing placed.
+func neverPlaced(a App) bool {
+	return a.State == "new" || (a.State == "removed" && !a.Placed)
+}
+
+// appDeployed reports whether app a is deployed: a deploy of it runs (or
+// is stopped and starts again from it).
+func appDeployed(a App) bool {
+	return slices.Contains([]string{"running", "needs-setup", "sleeping", "starting", "stopped"}, a.State)
 }
 
 // pendingCredentialPrefix starts a credential saved as pending: no deploy

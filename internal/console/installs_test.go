@@ -55,6 +55,11 @@ type fakeGateway struct {
 	// keys, calls and scans pages
 	keys    []gateway.Key
 	keyReqs []gateway.Key // name and grants of each create request
+	// holdChange, when set, holds each app request asked as a person
+	// under that change, as a workspace whose rules need approval does.
+	holdChange int64
+	// queuedActing is each install request's acting (nil for none).
+	queuedActing []*gateway.ChangeActing
 	// overviewKeys are the observer keys the overview made (not in
 	// keyReqs); observers holds their plain values, which the fake accepts
 	// on the observer routes only, like a real gateway.
@@ -381,9 +386,15 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		writeJSON(w, out)
 	}))
 	mux.HandleFunc("POST /api/installs", authed(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
 		var in gateway.InstallInput
-		json.NewDecoder(r.Body).Decode(&in)
+		json.Unmarshal(raw, &in)
+		var who struct {
+			Acting *gateway.ChangeActing `json:"acting"`
+		}
+		json.Unmarshal(raw, &who)
 		g.mu.Lock()
+		g.queuedActing = append(g.queuedActing, who.Acting)
 		delay, kept := g.queueDelay, g.queueKept
 		g.mu.Unlock()
 		if delay > 0 && !kept {
@@ -405,6 +416,9 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		}
 		g.queued = append(g.queued, in)
 		req := gateway.InstallRequest{ID: "req" + strings.Repeat("a", 5) + string(rune('0'+len(g.queued))), Kind: in.Kind, Action: in.Action, Bundle: in.Bundle, App: in.App, Version: in.Version, Set: in.Set, RequestedBy: in.RequestedBy, State: "pending"}
+		if g.holdChange != 0 && who.Acting != nil && (in.Kind == "recipe" || in.Kind == "template") {
+			req.State, req.ChangeID = "held", g.holdChange
+		}
 		if in.Kind == "recipe" {
 			for _, a := range g.apps {
 				if a.ID == in.App {
@@ -421,6 +435,8 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			Name   string   `json:"name"`
 			Grants []string `json:"grants"`
 			TTL    int      `json:"expires_in_seconds"`
+			Owner  string   `json:"owner"`
+			Mode   string   `json:"change_mode"`
 		}
 		json.NewDecoder(r.Body).Decode(&in)
 		g.mu.Lock()
@@ -434,7 +450,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			g.overviewKeys = append(g.overviewKeys, gateway.Key{Name: in.Name, Grants: in.Grants})
 			g.overviewTTLs = append(g.overviewTTLs, in.TTL)
 		} else {
-			g.keyReqs = append(g.keyReqs, gateway.Key{Name: in.Name, Grants: in.Grants})
+			g.keyReqs = append(g.keyReqs, gateway.Key{Name: in.Name, Grants: in.Grants, Owner: in.Owner, ChangeMode: in.Mode})
 			g.keyTTLs = append(g.keyTTLs, in.TTL)
 		}
 		g.keys = append(g.keys, gateway.Key{Name: in.Name, Grants: in.Grants})

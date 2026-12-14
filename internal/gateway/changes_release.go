@@ -66,6 +66,9 @@ type BaselineApp struct {
 	// Images are its spec's kustomize images now, name=name@sha256:digest;
 	// Deployed are the ones its last deploy ran.
 	Images, Deployed []string
+	// Operating says a sync is under way (operationState.phase Running):
+	// what runs is moving, so it is not pinned until the sync ends.
+	Operating bool
 }
 
 // ErrPinMoved is PinRevision's answer when the application no longer runs
@@ -77,6 +80,11 @@ var ErrPinMoved = errors.New("it deployed another commit meanwhile; the pin is t
 // but ArgoCD did not start the sync: the release counts, and the sync is
 // started again (SyncApp).
 var ErrSyncPending = errors.New("the sync will follow")
+
+// errReleaseBusy is a release that can't be made yet: another request for
+// the app waits or runs. The change stays going live and is released again
+// on the next tick.
+var errReleaseBusy = errors.New("another request for this app is still waiting or running")
 
 // ImageReleaser puts built images live in ArgoCD, and pins what runs on
 // the first start: the build queue (builds.Service).
@@ -122,12 +130,14 @@ func (r gatewayReleaser) Release(ctx context.Context, ch model.Change) error {
 		return g.releaseConsoleDeploy(ctx, ch, rel.Deploy)
 	}
 	if rel.InstallRequest != "" {
-		ok, superseded, err := g.store.ReleaseHeldRequest(rel.InstallRequest, ch.Number, g.now())
+		ok, busy, err := g.store.ReleaseHeldRequest(rel.InstallRequest, ch.Number, g.now())
 		if err != nil {
 			return fmt.Errorf("the install request could not be handed on: %w", err)
 		}
-		if superseded {
-			g.changeLog().InfoContext(ctx, "changes: a held request was superseded by a newer one", "change", ch.Number, "request", rel.InstallRequest)
+		if busy {
+			// The change stays going live, its request held, and is
+			// tried again each tick until ChangeLiveTimeout.
+			return errReleaseBusy
 		}
 		if ok {
 			g.wakeWaiters()
@@ -137,7 +147,8 @@ func (r gatewayReleaser) Release(ctx context.Context, ch model.Change) error {
 		if err := g.promotePendingCredential(ctx, ch.AppID, rel.Secret); err != nil {
 			return fmt.Errorf("the secret setting could not be put live: %w", err)
 		}
-		if a, err := g.GetApp(ctx, ch.AppID); err == nil && !gone(a) {
+		if a, err := g.GetApp(ctx, ch.AppID); err == nil && appDeployed(a) {
+			// An app not deployed takes it on its next deploy.
 			_ = g.redeployForSecret(ctx, model.ChangeGatewayClient, a, settingName(rel.Secret))
 		}
 	}
@@ -149,6 +160,9 @@ func (r gatewayReleaser) Release(ctx context.Context, ch model.Change) error {
 	}
 	if rel.TemplateRun {
 		g.kickTemplates()
+	}
+	if rel.Replay != nil {
+		return g.releaseReplay(ctx, ch, *rel.Replay)
 	}
 	if ch.Kind == model.ChangeKindInstall && !rel.TemplateRun && len(ch.Candidates) > 0 {
 		// The first release of an app that never ran (the first start's).
@@ -387,7 +401,14 @@ func (g *Gateway) callerHeld(ctx context.Context) bool {
 func (g *Gateway) pusherActor(p CodePush, pol model.ChangePolicy) model.ChangeActor {
 	unknown := model.ChangeActor{Email: clipEmail(p.PusherEmail), Role: model.ChangeRequesterUnknown}
 	login := strings.ToLower(strings.TrimSpace(p.PusherLogin))
-	if login == "" || !g.giteaSigninOn() {
+	if login == "" || slices.Contains(giteaReserved, login) || !g.giteaSigninOn() {
+		return unknown
+	}
+	// An account an admin made is no member's; one tied to a member is
+	// that member's only, so a departed member's account never maps to a
+	// new member who would get the same name.
+	bound, made, known, err := g.store.GiteaLogin(login)
+	if err != nil || made {
 		return unknown
 	}
 	var found []model.ChangeMember
@@ -400,6 +421,12 @@ func (g *Gateway) pusherActor(p CodePush, pol model.ChangePolicy) model.ChangeAc
 		return unknown
 	}
 	m := found[0]
+	if known && bound != m.Account {
+		return unknown
+	}
+	if !known {
+		_ = g.store.BindGiteaLogin(login, m.Account, g.now())
+	}
 	return model.ChangeActor{Member: m.Account, Email: m.Email, Role: m.Role}
 }
 

@@ -520,7 +520,7 @@ func TestEnvUseChecksReservedNames(t *testing.T) {
 	}
 	set := map[string]envEntry{"PATH": {Value: "/x", HasValue: true}}
 	names := envNames{Vars: map[string]envName{"PATH": {Value: "/x", HasValue: true}}}
-	if _, err := h.g.saveEnv(ctx, envChanger{key: "ops", by: "ops"}, tg, 2, set, names, ""); err != nil {
+	if _, err := h.g.saveEnv(asOperator(ctx), envChanger{key: "ops", by: "ops"}, tg, 2, set, names, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.c.PatchAppEnv(ctx, h.id, "", model.EnvPatch{BaseVersion: 3, Remove: []string{"PATH"}}); err != nil {

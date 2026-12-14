@@ -3,7 +3,6 @@ package console
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 
@@ -64,19 +63,16 @@ func undeployPlan() *templates.Plan {
 	return &templates.Plan{Steps: []templates.Step{{Kind: templates.StepDeploy, Deploy: &d}}}
 }
 
-// The install's own application is deleted with cascade, and the step
-// finishes once it is gone, with no problem raised.
-func TestUndeployDeletesItsOwnApp(t *testing.T) {
+// The install's own application is left to the workspace's removal,
+// which waits for its change: the console deletes nothing, and raises no
+// problem.
+func TestUndeployLeavesItsOwnAppToTheRemoval(t *testing.T) {
 	e := newEnv(t, "")
 	ti := &templateInstall{ID: "t1", Name: "guests", TeamID: 7}
 	ops := &argoOnlyOps{apps: map[string]map[string]any{planned.App: argoAppOf(planned.Project, planned.Namespace, planned.RepoURL, planned.SourceRepo)}}
 	res := e.srv.stepUndeploy(context.Background(), ti, ops, "k", undeployPlan(), templateStep{})
-	if res.state != "running" || res.ref != "deleting" || !slices.Equal(ops.deletes, []string{planned.App}) {
-		t.Fatalf("first turn %+v, deletes %v", res, ops.deletes)
-	}
-	res = e.srv.stepUndeploy(context.Background(), ti, ops, "k", undeployPlan(), templateStep{Ref: res.ref})
-	if res.state != "done" || strings.Contains(res.detail, foreignAppLeft) {
-		t.Fatalf("second turn %+v", res)
+	if res.state != "done" || len(ops.deletes) != 0 || !strings.Contains(res.detail, planned.App) || strings.Contains(res.detail, foreignAppLeft) {
+		t.Fatalf("turn %+v, deletes %v", res, ops.deletes)
 	}
 	if ps, _ := e.store.OpenProblems(); len(ps) != 0 {
 		t.Fatalf("problems %+v", ps)

@@ -60,6 +60,8 @@ func heldWords(ch model.Change) string {
 // msg, with where its change stands when one holds it (change, state,
 // goes_live_at, done false).
 func (g *Gateway) requestAnswer(fields map[string]any, req InstallRequest, msg string) (json.RawMessage, error) {
+	// No change: nothing waits for approval, so the call is done.
+	fields["done"] = true
 	if req.ChangeID > 0 {
 		if ch, err := g.store.Change(req.ChangeID); err == nil {
 			addChange(fields, ch)

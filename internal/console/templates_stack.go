@@ -40,6 +40,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
@@ -496,7 +497,7 @@ func (s *Server) stepApp(ctx context.Context, ops templateOps, p *templates.Plan
 		if res, wait := wiresReady(ref, a, apps); wait {
 			return res
 		}
-		q, err := ops.QueueInstall(ctx, gateway.InstallInput{Kind: "recipe", Action: installAction(a), App: a.ID, RequestedBy: "console:template"})
+		q, err := queueAsMember(ctx, ops, gateway.InstallInput{Kind: "recipe", Action: installAction(a), App: a.ID, RequestedBy: "console:template"})
 		if client.StatusCode(err) == http.StatusConflict {
 			return stepResult{state: "running", ref: sp.Ref, detail: "Waiting for another change to " + a.Name + " to finish."}
 		}
@@ -524,6 +525,8 @@ func (s *Server) stepApp(ctx context.Context, ops templateOps, p *templates.Plan
 			d = a.Name + ": " + shorten(q.Progress)
 		}
 		return stepResult{state: "running", ref: sp.Ref, detail: d}
+	case found && q.State == model.InstallHeld:
+		return stepResult{state: "running", ref: sp.Ref, detail: a.Name + ": " + heldDetail(ctx, ops, q.ChangeID)}
 	case found && q.State != "done":
 		return stepResult{state: "running", ref: sp.Ref, detail: "Waiting for the workspace's installer to pick up " + a.Name + "."}
 	}
@@ -578,7 +581,7 @@ func (s *Server) stepUnapp(ctx context.Context, ops templateOps, sp templateStep
 		return stepResult{state: "done", ref: sp.Ref, detail: a.Name + " was not installed, so there was nothing to remove."}
 	}
 	if ref.req == "" {
-		q, err := ops.QueueInstall(ctx, gateway.InstallInput{Kind: "recipe", Action: "remove", App: a.ID, Purge: ref.purge, RequestedBy: "console:template"})
+		q, err := queueAsMember(ctx, ops, gateway.InstallInput{Kind: "recipe", Action: "remove", App: a.ID, Purge: ref.purge, RequestedBy: "console:template"})
 		if client.StatusCode(err) == http.StatusNotFound {
 			return stepResult{state: "done", ref: sp.Ref, detail: "It was not in the workspace any more."}
 		}
@@ -599,6 +602,8 @@ func (s *Server) stepUnapp(ctx context.Context, ops templateOps, sp templateStep
 	switch {
 	case found && q.State == "failed":
 		return stepResult{state: "failed", ref: sp.Ref, detail: a.Name + " could not be removed: " + shorten(sentence(lastLine(q.Message))) + " Try again, or remove it from its own page."}
+	case found && q.State == model.InstallHeld:
+		return stepResult{state: "running", ref: sp.Ref, detail: a.Name + ": " + heldDetail(ctx, ops, q.ChangeID)}
 	case found && q.State != "done":
 		return stepResult{state: "running", ref: sp.Ref, detail: "The workspace's installer is removing " + a.Name + "."}
 	case !found && a.State != "removed":

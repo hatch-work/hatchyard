@@ -139,6 +139,9 @@ func (s *Service) BaselineApps(ctx context.Context) ([]gateway.BaselineApp, erro
 			continue
 		}
 		b := gateway.BaselineApp{App: a.Metadata.Name, Repo: repo, Synced: a.Status.Sync.Status == "Synced"}
+		if op := a.Status.OperationState; op != nil && op.Phase == "Running" {
+			b.Operating = true
+		}
 		src := a.Spec.Source
 		switch {
 		case src == nil && len(a.Spec.Sources) > 0:

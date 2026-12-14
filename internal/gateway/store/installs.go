@@ -324,12 +324,13 @@ func (s *Store) SetConsoleLink(v string) error {
 // waits. If another request for the same app is waiting or running when it
 // is released, the held one ends (superseded is true) with a plain reason,
 // and the newer one carries on.
-func (s *Store) ReleaseHeldRequest(id string, change int64, at time.Time) (ok, superseded bool, err error) {
+func (s *Store) ReleaseHeldRequest(id string, change int64, at time.Time) (ok, busy bool, err error) {
 	res, err := s.db.Exec(`UPDATE install_requests SET state = 'pending', updated_at = ? WHERE id = ? AND change_id = ? AND state = ?`,
 		fmtTime(at), id, change, model.InstallHeld)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: install_requests.target") {
-		ended, err := s.EndHeldRequest(id, HeldSupersededWords, at)
-		return false, ended, err
+		// Another request for the app waits or runs: this one stays
+		// held, to be handed on once that one has finished.
+		return false, true, nil
 	}
 	if err != nil {
 		return false, false, err
@@ -337,10 +338,6 @@ func (s *Store) ReleaseHeldRequest(id string, change int64, at time.Time) (ok, s
 	n, _ := res.RowsAffected()
 	return n == 1, false, nil
 }
-
-// HeldSupersededWords is why a held request ended when another request for
-// its app was already waiting or running as its change went live.
-const HeldSupersededWords = "Superseded: another request for this app was already waiting or running when its change went live, so this one was not run. Ask again once that one has finished if it is still wanted."
 
 // SetHeldChange names the change held request id waits for.
 func (s *Store) SetHeldChange(id string, change int64) error {

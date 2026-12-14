@@ -62,6 +62,17 @@ type changeState struct {
 	releaser  Releaser
 	releasing map[int64]bool
 	started   map[int64]time.Time
+	// busy are the changes going live whose release found the app busy
+	// (errReleaseBusy): released again each tick until the time out.
+	busy map[int64]bool
+	// outside is, per ArgoCD application, what the last "changed outside
+	// the queue" check found ("" for nothing), so each finding is logged
+	// and recorded once; outsideMu keeps one check at a time.
+	outside   map[string]string
+	outsideMu sync.Mutex
+	// replay are the routes a person's call is held on as a whole
+	// (heldRoute), by route, for the release to make the call.
+	replay map[string]http.HandlerFunc
 	// images puts built images live, and pins what runs on the first
 	// start (the build queue); nil where there is none.
 	images ImageReleaser
@@ -82,6 +93,9 @@ func (c *changeState) init(g *Gateway) {
 	c.releaser = gatewayReleaser{g: g}
 	c.releasing = map[int64]bool{}
 	c.started = map[int64]time.Time{}
+	c.busy = map[int64]bool{}
+	c.outside = map[string]string{}
+	c.replay = map[string]http.HandlerFunc{}
 	c.joinSince = map[int64]time.Time{}
 }
 
@@ -946,6 +960,7 @@ func (g *Gateway) changesTick(ctx context.Context) {
 	}
 	g.sweepHeld(ctx)
 	g.retrySyncs(ctx)
+	g.outsideTick(ctx)
 }
 
 // advanceUnderLock reads the policy and moves the queue on, under the
@@ -1002,6 +1017,11 @@ func (g *Gateway) advanceChanges(pol model.ChangePolicy, now time.Time) ([]model
 				release = append(release, ch)
 			case now.Sub(started) > model.ChangeLiveTimeout:
 				why := fmt.Sprintf("It didn't go live within %d minutes; what ran before still runs.", int(model.ChangeLiveTimeout.Minutes()))
+				if g.chg.busy[ch.Number] {
+					why = fmt.Sprintf("Another request for this app was still waiting or running after %d minutes, so this change's request never ran; what ran before still runs. Ask again once that one has finished.", int(model.ChangeLiveTimeout.Minutes()))
+				}
+				delete(g.chg.busy, ch.Number)
+				delete(g.chg.started, ch.Number)
 				steps = append(steps, func(tx *store.ChangeTx) error { return fail(tx, ch, now, why) })
 			case !g.chg.releasing[ch.Number]:
 				release = append(release, ch)
@@ -1138,6 +1158,16 @@ func (g *Gateway) release(ctx context.Context, ch model.Change) {
 	if rerr != nil && ctx.Err() != nil {
 		return // shutting down: the next start releases it again
 	}
+	if errors.Is(rerr, errReleaseBusy) {
+		// Still going live: the next tick tries again, and the time out
+		// counts from the first try.
+		if !g.chg.busy[ch.Number] {
+			g.chg.busy[ch.Number] = true
+			g.changeLog().InfoContext(ctx, "changes: a held request waits for another request of its app", "change", ch.Number)
+		}
+		return
+	}
+	delete(g.chg.busy, ch.Number)
 	delete(g.chg.started, ch.Number)
 	now := g.now()
 	err := g.store.Changes(func(tx *store.ChangeTx) error {

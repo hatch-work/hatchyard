@@ -16,7 +16,7 @@ func (g *Gateway) registerEnvRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/apps/{id}/env", g.withActing(g.apiPatchAppEnv, nil))
 	mux.HandleFunc("GET /api/apps/{id}/env/versions", g.apiAppEnvVersions)
 	mux.HandleFunc("POST /api/apps/{id}/env/use", g.withActing(g.apiUseAppEnv, nil))
-	mux.HandleFunc("POST /api/apps/{id}/env/wire", g.apiWireAppEnv)
+	mux.HandleFunc("POST /api/apps/{id}/env/wire", g.withActing(g.apiWireAppEnv, nil))
 	mux.HandleFunc("PUT /api/team-settings", g.apiPutTeamSettings)
 	mux.HandleFunc("GET /api/team-settings", g.apiGetTeamSettings)
 }

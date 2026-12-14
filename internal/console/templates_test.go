@@ -51,11 +51,15 @@ type fakeTools struct {
 	buildRes string // SUCCESS, FAILURE or "" (still running)
 	// deployActing is who the last deploy's change was asked for as.
 	deployActing *gateway.ChangeActing
-	repos        map[string]string // name -> description
-	head         string            // main's head commit
-	headMsg      string
-	apps         map[string]map[string]any // ArgoCD applications by name
-	pushes       int
+	// deployRequest is the cluster request the last deploy named.
+	deployRequest string
+	repos         map[string]string // name -> description
+	// waiting are the changes that wait for approval.
+	waiting map[int64]bool
+	head    string // main's head commit
+	headMsg string
+	apps    map[string]map[string]any // ArgoCD applications by name
+	pushes  int
 	// pushed are the files of the last push, path -> content.
 	pushed map[string]string
 	// pushDuring: someone pushes once the starter's build passed, so the
@@ -182,6 +186,7 @@ func (f *fakeTools) RequestDeploy(ctx context.Context, in gateway.ConsoleDeployR
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "changes.deploy")
 	f.deployActing = in.Acting
+	f.deployRequest = in.Request
 	d := in.Deploy
 	if d.Project != "app-guests" || d.SourceRepo != "yard/guests" || d.App != "yard-guests" || len(in.Commit) != 40 {
 		return model.ChangeAnswer{}, errors.New("wrong application")
@@ -195,7 +200,70 @@ func (f *fakeTools) RequestDeploy(ctx context.Context, in gateway.ConsoleDeployR
 }
 
 func (f *fakeTools) GetChange(ctx context.Context, n int64) (gateway.ChangeView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.waiting[n] {
+		return gateway.ChangeView{Change: model.Change{Number: n, State: model.ChangeWaitingApproval, ApprovalNeeded: true}}, nil
+	}
 	return gateway.ChangeView{Change: model.Change{Number: n, State: model.ChangeLive}}, nil
+}
+
+// A developer's install is held by the workspace under a change: the run
+// says so and waits, and nothing of the install (repository, build,
+// application) starts until the change goes live. The deploy then names
+// the cluster request, so the install's one approval covers it.
+func TestTemplateClusterWaitsForItsChange(t *testing.T) {
+	e, a, g, f, id := templateSetup(t)
+	g.mu.Lock()
+	g.holdChange = 9
+	g.mu.Unlock()
+	f.mu.Lock()
+	f.waiting = map[int64]bool{9: true}
+	f.mu.Unlock()
+	loc := installGuests(t, e, a, id)
+	ctx := context.Background()
+	for range 3 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	if steps := stepsOf(t, e, loc); steps[0].Kind != runCluster || !strings.Contains(steps[0].Detail, "Change #9") {
+		t.Fatalf("the run doesn't say what it waits for: %+v", steps[0])
+	}
+	if n := f.called("gitea.create_org_repo") + f.called("changes.deploy"); n != 0 {
+		t.Fatalf("the install went on before its change: %v", f.calls)
+	}
+	if w := g.queuedActing[len(g.queuedActing)-1]; w == nil || w.Member == "" {
+		t.Fatalf("the cluster request went without the person: %+v", w)
+	}
+	// Approved and handed on: the installer runs it, and the run goes on.
+	f.mu.Lock()
+	f.waiting = nil
+	f.mu.Unlock()
+	g.mu.Lock()
+	for i := range g.requests {
+		if g.requests[i].State == "held" {
+			g.requests[i].State = "done"
+		}
+	}
+	g.mu.Unlock()
+	for range 6 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	f.mu.Lock()
+	req := f.deployRequest
+	f.mu.Unlock()
+	if req == "" || req != g.requests[len(g.requests)-1].ID {
+		t.Fatalf("the deploy named cluster request %q, want %q (calls %v)", req, g.requests[len(g.requests)-1].ID, f.calls)
+	}
+}
+
+// QueueInstallActing is the workspace's.
+func (f *fakeTools) QueueInstallActing(ctx context.Context, in gateway.InstallInput, acting gateway.ChangeActing) (gateway.InstallRequest, error) {
+	return f.templateOps.(actingInstallOps).QueueInstallActing(ctx, in, acting)
+}
+
+// CreateKeyFor is the workspace's: the run's key is made there.
+func (f *fakeTools) CreateKeyFor(ctx context.Context, name string, grants []string, ttl time.Duration, owner, mode string) (string, gateway.Key, error) {
+	return f.templateOps.(ownedKeyOps).CreateKeyFor(ctx, name, grants, ttl, owner, mode)
 }
 
 func (f *fakeTools) called(name string) int {
@@ -355,7 +423,8 @@ func TestTemplateInstallRunsToTheEnd(t *testing.T) {
 	}
 	// The install's own key, never the operator key, and no more than it needs.
 	keys := runKeys(g)
-	if len(keys) != 1 || !strings.HasPrefix(keys[0].Name, "tmpl-") || strings.Join(keys[0].Grants, ",") != "argocd:deploy,argocd:read,gitea:read,gitea:write" {
+	if len(keys) != 1 || !strings.HasPrefix(keys[0].Name, "tmpl-") || strings.Join(keys[0].Grants, ",") != "argocd:deploy,argocd:read,gitea:read,gitea:write" ||
+		keys[0].ChangeMode != model.ChangeModeRequest || keys[0].Owner == "" {
 		t.Fatalf("keys %+v", keys)
 	}
 	for _, k := range f.keys {
@@ -384,26 +453,39 @@ func TestTemplateInstallRunsToTheEnd(t *testing.T) {
 		t.Fatalf("list: %s", list)
 	}
 
-	// Remove: ArgoCD first, with cascade, and only once its applications
-	// are gone the server's part, then the record.
+	// Remove: the console deletes nothing itself. It asks the workspace
+	// for the removal as the person, so it waits for approval by the
+	// team's rules; the workspace's removal stops ArgoCD's applications
+	// before it takes the namespace away.
 	rec := a.do("POST", loc+"/remove", url.Values{"csrf": {a.csrf(loc)}, "confirm": {"guests"}, "purge": {"1"}})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("remove: %d %s", rec.Code, rec.Body.String())
 	}
-	queued := len(g.queued)
-	e.srv.AdvanceTemplates(ctx)
-	if len(g.queued) != queued || f.called("argocd.app_delete") != 1 {
-		t.Fatalf("the server's part ran before ArgoCD's: %v", f.calls)
+	for range 2 {
+		e.srv.AdvanceTemplates(ctx)
 	}
-	// A removing install's key may delete applications; the install's may not.
+	if f.called("argocd.app_delete") != 0 {
+		t.Fatalf("the console deleted an application itself: %v", f.calls)
+	}
+	// A removing install's key only reads.
 	keys = runKeys(g)
-	if len(keys) != 2 || !strings.Contains(keys[1].Name, "-rm-") || strings.Join(keys[1].Grants, ",") != "argocd:admin,argocd:read" {
+	if len(keys) != 2 || !strings.Contains(keys[1].Name, "-rm-") || strings.Join(keys[1].Grants, ",") != "argocd:read" ||
+		keys[1].ChangeMode != model.ChangeModeRequest {
 		t.Fatalf("remove key %+v", keys)
 	}
-	e.srv.AdvanceTemplates(ctx)
 	if last := g.queued[len(g.queued)-1]; last.Kind != "template" || last.Action != "remove" || last.Template != nil || !last.Purge {
 		t.Fatalf("remove request %+v", last)
 	}
+	// Every request of the run went as the person.
+	for i, w := range g.queuedActing {
+		if g.queued[i].Kind != "bundle" && (w == nil || w.Member == "" || w.Operator) {
+			t.Fatalf("request %d (%+v) went without the person: %+v", i, g.queued[i], w)
+		}
+	}
+	// The workspace's removal stops ArgoCD's application.
+	f.mu.Lock()
+	delete(f.apps, "yard-guests")
+	f.mu.Unlock()
 	g.finishRequests("done", "")
 	e.srv.AdvanceTemplates(ctx)
 	if page := a.do("GET", loc, nil).Body.String(); !strings.Contains(page, "Removed") || len(g.appDeletes) != 1 {

@@ -12,7 +12,13 @@ package gateway
 // commit's build (the push's, or a pipeline's report), then for approval
 // and a window as the acting person's rules say. Its release makes the
 // application, pinned to the commit with the built images by digest.
-// Asking again for the same install and commit answers the open change.
+// Asking again for the same install, application and commit answers the
+// open change.
+//
+// The install's cluster request (namespace, database and the rest) was
+// held under an install change of its own; request names it. When that
+// change went live for the same person and namespace, its approval covers
+// this first deploy too: one approval for the whole install.
 
 import (
 	"context"
@@ -38,6 +44,9 @@ type ConsoleDeployRequest struct {
 	// head the console read).
 	Commit string              `json:"commit"`
 	Deploy model.ConsoleDeploy `json:"deploy"`
+	// Request is the install's cluster request id, whose change's
+	// approval this deploy goes live under; "" for none.
+	Request string `json:"request,omitempty"`
 }
 
 var installIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -45,7 +54,7 @@ var installIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // apiConsoleDeploy is POST ChangesDeployPath, for the operator key.
 func (g *Gateway) apiConsoleDeploy(w http.ResponseWriter, r *http.Request) {
 	var in ConsoleDeployRequest
-	if !decodeStrict(w, r, &in, "acting, install, commit and deploy") {
+	if !decodeStrict(w, r, &in, "acting, install, commit, deploy and request") {
 		return
 	}
 	actor, err := in.Acting.actor()
@@ -94,17 +103,19 @@ func (g *Gateway) ConsoleDeploy(ctx context.Context, in ConsoleDeployRequest) (m
 		return model.Change{}, asServerError("the changes could not be read", err)
 	}
 	for _, o := range open {
-		if rel := model.ReleaseOf(o); o.Kind == model.ChangeKindInstall && rel.Deploy != nil && rel.Deploy.Install == in.Install && o.Commit == in.Commit {
+		if rel := model.ReleaseOf(o); o.Kind == model.ChangeKindInstall && rel.Deploy != nil && rel.Deploy.Install == in.Install &&
+			rel.Deploy.App == d.App && o.Commit == in.Commit {
 			g.chg.mu.Unlock()
 			return o, nil
 		}
 	}
 	actor, client := g.changeCaller(ctx, appName, pol)
+	approvedBy := g.installApproval(in.Request, actor, d)
 	dep := d
 	dep.Install = in.Install
 	ch := model.Change{Kind: model.ChangeKindInstall, AppID: appID, AppName: appName, Repo: d.SourceRepo, Commit: in.Commit,
 		Ref: "refs/heads/main", Summary: fmt.Sprintf("Install %s from %s at %s.", d.App, d.SourceRepo, shortCommit(in.Commit)),
-		Risk: model.ChangeRiskUnknown, ClientID: client, RequestedBy: actor, ApprovalNeeded: !freeRein(actor, pol),
+		Risk: model.ChangeRiskUnknown, ClientID: client, RequestedBy: actor, ApprovalNeeded: !freeRein(actor, pol) && approvedBy == 0,
 		ApproverSet: model.ChangeApproversAny, OpenedAt: g.now(), Candidates: []model.ChangeCandidate{},
 		Release: model.ChangeRelease{Deploy: &dep}.Raw()}
 	// It waits for the commit's build first, as a code change does.
@@ -116,6 +127,12 @@ func (g *Gateway) ConsoleDeploy(ctx context.Context, in ConsoleDeployRequest) (m
 		}
 		if err := tx.Event(model.ChangeEvent{Change: ch.Number, At: ch.OpenedAt, What: model.ChangeEventOpened, Actor: &actorCopy, Detail: ch.Summary}); err != nil {
 			return err
+		}
+		if approvedBy != 0 {
+			if err := tx.Event(model.ChangeEvent{Change: ch.Number, At: ch.OpenedAt, What: model.ChangeEventAutoApproved,
+				Detail: fmt.Sprintf("Approved with change #%d, the install it is the first deploy of.", approvedBy)}); err != nil {
+				return err
+			}
 		}
 		// The push of the install's first commit opened a code change of
 		// its own: this change puts that commit live instead.
@@ -140,12 +157,41 @@ func (g *Gateway) ConsoleDeploy(ctx context.Context, in ConsoleDeployRequest) (m
 	return ch, nil
 }
 
+// installApproval is the change whose approval covers a person's first
+// deploy of a template install: the install change request (the
+// install's cluster request) was held under, live, asked for by the same
+// person, for the same namespace. 0 for none.
+func (g *Gateway) installApproval(request string, actor model.ChangeActor, d model.ConsoleDeploy) int64 {
+	if request == "" || actor.Member == "" {
+		return 0
+	}
+	r, err := g.store.InstallRequest(request)
+	if err != nil || r.ChangeID == 0 || r.Kind != "template" || r.Action != "add" || r.Template == nil || r.Template.Namespace != d.Namespace {
+		return 0
+	}
+	ch, err := g.store.Change(r.ChangeID)
+	if err != nil || ch.State != model.ChangeLive || ch.Kind != model.ChangeKindInstall || ch.RequestedBy.Member != actor.Member {
+		return 0
+	}
+	return ch.Number
+}
+
 // releaseConsoleDeploy makes the console's application of ch: pinned to
 // its commit, with its built images by digest, marked with the change.
+// Each component goes to its own application: d's component to d.App;
+// another component of the same repository is its own deploy's, and is
+// left to that deploy's change.
 func (g *Gateway) releaseConsoleDeploy(ctx context.Context, ch model.Change, d *model.ConsoleDeploy) error {
-	if len(ch.Candidates) == 0 {
+	var cands []model.ChangeCandidate
+	for _, c := range ch.Candidates {
+		if d.Component == "" || c.Component == d.Component || c.Component == "" {
+			cands = append(cands, c)
+		}
+	}
+	if len(cands) == 0 {
 		return errors.New("it has no built images to put live")
 	}
+	ch.Candidates = cands
 	var images []string
 	var recs []model.ReleaseRecord
 	for _, c := range ch.Candidates {

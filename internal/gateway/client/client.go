@@ -34,10 +34,18 @@ type Client struct {
 	url  string
 	key  string
 	http *http.Client
+	// operator sends acting {"operator": true} on the routes that take
+	// acting (AsOperator): the box's own command line.
+	operator bool
 }
 
 // Option tunes a Client.
 type Option func(*Client)
+
+// AsOperator makes the client say, on every route that takes acting, that
+// the call is the box's operator's own ({"operator": true}), as the box's
+// command line does. The console never uses it: it acts for its members.
+func AsOperator() Option { return func(c *Client) { c.operator = true } }
 
 // WithHTTPClient replaces the HTTP client (tests, custom timeouts).
 func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.http = h } }
@@ -173,6 +181,9 @@ func (c *Client) send(ctx context.Context, h *http.Client, method, path string, 
 	if c.key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.key)
 	}
+	if c.operator && actingRoute(method, path) && req.Header.Get(gateway.ActingHeader) == "" {
+		req.Header.Set(gateway.ActingHeader, `{"operator":true}`)
+	}
 	setTrace(req)
 	resp, err := h.Do(req)
 	if err != nil {
@@ -269,6 +280,22 @@ func (c *Client) CreateKeyExpiring(ctx context.Context, name string, grants []st
 		Grants []string `json:"grants"`
 	}
 	if err := c.do(ctx, "POST", "/api/keys", map[string]any{"name": name, "grants": grants, "expires_in_seconds": int(ttl.Seconds())}, &out); err != nil {
+		return "", gateway.Key{}, err
+	}
+	return out.Key, gateway.Key{Name: out.Name, Grants: out.Grants}, nil
+}
+
+// CreateKeyFor makes a key that expires after ttl, owned by the console
+// account owner and deciding its changes in mode (model.ChangeModeRequest
+// for a member's work: never free rein).
+func (c *Client) CreateKeyFor(ctx context.Context, name string, grants []string, ttl time.Duration, owner, mode string) (string, gateway.Key, error) {
+	var out struct {
+		Key    string   `json:"key"`
+		Name   string   `json:"name"`
+		Grants []string `json:"grants"`
+	}
+	body := map[string]any{"name": name, "grants": grants, "expires_in_seconds": int(ttl.Seconds()), "owner": owner, "change_mode": mode}
+	if err := c.do(ctx, "POST", "/api/keys", body, &out); err != nil {
 		return "", gateway.Key{}, err
 	}
 	return out.Key, gateway.Key{Name: out.Name, Grants: out.Grants}, nil

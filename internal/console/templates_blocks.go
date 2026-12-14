@@ -201,7 +201,7 @@ func (s *Server) stepBlock(ctx context.Context, ops templateOps, p *templates.Pl
 		}
 	}
 	if sp.Ref == "" {
-		q, err := ops.QueueInstall(ctx, gateway.InstallInput{Kind: "bundle", Action: "add", Bundle: b, RequestedBy: "console:template"})
+		q, err := queueAsMember(ctx, ops, gateway.InstallInput{Kind: "bundle", Action: "add", Bundle: b, RequestedBy: "console:template"})
 		if client.StatusCode(err) == http.StatusConflict {
 			return stepResult{state: "running", detail: "Waiting for another request for " + name + " to finish."}
 		}

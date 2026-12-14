@@ -230,3 +230,59 @@ func SafeReturnPath(to string) string {
 	}
 	return to
 }
+
+// Tightening and loosening who can reach or open an app (change queue):
+// a change that only lets fewer in is a lockdown, which goes live as soon
+// as it is approved, windows or not; any other is a settings change,
+// which waits for a window like the rest.
+
+// AccessChangeKind is the change kind of an access or network change that
+// tightens (true) or loosens.
+func AccessChangeKind(tightens bool) ChangeKind {
+	if tightens {
+		return ChangeKindLockdown
+	}
+	return ChangeKindSettings
+}
+
+// AllowTightens reports whether network list (mode, from) lets in no one
+// the current one (curMode, curFrom) keeps out: anyone to a list, or a
+// list to fewer of its own entries.
+func AllowTightens(curMode string, curFrom []AllowEntry, mode string, from []AllowEntry) bool {
+	if mode == AllowAnyone {
+		return curMode == AllowAnyone
+	}
+	if curMode == AllowAnyone {
+		return true
+	}
+	for _, e := range from {
+		found := false
+		for _, c := range curFrom {
+			if c.CIDR == e.CIDR {
+				found = true
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// AccessTightens reports whether who may open an app moves only toward
+// fewer people: anyone to members, the whole team to listed members, and
+// no member added.
+func AccessTightens(curAccess, curScope, access, scope string, added int) bool {
+	if curAccess == "" {
+		curAccess = AccessAnyone
+	}
+	switch {
+	case access == AccessAnyone:
+		return curAccess == AccessAnyone
+	case curAccess == AccessAnyone:
+		return true
+	case scope == MemberScopeTeam && curScope != MemberScopeTeam:
+		return false
+	}
+	return added == 0
+}

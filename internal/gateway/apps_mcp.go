@@ -240,7 +240,7 @@ func (g *Gateway) mcpAllowFrom(ctx context.Context, name string, mode *string, f
 			list = []AllowEntry{}
 		}
 	}
-	res, err := g.SetAppAllow(withInstallHold(ctx, model.ChangeKindLockdown, "Change who can reach "+a.Name+"."), k.Name, a.ID, m, list)
+	res, err := g.SetAppAllow(withInstallHold(ctx, model.ChangeKindSettings, "Change who can reach "+a.Name+"."), k.Name, a.ID, m, list)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +342,7 @@ func (g *Gateway) mcpAccess(ctx context.Context, name string, access, scope *str
 	if err != nil {
 		return nil, err
 	}
-	res, err := g.SetAppAccess(withInstallHold(ctx, model.ChangeKindLockdown, "Change who can open "+a.Name+"."), k.Name, a.ID, AccessChange{Access: access, MemberScope: scope, Members: ids, MembersAdd: addIDs, MembersRemove: removeIDs})
+	res, err := g.SetAppAccess(withInstallHold(ctx, model.ChangeKindSettings, "Change who can open "+a.Name+"."), k.Name, a.ID, AccessChange{Access: access, MemberScope: scope, Members: ids, MembersAdd: addIDs, MembersRemove: removeIDs})
 	if err != nil {
 		return nil, err
 	}
@@ -616,8 +616,8 @@ func (g *Gateway) mcpSetSecret(ctx context.Context, appName, name, value string)
 		return nil, err
 	}
 	n := settingName(name)
-	deployed := slices.Contains([]string{"running", "needs-setup", "sleeping", "starting", "stopped"}, a.State)
-	if deployed && g.callerHeld(ctx) {
+	deployed := appDeployed(a)
+	if !neverPlaced(a) && g.callerHeld(ctx) {
 		// What runs takes it only through a change: saved as pending,
 		// which no deploy reads (a start of a stopped app, a wake from
 		// sleep included), until the change goes live.

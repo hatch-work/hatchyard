@@ -250,6 +250,31 @@ func (g *Gateway) savedEnv(t envTarget) (store.EnvState, map[string]envEntry, en
 	return st, set, names, err
 }
 
+// envAt is component t's set at version v; version 0 is none.
+func (g *Gateway) envAt(t envTarget, v int) (map[string]envEntry, envNames, error) {
+	if v == 0 {
+		return map[string]envEntry{}, envNames{Vars: map[string]envName{}}, nil
+	}
+	ver, err := g.store.GetEnvVersion(t.app.ID, t.component, v)
+	if err != nil {
+		return nil, envNames{}, err
+	}
+	return g.openEnv(ver)
+}
+
+// withWaiting is env, the answer to a save, saying when a change to the
+// settings still waits and the save, gone live at once, doesn't include
+// it.
+func (g *Gateway) withWaiting(ctx context.Context, t envTarget, env AppEnv) AppEnv {
+	if env.Change != nil || g.callerHeld(ctx) {
+		return env
+	}
+	if w := g.envWaitingChange(t); w != nil {
+		env.Waiting = model.EnvWaitingWords(w.Change)
+	}
+	return env
+}
+
 // envValues are the values a set writes to the Secret: every variable
 // that has one.
 func envValues(set map[string]envEntry) map[string]string {
@@ -423,7 +448,8 @@ func (g *Gateway) PatchAppEnv(ctx context.Context, who envChanger, id, component
 	if err != nil {
 		return AppEnv{}, err
 	}
-	return g.readEnv(t, true)
+	env, err := g.readEnv(t, true)
+	return g.withWaiting(ctx, t, env), err
 }
 
 // envChange makes the next set from the saved one: the set, its names
@@ -438,6 +464,13 @@ func (g *Gateway) saveEnvChange(ctx context.Context, who envChanger, t envTarget
 	st, cur, names, err := g.savedEnv(t)
 	if err != nil {
 		return asServerError("the settings of "+t.app.Name+" could not be read", err)
+	}
+	if !g.callerHeld(ctx) && st.SavedVersion > st.ReleasedVersion {
+		// A save that goes live at once is made on what is live: a newer
+		// version that waits for its change is never put live under it.
+		if cur, names, err = g.envAt(t, st.ReleasedVersion); err != nil {
+			return asServerError("the settings of "+t.app.Name+" could not be read", err)
+		}
 	}
 	next, nextNames, note, err := change(st, cur, names)
 	if err != nil {
@@ -699,7 +732,8 @@ func (g *Gateway) UseAppEnvVersion(ctx context.Context, who envChanger, id, comp
 	if err != nil {
 		return AppEnv{}, err
 	}
-	return g.readEnv(t, true)
+	env, err := g.readEnv(t, true)
+	return g.withWaiting(ctx, t, env), err
 }
 
 // --- the agent's side ---

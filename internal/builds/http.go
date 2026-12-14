@@ -238,6 +238,8 @@ type application struct {
 		} `json:"sync"`
 		History        []deployRecord `json:"history"`
 		OperationState *struct {
+			// Phase is Running while a sync is under way.
+			Phase      string        `json:"phase"`
 			SyncResult *deployRecord `json:"syncResult"`
 		} `json:"operationState"`
 	} `json:"status"`

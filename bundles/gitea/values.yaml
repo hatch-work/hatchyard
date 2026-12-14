@@ -12,6 +12,12 @@ image:
   repository: gitea/gitea
   # The chart's own app version is 1.22.3; this bundle runs 1.22.6, the
   # version whose API its tools are checked against.
+  # When this moves to 1.23 or later: set [admin] USER_DISABLED_FEATURES
+  # (and EXTERNAL_USER_DISABLE_FEATURES) to include change_username, so no
+  # one can rename their account to a member's name. The change queue
+  # credits a push to a member by the account's name (pusherActor); 1.22
+  # has no such setting, so the gateway ties a name to the first member
+  # it credited and never to another.
   tag: "1.22.6"
   digest: sha256:4216d612992a25ed5fe6062679ca0be0b224f93c0b6fdba03e6c8f3d623cfb4e
   rootless: true

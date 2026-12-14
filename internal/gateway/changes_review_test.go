@@ -245,13 +245,14 @@ func TestHeldRequestBlocksNothing(t *testing.T) {
 	if err := h.g.store.InsertInstallRequest(other); err != nil {
 		t.Fatalf("a held request blocked another: %v", err)
 	}
-	ok, superseded, err := h.g.store.ReleaseHeldRequest(held.ID, 7, now)
-	if err != nil || ok || !superseded {
-		t.Fatalf("release: ok %v superseded %v err %v", ok, superseded, err)
+	// Handing it on while the other waits: busy, and it stays held.
+	ok, busy, err := h.g.store.ReleaseHeldRequest(held.ID, 7, now)
+	if err != nil || ok || !busy {
+		t.Fatalf("release: ok %v busy %v err %v", ok, busy, err)
 	}
 	reqs, _ := h.g.store.ListInstallRequests(10)
 	for _, r := range reqs {
-		if r.ID == held.ID && (r.State != "failed" || !strings.Contains(r.Message, "Superseded")) {
+		if r.ID == held.ID && r.State != model.InstallHeld {
 			t.Fatalf("the held request: %+v", r)
 		}
 	}

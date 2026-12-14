@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sort"
 	"strconv"
@@ -53,7 +54,7 @@ const (
 // nothing else.
 var (
 	templateInstallGrants = []string{"argocd:deploy", "argocd:read", "gitea:read", "gitea:write"}
-	templateRemoveGrants  = []string{"argocd:admin", "argocd:read"}
+	templateRemoveGrants  = []string{"argocd:read"}
 )
 
 // removeKeyMark is in the name of a key made for removing.
@@ -241,7 +242,7 @@ func (s *Server) installKey(ctx context.Context, ti *templateInstall, ops templa
 		// A key near its expiry on the stack (Try again after a revoke that
 		// did not get through) is made again rather than used.
 		fresh := !ti.KeyAt.IsZero() && s.now().Sub(ti.KeyAt) < templateKeyTTL-templateKeyMargin
-		if fresh && removing == strings.Contains(ti.KeyName, removeKeyMark) {
+		if fresh && removing == strings.Contains(ti.KeyName, removeKeyMark) && strings.Contains(ti.KeyName, keyOwnerMark(ti.AccountID)) {
 			if plain, err := s.sealer.Open(templateKeyAAD(ti.ID), ti.KeySealed); err == nil {
 				return plain2s(plain), nil
 			}
@@ -276,8 +277,14 @@ func (s *Server) installKey(ctx context.Context, ti *templateInstall, ops templa
 		}
 	}
 	now := s.now()
-	name := "tmpl-" + ti.ID[:12] + mark + newTemplateID()[:6]
-	plain, _, err := ops.CreateKeyExpiring(ctx, name, grants, templateKeyTTL)
+	name := "tmpl-" + ti.ID[:12] + mark + keyOwnerMark(ti.AccountID)[1:] + newTemplateID()[:6]
+	// The key acts for the member who started the install, in request
+	// mode: what it changes waits for approval by the team's rules.
+	ko, ok := ops.(ownedKeyOps)
+	if !ok {
+		return "", errors.New("this console can't make a member's key on the workspace; update the console")
+	}
+	plain, _, err := ko.CreateKeyFor(ctx, name, grants, templateKeyTTL, strconv.FormatInt(ti.AccountID, 10), model.ChangeModeRequest)
 	if err != nil {
 		return "", err
 	}
@@ -294,6 +301,11 @@ func (s *Server) installKey(ctx context.Context, ti *templateInstall, ops templa
 }
 
 func plain2s(b []byte) string { return string(b) }
+
+// ownedKeyOps makes a key owned by a member, in a change mode.
+type ownedKeyOps interface {
+	CreateKeyFor(ctx context.Context, name string, grants []string, ttl time.Duration, owner, mode string) (string, gateway.Key, error)
+}
 
 // templateKeyAAD binds a sealed install key to its install.
 func templateKeyAAD(id string) string { return "template-key/" + id }
@@ -353,6 +365,9 @@ func plainErr(err error) string {
 }
 
 func (s *Server) runStep(ctx context.Context, in *Install, ti *templateInstall, ops templateOps, p *templates.Plan, steps []templateStep, sp templateStep) stepResult {
+	if a, err := s.runActing(ti); err == nil {
+		ctx = withRunActing(ctx, a)
+	}
 	switch sp.Kind {
 	case runBlock:
 		// The Platform section's request, with the operator key: no tool
@@ -406,18 +421,19 @@ type changeDeployOps interface {
 // requestDeploy asks the workspace's change queue for the change that makes
 // application d at commit sha, as the person who started the install; the
 // next ref ("change:<n>:<sha>") and the words for the person.
-func (s *Server) requestDeploy(ctx context.Context, ti *templateInstall, ops templateOps, d *templates.DeployStep, sha string) stepResult {
+func (s *Server) requestDeploy(ctx context.Context, ti *templateInstall, ops templateOps, d *templates.DeployStep, sha, request string) stepResult {
 	dep, ok := ops.(changeDeployOps)
 	if !ok {
 		return stepResult{state: "failed", detail: "This console can't deploy through the workspace's change queue; update the console."}
 	}
-	m, err := s.store.TeamMember(ti.TeamID, ti.AccountID)
+	acting, err := s.runActing(ti)
 	if err != nil {
-		return stepResult{state: "failed", detail: "The person who started this install is no longer a member of the team, so no one can ask for its change. Start the install again."}
+		return stepResult{state: "failed", detail: sentence(err.Error())}
 	}
-	acting := &gateway.ChangeActing{Member: strconv.FormatInt(m.AccountID, 10), Email: m.Email, Role: string(m.Role)}
-	ans, err := dep.RequestDeploy(ctx, gateway.ConsoleDeployRequest{Acting: acting, Install: ti.ID, Commit: sha, Deploy: model.ConsoleDeploy{
-		App: d.App, RepoURL: d.RepoURL, Path: d.Path, Namespace: d.Namespace, Project: d.Project, SourceRepo: d.SourceRepo}})
+	// request is the install's cluster request: its change's approval
+	// covers this first deploy.
+	ans, err := dep.RequestDeploy(ctx, gateway.ConsoleDeployRequest{Acting: acting, Install: ti.ID, Commit: sha, Request: request, Deploy: model.ConsoleDeploy{
+		Component: d.Component, App: d.App, RepoURL: d.RepoURL, Path: d.Path, Namespace: d.Namespace, Project: d.Project, SourceRepo: d.SourceRepo}})
 	if err != nil {
 		r := toolProblem("The workspace did not take the deploy of "+d.App, err)
 		r.ref = "deploy:" + sha
@@ -425,6 +441,16 @@ func (s *Server) requestDeploy(ctx context.Context, ti *templateInstall, ops tem
 	}
 	n := strconv.FormatInt(ans.Change, 10)
 	return stepResult{state: "running", ref: "change:" + n + ":" + sha, detail: "Change #" + n + ": " + ans.Words}
+}
+
+// clusterRequest is the install's cluster request id, from its step.
+func clusterRequest(steps []templateStep) string {
+	for _, x := range steps {
+		if x.Kind == runCluster {
+			return x.Ref
+		}
+	}
+	return ""
 }
 
 // followDeploy reads the deploy's change (ref "change:<n>:<sha>"): live
@@ -457,7 +483,10 @@ func (s *Server) stepCluster(ctx context.Context, ti *templateInstall, ops templ
 		if err != nil {
 			return stepResult{state: "failed", detail: "The plan could not be made ready for the workspace: " + sentence(err.Error())}
 		}
-		q, err := ops.QueueInstall(ctx, gateway.InstallInput{Kind: "template", Action: "add", App: ti.AppID, Template: w, RequestedBy: "console:template"})
+		// As the person: a member who may not install alone gets the
+		// request held under a change, and nothing of the install starts
+		// (namespace, database and the rest) until it is approved.
+		q, err := queueAsMember(ctx, ops, gateway.InstallInput{Kind: "template", Action: "add", App: ti.AppID, Template: w, RequestedBy: "console:template"})
 		if client.StatusCode(err) == 409 && strings.Contains(err.Error(), "domain") {
 			return toolProblem("The workspace did not take the request", err)
 		}
@@ -470,6 +499,18 @@ func (s *Server) stepCluster(ctx context.Context, ti *templateInstall, ops templ
 		return stepResult{state: "running", detail: "Waiting for the workspace's installer to pick it up.", ref: q.ID}
 	}
 	return s.waitRequest(ctx, ops, sp, "The workspace could not prepare the install")
+}
+
+// heldDetail says what a held request waits for: its change, in the
+// change queue's words.
+func heldDetail(ctx context.Context, ops templateOps, n int64) string {
+	num := strconv.FormatInt(n, 10)
+	if dep, ok := ops.(changeDeployOps); ok {
+		if v, err := dep.GetChange(ctx, n); err == nil {
+			return "Change #" + num + ": " + model.AnswerOf(v.Change).Words
+		}
+	}
+	return "Waiting for change #" + num + " to be approved."
 }
 
 func (s *Server) waitRequest(ctx context.Context, ops templateOps, sp templateStep, failWhat string) stepResult {
@@ -492,6 +533,8 @@ func (s *Server) waitRequest(ctx context.Context, ops templateOps, sp templateSt
 			}
 			msg = strings.TrimPrefix(strings.TrimSpace(msg), "hatchyard: ")
 			return stepResult{state: "failed", detail: failWhat + ": " + shorten(sentence(msg)), ref: sp.Ref}
+		case model.InstallHeld:
+			return stepResult{state: "running", detail: heldDetail(ctx, ops, q.ChangeID), ref: sp.Ref}
 		case "running":
 			d := "The workspace's installer is working on it."
 			if q.Progress != "" {
@@ -504,11 +547,11 @@ func (s *Server) waitRequest(ctx context.Context, ops templateOps, sp templateSt
 	return stepResult{state: "running", detail: "Waiting for the workspace's queue.", ref: sp.Ref}
 }
 
-// stepUndeploy deletes the install's ArgoCD applications with cascade
-// (ArgoCD deletes what they deployed, pods included, before the
-// application itself goes), then waits until none is left: only then may
-// the server take the namespace's limits and network rules away. The ref
-// is "deleting" once the deletes were asked.
+// stepUndeploy checks the install's ArgoCD applications before the
+// removal is asked for. It deletes nothing: the workspace's removal of
+// the install (the next step, asked as the person, held for approval by
+// the team's rules) deletes the applications with cascade before it takes
+// the namespace away, so nothing stops before the removal is approved.
 //
 // An application is the install's only when the plan names it and ArgoCD's
 // record of it is what the plan's deploy step made (argoAppIs). One that
@@ -558,21 +601,14 @@ func (s *Server) stepUndeploy(ctx context.Context, ti *templateInstall, ops temp
 		s.raiseProblem(ctx, "template-app-not-ours:"+ti.ID+":"+n, problemTemplateAppNotOurs, ti.TeamID,
 			"Removing the install "+ti.Name+" left the ArgoCD application "+n+" in place: its project, destination, repository or source repository is not what the install made, so it belongs to something else. Check whose it is by hand.")
 	}
-	if len(ours) == 0 {
-		detail := "ArgoCD no longer deploys the install, and what it ran has stopped."
-		if len(foreign) > 0 {
-			detail += " " + foreignAppLeft
-		}
-		return stepResult{state: "done", ref: sp.Ref, detail: detail}
+	detail := "ArgoCD no longer deploys the install, and what it ran has stopped."
+	if len(ours) > 0 {
+		detail = "The removal stops what ArgoCD deploys for the install (" + strings.Join(ours, ", ") + ") once it goes live."
 	}
-	if sp.Ref != "deleting" {
-		for _, n := range ours {
-			if _, err := ops.CallTool(ctx, key, "argocd.app_delete", map[string]any{"name": n, "cascade": true}); err != nil && !toolNotFound(err) {
-				return toolProblem("ArgoCD did not remove the application "+n, err)
-			}
-		}
+	if len(foreign) > 0 {
+		detail += " " + foreignAppLeft
 	}
-	return stepResult{state: "running", ref: "deleting", detail: "ArgoCD is stopping what the install runs; waiting until it is gone."}
+	return stepResult{state: "done", ref: sp.Ref, detail: detail}
 }
 
 // foreignAppLeft is what the person reads when a remove left an ArgoCD
@@ -613,7 +649,7 @@ func argoAppIs(app map[string]any, d *templates.DeployStep) bool {
 func (s *Server) stepUncluster(ctx context.Context, ti *templateInstall, ops templateOps, sp templateStep) stepResult {
 	purge := strings.HasPrefix(sp.Ref, "purge")
 	if sp.Ref == "" || sp.Ref == "purge" {
-		q, err := ops.QueueInstall(ctx, gateway.InstallInput{Kind: "template", Action: "remove", App: ti.AppID, Purge: purge, RequestedBy: "console:template"})
+		q, err := queueAsMember(ctx, ops, gateway.InstallInput{Kind: "template", Action: "remove", App: ti.AppID, Purge: purge, RequestedBy: "console:template"})
 		if client.StatusCode(err) == 404 {
 			return stepResult{state: "done", detail: "The install was not in the workspace any more."}
 		}
@@ -828,13 +864,13 @@ func (s *Server) stepBuild(ctx context.Context, ti *templateInstall, ops templat
 				"). Ask your AI to " + tools + ", fix it and push, then try again."}
 		case build == "success":
 			// Built and scanned: what runs moves only through its change.
-			return s.requestDeploy(ctx, ti, ops, d, sha)
+			return s.requestDeploy(ctx, ti, ops, d, sha, clusterRequest(steps))
 		case build != "":
 			return stepResult{state: "running", ref: sp.Ref, detail: "Building, scanning and releasing…"}
 		}
 		return stepResult{state: "running", ref: sp.Ref, detail: "Waiting for the build to start…"}
 	case strings.HasPrefix(sp.Ref, "deploy:"):
-		return s.requestDeploy(ctx, ti, ops, d, strings.TrimPrefix(sp.Ref, "deploy:"))
+		return s.requestDeploy(ctx, ti, ops, d, strings.TrimPrefix(sp.Ref, "deploy:"), clusterRequest(steps))
 	case strings.HasPrefix(sp.Ref, "change:"):
 		return followDeploy(ctx, ops, sp.Ref)
 	case strings.HasPrefix(sp.Ref, "built:"):

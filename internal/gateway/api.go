@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/registryauth"
 )
 
@@ -196,6 +197,12 @@ type keyRequest struct {
 	// ExpiresInSeconds, when above 0, makes the key stop working after that
 	// long (at most MaxKeyLifetime).
 	ExpiresInSeconds int `json:"expires_in_seconds"`
+	// Owner and ChangeMode set, at creation, the console account the key
+	// acts for and how its changes are decided (as PATCH
+	// /api/keys/{name}): a key made for a member's work is made in
+	// request mode with them as owner, so it never has free rein.
+	Owner      *string `json:"owner,omitempty"`
+	ChangeMode *string `json:"change_mode,omitempty"`
 }
 
 type keyCreated struct {
@@ -213,7 +220,22 @@ func (g *Gateway) apiCreateKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "expires_in_seconds must be between 0 (never) and "+strconv.Itoa(int(MaxKeyLifetime.Seconds())))
 		return
 	}
+	if req.Owner != nil && *req.Owner != "" && !memberSubRe.MatchString(*req.Owner) {
+		writeError(w, http.StatusBadRequest, "owner must be a console account id, or empty for none")
+		return
+	}
+	if req.ChangeMode != nil && *req.ChangeMode != model.ChangeModeAdmin && *req.ChangeMode != model.ChangeModeRequest {
+		writeError(w, http.StatusBadRequest, "change_mode must be "+model.ChangeModeAdmin+" or "+model.ChangeModeRequest)
+		return
+	}
 	plain, key, err := g.CreateKeyExpiring(r.Context(), req.Name, req.Grants, time.Duration(req.ExpiresInSeconds)*time.Second)
+	if err == nil && (req.Owner != nil || req.ChangeMode != nil) {
+		if _, perr := g.SetKeyChange(r.Context(), key.Name, KeyChangePatch{Owner: req.Owner, ChangeMode: req.ChangeMode}); perr != nil {
+			// Never leave a key with more rein than asked for.
+			_ = g.RevokeKey(r.Context(), key.Name)
+			err = perr
+		}
+	}
 	g.auditChange(r, "keys.create", nameSummary("name", req.Name), err)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

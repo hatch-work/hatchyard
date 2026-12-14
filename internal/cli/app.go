@@ -32,7 +32,7 @@ type appAPI interface {
 }
 
 // newAppAPI makes the gateway client; tests replace it.
-var newAppAPI = func(url, key string) appAPI { return client.New(url, key) }
+var newAppAPI = func(url, key string) appAPI { return client.New(url, key, client.AsOperator()) }
 
 const appTimeout = 60 * time.Second
 

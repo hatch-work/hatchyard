@@ -254,6 +254,12 @@ func (s *Store) SetTemplateState(id, from, state, reason string, at time.Time) e
 	return nil
 }
 
+// SetTemplateAccount makes account the person template run id acts for.
+func (s *Store) SetTemplateAccount(id string, account int64) error {
+	_, err := s.db.Exec(`UPDATE template_installs SET account_id = ? WHERE id = ?`, account, id)
+	return err
+}
+
 // SetTemplateKey keeps (or, with nil, drops) the install's sealed key,
 // made at at.
 func (s *Store) SetTemplateKey(id, name string, sealed []byte, at time.Time) error {

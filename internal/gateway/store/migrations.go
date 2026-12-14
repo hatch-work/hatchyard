@@ -700,6 +700,9 @@ ALTER TABLE keys ADD COLUMN may_approve INTEGER NOT NULL DEFAULT 0;
 -- the Secret holds now. baseline_at is when the first start pinned what
 -- ran (changes_baseline.go); '' until it has. baseline_apps is that pinning
 -- per ArgoCD application: pinned, skipped or failed, with why.
+-- gitea_logins tie a Gitea account to the member a push was first credited
+-- to (made = 1: an account an admin made with admin_create_user, never a
+-- member's).
 CREATE TABLE releases (
   app_id       TEXT NOT NULL,
   component    TEXT NOT NULL,
@@ -726,6 +729,12 @@ CREATE TABLE baseline_apps (
   change_id INTEGER NOT NULL DEFAULT 0,
   head      TEXT NOT NULL DEFAULT '',
   at        TEXT NOT NULL
+);
+CREATE TABLE gitea_logins (
+  login   TEXT PRIMARY KEY,
+  account TEXT NOT NULL DEFAULT '',
+  made    INTEGER NOT NULL DEFAULT 0,
+  at      TEXT NOT NULL
 );
 `,
 }

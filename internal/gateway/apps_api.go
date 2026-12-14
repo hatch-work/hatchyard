@@ -15,7 +15,7 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/apps/room", g.apiCheckRoom)
 	mux.HandleFunc("GET /api/apps", g.apiListApps)
 	mux.HandleFunc("GET /api/apps/{id}", g.apiGetApp)
-	mux.HandleFunc("DELETE /api/apps/{id}", g.withActing(g.apiDeleteApp, removeActingHold))
+	mux.HandleFunc("DELETE /api/apps/{id}", g.withActing(g.heldRoute("DELETE /api/apps/{id}", g.apiDeleteApp, deleteHold), nil))
 	mux.HandleFunc("PUT /api/apps/{id}/extra-hosts", g.apiSetAppExtraHosts)
 	// The app's own log and its traffic, for its page (applogs.go,
 	// traffic.go). Logs are for operator keys only: they can hold customer
@@ -32,7 +32,7 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps/{id}/resources", g.apiAppResources)
 	// Sleeping apps (sleep.go): the app's own sleep, and starting one now.
 	// Nothing a person does needs either: a visit wakes an app by itself.
-	mux.HandleFunc("PATCH /api/apps/{id}", g.withActing(g.apiPatchApp, accessActingHold))
+	mux.HandleFunc("PATCH /api/apps/{id}", g.withActing(g.heldRoute("PATCH /api/apps/{id}", g.apiPatchApp, g.patchHold), nil))
 	mux.HandleFunc("POST /api/apps/{id}/wake", g.apiWakeApp)
 	// A person's restart, stop and start of an app (appctl.go).
 	mux.HandleFunc("POST /api/apps/{id}/restart", g.apiRestartApp)

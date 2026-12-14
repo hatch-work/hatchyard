@@ -28,6 +28,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,6 +44,13 @@ const baselineTimeout = 2 * time.Minute
 // baselinePusher names the head commits the first start puts in changes:
 // no team member pushed them through the queue, so they need approval.
 const baselinePusher = "hatchyard-change-queue"
+
+// errBaselineSyncing is runBaseline's answer while an application syncs.
+var errBaselineSyncing = errors.New("a sync is under way")
+
+// BaselineWaitingToSync starts the reason of an application whose spec
+// names images its deploys never ran: left as it is.
+const BaselineWaitingToSync = "waiting to sync"
 
 // baselineTick runs the first start's pinning until every application is
 // pinned or skipped for good. Apps pinned already are not run again.
@@ -72,6 +81,12 @@ func (g *Gateway) baselineTick(ctx context.Context) {
 	bctx, cancel := context.WithTimeout(ctx, baselineTimeout)
 	defer cancel()
 	if err := g.runBaseline(asSystem(bctx)); err != nil {
+		if errors.Is(err, errBaselineSyncing) {
+			// An application is syncing: look again on the next tick.
+			g.chg.baselineNext = time.Time{}
+			g.changeLog().InfoContext(ctx, "changes: an application is syncing; pinning it on the next round", "err", err.Error())
+			return
+		}
 		g.changeLog().WarnContext(ctx, "changes: what runs could not all be pinned yet; trying again", "err", err.Error())
 		return
 	}
@@ -103,9 +118,15 @@ func (g *Gateway) runBaseline(ctx context.Context) error {
 			}
 		}
 	}
-	var failed []string
+	var failed, syncing []string
 	for _, b := range apps {
 		if done[b.App] {
+			continue
+		}
+		if b.Operating && b.Skip == "" {
+			// A sync is under way: what it runs is moving. Nothing is
+			// recorded; it is pinned on a later round.
+			syncing = append(syncing, b.App)
 			continue
 		}
 		o := g.baselineApp(ctx, b)
@@ -122,6 +143,9 @@ func (g *Gateway) runBaseline(ctx context.Context) error {
 	}
 	if len(failed) > 0 {
 		return fmt.Errorf("%s", strings.Join(failed, "; "))
+	}
+	if len(syncing) > 0 {
+		return fmt.Errorf("%w: %s", errBaselineSyncing, strings.Join(syncing, ", "))
 	}
 	g.changeLog().InfoContext(ctx, "changes: pinned what runs on the first start", "apps", len(apps))
 	return nil
@@ -167,6 +191,11 @@ func (g *Gateway) baselineApp(ctx context.Context, b BaselineApp) model.Baseline
 		o.Change, o.Head = ch, b.Head
 		return o
 	}
+	if len(b.Images) > 0 && !b.Synced && !sameImages(b.Images, b.Deployed) {
+		// Its spec names images that never synced: pinning would put them
+		// live. It stays as it is.
+		return skip(BaselineWaitingToSync + ": its spec names images it never deployed, so the queue can't tell what runs")
+	}
 	ch, err := g.baselineChange(appID, appName, b.Repo, b.Running)
 	if err != nil {
 		return failed("its baseline change could not be saved")
@@ -193,6 +222,11 @@ func (g *Gateway) baselineApp(ctx context.Context, b BaselineApp) model.Baseline
 		o.Head = b.Head
 	}
 	return o
+}
+
+// sameImages reports whether a and b name the same images, in any order.
+func sameImages(a, b []string) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(x string) bool { return !slices.Contains(b, x) })
 }
 
 // baselineWaiting opens the code change of b's branch head as Hatchyard
@@ -336,22 +370,123 @@ func (g *Gateway) BaselineReport(ctx context.Context) (BaselineReport, error) {
 	if err != nil {
 		return rep, nil
 	}
-	byApp := map[string]model.ReleaseRecord{}
-	for _, r := range last {
-		byApp[r.ArgoApp] = r
-	}
+	found := g.outsideFindings(live, last)
 	for i, o := range rep.Apps {
-		r, ok := byApp[o.App]
-		if !ok {
-			continue
-		}
-		for _, b := range live {
-			if b.App == o.App {
-				rep.Apps[i].Outside = outsideWords(r, b.Images)
-			}
+		rep.Apps[i].Outside = found[o.App]
+		delete(found, o.App)
+	}
+	// A pinned application the first start never saw (released since)
+	// is reported too.
+	for _, app := range slices.Sorted(maps.Keys(found)) {
+		if found[app] != "" {
+			rep.Apps = append(rep.Apps, model.BaselineOutcome{App: app, Outside: found[app]})
 		}
 	}
 	return rep, nil
+}
+
+// outsideFindings checks every application the queue released to (its
+// last release records, last) against what ArgoCD says now (live): its
+// targetRevision and its image overrides. The answer is, per ArgoCD
+// application, ChangedOutsideWords with what runs, or "" when it is what
+// the queue put live. An application syncing, or whose release's sync
+// hasn't started, is left out.
+func (g *Gateway) outsideFindings(live []BaselineApp, last []model.ReleaseRecord) map[string]string {
+	byApp := map[string][]model.ReleaseRecord{}
+	for _, r := range last {
+		byApp[r.ArgoApp] = append(byApp[r.ArgoApp], r)
+	}
+	// LastReleases is one record per application; every component's
+	// record of that change counts.
+	for app, rs := range byApp {
+		if all, err := g.store.Releases(rs[0].AppID, rs[0].Change); err == nil {
+			for _, r := range all {
+				if r.ArgoApp == app && r.Component != rs[0].Component {
+					byApp[app] = append(byApp[app], r)
+				}
+			}
+		}
+	}
+	out := map[string]string{}
+	for _, b := range live {
+		rs, ok := byApp[b.App]
+		if !ok || b.Operating || b.Skip != "" {
+			continue
+		}
+		words := ""
+		for _, r := range rs {
+			if r.SyncPending {
+				words, ok = "", false
+				break
+			}
+			if words == "" && b.Target != "" && fullCommitRe.MatchString(r.Commit) && b.Target != r.Commit {
+				words = ChangedOutsideWords + ": it points at " + shortRef(b.Target) + ", not change #" + fmt.Sprint(r.Change) + "'s commit " + shortCommit(r.Commit)
+			}
+			if words == "" {
+				words = outsideWords(r, b.Images)
+			}
+		}
+		if ok {
+			out[b.App] = words
+		}
+	}
+	return out
+}
+
+// shortRef is a revision as the report shows it: a commit cut short, a
+// branch as it is.
+func shortRef(rev string) string {
+	if fullCommitRe.MatchString(rev) {
+		return shortCommit(rev)
+	}
+	return rev
+}
+
+// outsideTick runs the "changed outside the queue" check on every tick: a
+// new finding is logged as a warning and recorded as an event on the
+// application's latest change, once.
+func (g *Gateway) outsideTick(ctx context.Context) {
+	if g.chg.images == nil || !g.chg.outsideMu.TryLock() {
+		return
+	}
+	defer g.chg.outsideMu.Unlock()
+	last, err := g.store.LastReleases()
+	if err != nil || len(last) == 0 {
+		return
+	}
+	live, err := g.chg.images.BaselineApps(ctx)
+	if err != nil {
+		return
+	}
+	appOf := map[string]string{}
+	for _, r := range last {
+		appOf[r.ArgoApp] = r.AppID
+	}
+	for app, words := range g.outsideFindings(live, last) {
+		if g.chg.outside[app] == words {
+			continue
+		}
+		g.chg.outside[app] = words
+		if words == "" {
+			continue
+		}
+		g.changeLog().WarnContext(ctx, "changes: what runs was changed outside the queue", "argocd_app", app, "found", words)
+		g.chg.mu.Lock()
+		_ = g.store.Changes(func(tx *store.ChangeTx) error {
+			list, err := tx.List(store.ChangeFilter{AppID: appOf[app]})
+			if err != nil || len(list) == 0 {
+				return err
+			}
+			latest := list[0]
+			for _, c := range list {
+				if c.Number > latest.Number {
+					latest = c
+				}
+			}
+			return tx.Event(model.ChangeEvent{Change: latest.Number, At: g.now(), What: model.ChangeEventChangedOutside, Detail: "ArgoCD application " + app + ": " + words + "."})
+		})
+		g.chg.mu.Unlock()
+	}
 }
 
 // outsideWords is ChangedOutsideWords, with what runs, when the

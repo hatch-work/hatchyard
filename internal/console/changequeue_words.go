@@ -33,21 +33,22 @@ var changeRiskWords = map[model.ChangeRisk]string{
 
 // changeEventWords say what happened to a change, in its history.
 var changeEventWords = map[model.ChangeEventWhat]string{
-	model.ChangeEventOpened:       "Asked for",
-	model.ChangeEventCandidates:   "Built and scanned",
-	model.ChangeEventReady:        "Ready for approval",
-	model.ChangeEventApproved:     "Approved",
-	model.ChangeEventAutoApproved: "Needed no approval",
-	model.ChangeEventDeclined:     "Declined",
-	model.ChangeEventCancelled:    "Cancelled",
-	model.ChangeEventSuperseded:   "Replaced by a newer change",
-	model.ChangeEventExpired:      "Expired",
-	model.ChangeEventApprovalLost: "Approval no longer holds",
-	model.ChangeEventGoLiveNow:    "Go live now",
-	model.ChangeEventGoingLive:    "Going live",
-	model.ChangeEventLive:         "Live",
-	model.ChangeEventFailed:       "Didn't go live",
-	model.ChangeEventRolledBack:   "Rolled back",
+	model.ChangeEventOpened:         "Asked for",
+	model.ChangeEventCandidates:     "Built and scanned",
+	model.ChangeEventReady:          "Ready for approval",
+	model.ChangeEventApproved:       "Approved",
+	model.ChangeEventAutoApproved:   "Needed no approval",
+	model.ChangeEventDeclined:       "Declined",
+	model.ChangeEventCancelled:      "Cancelled",
+	model.ChangeEventSuperseded:     "Replaced by a newer change",
+	model.ChangeEventExpired:        "Expired",
+	model.ChangeEventApprovalLost:   "Approval no longer holds",
+	model.ChangeEventGoLiveNow:      "Go live now",
+	model.ChangeEventGoingLive:      "Going live",
+	model.ChangeEventLive:           "Live",
+	model.ChangeEventFailed:         "Didn't go live",
+	model.ChangeEventRolledBack:     "Rolled back",
+	model.ChangeEventChangedOutside: "Changed outside the queue",
 }
 
 // changeDecisionWords are each decision's button and what the page says
