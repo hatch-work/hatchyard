@@ -1041,7 +1041,7 @@ minute.
 | `POST /api/needs/{id}/done`, `/dismiss` | Close a task or question, with an optional `{"reason":"…"}`. |
 | `POST /api/needs/{id}/reopen` | Open a closed task or question again. |
 | `POST /api/needs/{id}/assign` | `{"assignee":"12"}`, or `""` for anyone on the team. |
-| `POST /api/needs/{id}/decide` | `{"decision":"approve"}` or `"decline"`, on an open approval. A change's approval (`source_ref` `change:<workspace>:<n>`) needs `"reason"` to decline: its requester reads it. Other approvals take no reason. |
+| `POST /api/needs/{id}/decide` | `{"decision":"approve"}` or `"decline"`, on an open approval. A change's approval (`source_ref` `change:<workspace>:<n>`) needs `"reason"` to decline: its requester reads it. Other approvals take no reason. Deciding a change also needs a recent sign-in: if the sign-in behind the token is more than 15 minutes old, the answer is 403 `step_up_needed` with `"link"`, the change's page in the console. Send the person to that link, or sign them in again with `prompt=login` and retry with the new token. |
 | `GET /api/needs/closed?days=7` | Items closed in the last 1 to 90 days, the last closed first. |
 
 An item looks like this (member ids are the `sub` of the sign-in; times are

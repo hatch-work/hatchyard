@@ -3,10 +3,12 @@ package console
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
@@ -20,7 +22,7 @@ func queueCaller(t *testing.T, f *appTeam, email string) needsCaller {
 	}
 	for _, m := range ms {
 		if m.Email == email {
-			return needsCaller{v: accessView{Account: Account{ID: m.AccountID, Email: m.Email}, Member: m}}
+			return needsCaller{v: accessView{Account: Account{ID: m.AccountID, Email: m.Email}, Member: m, Grant: grant{AuthTime: f.e.clock.Now()}}}
 		}
 	}
 	t.Fatalf("no member %s", email)
@@ -116,5 +118,79 @@ func TestChangeNeeds(t *testing.T) {
 	}
 	if code := refusalCode(f.e.srv.decideChangeNeed(req, dev, needItem{SourceRef: "change:" + in.ID + ":0"}, needApproved, "")); code != "cannot_decide" {
 		t.Fatalf("a bad ref: %q", code)
+	}
+}
+
+// Deciding a change from the queue needs a recent sign-in, as on its
+// page: past SecretStepUpWindow the answer is 403 step_up_needed with the
+// change's console address, and the server is never asked.
+func TestChangeNeedStepUp(t *testing.T) {
+	f := queueTeam(t)
+	in := installOf(t, f)
+	if err := f.e.srv.syncChangeNeeds(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	two := prNeed(t, f.e, settingsTeam(t, f), changeNeedRef(in.ID, 2))
+	boss := queueCaller(t, f, "boss@example.test")
+	f.e.clock.Advance(SecretStepUpWindow + time.Minute)
+	err := f.e.srv.decideChangeNeed(httptest.NewRequest("POST", "/", nil), boss, two, needApproved, "")
+	var nr needsRefusal
+	if !errors.As(err, &nr) || nr.status != http.StatusForbidden || nr.code != "step_up_needed" || !strings.HasSuffix(nr.link, "/installs/"+in.ID+"/changes/2") {
+		t.Fatalf("stale sign-in: %v %+v", err, nr)
+	}
+	if ds, _ := f.g.changeDecisions(); len(ds) != 0 {
+		t.Fatalf("the server was asked: %v", ds)
+	}
+}
+
+// Through the real route: a person's token from a sign-in older than the
+// window is refused with the link; the assistant is refused; a token from
+// a fresh sign-in decides, as that person.
+func TestChangeNeedDecideRoute(t *testing.T) {
+	f := queueTeam(t)
+	in := installOf(t, f)
+	te := &tokenEnv{oidcEnv: &oidcEnv{testEnv: f.e, acct: f.adminID}, secret: f.e.addClient(oidcHatch)}
+	if err := f.e.srv.syncChangeNeeds(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	two := prNeed(t, f.e, settingsTeam(t, f), changeNeedRef(in.ID, 2))
+	path := "/api/needs/" + two.ID + "/decide"
+	f.e.clock.Advance(SecretStepUpWindow + time.Minute)
+	stale := te.needsToken(f.admin)
+	rec := f.e.needsCall("POST", path, stale, `{"decision":"approve"}`)
+	wantNeedsError(t, "stale sign-in", rec, http.StatusForbidden, "step_up_needed")
+	if !strings.Contains(rec.Body.String(), `"link":"`+testPublicURL+`/installs/`+in.ID+`/changes/2"`) {
+		t.Errorf("no link: %s", rec.Body.String())
+	}
+	wantNeedsError(t, "assistant", f.e.needsCall("POST", path, te.assistToken(stale).AccessToken, `{"decision":"approve"}`), http.StatusForbidden, "assistant_cannot_decide")
+	if ds, _ := f.g.changeDecisions(); len(ds) != 0 {
+		t.Fatalf("the server was asked: %v", ds)
+	}
+	again := f.e.browser("192.0.2.113")
+	again.mustSignIn("boss@example.test", "a long test password")
+	if rec := f.e.needsCall("POST", path, te.needsToken(again), `{"decision":"approve"}`); rec.Code != http.StatusOK {
+		t.Fatalf("fresh sign-in: %d %s", rec.Code, rec.Body.String())
+	}
+	ds, bodies := f.g.changeDecisions()
+	if acting, _ := bodies[0]["acting"].(map[string]any); len(ds) != 1 || ds[0] != "2 approve" || acting["member"] != subjectOf(f.adminID) {
+		t.Fatalf("decisions %v %v", ds, bodies)
+	}
+}
+
+// The approvers of an open change item follow the team: a developer
+// marked after the item was made is added at the next sweep.
+func TestChangeNeedApproversRefresh(t *testing.T) {
+	f := queueTeam(t)
+	team, in := settingsTeam(t, f), installOf(t, f)
+	f.e.srv.syncChangeNeeds(context.Background(), in)
+	if it := prNeed(t, f.e, team, changeNeedRef(in.ID, 2)); !slices.Equal(it.Approvers, []int64{f.adminID}) {
+		t.Fatalf("before %v", it.Approvers)
+	}
+	if _, err := f.e.store.SetChangeApprover(team, f.devID, f.adminID, true, f.e.srv.now()); err != nil {
+		t.Fatal(err)
+	}
+	f.e.srv.syncChangeNeeds(context.Background(), in)
+	if it := prNeed(t, f.e, team, changeNeedRef(in.ID, 2)); !slices.Equal(it.Approvers, []int64{f.adminID, f.devID}) {
+		t.Fatalf("after %v", it.Approvers)
 	}
 }

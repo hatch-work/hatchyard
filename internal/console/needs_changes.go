@@ -119,10 +119,20 @@ func (s *Server) syncChangeNeeds(ctx context.Context, in *Install) error {
 			}
 			team = &t
 		}
-		if _, _, err := s.store.CreateNeed(needItem{TeamID: in.TeamID, Kind: needApproval, Title: changeNeedTitle(ch),
+		approvers := changeNeedApprovers(*team, ch)
+		it, made, err := s.store.CreateNeed(needItem{TeamID: in.TeamID, Kind: needApproval, Title: changeNeedTitle(ch),
 			Link: "/installs/" + in.ID + "/changes/" + strconv.FormatInt(ch.Number, 10), Source: sourceHatchyard, SourceRef: ref,
-			Approvers: changeNeedApprovers(*team, ch)}, 0, s.now()); err != nil {
+			Approvers: approvers}, 0, s.now())
+		if err != nil {
 			s.log.ErrorContext(ctx, "a change's approval could not be added to the queue", "install", in.ID, "err", err)
+			continue
+		}
+		// Who may approve changes as members, marks and roles change: the
+		// item follows at every sweep.
+		if !made && it.State == needOpen && !slices.Equal(it.Approvers, approvers) {
+			if err := s.store.SetNeedApprovers(in.TeamID, it.ID, approvers); err != nil {
+				s.log.ErrorContext(ctx, "a change's approvers in the queue could not be updated", "install", in.ID, "err", err)
+			}
 		}
 	}
 	// The list holds every open change unless it is full; only then can a
@@ -168,6 +178,14 @@ func (s *Server) decideChangeNeed(r *http.Request, c needsCaller, it needItem, s
 	inID, n, ok := parseChangeNeedRef(it.SourceRef)
 	if !ok {
 		return refuse(http.StatusConflict, "cannot_decide", "This approval cannot be decided here. Open its link to decide it.")
+	}
+	// Deciding a change needs a recent sign-in, as on the change's page:
+	// the token's sign-in, not merely a token Hatch still holds. The
+	// person signs in again (prompt=login) or decides on the page.
+	if s.now().Sub(c.v.Grant.AuthTime) > SecretStepUpWindow {
+		r := refuse(http.StatusForbidden, "step_up_needed", stepUpWords[stepUpChanges].Text+" Sign in to Hatchyard again, or decide it on its page.")
+		r.link = s.publicURL + "/installs/" + inID + "/changes/" + strconv.FormatInt(n, 10)
+		return r
 	}
 	d := model.ChangeApprove
 	if state == needDeclined {

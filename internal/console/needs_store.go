@@ -251,6 +251,21 @@ func (s *Store) ChangeNeed(teamID int64, id string, at time.Time, f func(it *nee
 	return it, nil
 }
 
+// SetNeedApprovers replaces the approvers of the team's open item id: a
+// source that made the item keeps who may decide it current. A closed
+// item is left as it was.
+func (s *Store) SetNeedApprovers(teamID int64, id string, approvers []int64) error {
+	if approvers == nil {
+		approvers = []int64{}
+	}
+	b, err := json.Marshal(approvers)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE needs_items SET approvers = ? WHERE team_id = ? AND id = ? AND state = ?`, string(b), teamID, id, needOpen)
+	return err
+}
+
 // closeNeed marks it closed in state by actor at at, with reason.
 func closeNeed(it *needItem, state string, actor int64, assistant bool, reason string, at time.Time) {
 	it.State, it.ClosedBy, it.ClosedByAssistant, it.ClosedAt, it.Reason = state, actor, assistant, at, reason

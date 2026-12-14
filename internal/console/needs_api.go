@@ -124,16 +124,18 @@ func needsListOf(items []needItem) needsList {
 	return l
 }
 
-// needsRefusal is a refused call: its status, code and plain words.
+// needsRefusal is a refused call: its status, code and plain words, and
+// a console address that settles it when there is one (link).
 type needsRefusal struct {
 	status        int
 	code, message string
+	link          string
 }
 
 func (e needsRefusal) Error() string { return e.code }
 
 func refuse(status int, code, message string) needsRefusal {
-	return needsRefusal{status, code, message}
+	return needsRefusal{status: status, code: code, message: message}
 }
 
 var (
@@ -145,10 +147,17 @@ var (
 
 // writeNeedsError answers {"error":code,"message":words}, never cached.
 func writeNeedsError(w http.ResponseWriter, status int, code, message string) {
+	writeNeedsErrorLink(w, status, code, message, "")
+}
+
+// writeNeedsErrorLink is writeNeedsError with "link", the console address
+// that settles the refusal, when link is not "".
+func writeNeedsErrorLink(w http.ResponseWriter, status int, code, message, link string) {
 	b, err := json.Marshal(struct {
 		Error   string `json:"error"`
 		Message string `json:"message"`
-	}{code, message})
+		Link    string `json:"link,omitempty"`
+	}{code, message, link})
 	if err != nil {
 		panic(err)
 	}
@@ -342,7 +351,7 @@ func (s *Server) needsFailed(w http.ResponseWriter, r *http.Request, err error) 
 	var ref needsRefusal
 	switch {
 	case errors.As(err, &ref):
-		writeNeedsError(w, ref.status, ref.code, ref.message)
+		writeNeedsErrorLink(w, ref.status, ref.code, ref.message, ref.link)
 	case errors.Is(err, ErrNotFound):
 		writeNeedsError(w, errNeedNotFound.status, errNeedNotFound.code, errNeedNotFound.message)
 	default:
