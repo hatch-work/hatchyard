@@ -54,9 +54,11 @@ func (g *fakeGateway) serveActing(next http.Handler, w http.ResponseWriter, r *h
 		}
 		if json.Unmarshal(b, &body) == nil && body.Acting != nil {
 			who = body.Acting
-			// The fake's own handlers decode strictly in places: they
-			// get the body without acting, as an older gateway would
-			// ignore it.
+		}
+		if who != nil && isActingRoute(r.Method, r.URL.Path) {
+			// The fake's own handlers for these routes decode strictly
+			// in places: they get the body without acting. The change
+			// queue's routes read acting themselves, so keep it there.
 			var m map[string]json.RawMessage
 			json.Unmarshal(b, &m)
 			delete(m, "acting")
@@ -69,7 +71,7 @@ func (g *fakeGateway) serveActing(next http.Handler, w http.ResponseWriter, r *h
 	g.act.seen = append(g.act.seen, fakeActingCall{r.Method, r.URL.Path, who, g.act.own})
 	hold := g.act.hold
 	g.mu.Unlock()
-	if who == nil || hold == nil {
+	if who == nil || hold == nil || !isActingRoute(r.Method, r.URL.Path) {
 		next.ServeHTTP(w, r)
 		return
 	}
