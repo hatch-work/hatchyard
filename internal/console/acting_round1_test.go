@@ -460,3 +460,74 @@ func TestActingAccessHeldSweepPages(t *testing.T) {
 		t.Fatalf("%d still waiting (%v)", n, err)
 	}
 }
+
+// Forgetting an app's record as a person whose forget the workspace
+// holds keeps the console's record and says the change waits.
+func TestActingAppForgetHeldKeepsTheRecord(t *testing.T) {
+	f := newAppTeam(t)
+	cred := f.admin.mustAddCredential("openai.api_key", "Boss OpenAI", "me", openAIKey("F"))
+	appID := installChat(t, f, cred)
+	f.g.apps[0].State, f.g.apps[0].Placed, f.g.apps[0].DataKept = "removed", false, false
+	f.g.holdCalls(5, "")
+	path := "/installs/" + f.adminIn + "/apps/" + appID
+	rec := f.admin.do("POST", path+"/forget", url.Values{"csrf": {f.admin.csrf(path)}, "confirm": {"chat"}})
+	if loc := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || !strings.Contains(loc, "held=5") || !strings.HasPrefix(loc, path) {
+		t.Fatalf("held forget: %d %q", rec.Code, loc)
+	}
+	m, _ := f.e.store.MembershipOf(f.adminID)
+	if _, err := f.e.store.StackApp(m.TeamID, gwInstallID, appID); err != nil {
+		t.Fatalf("the record went before its change: %v", err)
+	}
+	if _, err := f.e.srv.vault.BindingOf(t.Context(), m.TeamID, cred, appRef(gwInstallID, appID)); err != nil {
+		t.Error("the binding went before the change")
+	}
+}
+
+// forgetOps holds every forget under change 30 and answers its state.
+type forgetOps struct {
+	templateOps
+	deletes int
+	state   model.ChangeState
+}
+
+func (o *forgetOps) DeleteAppActing(ctx context.Context, id string, a gateway.ChangeActing) (int64, error) {
+	o.deletes++
+	return 30, nil
+}
+
+func (o *forgetOps) RequestDeploy(ctx context.Context, in gateway.ConsoleDeployRequest) (model.ChangeAnswer, error) {
+	return model.ChangeAnswer{}, nil
+}
+
+func (o *forgetOps) GetChange(ctx context.Context, n int64) (gateway.ChangeView, error) {
+	return gateway.ChangeView{Change: model.Change{Number: n, State: o.state}}, nil
+}
+
+// A stack removal's held forgets keep the apps' records and wait for
+// their change, asking only once; live, the records go.
+func TestActingTemplateForgetAppsWaitsForItsChange(t *testing.T) {
+	f := newAppTeam(t)
+	m, _ := f.e.store.MembershipOf(f.adminID)
+	ti := &templateInstall{TeamID: m.TeamID, StackID: gwInstallID}
+	if err := f.e.store.InsertStackApp(stackApp{TeamID: m.TeamID, StackID: gwInstallID, AppID: "a1", URL: "https://example.test", KeySHA256: "x", AppName: "one", CreatedAt: f.e.clock.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	ops := &forgetOps{state: model.ChangeWaitingApproval}
+	ctx := withRunActing(context.Background(), &gateway.ChangeActing{Member: subjectOf(f.adminID), Role: "admin"})
+	steps := []templateStep{{Kind: runUnapp, Ref: "app=a1"}}
+	for range 2 {
+		if res := f.e.srv.stepForgetApps(ctx, ti, ops, steps); res.state != "running" || !strings.Contains(res.detail, "change #30") {
+			t.Fatalf("%+v", res)
+		}
+	}
+	if _, err := f.e.store.StackApp(m.TeamID, gwInstallID, "a1"); err != nil || ops.deletes != 1 {
+		t.Fatalf("record %v, %d deletes", err, ops.deletes)
+	}
+	ops.state = model.ChangeLive
+	if res := f.e.srv.stepForgetApps(ctx, ti, ops, steps); res.state != "done" {
+		t.Fatalf("%+v", res)
+	}
+	if _, err := f.e.store.StackApp(m.TeamID, gwInstallID, "a1"); err == nil {
+		t.Fatal("the record outlived its live change")
+	}
+}

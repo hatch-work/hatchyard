@@ -766,9 +766,10 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			Acting *gateway.ChangeActing `json:"acting"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if g.appDeleteHold != 0 && body.Acting != nil {
+		if g.appDeleteHold != 0 && (body.Acting != nil || actingOfCall(r) != nil) {
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusAccepted)
-			json.NewEncoder(w).Encode(map[string]any{"change": g.appDeleteHold, "message": "It waits for its change."})
+			json.NewEncoder(w).Encode(map[string]any{"change": g.appDeleteHold, "state": "waiting_approval", "done": false, "message": "It waits for its change."})
 			return
 		}
 		for i, a := range g.apps {

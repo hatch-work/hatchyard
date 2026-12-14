@@ -35,6 +35,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -621,12 +622,14 @@ func (s *Server) stepUnapp(ctx context.Context, ops templateOps, sp templateStep
 // and in the console, so its page can delete the data sooner.
 //
 // It forgets them as the run's person (deleteAsMember); with none, it
-// forgets nothing.
+// forgets nothing. A forget the workspace holds keeps the app's record:
+// the step waits for that change (held_forgets) and asks no more.
 func (s *Server) stepForgetApps(ctx context.Context, ti *templateInstall, ops templateOps, steps []templateStep) stepResult {
 	if runActingOf(ctx) == nil {
 		return stepResult{state: "failed", detail: sentence(errNoRunMember.Error())}
 	}
 	var kept []string
+	var waiting []int64
 	purged := false
 	for _, x := range steps {
 		if x.Kind != runUnapp {
@@ -635,11 +638,35 @@ func (s *Server) stepForgetApps(ctx context.Context, ti *templateInstall, ops te
 		ref := parseStackRef(x.Ref)
 		purged = purged || ref.purge
 		keep := false
-		if err := deleteAsMember(ctx, ops, ref.app); err != nil && client.StatusCode(err) != http.StatusNotFound {
+		n, err := s.store.heldForget(ti.TeamID, ti.StackID, ref.app)
+		if err != nil {
+			return stepResult{state: "running", detail: "The console could not read what this step waits for; trying again."}
+		}
+		if n > 0 {
+			// Its forget was held: follow that change, never ask again.
+			r, live := s.forgetChange(ctx, ops, strconv.FormatInt(n, 10), "")
+			if !live {
+				if r.state == "failed" {
+					_ = s.store.setHeldForget(ti.TeamID, ti.StackID, ref.app, 0)
+					return stepResult{state: "failed", detail: "Change #" + strconv.FormatInt(n, 10) + " did not go live, so " + appNameOf(s, ti, ref.app) + " was not forgotten. Try again to ask once more."}
+				}
+				waiting = append(waiting, n)
+				continue
+			}
+			_ = s.store.setHeldForget(ti.TeamID, ti.StackID, ref.app, 0)
+		} else if held, err := deleteAsMember(ctx, ops, ref.app); err != nil && client.StatusCode(err) != http.StatusNotFound {
 			if ref.purge || client.StatusCode(err) != http.StatusConflict {
 				return toolProblem("The workspace did not forget an app of the stack", err)
 			}
 			keep = true
+		} else if held > 0 {
+			// Held for approval: the console keeps the app's record until
+			// the change is live.
+			if err := s.store.setHeldForget(ti.TeamID, ti.StackID, ref.app, held); err != nil {
+				return stepResult{state: "running", detail: "The console could not record what this step waits for; trying again."}
+			}
+			waiting = append(waiting, held)
+			continue
 		}
 		if creds, err := s.store.AppCreds(ti.TeamID, ti.StackID, ref.app); err == nil {
 			for _, c := range creds {
@@ -657,6 +684,13 @@ func (s *Server) stepForgetApps(ctx context.Context, ti *templateInstall, ops te
 		}
 		_ = s.store.DeleteStackApp(ti.TeamID, ti.StackID, ref.app)
 	}
+	if len(waiting) > 0 {
+		d := "Waiting for change #" + strconv.FormatInt(waiting[0], 10) + " to forget the apps; the console keeps their records until then."
+		if len(waiting) > 1 {
+			d += " " + andMoreChanges(waiting[0], len(waiting)-1)
+		}
+		return stepResult{state: "running", detail: d}
+	}
 	switch {
 	case len(kept) > 0:
 		return stepResult{state: "done", detail: "Removed. Kept: the data of " + strings.Join(kept, ", ") + " in the workspace until you delete it, from each app's page in this workspace."}
@@ -664,4 +698,12 @@ func (s *Server) stepForgetApps(ctx context.Context, ti *templateInstall, ops te
 		return stepResult{state: "done", detail: "Removed with the apps' data."}
 	}
 	return stepResult{state: "done", detail: "Removed."}
+}
+
+// appNameOf is app appID's name as the console records it, else its id.
+func appNameOf(s *Server, ti *templateInstall, appID string) string {
+	if sa, err := s.store.StackApp(ti.TeamID, ti.StackID, appID); err == nil {
+		return sa.AppName
+	}
+	return appID
 }

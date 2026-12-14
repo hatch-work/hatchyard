@@ -37,6 +37,41 @@ var errAppTaken = errors.New("the app is already recorded")
 
 // StackApp loads the team's record of an app on a stack. Another team's
 // app is ErrNotFound.
+// heldForgetMigration: held_forgets is the change a template removal's
+// forget of an app waits for (the workspace held it for approval): the
+// console keeps the app's record until that change is live.
+const heldForgetMigration = `
+CREATE TABLE held_forgets (
+  team_id   INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  stack_id  TEXT NOT NULL,
+  app_id    TEXT NOT NULL,
+  change    INTEGER NOT NULL,
+  PRIMARY KEY (team_id, stack_id, app_id)
+);
+`
+
+// heldForget is the change the forget of app appID waits for, 0 for none.
+func (s *Store) heldForget(teamID int64, stackID, appID string) (int64, error) {
+	var n int64
+	err := s.db.QueryRow(`SELECT change FROM held_forgets WHERE team_id = ? AND stack_id = ? AND app_id = ?`, teamID, stackID, appID).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
+
+// setHeldForget records (n > 0) or drops (n == 0) the change the forget
+// of app appID waits for.
+func (s *Store) setHeldForget(teamID int64, stackID, appID string, n int64) error {
+	if n == 0 {
+		_, err := s.db.Exec(`DELETE FROM held_forgets WHERE team_id = ? AND stack_id = ? AND app_id = ?`, teamID, stackID, appID)
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO held_forgets (team_id, stack_id, app_id, change) VALUES (?, ?, ?, ?)
+		ON CONFLICT (team_id, stack_id, app_id) DO UPDATE SET change = excluded.change`, teamID, stackID, appID, n)
+	return err
+}
+
 func (s *Store) StackApp(teamID int64, stackID, appID string) (stackApp, error) {
 	var a stackApp
 	var created string

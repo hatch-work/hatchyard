@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -865,6 +866,13 @@ func (s *Server) appForget(w http.ResponseWriter, r *http.Request, in *Install) 
 	if err := c.DeleteApp(ctx, a.ID); err != nil && client.StatusCode(err) != http.StatusNotFound {
 		status, msg := s.appGatewayProblem(r, in, err)
 		s.renderApp(w, r, in, c, a, status, msg+" Nothing was deleted.", "")
+		return
+	}
+	if acting := client.ActingFrom(r.Context()); acting != nil && acting.Held().Waiting() {
+		// Held for approval: the console keeps the record until the
+		// change is live; the app's page says it waits (heldRedirect).
+		s.audit(st.account.ID, "app_forget_held", "stack "+in.InstallID+" app "+a.ID+" change "+strconv.FormatInt(acting.Held().Change, 10))
+		http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID, http.StatusSeeOther)
 		return
 	}
 	s.forgetRecord(r.Context(), st.member.TeamID, in.InstallID, a.ID)

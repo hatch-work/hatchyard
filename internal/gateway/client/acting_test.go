@@ -211,3 +211,34 @@ func TestActingOnRequest(t *testing.T) {
 		t.Fatal("WithOperator kept the person, or WithoutActing kept the operator")
 	}
 }
+
+// DeleteAppActing sends the person in the header and answers the change a
+// held forget waits for: 0 when made, an error for a 202 with none.
+func TestDeleteAppActingHeld(t *testing.T) {
+	var answer string
+	var header string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header = r.Header.Get(gateway.ActingHeader)
+		if answer == "" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		io.WriteString(w, answer)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "k")
+	who := gateway.ChangeActing{Member: "12", Role: "developer"}
+	if n, err := c.DeleteAppActing(context.Background(), "app1", who); err != nil || n != 0 || !strings.Contains(header, `"member":"12"`) {
+		t.Fatalf("made: %d %v %q", n, err, header)
+	}
+	answer = `{"change":12,"state":"waiting_approval","done":false}`
+	if n, err := c.DeleteAppActing(context.Background(), "app1", who); err != nil || n != 12 {
+		t.Fatalf("held: %d %v", n, err)
+	}
+	answer = `{"message":"x"}`
+	if _, err := c.DeleteAppActing(context.Background(), "app1", who); err == nil {
+		t.Fatal("a 202 without its change passed")
+	}
+}
