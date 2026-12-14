@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 )
 
@@ -106,6 +107,14 @@ func newBlockHarness(t *testing.T) *blockHarness {
 			fb.teams = append(fb.teams, in)
 			w.WriteHeader(http.StatusCreated)
 			json.NewEncoder(w).Encode(in)
+		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/v1/users/"):
+			for _, u := range fb.users {
+				if "/api/v1/users/"+u["login"].(string) == r.URL.Path {
+					json.NewEncoder(w).Encode(u)
+					return
+				}
+			}
+			w.WriteHeader(http.StatusNotFound)
 		case r.Method == "GET" && r.URL.Path == "/api/v1/admin/users":
 			out := []map[string]any{}
 			for _, u := range fb.users {
@@ -632,5 +641,55 @@ func TestBundleLoginsFromCatalog(t *testing.T) {
 	}
 	if len(blocks) != 2 {
 		t.Fatalf("blocks: %v", blocks)
+	}
+}
+
+// A push is credited to a member only by their Gitea account's external
+// login: the hatchyard source's subject, their account id, read with the
+// admin token. Never by name or email: a local account, another source's,
+// one switched off, or one whose member left is an unknown pusher, as is
+// every pusher while personal sign-in is off or the source not yet known.
+func TestPusherByExternalLogin(t *testing.T) {
+	h := newBlockHarness(t)
+	h.install(t, "gitea", 7)
+	ctx := context.Background()
+	pol := model.ChangePolicy{Members: []model.ChangeMember{
+		{Account: "3", Email: "cy@example.com", Role: model.RoleDeveloper},
+		{Account: "1", Email: "three@example.com", Role: model.RoleAdmin},
+		{Account: "2", Email: "cy-other@example.com", Role: model.RoleAdmin},
+	}}
+	who := func(login string) string {
+		p := CodePush{PusherLogin: login, PusherEmail: "cy@example.com"}
+		return pusherActor(p, pol, h.g.pusherAccount(ctx, p)).Member
+	}
+	if m := who("cy"); m != "" {
+		t.Fatalf("sign-in off: %q", m)
+	}
+	if err := h.g.store.PutAppSignin(store.AppSignin{AppID: bundleSigninID("gitea"), State: SigninOn}); err != nil {
+		t.Fatal(err)
+	}
+	if m := who("cy"); m != "" {
+		t.Fatalf("the source not known yet: %q", m)
+	}
+	if err := h.g.store.SetBundleSource("gitea", 2); err != nil {
+		t.Fatal(err)
+	}
+	if m := who("cy"); m != "3" {
+		t.Fatalf("cy: %q", m)
+	}
+	for _, login := range []string{"three", "cy-other", "mallory", "admin", "../admin"} {
+		if m := who(login); m != "" {
+			t.Fatalf("%s credited to %q", login, m)
+		}
+	}
+	// Cy left the team: their account is no one's.
+	if m := pusherActor(CodePush{PusherLogin: "cy"}, model.ChangePolicy{Members: pol.Members[1:]}, h.g.pusherAccount(ctx, CodePush{PusherLogin: "cy"})); m.Member != "" || m.Role != model.ChangeRequesterUnknown {
+		t.Fatalf("a departed member: %+v", m)
+	}
+	h.blocks.mu.Lock()
+	h.blocks.users[0]["prohibit_login"] = true
+	h.blocks.mu.Unlock()
+	if m := who("cy"); m != "" {
+		t.Fatalf("an account switched off: %q", m)
 	}
 }

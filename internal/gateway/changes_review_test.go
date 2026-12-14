@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
-	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
@@ -296,26 +295,6 @@ func TestSetSecretPendingUntilLive(t *testing.T) {
 	tickChanges(t, h.g)
 	if s, _ := h.g.AppSecretsFor(ctx, "agent", a.ID); s.Creds["settings"]["admin_password"] != pw2 {
 		t.Fatal("the value is not live after its change")
-	}
-}
-
-// A pusher is matched by their Gitea login, made by personal sign-in, and
-// never by the email the push says; with sign-in off every pusher is
-// unknown.
-func TestPusherByLoginNotEmail(t *testing.T) {
-	h := newChangesHarness(t)
-	pol := model.ChangePolicy{Members: []model.ChangeMember{{Account: "1", Email: "ana@example.com", Role: model.RoleAdmin}}}
-	if a := h.g.pusherActor(CodePush{PusherEmail: "ana@example.com", PusherLogin: "ana"}, pol); a.Member != "" {
-		t.Fatalf("matched with sign-in off: %+v", a)
-	}
-	if err := h.g.store.PutAppSignin(store.AppSignin{AppID: bundleSigninID("gitea"), State: SigninOn}); err != nil {
-		t.Fatal(err)
-	}
-	if a := h.g.pusherActor(CodePush{PusherEmail: "ana@example.com", PusherLogin: "mallory"}, pol); a.Member != "" {
-		t.Fatalf("matched by email: %+v", a)
-	}
-	if a := h.g.pusherActor(CodePush{PusherEmail: "someone@example.com", PusherLogin: "ana"}, pol); a.Member != "1" {
-		t.Fatalf("not matched by login: %+v", a)
 	}
 }
 

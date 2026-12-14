@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -391,42 +392,50 @@ func (g *Gateway) callerHeld(ctx context.Context) bool {
 	return !a.Operator
 }
 
-// pusherActor is the team member who pushed, by their Gitea login: the
-// account Gitea's personal sign-in made for them, named from their email
-// (giteaNameOf) with account linking off, so the name is theirs alone.
-// The pusher's email is never trusted: Gitea lets a person add any email
-// to their account without confirming it. With personal sign-in off, a
-// login that two members' names share, or no match, the pusher is
-// unknown, and their change needs approval.
-func (g *Gateway) pusherActor(p CodePush, pol model.ChangePolicy) model.ChangeActor {
+// pusherAccount is the member account whose Gitea account pushed p, by
+// the account's external login: the console sign-in source's (the
+// hatchyard source, learnt as giteaAccountOf does) subject, the member's
+// account id, read with the gateway's Gitea admin token. Never by name
+// or by the push's email (Gitea lets a person add any email to their
+// account without confirming it). "" when it can't be told: personal
+// sign-in off, a local or another source's account, Gitea unreachable.
+// It calls Gitea: never with g.chg.mu held.
+func (g *Gateway) pusherAccount(ctx context.Context, p CodePush) string {
+	login := strings.TrimSpace(p.PusherLogin)
+	if !giteaLoginRe.MatchString(login) || !g.giteaSigninOn() {
+		return ""
+	}
+	src, err := g.store.BundleSource("gitea")
+	if err != nil || src == 0 {
+		return ""
+	}
+	base, auth, err := g.blockAccess(ctx, "gitea")
+	if err != nil {
+		return ""
+	}
+	var u giteaUser
+	if err := g.appCallAuth(ctx, http.MethodGet, base+"/api/v1/users/"+url.PathEscape(login), auth, nil, &u); err != nil {
+		g.changeLog().WarnContext(ctx, "changes: the pusher's Gitea account could not be read; the push's change needs approval", "login", login, "err", err.Error())
+		return ""
+	}
+	if !strings.EqualFold(u.Login, login) || u.SourceID != src || u.ProhibitLogin || !memberSubRe.MatchString(u.LoginName) {
+		return ""
+	}
+	return u.LoginName
+}
+
+// pusherActor is the team member whose account is account (pusherAccount),
+// or the unknown pusher, whose change needs approval.
+func pusherActor(p CodePush, pol model.ChangePolicy, account string) model.ChangeActor {
 	unknown := model.ChangeActor{Email: clipEmail(p.PusherEmail), Role: model.ChangeRequesterUnknown}
-	login := strings.ToLower(strings.TrimSpace(p.PusherLogin))
-	if login == "" || slices.Contains(giteaReserved, login) || !g.giteaSigninOn() {
+	if account == "" {
 		return unknown
 	}
-	// An account an admin made is no member's; one tied to a member is
-	// that member's only, so a departed member's account never maps to a
-	// new member who would get the same name.
-	bound, made, known, err := g.store.GiteaLogin(login)
-	if err != nil || made {
+	i := slices.IndexFunc(pol.Members, func(m model.ChangeMember) bool { return m.Account == account })
+	if i < 0 {
 		return unknown
 	}
-	var found []model.ChangeMember
-	for _, m := range pol.Members {
-		if m.Email != "" && giteaNameOf(m.Email) == login {
-			found = append(found, m)
-		}
-	}
-	if len(found) != 1 {
-		return unknown
-	}
-	m := found[0]
-	if known && bound != m.Account {
-		return unknown
-	}
-	if !known {
-		_ = g.store.BindGiteaLogin(login, m.Account, g.now())
-	}
+	m := pol.Members[i]
 	return model.ChangeActor{Member: m.Account, Email: m.Email, Role: m.Role}
 }
 
@@ -570,6 +579,10 @@ func (g *Gateway) OpenCodeChange(ctx context.Context, p CodePush) (model.Change,
 	if known {
 		appID, appName = a.ID, a.Name
 	}
+	pusher := ""
+	if p.Push {
+		pusher = g.pusherAccount(ctx, p)
+	}
 	g.chg.mu.Lock()
 	pol, err := g.ChangePolicy()
 	if err != nil {
@@ -578,7 +591,7 @@ func (g *Gateway) OpenCodeChange(ctx context.Context, p CodePush) (model.Change,
 	}
 	actor, client := g.changeCaller(ctx, appName, pol)
 	if p.Push {
-		actor, client = g.pusherActor(p, pol), model.ChangePushClient
+		actor, client = pusherActor(p, pol, pusher), model.ChangePushClient
 	}
 	open, err := g.store.ListChanges(store.ChangeFilter{AppID: appID, Open: true})
 	if err != nil {

@@ -471,28 +471,3 @@ func (s *Store) PutChangePolicy(version int, contentHash, policyJSON string, at 
 		version, contentHash, policyJSON, fmtTime(at))
 	return err
 }
-
-// GiteaLogin is what the gateway knows of Gitea account login: the member
-// account a push was first credited to, and whether an admin made it
-// (admin_create_user). found is false for an account it never saw.
-func (s *Store) GiteaLogin(login string) (account string, made, found bool, err error) {
-	err = s.db.QueryRow(`SELECT account, made FROM gitea_logins WHERE login = ?`, login).Scan(&account, &made)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, false, nil
-	}
-	return account, made, err == nil, err
-}
-
-// BindGiteaLogin ties Gitea account login to member account, unless it is
-// tied already (or made by an admin): the first credit stands.
-func (s *Store) BindGiteaLogin(login, account string, at time.Time) error {
-	_, err := s.db.Exec(`INSERT INTO gitea_logins (login, account, made, at) VALUES (?, ?, 0, ?) ON CONFLICT(login) DO NOTHING`, login, account, fmtTime(at))
-	return err
-}
-
-// MarkGiteaLoginMade records Gitea account login as made by an admin
-// (admin_create_user): a push from it is never credited to a member.
-func (s *Store) MarkGiteaLoginMade(login string, at time.Time) error {
-	_, err := s.db.Exec(`INSERT INTO gitea_logins (login, account, made, at) VALUES (?, '', 1, ?) ON CONFLICT(login) DO UPDATE SET made = 1`, login, fmtTime(at))
-	return err
-}

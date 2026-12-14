@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
-	"github.com/hatch-work/hatchyard/internal/gateway/store"
 )
 
 // The first start leaves an application that is syncing for the next
@@ -83,38 +82,6 @@ func TestEmergencyRollbackRecordsWhatItPutLive(t *testing.T) {
 	recs, err := h.g.store.Releases("repo:yard/site", list.Changes[0].Number)
 	if err != nil || len(recs) != 1 || recs[0].Commit != older || recs[0].Digest != d0 || recs[0].ArgoApp != "yard-site" {
 		t.Fatalf("its releases: %+v %v", recs, err)
-	}
-}
-
-// A push is never credited to a member from a reserved name, from an
-// account an admin made, or from an account first credited to another
-// member (one who left, whose name a new member would get).
-func TestPusherNeverMapsAnotherAccount(t *testing.T) {
-	h := newChangesHarness(t)
-	if err := h.g.store.PutAppSignin(store.AppSignin{AppID: bundleSigninID("gitea"), State: SigninOn}); err != nil {
-		t.Fatal(err)
-	}
-	pol := model.ChangePolicy{Members: []model.ChangeMember{
-		{Account: "1", Email: "ana@example.com", Role: model.RoleAdmin},
-		{Account: "2", Email: "admin@example.com", Role: model.RoleAdmin},
-		{Account: "3", Email: "bob@example.com", Role: model.RoleDeveloper},
-	}}
-	if a := h.g.pusherActor(CodePush{PusherLogin: "admin"}, pol); a.Member != "" {
-		t.Fatalf("a reserved name: %+v", a)
-	}
-	if err := h.g.store.MarkGiteaLoginMade("bob", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if a := h.g.pusherActor(CodePush{PusherLogin: "bob"}, pol); a.Member != "" {
-		t.Fatalf("an admin-made account: %+v", a)
-	}
-	if a := h.g.pusherActor(CodePush{PusherLogin: "ana"}, pol); a.Member != "1" {
-		t.Fatalf("ana: %+v", a)
-	}
-	// Ana left; a new member gets her name.
-	pol.Members[0] = model.ChangeMember{Account: "9", Email: "ana@example.org", Role: model.RoleAdmin}
-	if a := h.g.pusherActor(CodePush{PusherLogin: "ana"}, pol); a.Member != "" {
-		t.Fatalf("a departed member's account mapped to a new member: %+v", a)
 	}
 }
 
