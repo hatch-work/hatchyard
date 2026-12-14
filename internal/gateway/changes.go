@@ -69,6 +69,11 @@ type changeState struct {
 	baselineMu sync.Mutex
 	// baselineNext is when a first start that failed tries again.
 	baselineNext time.Time
+	// joinSince is when a building change got its first reported
+	// candidate: it waits for its repository's other components until
+	// model.ChangeJoinWindow has passed.
+	joinMu    sync.Mutex
+	joinSince map[int64]time.Time
 }
 
 // init readies the queue, releasing through g (changes_release.go).
@@ -77,6 +82,7 @@ func (c *changeState) init(g *Gateway) {
 	c.releaser = gatewayReleaser{g: g}
 	c.releasing = map[int64]bool{}
 	c.started = map[int64]time.Time{}
+	c.joinSince = map[int64]time.Time{}
 }
 
 // SetReleaser sets what puts changes live. Call it before serving.
@@ -452,7 +458,7 @@ func (g *Gateway) RequestChange(ctx context.Context, actor model.ChangeActor, ap
 			return model.Change{}, false, refuse(http.StatusNotFound, "There is no change #%d to roll back to.", in.RollbackTo)
 		case err != nil:
 			return model.Change{}, false, asServerError("the changes could not be read", err)
-		case target.AppID != a.ID || target.State != model.ChangeLive || model.ChangeKindRules[target.Kind].Group != model.ChangeKindRules[model.ChangeKindRollback].Group && target.Kind != model.ChangeKindBaseline:
+		case target.AppID != a.ID || target.State != model.ChangeLive || !model.ReleasesWhatRuns(target.Kind):
 			return model.Change{}, false, refuse(http.StatusConflict, "Change #%d isn't a live release of %s, so it can't be put back.", in.RollbackTo, a.Name)
 		}
 	}
@@ -513,9 +519,9 @@ func (g *Gateway) insertChange(ch *model.Change, pol model.ChangePolicy, now tim
 				return err
 			}
 		}
-		group := model.ChangeKindRules[ch.Kind].Group
+		group := model.SupersedeGroup(*ch)
 		for _, o := range older {
-			if group == "" || model.ChangeKindRules[o.Kind].Group != group {
+			if group == "" || model.SupersedeGroup(o) != group {
 				continue
 			}
 			if err := supersede(tx, o, ch.Number, now); err != nil {
@@ -567,6 +573,12 @@ func schedule(ch *model.Change, pol model.ChangePolicy, now time.Time) {
 		ch.StateReason = "Approved; goes live now."
 		return
 	}
+	if !model.ChangeKindRules[ch.Kind].SkipsFreezes {
+		if _, end, ok := FreezeAt(pol, now); ok {
+			ch.StateReason = "Approved; waits for the freeze to end (" + liveTimeWords(end, pol, now) + "), then goes live at " + liveTimeWords(at, pol, now) + "."
+			return
+		}
+	}
 	ch.StateReason = "Approved; goes live at " + liveTimeWords(at, pol, now) + "."
 }
 
@@ -601,6 +613,15 @@ func supersede(tx *store.ChangeTx, o model.Change, by int64, now time.Time) erro
 // built and scanned components: one blocked or failed scan fails the
 // change; all passed makes it ready for approval.
 func (g *Gateway) OfferCandidates(ctx context.Context, repo, commit string, cands []model.ChangeCandidate) error {
+	return g.offerCandidates(ctx, repo, commit, cands, nil)
+}
+
+// offerCandidates gives the code changes building repo at commit cands.
+// With expect nil the candidates are the commit's whole build (the build
+// queue's own, which waits for every component); else a change waits until
+// every component in expect has reported, or model.ChangeJoinWindow has
+// passed since its first report (checkBuilding).
+func (g *Gateway) offerCandidates(ctx context.Context, repo, commit string, cands []model.ChangeCandidate, expect []string) error {
 	if len(cands) == 0 {
 		return refuse(http.StatusBadRequest, "no candidates were given")
 	}
@@ -622,22 +643,78 @@ func (g *Gateway) OfferCandidates(ctx context.Context, repo, commit string, cand
 		}
 		for _, c := range cands {
 			if c.Scan != model.ChangeScanPassed {
+				g.chg.forgetJoin(ch.Number)
 				return fail(tx, ch, now, fmt.Sprintf("The scan of %s didn't pass (%s), so it can't go live.", cmp.Or(c.Component, "the image"), scanWords(c.Scan)))
 			}
 		}
-		auto := ready(&ch, pol, now)
-		if err := tx.Update(ch, model.ChangeBuilding); err != nil {
-			return err
+		if expect != nil {
+			full, err := tx.Get(ch.Number)
+			if err != nil {
+				return err
+			}
+			if !g.chg.joined(ch.Number, full.Candidates, expect, now) {
+				return nil // more components still to report
+			}
 		}
-		if err := tx.Event(model.ChangeEvent{Change: ch.Number, At: now, What: model.ChangeEventReady, Detail: ch.StateReason}); err != nil {
-			return err
-		}
-		if auto != nil {
-			auto.Change = ch.Number
-			return tx.Event(*auto)
-		}
-		return nil
+		return readyBuilt(tx, ch, pol, now)
 	})
+}
+
+// readyBuilt makes building change ch, built, ready for approval.
+func readyBuilt(tx *store.ChangeTx, ch model.Change, pol model.ChangePolicy, now time.Time) error {
+	auto := ready(&ch, pol, now)
+	if err := tx.Update(ch, model.ChangeBuilding); err != nil {
+		return err
+	}
+	if err := tx.Event(model.ChangeEvent{Change: ch.Number, At: now, What: model.ChangeEventReady, Detail: ch.StateReason}); err != nil {
+		return err
+	}
+	if auto != nil {
+		auto.Change = ch.Number
+		return tx.Event(*auto)
+	}
+	return nil
+}
+
+// joined reports whether change n, with cands so far, has every component
+// in expect, or has waited model.ChangeJoinWindow since its first report.
+func (c *changeState) joined(n int64, cands []model.ChangeCandidate, expect []string, now time.Time) bool {
+	have := map[string]bool{}
+	for _, cd := range cands {
+		have[cd.Component] = true
+	}
+	all := true
+	for _, e := range expect {
+		all = all && have[e]
+	}
+	c.joinMu.Lock()
+	defer c.joinMu.Unlock()
+	since, ok := c.joinSince[n]
+	if !ok {
+		since = now
+		c.joinSince[n] = now
+	}
+	if all || !now.Before(since.Add(model.ChangeJoinWindow)) {
+		delete(c.joinSince, n)
+		return true
+	}
+	return false
+}
+
+// forgetJoin drops change n's wait for its other components.
+func (c *changeState) forgetJoin(n int64) {
+	c.joinMu.Lock()
+	defer c.joinMu.Unlock()
+	delete(c.joinSince, n)
+}
+
+// joinDue reports whether change n waited for its other components for
+// model.ChangeJoinWindow already.
+func (c *changeState) joinDue(n int64, now time.Time) bool {
+	c.joinMu.Lock()
+	defer c.joinMu.Unlock()
+	since, ok := c.joinSince[n]
+	return ok && !now.Before(since.Add(model.ChangeJoinWindow))
 }
 
 // FailBuild fails the open code changes for repo at commit: their build
@@ -868,6 +945,7 @@ func (g *Gateway) changesTick(ctx context.Context) {
 		})
 	}
 	g.sweepHeld(ctx)
+	g.retrySyncs(ctx)
 }
 
 // advanceUnderLock reads the policy and moves the queue on, under the
@@ -996,7 +1074,7 @@ func dueToGo(tx *store.ChangeTx, due []model.Change, lost map[int64]error, now t
 	}
 	newest := map[string]int64{}
 	for _, ch := range ok {
-		if grp := model.ChangeKindRules[ch.Kind].Group; grp != "" {
+		if grp := model.SupersedeGroup(ch); grp != "" {
 			if k := ch.AppID + "/" + grp; ch.Number > newest[k] {
 				newest[k] = ch.Number
 			}
@@ -1004,7 +1082,7 @@ func dueToGo(tx *store.ChangeTx, due []model.Change, lost map[int64]error, now t
 	}
 	var going []model.Change
 	for _, ch := range ok {
-		if grp := model.ChangeKindRules[ch.Kind].Group; grp != "" {
+		if grp := model.SupersedeGroup(ch); grp != "" {
 			if n := newest[ch.AppID+"/"+grp]; n != ch.Number {
 				if err := supersede(tx, ch, n, now); err != nil {
 					return nil, err
@@ -1081,7 +1159,7 @@ func (g *Gateway) release(ctx context.Context, ch model.Change) {
 // lower number that are still waiting (for a build, for approval or for a
 // window): cur goes live, so they would put back what it replaces.
 func supersedeOlder(tx *store.ChangeTx, cur model.Change, now time.Time) error {
-	group := model.ChangeKindRules[cur.Kind].Group
+	group := model.SupersedeGroup(cur)
 	if group == "" {
 		return nil
 	}
@@ -1090,7 +1168,7 @@ func supersedeOlder(tx *store.ChangeTx, cur model.Change, now time.Time) error {
 		return err
 	}
 	for _, o := range open {
-		if o.Number < cur.Number && model.ChangeKindRules[o.Kind].Group == group {
+		if o.Number < cur.Number && model.SupersedeGroup(o) == group {
 			if err := supersede(tx, o, cur.Number, now); err != nil {
 				return err
 			}
@@ -1116,13 +1194,12 @@ func wentLive(tx *store.ChangeTx, cur model.Change, now time.Time) error {
 	if cur.Kind != model.ChangeKindRollback {
 		return nil
 	}
-	group := model.ChangeKindRules[cur.Kind].Group
 	later, err := tx.List(store.ChangeFilter{AppID: cur.AppID, States: []model.ChangeState{model.ChangeLive}})
 	if err != nil {
 		return err
 	}
 	for _, l := range later {
-		if l.Number <= cur.RollbackOf || l.Number >= cur.Number || model.ChangeKindRules[l.Kind].Group != group {
+		if l.Number <= cur.RollbackOf || l.Number >= cur.Number || !model.ReleasesWhatRuns(l.Kind) {
 			continue
 		}
 		l.State, l.RolledBackAt = model.ChangeRolledBack, now

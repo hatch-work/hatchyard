@@ -32,6 +32,14 @@ func (c *Client) ListChanges(ctx context.Context, app string, all bool, limit in
 	return out, err
 }
 
+// RequestDeploy asks for the change that makes a console template
+// install's application (POST /api/changes/deploy), as in.Acting.
+func (c *Client) RequestDeploy(ctx context.Context, in gateway.ConsoleDeployRequest) (model.ChangeAnswer, error) {
+	var out model.ChangeAnswer
+	err := c.do(ctx, http.MethodPost, gateway.ChangesDeployPath, in, &out)
+	return out, err
+}
+
 // GetChange reads change n with its history.
 func (c *Client) GetChange(ctx context.Context, n int64) (gateway.ChangeView, error) {
 	var out gateway.ChangeView

@@ -15,7 +15,7 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/apps/room", g.apiCheckRoom)
 	mux.HandleFunc("GET /api/apps", g.apiListApps)
 	mux.HandleFunc("GET /api/apps/{id}", g.apiGetApp)
-	mux.HandleFunc("DELETE /api/apps/{id}", g.apiDeleteApp)
+	mux.HandleFunc("DELETE /api/apps/{id}", g.withActing(g.apiDeleteApp, removeActingHold))
 	mux.HandleFunc("PUT /api/apps/{id}/extra-hosts", g.apiSetAppExtraHosts)
 	// The app's own log and its traffic, for its page (applogs.go,
 	// traffic.go). Logs are for operator keys only: they can hold customer
@@ -32,7 +32,7 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps/{id}/resources", g.apiAppResources)
 	// Sleeping apps (sleep.go): the app's own sleep, and starting one now.
 	// Nothing a person does needs either: a visit wakes an app by itself.
-	mux.HandleFunc("PATCH /api/apps/{id}", g.apiPatchApp)
+	mux.HandleFunc("PATCH /api/apps/{id}", g.withActing(g.apiPatchApp, accessActingHold))
 	mux.HandleFunc("POST /api/apps/{id}/wake", g.apiWakeApp)
 	// A person's restart, stop and start of an app (appctl.go).
 	mux.HandleFunc("POST /api/apps/{id}/restart", g.apiRestartApp)
@@ -40,11 +40,11 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/apps/{id}/start", g.apiStartApp)
 	// Upgrade to the newer revision of the app's recipe built into the
 	// gateway (apps_upgrade.go).
-	mux.HandleFunc("POST /api/apps/{id}/upgrade", g.apiUpgradeApp)
+	mux.HandleFunc("POST /api/apps/{id}/upgrade", g.withActing(g.apiUpgradeApp, upgradeActingHold))
 	// Personal sign-in: each member signs in to the app as themselves
 	// (appaccounts.go). The person's click is the restart time.
 	mux.HandleFunc("POST /api/apps/{id}/personal-signin", g.apiPersonalSignin)
-	mux.HandleFunc("PUT /api/apps/{id}/secrets/{name}", g.apiPutAppCredential)
+	mux.HandleFunc("PUT /api/apps/{id}/secrets/{name}", g.withActing(g.apiPutAppCredential, nil))
 	mux.HandleFunc("DELETE /api/apps/{id}/secrets/{name}", g.apiDeleteAppCredential)
 	mux.HandleFunc("POST /api/apps/{id}/login/reveal", g.apiRevealAppLogin)
 	// A private link to a manual app's own setup page (setup.go).
@@ -311,11 +311,18 @@ func (g *Gateway) apiPutAppCredential(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if err := g.PutAppCredential(r.Context(), key.Name, r.PathValue("id"), r.PathValue("name"), []byte(body.Value)); err != nil {
+	ch, err := g.SetAppCredential(r.Context(), key.Name, r.PathValue("id"), r.PathValue("name"), []byte(body.Value))
+	if err != nil {
 		writeQueueError(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	if ch == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	ans := map[string]any{}
+	addChange(ans, *ch)
+	writeJSON(w, http.StatusAccepted, ans)
 }
 
 func (g *Gateway) apiDeleteAppCredential(w http.ResponseWriter, r *http.Request) {

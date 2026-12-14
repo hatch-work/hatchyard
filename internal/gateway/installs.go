@@ -350,7 +350,7 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 	// waits for its change (H8): held, never handed to the installer until
 	// the change goes live.
 	hold, holding := installHoldOf(ctx)
-	holding = holding && callerHeld(ctx) && (r.Kind == "recipe" || r.Kind == "template") && r.App != ""
+	holding = holding && g.callerHeld(ctx) && (r.Kind == "recipe" || r.Kind == "template") && r.App != ""
 	if holding {
 		r.State = model.InstallHeld
 	}

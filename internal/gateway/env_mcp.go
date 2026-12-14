@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
@@ -170,9 +171,11 @@ func envToolAnswer(env AppEnv, msg string) (json.RawMessage, error) {
 		// the change goes live.
 		out["change"], out["state"], out["state_words"], out["done"] = env.Change.Change, env.Change.State, env.Change.Words, false
 		if !env.Change.GoesLiveAt.IsZero() {
-			out["goes_live_at"] = env.Change.GoesLiveAt
+			out["goes_live_at"] = env.Change.GoesLiveAt.UTC().Format(time.RFC3339)
 		}
 		msg += fmt.Sprintf(" It goes on the server when change #%d goes live: %s", env.Change.Change, env.Change.Words)
+	} else {
+		out["done"] = true
 	}
 	out["message"] = msg
 	return json.Marshal(out)

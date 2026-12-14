@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/templates"
 	templatesfs "github.com/hatch-work/hatchyard/templates"
 )
@@ -47,12 +48,14 @@ type fakeTools struct {
 	mu       sync.Mutex
 	calls    []string
 	keys     []string
-	buildRes string            // SUCCESS, FAILURE or "" (still running)
-	repos    map[string]string // name -> description
-	head     string            // main's head commit
-	headMsg  string
-	apps     map[string]map[string]any // ArgoCD applications by name
-	pushes   int
+	buildRes string // SUCCESS, FAILURE or "" (still running)
+	// deployActing is who the last deploy's change was asked for as.
+	deployActing *gateway.ChangeActing
+	repos        map[string]string // name -> description
+	head         string            // main's head commit
+	headMsg      string
+	apps         map[string]map[string]any // ArgoCD applications by name
+	pushes       int
 	// pushed are the files of the last push, path -> content.
 	pushed map[string]string
 	// pushDuring: someone pushes once the starter's build passed, so the
@@ -170,6 +173,29 @@ func (f *fakeTools) CallTool(ctx context.Context, key, name string, args map[str
 		return map[string]any{}, nil
 	}
 	return nil, errors.New("no tool " + name)
+}
+
+// RequestDeploy plays the workspace's change queue: the change goes live at
+// once (an admin's) and its release makes the application.
+func (f *fakeTools) RequestDeploy(ctx context.Context, in gateway.ConsoleDeployRequest) (model.ChangeAnswer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "changes.deploy")
+	f.deployActing = in.Acting
+	d := in.Deploy
+	if d.Project != "app-guests" || d.SourceRepo != "yard/guests" || d.App != "yard-guests" || len(in.Commit) != 40 {
+		return model.ChangeAnswer{}, errors.New("wrong application")
+	}
+	if f.apps == nil {
+		f.apps = map[string]map[string]any{}
+	}
+	f.apps[d.App] = map[string]any{"metadata": map[string]any{"name": d.App, "annotations": map[string]any{"hatchyard.dev/source-repo": d.SourceRepo}},
+		"spec": map[string]any{"project": d.Project, "destination": map[string]any{"namespace": d.Namespace}, "source": map[string]any{"repoURL": d.RepoURL}}}
+	return model.ChangeAnswer{Change: 1, State: model.ChangeLive, Words: "Live."}, nil
+}
+
+func (f *fakeTools) GetChange(ctx context.Context, n int64) (gateway.ChangeView, error) {
+	return gateway.ChangeView{Change: model.Change{Number: n, State: model.ChangeLive}}, nil
 }
 
 func (f *fakeTools) called(name string) int {
@@ -321,11 +347,10 @@ func TestTemplateInstallRunsToTheEnd(t *testing.T) {
 	}
 	g.finishRequests("done", "")
 	e.srv.AdvanceTemplates(ctx)
-	// The application first, named and marked for the repository; then the
-	// repository and the push, which runs the pipeline; nothing starts a
-	// build by hand.
+	// The repository and the push, which runs the pipeline; nothing starts
+	// a build by hand, and nothing makes the application before its change.
 	calls := strings.Join(f.calls, ",")
-	if !strings.HasPrefix(calls, "argocd.app_create,gitea.create_org_repo,") || !strings.Contains(calls, "gitea.repo_change_files") || strings.Contains(calls, "jenkins.") {
+	if !strings.HasPrefix(calls, "gitea.create_org_repo,") || !strings.Contains(calls, "gitea.repo_change_files") || strings.Contains(calls, "jenkins.") || strings.Contains(calls, "argocd.app_create") {
 		t.Fatalf("calls %v", f.calls)
 	}
 	// The install's own key, never the operator key, and no more than it needs.

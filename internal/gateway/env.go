@@ -601,7 +601,7 @@ func (g *Gateway) saveEnv(ctx context.Context, who envChanger, t envTarget, base
 	// A key's or a token's save waits for its change (H9): the agent
 	// writes only the released version. The operator's and the console's
 	// go out at once, as before.
-	if callerHeld(ctx) {
+	if g.callerHeld(ctx) {
 		if _, err := g.openToolChange(ctx, model.ChangeKindSettings, t.app, envChangeSummary(t, names, v.Version),
 			model.ChangeRelease{EnvComponent: t.component, EnvVersion: v.Version}); err != nil {
 			return 0, err

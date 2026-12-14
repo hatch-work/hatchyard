@@ -616,30 +616,52 @@ func (g *Gateway) mcpSetSecret(ctx context.Context, appName, name, value string)
 		return nil, err
 	}
 	n := settingName(name)
+	deployed := slices.Contains([]string{"running", "needs-setup", "sleeping", "starting", "stopped"}, a.State)
+	if deployed && g.callerHeld(ctx) {
+		// What runs takes it only through a change: saved as pending,
+		// which no deploy reads (a start of a stopped app, a wake from
+		// sleep included), until the change goes live.
+		chp, err := g.SetAppCredential(ctx, keyName, a.ID, recipes.SettingsNeed+"."+n, []byte(value))
+		if err != nil {
+			return nil, err
+		}
+		ch := *chp
+		a, err = g.GetApp(ctx, a.ID)
+		if err != nil {
+			return nil, err
+		}
+		ans := map[string]any{"app": g.viewOf(a), "secret": n}
+		addChange(ans, ch)
+		msg := "Saved. The app takes it once its change goes live: " + model.AnswerOf(ch).Words
+		if ch.State == model.ChangeLive {
+			msg = "Saved and live. A running app is deployed again to take it; a stopped one takes it when it is started."
+		}
+		ans["message"] = msg
+		return json.Marshal(ans)
+	}
 	if err := g.PutAppCredential(ctx, keyName, a.ID, recipes.SettingsNeed+"."+n, []byte(value)); err != nil {
 		return nil, err
 	}
 	msg := "Saved. It is used when the app is installed."
-	var held InstallRequest
-	switch a.State {
-	case "running", "needs-setup", "sleeping", "starting", "stopped":
-		hc := withInstallHold(ctx, model.ChangeKindSettings, "Deploy "+a.Name+" again with its secret setting "+n+".")
-		req, err := g.QueueInstall(hc, keyName, InstallInput{Kind: "recipe", Action: "upgrade", App: a.ID, RequestedBy: RequestedByMCP + keyName + ", for its secret setting " + n})
-		switch {
-		case err == nil && req.ChangeID > 0:
-			held = req
-			msg = "Saved. The app is deployed again to take it once its change goes live."
-		case err == nil:
-			msg = "Saved. The app is being deployed again to take it; check on it with apps.get. An app that made its admin on its first start keeps that admin's password: change it in the app."
-		case RefusalReason(err) == ReasonAppStopped:
-			msg = "Saved. The app is stopped; it takes the value when it is started."
-		default:
-			msg = "Saved, but the app could not be deployed again yet (" + strings.TrimSuffix(sentenceOf(err), ".") + "). It takes the value on its next deploy."
-		}
+	if deployed {
+		msg = g.redeployForSecret(ctx, keyName, a, n)
 	}
 	a, err = g.GetApp(ctx, a.ID)
 	if err != nil {
 		return nil, err
 	}
-	return g.requestAnswer(map[string]any{"app": g.viewOf(a), "secret": n}, held, msg)
+	return g.requestAnswer(map[string]any{"app": g.viewOf(a), "secret": n, "done": true}, InstallRequest{}, msg)
+}
+
+// redeployForSecret deploys app a again to take its secret setting n,
+// now live; the plain words of how that went.
+func (g *Gateway) redeployForSecret(ctx context.Context, keyName string, a App, n string) string {
+	_, err := g.QueueInstall(ctx, keyName, InstallInput{Kind: "recipe", Action: "upgrade", App: a.ID, RequestedBy: RequestedByMCP + keyName + ", for its secret setting " + n})
+	switch {
+	case err == nil:
+		return "Saved. The app is being deployed again to take it; check on it with apps.get. An app that made its admin on its first start keeps that admin's password: change it in the app."
+	case RefusalReason(err) == ReasonAppStopped:
+		return "Saved. The app is stopped; it takes the value when it is started."
+	}
+	return "Saved, but the app could not be deployed again yet (" + strings.TrimSuffix(sentenceOf(err), ".") + "). It takes the value on its next deploy."
 }

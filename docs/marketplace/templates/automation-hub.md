@@ -190,7 +190,7 @@ Needs the right `apps:deploy`. 5 tools.
 
 #### `apps.install`
 
-Install an app from a recipe, or install again an app that was removed. Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.
+Install an app from a recipe, or install again an app that was removed. Changes wait for approval by an admin or an approver, unless you act as an admin; approved changes go live in the team's change windows, never during a freeze. Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -220,7 +220,7 @@ Example call:
 
 #### `apps.set_secret`
 
-Set one secret setting of an app, such as admin\_password: the value is stored sealed and never shown or logged. An app that is installed is deployed again to take it.
+Set one secret setting of an app, such as admin\_password: the value is stored sealed and never shown or logged. An app that is installed is deployed again to take it. Changes wait for approval by an admin or an approver, unless you act as an admin; approved changes go live in the team's change windows, never during a freeze.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -316,7 +316,7 @@ Needs the right `apps:admin`. 1 tool.
 
 #### `apps.remove`
 
-Remove an app, or a template install made with templates.install (the ArgoCD applications it made go first; its Git repository stays; one made in the console is removed there). With purge its data is deleted at once; without, its data is kept until it is removed again with purge.
+Remove an app, or a template install made with templates.install (the ArgoCD applications it made go first; its Git repository stays; one made in the console is removed there). With purge its data is deleted at once; without, its data is kept until it is removed again with purge. A removal waits for approval, unless you act as an admin, then goes live at once, outside the change windows but never during a freeze.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |

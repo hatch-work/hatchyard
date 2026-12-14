@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
@@ -69,13 +70,30 @@ func (g *Gateway) requestAnswer(fields map[string]any, req InstallRequest, msg s
 	return json.Marshal(fields)
 }
 
-// addChange puts where change ch stands into a tool's answer: change,
-// state, goes_live_at (when known) and done, false until it is live.
+// addChange puts where change ch stands into a tool's answer (the answer
+// contract callers build on):
+//
+//   - live within the call: done true, with change and state "live";
+//   - waiting: done false, always with change, state and state_words;
+//   - goes_live_at, RFC3339 UTC, only when it is approved and scheduled
+//     with a time; omitted (never null or a zero time) otherwise.
+//
+// Callers tell the two apart by done alone.
 func addChange(fields map[string]any, ch model.Change) {
 	a := model.AnswerOf(ch)
 	fields["change"], fields["state"], fields["state_words"] = a.Change, a.State, a.Words
-	if !a.GoesLiveAt.IsZero() {
-		fields["goes_live_at"] = a.GoesLiveAt
+	delete(fields, "goes_live_at")
+	if at := answerLiveAt(ch); at != "" {
+		fields["goes_live_at"] = at
 	}
 	fields["done"] = ch.State == model.ChangeLive
+}
+
+// answerLiveAt is when ch goes live as an answer gives it: RFC3339 UTC
+// while it is scheduled with a time, else "".
+func answerLiveAt(ch model.Change) string {
+	if at := model.AnswerOf(ch).GoesLiveAt; !at.IsZero() {
+		return at.Format(time.RFC3339)
+	}
+	return ""
 }

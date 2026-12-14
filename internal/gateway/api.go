@@ -54,7 +54,7 @@ func (g *Gateway) newAPI() http.Handler {
 	mux.HandleFunc("GET /api/admin/console-link", g.apiGetConsoleLink)
 	mux.HandleFunc("DELETE /api/admin/console-link", g.apiDeleteConsoleLink)
 	mux.HandleFunc("GET /api/admin/gitea-proposals", g.apiGiteaProposals)
-	mux.HandleFunc("POST /api/installs", g.apiQueueInstall)
+	mux.HandleFunc("POST /api/installs", g.withActing(g.apiQueueInstall, installActingHold))
 	mux.HandleFunc("GET /api/installs", g.apiListInstalls)
 	mux.HandleFunc("GET /api/installs/next", g.apiNextInstall)
 	mux.HandleFunc("PATCH /api/installs/{id}", g.apiReportInstall)

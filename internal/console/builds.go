@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // gatewayBundles are the tool groups the gateway gives by itself.
@@ -44,7 +45,7 @@ func buildsBundle() gateway.Bundle {
 				InputSchema: schema(id)},
 			{Name: "builds.log", Description: "The log of one build: the clone, kaniko and trivy output (the end of it, at most 256 KiB), with its tokens taken out.",
 				InputSchema: schema(id)},
-			{Name: "builds.start", Description: "Build a commit of a repository on the Gitea by hand: build the image, push it, scan it, and hand it to the repository's ArgoCD application (named <org>-<repo>, with dots and underscores written --d- and --u-, created with source_repo) when the policy allows. A build started by hand always deploys. Returns the build's id for builds.wait.",
+			{Name: "builds.start", Description: "Build a commit of a repository on the Gitea by hand: build the image, push it and scan it. It goes live through the commit's change (opened as you, or the one already open for the commit), which puts it on the repository's ArgoCD application (named <org>-<repo>, with dots and underscores written --d- and --u-). " + model.ChangeWaitsNote + " Returns the build's id for builds.wait and the change's number.",
 				InputSchema: schema(`{"type":"object","properties":{` +
 					`"repo":{"type":"string","description":"org/repo on the Gitea"},` +
 					`"commit":{"type":"string","description":"The commit, 40 hex characters; default the head of the default branch"},` +

@@ -69,8 +69,8 @@ func tooLargeHint(r *http.Request) string {
 }
 
 func (g *Gateway) registerTemplateRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST "+TemplatesInstallPath, g.apiTemplateInstall)
-	mux.HandleFunc("POST "+TemplatesInstallFilesPath, g.apiTemplateInstallFiles)
+	mux.HandleFunc("POST "+TemplatesInstallPath, g.withActing(g.apiTemplateInstall, nil))
+	mux.HandleFunc("POST "+TemplatesInstallFilesPath, g.withActing(g.apiTemplateInstallFiles, nil))
 	mux.HandleFunc("POST "+SitesUploadFilesPath, g.apiSiteUploadFiles)
 }
 

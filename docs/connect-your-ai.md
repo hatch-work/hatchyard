@@ -633,12 +633,19 @@ version, an app installed, set up again, locked down or removed. The tools
 that do these open the change for you and answer with where it stands:
 
 ```json
-{"change": 42, "state": "waiting_approval", "goes_live_at": "2026-12-14T09:00:00Z", "done": false}
+{"change": 42, "state": "scheduled", "state_words": "Approved; goes live at Mon 14 Dec 09:00.", "goes_live_at": "2026-12-14T09:00:00Z", "done": false}
 ```
 
-`done` stays false until the change is live. Nothing you ask for runs
-before then: the site keeps the version before, the saved settings wait,
-the app is not installed yet.
+Tell the two outcomes apart by `done` alone. When the change went live
+within the call, the answer has its usual shape with `done: true`, and may
+name the change (`"state": "live"`). While it waits, `done` is false and
+`change`, `state` and `state_words` are always there. `goes_live_at` (an
+RFC 3339 time in UTC) is there only once the change is approved and
+scheduled with a time; it is left out, never null, while it waits for
+approval or no window is ahead. During a freeze an approved change stays
+approved, and `state_words` says it waits for the freeze to end. Nothing
+you ask for runs before then: the site keeps the version before, the saved
+settings and secret settings wait, the app is not installed yet.
 
 **Who approves.** A change waits for approval by an admin or an approver of
 the team (a developer the team marks as one; contributors never approve),

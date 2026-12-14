@@ -3,6 +3,8 @@ package builds
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -72,6 +74,10 @@ func TestReleaseOtherRefusal(t *testing.T) {
 // it is and nothing restarts.
 func TestPinRevisionTouchesNoImage(t *testing.T) {
 	h := newHarness(t)
+	h.api.mu.Lock()
+	h.api.app = siteApp(testCommit)
+	h.api.app["status"] = map[string]any{"history": []map[string]any{{"revision": testCommit}}}
+	h.api.mu.Unlock()
 	if err := h.svc.PinRevision(context.Background(), "yard-site", "yard/site", testCommit, 3); err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +93,53 @@ func TestPinRevisionTouchesNoImage(t *testing.T) {
 	}
 	if err := h.svc.PinRevision(context.Background(), "yard-site", "yard/site", "main", 3); err == nil {
 		t.Fatal("pinned to a branch")
+	}
+}
+
+// A pin is made only while the app still runs the commit read: one that
+// deployed another commit meanwhile is left as it is (ErrPinMoved).
+func TestPinRevisionRereadsTheApp(t *testing.T) {
+	h := newHarness(t)
+	other := strings.Repeat("9", 40)
+	h.api.mu.Lock()
+	h.api.app = siteApp(other)
+	h.api.app["status"] = map[string]any{"history": []map[string]any{{"revision": other}}}
+	h.api.mu.Unlock()
+	err := h.svc.PinRevision(context.Background(), "yard-site", "yard/site", testCommit, 3)
+	h.api.mu.Lock()
+	defer h.api.mu.Unlock()
+	if !errors.Is(err, gateway.ErrPinMoved) || len(h.api.patches) != 0 {
+		t.Fatalf("err %v, patches %v", err, h.api.patches)
+	}
+}
+
+// What an application runs is its newest deploy, not where its spec
+// points: out of sync after a push, or rolled back by ArgoCD.
+func TestDeployedIsWhatRuns(t *testing.T) {
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	read := func(js string) (string, []string) {
+		var app application
+		if err := json.Unmarshal([]byte(js), &app); err != nil {
+			t.Fatal(err)
+		}
+		return app.deployed()
+	}
+	// OutOfSync: the branch moved to b; a still runs.
+	if rev, _ := read(`{"status":{"sync":{"status":"OutOfSync","revision":"` + b + `"},"history":[{"revision":"` + a + `"}]}}`); rev != a {
+		t.Fatalf("out of sync: %s", rev)
+	}
+	// Rolled back to a after b: the newest history entry is a, with its images.
+	rev, images := read(`{"status":{"sync":{"status":"OutOfSync","revision":"` + b + `"},"history":[{"revision":"` + a + `"},{"revision":"` + b + `"},` +
+		`{"revision":"` + a + `","source":{"kustomize":{"images":["x=x@sha256:1"]}}}]}}`)
+	if rev != a || len(images) != 1 || images[0] != "x=x@sha256:1" {
+		t.Fatalf("rolled back: %s %v", rev, images)
+	}
+	// No history yet: the running sync's result.
+	if rev, _ := read(`{"status":{"operationState":{"syncResult":{"revision":"` + b + `"}}}}`); rev != b {
+		t.Fatalf("sync result: %s", rev)
+	}
+	if rev, _ := read(`{"status":{}}`); rev != "" {
+		t.Fatalf("never deployed: %s", rev)
 	}
 }
 

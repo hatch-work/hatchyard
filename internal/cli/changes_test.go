@@ -25,7 +25,7 @@ func TestChangesCommands(t *testing.T) {
 		}
 	}
 	code, out, errOut := run(t, "changes", "list")
-	if code != 0 || !strings.Contains(out, "#1") || !strings.Contains(out, "waiting_approval") || !strings.Contains(out, "not enforced yet") {
+	if code != 0 || !strings.Contains(out, "#1") || !strings.Contains(out, "waiting_approval") || !strings.Contains(out, "Changes wait for approval") {
 		t.Fatalf("list: %d %q %q", code, out, errOut)
 	}
 	code, out, _ = run(t, "changes", "show", "#1")

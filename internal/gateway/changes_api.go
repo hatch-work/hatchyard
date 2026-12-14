@@ -7,6 +7,8 @@ package gateway
 //
 //	GET  /api/changes                  ?app= &state=open|all &member= &since= &limit=
 //	GET  /api/changes/{n}
+//	GET  /api/changes/baseline         the first start's pinning, per app
+//	POST /api/changes/deploy           {acting, install, commit, deploy} (changes_deploy.go)
 //	POST /api/changes                  {acting, kind, app, ...}
 //	POST /api/changes/{n}/approve      {acting, note}
 //	POST /api/changes/{n}/decline      {acting, reason}
@@ -31,6 +33,8 @@ import (
 func (g *Gateway) registerChangeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/changes", g.apiListChanges)
 	mux.HandleFunc("GET /api/changes/{n}", g.apiGetChange)
+	mux.HandleFunc("GET /api/changes/baseline", g.apiGetBaseline)
+	mux.HandleFunc("POST "+ChangesDeployPath, g.apiConsoleDeploy)
 	mux.HandleFunc("POST /api/changes", g.apiRequestChange)
 	for _, d := range model.ChangeDecisions {
 		mux.HandleFunc("POST /api/changes/{n}/"+string(d), g.apiChangeDecision(d))
@@ -38,6 +42,16 @@ func (g *Gateway) registerChangeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/change-policy", g.apiPutChangePolicy)
 	mux.HandleFunc("GET /api/change-policy", g.apiGetChangePolicy)
 	mux.HandleFunc("PATCH /api/keys/{name}", g.apiPatchKey)
+}
+
+// apiGetBaseline is GET /api/changes/baseline, for the operator.
+func (g *Gateway) apiGetBaseline(w http.ResponseWriter, r *http.Request) {
+	rep, err := g.BaselineReport(r.Context())
+	if err != nil {
+		writeQueueError(w, asServerError("the first start's pinning could not be read", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
 }
 
 // changeNumberPath is a change's own read, for observerAllowed.

@@ -17,12 +17,14 @@ import (
 	"encoding/json"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
@@ -383,18 +385,69 @@ func (s *Server) runStep(ctx context.Context, in *Install, ti *templateInstall, 
 		if d == nil {
 			return stepResult{state: "failed", detail: "The plan has no such deploy step; this is a bug in hatchyard."}
 		}
-		_, err := ops.CallTool(ctx, key, "argocd.app_create", map[string]any{"name": d.App, "repo_url": d.RepoURL, "path": d.Path,
-			"namespace": d.Namespace, "project": d.Project, "source_repo": d.SourceRepo})
-		if err != nil {
-			return toolProblem("ArgoCD did not take the application "+d.App, err)
-		}
-		return stepResult{state: "done", detail: "ArgoCD deploys " + d.App + " from the repository."}
+		// Only a change going live makes the application: the build step
+		// asks for it once the code is built (stepBuild).
+		return stepResult{state: "done", detail: "The application " + d.App + " is made when its change goes live, once the code is built."}
 	case runBuild:
-		return s.stepBuild(ctx, ops, key, p, steps, sp)
+		return s.stepBuild(ctx, ti, ops, key, p, steps, sp)
 	case runUndeploy:
 		return s.stepUndeploy(ctx, ti, ops, key, p, sp)
 	}
 	return stepResult{state: "failed", detail: "The step " + sp.Kind + " is not one this console knows; update the console."}
+}
+
+// changeDeployOps asks the workspace's change queue for a deploy and reads
+// the change: the workspace's client has both.
+type changeDeployOps interface {
+	RequestDeploy(ctx context.Context, in gateway.ConsoleDeployRequest) (model.ChangeAnswer, error)
+	GetChange(ctx context.Context, n int64) (gateway.ChangeView, error)
+}
+
+// requestDeploy asks the workspace's change queue for the change that makes
+// application d at commit sha, as the person who started the install; the
+// next ref ("change:<n>:<sha>") and the words for the person.
+func (s *Server) requestDeploy(ctx context.Context, ti *templateInstall, ops templateOps, d *templates.DeployStep, sha string) stepResult {
+	dep, ok := ops.(changeDeployOps)
+	if !ok {
+		return stepResult{state: "failed", detail: "This console can't deploy through the workspace's change queue; update the console."}
+	}
+	m, err := s.store.TeamMember(ti.TeamID, ti.AccountID)
+	if err != nil {
+		return stepResult{state: "failed", detail: "The person who started this install is no longer a member of the team, so no one can ask for its change. Start the install again."}
+	}
+	acting := &gateway.ChangeActing{Member: strconv.FormatInt(m.AccountID, 10), Email: m.Email, Role: string(m.Role)}
+	ans, err := dep.RequestDeploy(ctx, gateway.ConsoleDeployRequest{Acting: acting, Install: ti.ID, Commit: sha, Deploy: model.ConsoleDeploy{
+		App: d.App, RepoURL: d.RepoURL, Path: d.Path, Namespace: d.Namespace, Project: d.Project, SourceRepo: d.SourceRepo}})
+	if err != nil {
+		r := toolProblem("The workspace did not take the deploy of "+d.App, err)
+		r.ref = "deploy:" + sha
+		return r
+	}
+	n := strconv.FormatInt(ans.Change, 10)
+	return stepResult{state: "running", ref: "change:" + n + ":" + sha, detail: "Change #" + n + ": " + ans.Words}
+}
+
+// followDeploy reads the deploy's change (ref "change:<n>:<sha>"): live
+// goes on to wait for ArgoCD to run it (ref "built:<sha>").
+func followDeploy(ctx context.Context, ops templateOps, ref string) stepResult {
+	dep, ok := ops.(changeDeployOps)
+	if !ok {
+		return stepResult{state: "failed", ref: ref, detail: "This console can't deploy through the workspace's change queue; update the console."}
+	}
+	n, sha, _ := strings.Cut(strings.TrimPrefix(ref, "change:"), ":")
+	num, _ := strconv.ParseInt(n, 10, 64)
+	v, err := dep.GetChange(ctx, num)
+	if err != nil {
+		return stepResult{state: "running", ref: ref, detail: "The workspace's change queue could not be read just now; trying again."}
+	}
+	a := model.AnswerOf(v.Change)
+	switch {
+	case v.Change.State == model.ChangeLive:
+		return stepResult{state: "running", ref: "built:" + sha, detail: "Change #" + n + " is live. Waiting for ArgoCD to run the new version…"}
+	case v.Change.State.Open():
+		return stepResult{state: "running", ref: ref, detail: "Change #" + n + ": " + a.Words}
+	}
+	return stepResult{state: "failed", ref: ref, detail: "Change #" + n + " didn't go live: " + a.Words + " Try again to ask for a new change."}
 }
 
 // stepCluster queues the template request once and waits for it.
@@ -731,11 +784,13 @@ func statusOf(out map[string]any, context string) (string, string) {
 // It reads the head commit of main once (ref "sha:<commit>"), so a retry
 // after a fix follows the newest push; waits for that commit's build
 // status in Gitea, hatchyard/build-<component> where the build queue sets
-// one per component, else hatchyard/build; then (ref "built:<commit>") for
-// the ArgoCD application to run that commit (hatchyard.dev/deployed-sha)
-// Healthy and Synced. A failed hatchyard/audit (set where Jenkins audits
+// one per component, else hatchyard/build; then asks the change queue for
+// the change that makes the application (ref "change:<n>:<commit>",
+// "deploy:<commit>" while asking failed) and waits for it to go live by
+// the team's rules; then (ref "built:<commit>") for the ArgoCD application
+// to run that commit (hatchyard.dev/deployed-sha) Healthy and Synced. A failed hatchyard/audit (set where Jenkins audits
 // the code) stops it too; the step never waits for one.
-func (s *Server) stepBuild(ctx context.Context, ops templateOps, key string, p *templates.Plan, steps []templateStep, sp templateStep) stepResult {
+func (s *Server) stepBuild(ctx context.Context, ti *templateInstall, ops templateOps, key string, p *templates.Plan, steps []templateStep, sp templateStep) stepResult {
 	b := stepOf(p, templates.StepBuild, nth(steps, sp), func(st templates.Step) *templates.BuildStep { return st.Build })
 	d := stepOf(p, templates.StepDeploy, nth(steps, sp), func(st templates.Step) *templates.DeployStep { return st.Deploy })
 	if b == nil || d == nil {
@@ -772,11 +827,16 @@ func (s *Server) stepBuild(ctx context.Context, ops templateOps, key string, p *
 			return stepResult{state: "failed", ref: sp.Ref, detail: "The build of " + b.Repo + " did not pass (" + shorten(strings.TrimSuffix(buildWhy, ".")) +
 				"). Ask your AI to " + tools + ", fix it and push, then try again."}
 		case build == "success":
-			return stepResult{state: "running", ref: "built:" + sha, detail: "Built and scanned. Waiting for ArgoCD to run " + b.Component + "…"}
+			// Built and scanned: what runs moves only through its change.
+			return s.requestDeploy(ctx, ti, ops, d, sha)
 		case build != "":
 			return stepResult{state: "running", ref: sp.Ref, detail: "Building, scanning and releasing…"}
 		}
 		return stepResult{state: "running", ref: sp.Ref, detail: "Waiting for the build to start…"}
+	case strings.HasPrefix(sp.Ref, "deploy:"):
+		return s.requestDeploy(ctx, ti, ops, d, strings.TrimPrefix(sp.Ref, "deploy:"))
+	case strings.HasPrefix(sp.Ref, "change:"):
+		return followDeploy(ctx, ops, sp.Ref)
 	case strings.HasPrefix(sp.Ref, "built:"):
 		sha := strings.TrimPrefix(sp.Ref, "built:")
 		out, err := ops.CallTool(ctx, key, "argocd.app_get", map[string]any{"name": d.App})

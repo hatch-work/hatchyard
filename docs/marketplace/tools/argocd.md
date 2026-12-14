@@ -120,7 +120,7 @@ Needs the right `argocd:deploy`. 7 tools.
 
 #### `argocd.app_create`
 
-Create an application that deploys a Git repository's manifests (plain YAML or kustomize) into a namespace, in a project whose destinations already allow that namespace (never the default project), with automatic sync on and pruning off.
+Create an application that runs one commit of a Git repository's manifests (plain YAML or kustomize), with its images by digest, in a namespace of a project whose destinations already allow it (never the default project), with automatic sync on and pruning off. Only the change queue creates applications: an AI's call is refused. Ask for a change instead (changes.request); it goes live once approved.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -129,7 +129,9 @@ Create an application that deploys a Git repository's manifests (plain YAML or k
 | `path` | string | required | The folder inside the repository, for example deploy |
 | `project` | string | required | The ArgoCD project that limits what the application may deploy. It must exist already, may not be the default project, and its destinations must already cover the namespace |
 | `repo_url` | string | required | The https Git URL of the repository with the manifests |
-| `revision` | string | optional | Branch or tag, default main |
+| `revision` | string | required | The full 40-character commit to run; never a branch |
+| `change` | integer | optional | The change that puts it live |
+| `images` | array of string | optional | The images it runs, each name@sha256:digest |
 | `source_repo` | string | optional | The Gitea repository whose pushes the build pipeline (the build queue, or Jenkins where installed) deploys to this application, as org/repo. The pipeline only updates an application marked with exactly its own repository and named &lt;org&gt;-&lt;repo&gt; (&lt;org&gt;-&lt;repo&gt;-&lt;component&gt; for a component), dots and underscores written as dashes. Leave it out for an application the pipeline must never touch. |
 
 Example call:
@@ -146,6 +148,8 @@ Example call:
       "project": "<project>",
       "repo_url": "<repo_url>",
       "revision": "<revision>",
+      "change": 1,
+      "images": ["<images>"],
       "source_repo": "<source_repo>"
     }
   }
@@ -200,7 +204,7 @@ Example call:
 
 #### `argocd.app_rollback`
 
-Redeploy an earlier deployment by its id from app\_history; this switches auto-sync off for the application, which the result says. For an application with a blue/green Rollout this is the switch back: the old version starts beside the live one and takes traffic once it is ready (within the Rollout's scale-down delay, 30 seconds for Hatchyard's own, it is still running and takes traffic at once).
+Only the change queue rolls back: an AI's call is refused; ask for a rollback change instead (changes.request, kind rollback). Redeploy an earlier deployment by its id from app\_history; this switches auto-sync off for the application, which the result says. For an application with a blue/green Rollout this is the switch back: the old version starts beside the live one and takes traffic once it is ready (within the Rollout's scale-down delay, 30 seconds for Hatchyard's own, it is still running and takes traffic at once).
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |

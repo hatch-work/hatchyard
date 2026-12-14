@@ -19,11 +19,13 @@ package gateway
 // approval, but still wait for a window like any other.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,24 +52,45 @@ type BaselineApp struct {
 	// App is the ArgoCD application; Repo the repository it is marked
 	// with (hatchyard.dev/source-repo).
 	App, Repo string
+	// Skip is why the queue can't pin it, in plain words (a Helm source,
+	// several sources); "" when it can.
+	Skip string
 	// Target is its spec's targetRevision; Running the commit it last
-	// synced (status.sync.revision), "" when it never did; Synced whether
-	// it runs what Target says now.
+	// deployed (its newest history entry, else its last sync's result),
+	// "" when it never deployed; Synced whether it runs what Target says.
 	Target, Running string
 	Synced          bool
 	// Head is the commit Target's branch points at, "" when Target is a
 	// commit or the branch could not be read.
 	Head string
-	// Images are its kustomize images, name=name@sha256:digest.
-	Images []string
+	// Images are its spec's kustomize images now, name=name@sha256:digest;
+	// Deployed are the ones its last deploy ran.
+	Images, Deployed []string
 }
+
+// ErrPinMoved is PinRevision's answer when the application no longer runs
+// the commit it was asked to pin (it deployed again meanwhile): the pin is
+// tried again on the next round.
+var ErrPinMoved = errors.New("it deployed another commit meanwhile; the pin is tried again shortly")
+
+// ErrSyncPending is wrapped by ReleaseImage's answer when the image is set
+// but ArgoCD did not start the sync: the release counts, and the sync is
+// started again (SyncApp).
+var ErrSyncPending = errors.New("the sync will follow")
 
 // ImageReleaser puts built images live in ArgoCD, and pins what runs on
 // the first start: the build queue (builds.Service).
 type ImageReleaser interface {
 	ReleaseImage(ctx context.Context, ri model.ReleaseImage) error
 	BaselineApps(ctx context.Context) ([]BaselineApp, error)
+	// PinRevision pins app to commit only while it still runs commit;
+	// otherwise ErrPinMoved.
 	PinRevision(ctx context.Context, app, repo, commit string, change int64) error
+	// RestoreRevision puts app back on commit with image's override
+	// removed: what ran before the queue set any image.
+	RestoreRevision(ctx context.Context, app, repo, commit, image string, change int64) error
+	// SyncApp starts a sync of app.
+	SyncApp(ctx context.Context, app string) error
 }
 
 // SetImageReleaser sets what puts images live. Call it before serving.
@@ -95,13 +118,27 @@ func (r gatewayReleaser) Release(ctx context.Context, ch model.Change) error {
 		return g.releaseRollback(ctx, ch)
 	}
 	rel := model.ReleaseOf(ch)
+	if rel.Deploy != nil {
+		return g.releaseConsoleDeploy(ctx, ch, rel.Deploy)
+	}
 	if rel.InstallRequest != "" {
-		ok, err := g.store.ReleaseHeldRequest(rel.InstallRequest, ch.Number, g.now())
+		ok, superseded, err := g.store.ReleaseHeldRequest(rel.InstallRequest, ch.Number, g.now())
 		if err != nil {
 			return fmt.Errorf("the install request could not be handed on: %w", err)
 		}
+		if superseded {
+			g.changeLog().InfoContext(ctx, "changes: a held request was superseded by a newer one", "change", ch.Number, "request", rel.InstallRequest)
+		}
 		if ok {
 			g.wakeWaiters()
+		}
+	}
+	if rel.Secret != "" {
+		if err := g.promotePendingCredential(ctx, ch.AppID, rel.Secret); err != nil {
+			return fmt.Errorf("the secret setting could not be put live: %w", err)
+		}
+		if a, err := g.GetApp(ctx, ch.AppID); err == nil && !gone(a) {
+			_ = g.redeployForSecret(ctx, model.ChangeGatewayClient, a, settingName(rel.Secret))
 		}
 	}
 	if rel.EnvVersion > 0 {
@@ -121,35 +158,95 @@ func (r gatewayReleaser) Release(ctx context.Context, ch model.Change) error {
 }
 
 // releaseCandidates puts a change's built components live and records
-// them for a rollback.
+// them for a rollback. When one fails partway, the ones put live before it
+// are recorded still, so a rollback knows what runs. An image set whose
+// sync did not start counts as released: its sync is started again each
+// round (retrySyncs).
 func (g *Gateway) releaseCandidates(ctx context.Context, ch model.Change) error {
 	if len(ch.Candidates) == 0 {
 		return errors.New("it has no built images to put live")
 	}
 	var recs []model.ReleaseRecord
+	var failed error
 	for _, c := range ch.Candidates {
 		app, err := g.candidateApp(ch.Repo, c)
 		if err != nil {
-			return err
+			failed = err
+			break
 		}
-		if err := g.releaseImage(ctx, model.ReleaseImage{App: app, Repo: ch.Repo, Commit: ch.Commit, Image: c.Image, Digest: c.Digest, Change: ch.Number}); err != nil {
-			return err
+		err = g.releaseImage(ctx, model.ReleaseImage{App: app, Repo: ch.Repo, Commit: ch.Commit, Image: c.Image, Digest: c.Digest, Change: ch.Number})
+		pending := errors.Is(err, ErrSyncPending)
+		if err != nil && !pending {
+			failed = err
+			break
 		}
-		recs = append(recs, model.ReleaseRecord{AppID: ch.AppID, Component: c.Component, Change: ch.Number, Commit: ch.Commit, Image: c.Image, Digest: c.Digest, At: g.now()})
+		recs = append(recs, model.ReleaseRecord{AppID: ch.AppID, Component: c.Component, Change: ch.Number, ArgoApp: app, Commit: ch.Commit,
+			Image: c.Image, Digest: c.Digest, SyncPending: pending, At: g.now()})
 	}
-	return g.store.PutReleases(recs)
+	if err := g.putReleases(ctx, ch, recs); err != nil {
+		return err
+	}
+	return failed
+}
+
+// putReleases records what ch put live, with an event when a sync is
+// still to follow.
+func (g *Gateway) putReleases(ctx context.Context, ch model.Change, recs []model.ReleaseRecord) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	if err := g.store.PutReleases(recs); err != nil {
+		return err
+	}
+	for _, r := range recs {
+		if !r.SyncPending {
+			continue
+		}
+		g.changeLog().WarnContext(ctx, "changes: the release is set, the sync will follow", "change", ch.Number, "argocd_app", r.ArgoApp)
+		_ = g.store.Changes(func(tx *store.ChangeTx) error {
+			return tx.Event(model.ChangeEvent{Change: ch.Number, At: g.now(), What: model.ChangeEventGoingLive,
+				Detail: "The new version is set for " + cmp.Or(r.Component, "the app") + "; ArgoCD's sync will follow."})
+		})
+	}
+	return nil
+}
+
+// retrySyncs starts again the syncs that did not start when their release
+// was set.
+func (g *Gateway) retrySyncs(ctx context.Context) {
+	if g.chg.images == nil {
+		return
+	}
+	recs, err := g.store.SyncPendingReleases()
+	if err != nil {
+		return
+	}
+	for _, r := range recs {
+		if r.ArgoApp == "" {
+			continue
+		}
+		if err := g.chg.images.SyncApp(ctx, r.ArgoApp); err != nil {
+			g.changeLog().WarnContext(ctx, "changes: a release's sync could not be started yet", "change", r.Change, "argocd_app", r.ArgoApp, "err", err.Error())
+			continue
+		}
+		_ = g.store.SetSyncStarted(r.AppID, r.Component, r.Change)
+	}
 }
 
 // releaseImage hands one image to the image releaser.
 func (g *Gateway) releaseImage(ctx context.Context, ri model.ReleaseImage) error {
 	if g.chg.images == nil {
-		return errors.New("this server has no build queue to put images live")
+		return errNoBuildQueue
 	}
 	if err := g.chg.images.ReleaseImage(ctx, ri); err != nil {
 		return fmt.Errorf("%s: %w", ri.App, err)
 	}
 	return nil
 }
+
+// errNoBuildQueue is the plain refusal of a code change or a rollback on a
+// server without the build queue (one deployed by IP, with no builds).
+var errNoBuildQueue = errors.New("this server has no build queue, so code changes and rollbacks can't go live here; the operator can roll an app back with argocd.app_rollback")
 
 // candidateApp is the ArgoCD application a candidate goes to: its build's,
 // or the pipeline's name for its repository and component.
@@ -166,8 +263,13 @@ func (g *Gateway) candidateApp(repo string, c model.ChangeCandidate) (string, er
 	return templates.PipelineApp(org, name, c.Component)
 }
 
-// releaseRollback puts back what change RollbackOf put live.
+// releaseRollback puts back what change RollbackOf put live: each
+// component's commit and image (or, for what ran before the queue set any
+// image, the commit with the override removed).
 func (g *Gateway) releaseRollback(ctx context.Context, ch model.Change) error {
+	if g.chg.images == nil {
+		return errNoBuildQueue
+	}
 	target, err := g.store.Change(ch.RollbackOf)
 	if err != nil {
 		return fmt.Errorf("change #%d could not be read: %w", ch.RollbackOf, err)
@@ -179,31 +281,43 @@ func (g *Gateway) releaseRollback(ctx context.Context, ch model.Change) error {
 	if len(recs) == 0 {
 		return fmt.Errorf("change #%d recorded nothing to put back", target.Number)
 	}
-	repo := ch.Repo
-	if repo == "" {
-		repo = target.Repo
-	}
+	repo := cmp.Or(ch.Repo, target.Repo)
 	var out []model.ReleaseRecord
+	var failed error
 	for _, rec := range recs {
-		app, err := g.candidateApp(repo, model.ChangeCandidate{Component: rec.Component})
-		if err != nil {
-			return err
+		app := rec.ArgoApp
+		if app == "" {
+			if app, err = g.candidateApp(repo, model.ChangeCandidate{Component: rec.Component}); err != nil {
+				failed = err
+				break
+			}
 		}
 		if rec.Digest == "" {
-			// What ran when the queue started, recorded by its commit only.
-			if g.chg.images == nil {
-				return errors.New("this server has no build queue to put images live")
+			image := rec.Image
+			if image == "" {
+				if org, name, ok := strings.Cut(repo, "/"); ok {
+					image, _ = templates.PipelineImage(org, name, rec.Component)
+				}
 			}
-			if err := g.chg.images.PinRevision(ctx, app, repo, rec.Commit, ch.Number); err != nil {
-				return fmt.Errorf("%s: %w", app, err)
+			err = g.chg.images.RestoreRevision(ctx, app, repo, rec.Commit, image, ch.Number)
+			if err != nil && !errors.Is(err, ErrSyncPending) {
+				err = fmt.Errorf("%s: %w", app, err)
 			}
-		} else if err := g.releaseImage(ctx, model.ReleaseImage{App: app, Repo: repo, Commit: rec.Commit, Image: rec.Image, Digest: rec.Digest, Change: ch.Number}); err != nil {
-			return err
+		} else {
+			err = g.releaseImage(ctx, model.ReleaseImage{App: app, Repo: repo, Commit: rec.Commit, Image: rec.Image, Digest: rec.Digest, Change: ch.Number})
 		}
-		rec.Change, rec.At = ch.Number, g.now()
+		pending := errors.Is(err, ErrSyncPending)
+		if err != nil && !pending {
+			failed = err
+			break
+		}
+		rec.Change, rec.ArgoApp, rec.SyncPending, rec.At = ch.Number, app, pending, g.now()
 		out = append(out, rec)
 	}
-	return g.store.PutReleases(out)
+	if err := g.putReleases(ctx, ch, out); err != nil {
+		return err
+	}
+	return failed
 }
 
 // --- who asks ---
@@ -213,31 +327,87 @@ func (g *Gateway) releaseRollback(ctx context.Context, ch model.Change) error {
 // actor, or the operator for the operator key, the console and the
 // gateway itself.
 func (g *Gateway) changeCaller(ctx context.Context, appName string, pol model.ChangePolicy) (model.ChangeActor, string) {
+	if c, ok := ctx.Value(callerKey{}).(changeCallerOf); ok {
+		return c.actor, c.client
+	}
 	k, ok := keyFrom(ctx)
-	if !ok || k.IsOperator() {
-		return model.ChangeActor{Operator: true}, model.ChangeOperatorClient
+	switch {
+	case !ok:
+		// No caller at all: Hatchyard on its own, never the operator.
+		return model.SystemActor(), model.ChangeGatewayClient
+	case k.IsOperator():
+		return model.OperatorActor(), model.ChangeOperatorClient
 	}
 	return keyActor(k, appName, pol), changeClient(k)
 }
 
-// callerHeld reports whether what ctx's caller asks for waits for a
-// change: a key or a token, not the operator, the console or the gateway.
-func callerHeld(ctx context.Context) bool {
-	k, ok := keyFrom(ctx)
-	return ok && !k.IsOperator()
+// callerKey carries an explicit caller in a context.
+type callerKey struct{}
+
+type changeCallerOf struct {
+	actor  model.ChangeActor
+	client string
 }
 
-// pusherActor is the team member who pushed, by email; an unknown pusher
-// is no one, whose change an admin or an approver approves.
-func pusherActor(p CodePush, pol model.ChangePolicy) model.ChangeActor {
-	if e := strings.TrimSpace(p.PusherEmail); e != "" {
-		for _, m := range pol.Members {
-			if strings.EqualFold(m.Email, e) {
-				return model.ChangeActor{Member: m.Account, Email: m.Email, Role: m.Role}
-			}
+// withCaller makes actor (with client) the caller of whatever ctx asks
+// for: in-process calls (a template run, the first start) and the
+// console's acting person.
+func withCaller(ctx context.Context, actor model.ChangeActor, client string) context.Context {
+	return context.WithValue(ctx, callerKey{}, changeCallerOf{actor: actor, client: client})
+}
+
+// asOperator is ctx acting explicitly as the box's operator.
+func asOperator(ctx context.Context) context.Context {
+	return withCaller(ctx, model.OperatorActor(), model.ChangeOperatorClient)
+}
+
+// asSystem is ctx acting as Hatchyard on its own.
+func asSystem(ctx context.Context) context.Context {
+	return withCaller(ctx, model.SystemActor(), model.ChangeGatewayClient)
+}
+
+// callerHeld reports whether what ctx's caller asks for waits for a
+// change: anyone but the explicit operator.
+func (g *Gateway) callerHeld(ctx context.Context) bool {
+	pol, err := g.ChangePolicy()
+	if err != nil {
+		return true
+	}
+	a, _ := g.changeCaller(ctx, "", pol)
+	return !a.Operator
+}
+
+// pusherActor is the team member who pushed, by their Gitea login: the
+// account Gitea's personal sign-in made for them, named from their email
+// (giteaNameOf) with account linking off, so the name is theirs alone.
+// The pusher's email is never trusted: Gitea lets a person add any email
+// to their account without confirming it. With personal sign-in off, a
+// login that two members' names share, or no match, the pusher is
+// unknown, and their change needs approval.
+func (g *Gateway) pusherActor(p CodePush, pol model.ChangePolicy) model.ChangeActor {
+	unknown := model.ChangeActor{Email: clipEmail(p.PusherEmail), Role: model.ChangeRequesterUnknown}
+	login := strings.ToLower(strings.TrimSpace(p.PusherLogin))
+	if login == "" || !g.giteaSigninOn() {
+		return unknown
+	}
+	var found []model.ChangeMember
+	for _, m := range pol.Members {
+		if m.Email != "" && giteaNameOf(m.Email) == login {
+			found = append(found, m)
 		}
 	}
-	return model.ChangeActor{Email: clipEmail(p.PusherEmail), Role: model.ChangeRequesterUnknown}
+	if len(found) != 1 {
+		return unknown
+	}
+	m := found[0]
+	return model.ChangeActor{Member: m.Account, Email: m.Email, Role: m.Role}
+}
+
+// giteaSigninOn reports whether Gitea's personal sign-in is on: only then
+// are its accounts the team's members' own.
+func (g *Gateway) giteaSigninOn() bool {
+	row, err := g.store.AppSignin(bundleSigninID("gitea"))
+	return err == nil && row.State == SigninOn
 }
 
 // clipEmail is an email as a change keeps it: at most MaxChangeEmail.
@@ -381,7 +551,7 @@ func (g *Gateway) OpenCodeChange(ctx context.Context, p CodePush) (model.Change,
 	}
 	actor, client := g.changeCaller(ctx, appName, pol)
 	if p.Push {
-		actor, client = pusherActor(p, pol), model.ChangePushClient
+		actor, client = g.pusherActor(p, pol), model.ChangePushClient
 	}
 	open, err := g.store.ListChanges(store.ChangeFilter{AppID: appID, Open: true})
 	if err != nil {
@@ -417,7 +587,7 @@ func (g *Gateway) OpenCodeChange(ctx context.Context, p CodePush) (model.Change,
 // the same commit (sites.publish, builds.start), approved at once when the
 // caller has free rein. Any other change is joined as it is.
 func (g *Gateway) takeOver(o model.Change, actor model.ChangeActor, client string, pol model.ChangePolicy) (model.Change, error) {
-	if o.ClientID != model.ChangePushClient || client == model.ChangePushClient ||
+	if o.ClientID != model.ChangePushClient || client == model.ChangePushClient || actor.System ||
 		(o.State != model.ChangeBuilding && o.State != model.ChangeWaitingApproval) {
 		return o, nil
 	}
@@ -453,6 +623,8 @@ func actorWords(a model.ChangeActor) string {
 	switch {
 	case a.Operator:
 		return "the server's operator"
+	case a.System:
+		return "Hatchyard itself"
 	case a.Key != "":
 		return "the key " + a.Key
 	case a.Email != "":
@@ -527,7 +699,7 @@ func (g *Gateway) sweepHeld(ctx context.Context) {
 		case err != nil:
 			continue
 		case ch.State == model.ChangeLive:
-			if ok, _ := g.store.ReleaseHeldRequest(r.ID, ch.Number, g.now()); ok {
+			if ok, _, _ := g.store.ReleaseHeldRequest(r.ID, ch.Number, g.now()); ok {
 				g.wakeWaiters()
 			}
 		case !ch.State.Open():
@@ -544,11 +716,51 @@ func (g *Gateway) checkBuilding(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	now := g.now()
 	for _, ch := range list {
-		if ch.Repo != "" && ch.Commit != "" {
-			_ = g.BuildEnded(ctx, ch.Repo, ch.Commit)
+		if ch.Repo == "" || ch.Commit == "" {
+			continue
+		}
+		if g.chg.joinDue(ch.Number, now) {
+			// A pipeline reported some components and the rest never
+			// came: go on with what it built.
+			_ = g.changesOfCommit(ch.Repo, ch.Commit, func(tx *store.ChangeTx, c model.Change, pol model.ChangePolicy, now time.Time) error {
+				if c.Number != ch.Number {
+					return nil
+				}
+				g.chg.forgetJoin(c.Number)
+				return readyBuilt(tx, c, pol, now)
+			})
+			continue
+		}
+		_ = g.BuildEnded(ctx, ch.Repo, ch.Commit)
+	}
+}
+
+// expectedComponents are the components repo's pipeline builds, as far
+// as the gateway knows them: those its builds and its releases named.
+func (g *Gateway) expectedComponents(ctx context.Context, repo string) []string {
+	seen := map[string]bool{}
+	if builds, err := g.store.ListBuilds(repo, 50); err == nil {
+		for _, b := range builds {
+			seen[b.Component] = true
 		}
 	}
+	if a, ok := g.appForRepo(ctx, repo); ok {
+		if recs, err := g.store.LastReleases(); err == nil {
+			for _, r := range recs {
+				if r.AppID == a.ID {
+					seen[r.Component] = true
+				}
+			}
+		}
+	}
+	out := []string{}
+	for c := range seen {
+		out = append(out, c)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // changeWaitPoll is how often a tool waiting for its change reads it.
@@ -577,22 +789,64 @@ func (g *Gateway) apiPostCandidates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row := Call{KeyName: key.Name, Tool: "changes.report", ArgsSummary: fmt.Sprintf(`{"repo":%q,"commit":%q,"candidates":%d}`, in.Repo, in.Commit, len(in.Candidates))}
-	err := errors.New("repo must be org/name and commit the full 40-character commit")
+	status, err := http.StatusBadRequest, errors.New("repo must be org/name and commit the full 40-character commit")
 	if repoPathRe.MatchString(in.Repo) && fullCommitRe.MatchString(in.Commit) {
-		for i := range in.Candidates {
-			in.Candidates[i].BuildID = 0 // a build of the queue's only, never a report's
-		}
-		err = g.OfferCandidates(r.Context(), in.Repo, in.Commit, in.Candidates)
+		status, err = g.reportCandidates(r.Context(), in.Repo, in.Commit, in.Candidates)
 	}
 	if err != nil {
 		row.Status, row.Error = StatusHandlerError, err.Error()
 		_ = g.Record(r.Context(), row)
-		writeError(w, http.StatusBadRequest, sentenceOf(err))
+		writeError(w, status, sentenceOf(err))
 		return
 	}
 	row.Status = StatusOK
 	_ = g.Record(r.Context(), row)
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+}
+
+// reportCandidates checks a pipeline's report and hands it to the change
+// building repo at commit: each image must be the pipeline's image of its
+// component; a commit with no change building gets a plain 409, never a
+// silent accept.
+func (g *Gateway) reportCandidates(ctx context.Context, repo, commit string, cands []model.ChangeCandidate) (int, error) {
+	org, name, _ := strings.Cut(repo, "/")
+	for i := range cands {
+		cands[i].BuildID = 0 // a build of the queue's only, never a report's
+		want, err := templates.PipelineImage(org, name, cands[i].Component)
+		if err != nil {
+			return http.StatusBadRequest, err
+		}
+		if strings.TrimSuffix(cands[i].Image, ":"+commit) != want {
+			return http.StatusBadRequest, fmt.Errorf("the image of %s must be %s, the pipeline's image for it", cmp.Or(cands[i].Component, "the repository"), want)
+		}
+	}
+	all, err := g.store.ListChanges(store.ChangeFilter{Repo: repo, Commit: commit})
+	if err != nil {
+		return http.StatusInternalServerError, asServerError("the changes could not be read", err)
+	}
+	building := false
+	var past model.Change
+	for _, ch := range all {
+		if ch.Kind != model.ChangeKindCode && ch.Kind != model.ChangeKindInstall {
+			continue
+		}
+		if ch.State == model.ChangeBuilding {
+			building = true
+		} else if ch.Number > past.Number {
+			past = ch
+		}
+	}
+	switch {
+	case !building && past.Number > 0:
+		return http.StatusConflict, fmt.Errorf("change #%d of this commit is past building (%s), so it takes no more images; push again to make a new change", past.Number, past.State.Words())
+	case !building:
+		return http.StatusConflict, errors.New("no change waits for this commit yet: the push's change opens when Gitea reports the push. Send the report again shortly")
+	}
+	if err := g.offerCandidates(ctx, repo, commit, cands, g.expectedComponents(ctx, repo)); err != nil {
+		return http.StatusBadRequest, err
+	}
+	g.goLiveNow(context.WithoutCancel(ctx), 0)
+	return 0, nil
 }
 
 // repoPathRe is a Gitea repository as org/name.

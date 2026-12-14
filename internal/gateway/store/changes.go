@@ -363,9 +363,10 @@ func (t *ChangeTx) PutCandidates(n int64, cands []model.ChangeCandidate) error {
 func (s *Store) PutReleases(recs []model.ReleaseRecord) error {
 	return s.Changes(func(t *ChangeTx) error {
 		for _, r := range recs {
-			if _, err := t.tx.Exec(`INSERT INTO releases (app_id, component, change_id, commit_sha, image, digest, at) VALUES (?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT (app_id, component, change_id) DO UPDATE SET commit_sha = excluded.commit_sha, image = excluded.image, digest = excluded.digest, at = excluded.at`,
-				r.AppID, r.Component, r.Change, r.Commit, r.Image, r.Digest, fmtTime(r.At)); err != nil {
+			if _, err := t.tx.Exec(`INSERT INTO releases (app_id, component, change_id, argo_app, commit_sha, image, digest, sync_pending, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT (app_id, component, change_id) DO UPDATE SET argo_app = excluded.argo_app, commit_sha = excluded.commit_sha, image = excluded.image,
+				digest = excluded.digest, sync_pending = excluded.sync_pending, at = excluded.at`,
+				r.AppID, r.Component, r.Change, r.ArgoApp, r.Commit, r.Image, r.Digest, boolInt(r.SyncPending), fmtTime(r.At)); err != nil {
 				return err
 			}
 		}
@@ -375,7 +376,27 @@ func (s *Store) PutReleases(recs []model.ReleaseRecord) error {
 
 // Releases are what change put live for app, by component.
 func (s *Store) Releases(app string, change int64) ([]model.ReleaseRecord, error) {
-	rows, err := s.db.Query(`SELECT app_id, component, change_id, commit_sha, image, digest, at FROM releases WHERE app_id = ? AND change_id = ? ORDER BY component`, app, change)
+	return s.releases(`WHERE app_id = ? AND change_id = ? ORDER BY component`, app, change)
+}
+
+// LastReleases are the newest release of each ArgoCD application.
+func (s *Store) LastReleases() ([]model.ReleaseRecord, error) {
+	return s.releases(`WHERE rowid IN (SELECT rowid FROM releases r WHERE r.argo_app <> '' AND r.at = (SELECT MAX(at) FROM releases x WHERE x.argo_app = r.argo_app)) ORDER BY argo_app`)
+}
+
+// SyncPendingReleases are the releases whose sync did not start.
+func (s *Store) SyncPendingReleases() ([]model.ReleaseRecord, error) {
+	return s.releases(`WHERE sync_pending = 1 ORDER BY at`)
+}
+
+// SetSyncStarted marks the sync of a release started.
+func (s *Store) SetSyncStarted(app, component string, change int64) error {
+	_, err := s.db.Exec(`UPDATE releases SET sync_pending = 0 WHERE app_id = ? AND component = ? AND change_id = ?`, app, component, change)
+	return err
+}
+
+func (s *Store) releases(where string, args ...any) ([]model.ReleaseRecord, error) {
+	rows, err := s.db.Query(`SELECT app_id, component, change_id, argo_app, commit_sha, image, digest, sync_pending, at FROM releases `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -384,11 +405,43 @@ func (s *Store) Releases(app string, change int64) ([]model.ReleaseRecord, error
 	for rows.Next() {
 		var r model.ReleaseRecord
 		var at string
-		if err := rows.Scan(&r.AppID, &r.Component, &r.Change, &r.Commit, &r.Image, &r.Digest, &at); err != nil {
+		var pending int
+		if err := rows.Scan(&r.AppID, &r.Component, &r.Change, &r.ArgoApp, &r.Commit, &r.Image, &r.Digest, &pending, &at); err != nil {
 			return nil, err
 		}
+		r.SyncPending = pending == 1
 		r.At, _ = time.Parse(timeLayout, at)
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// PutBaselineApp records how the first start's pinning went for one
+// ArgoCD application.
+func (s *Store) PutBaselineApp(b model.BaselineOutcome) error {
+	_, err := s.db.Exec(`INSERT INTO baseline_apps (argo_app, repo, outcome, reason, change_id, head, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (argo_app) DO UPDATE SET repo = excluded.repo, outcome = excluded.outcome, reason = excluded.reason,
+		change_id = excluded.change_id, head = excluded.head, at = excluded.at`,
+		b.App, b.Repo, b.Outcome, b.Reason, b.Change, b.Head, fmtTime(b.At))
+	return err
+}
+
+// BaselineApps is how the first start's pinning went, per application.
+func (s *Store) BaselineApps() ([]model.BaselineOutcome, error) {
+	rows, err := s.db.Query(`SELECT argo_app, repo, outcome, reason, change_id, head, at FROM baseline_apps ORDER BY argo_app`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.BaselineOutcome
+	for rows.Next() {
+		var b model.BaselineOutcome
+		var at string
+		if err := rows.Scan(&b.App, &b.Repo, &b.Outcome, &b.Reason, &b.Change, &b.Head, &at); err != nil {
+			return nil, err
+		}
+		b.At, _ = time.Parse(timeLayout, at)
+		out = append(out, b)
 	}
 	return out, rows.Err()
 }

@@ -339,7 +339,7 @@ func (g *Gateway) callTool(key Key) mcp.ToolHandler {
 		}
 		guard := g.guardTool(ctx, key, tool, args)
 		if guard == nil {
-			guard = guardRelease(ctx, name)
+			guard = g.guardRelease(ctx, name)
 		}
 		if err := guard; err != nil {
 			_ = g.Record(ctx, Call{KeyName: key.Name, Tool: name, ArgsSummary: SummarizeCall(name, args), Status: StatusRefused, Error: err.Error(), RequestBytes: int64(len(args))})
@@ -408,7 +408,7 @@ func (g *Gateway) executeSafely(ctx context.Context, tool Tool, args json.RawMes
 			err = fmt.Errorf("the tool failed unexpectedly (%v)", r)
 		}
 	}()
-	if err := guardRelease(ctx, tool.Name); err != nil {
+	if err := g.guardRelease(ctx, tool.Name); err != nil {
 		return nil, err
 	}
 	if err := g.guardOwners(tool.Name, args); err != nil {
@@ -416,6 +416,9 @@ func (g *Gateway) executeSafely(ctx context.Context, tool Tool, args json.RawMes
 	}
 	if out, err = g.Execute(ctx, tool, args); err != nil {
 		return nil, err
+	}
+	if tool.Name == "argocd.app_rollback" && !hasReleaseCap(ctx) {
+		g.recordEmergencyRollback(ctx, args)
 	}
 	return filterGiteaAnswer(tool.Name, out)
 }

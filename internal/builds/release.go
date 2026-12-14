@@ -85,7 +85,7 @@ func (s *Service) ReleaseImage(ctx context.Context, ri model.ReleaseImage) error
 		return err
 	}
 	if _, err := s.argo.sync(ctx, tok, ri.App); err != nil {
-		return fmt.Errorf("the image is set, but ArgoCD did not start the sync of application %s: %s", ri.App, err.Error())
+		return fmt.Errorf("the image is set, but ArgoCD did not start the sync of application %s (%s): %w", ri.App, err.Error(), gateway.ErrSyncPending)
 	}
 	s.log.InfoContext(ctx, "build queue: released an image", "argocd_app", ri.App, "repo", ri.Repo, "commit", ri.Commit, "change", ri.Change)
 	return nil
@@ -118,7 +118,7 @@ func (s *Service) patchRetrying(ctx context.Context, tok, name string, patch any
 
 // BaselineApps reads the customer applications a build pipeline may
 // release to (marked with their repository, not the stack's own), with the
-// commit each runs and the head of the branch each follows.
+// commit each last deployed and the head of the branch each follows.
 func (s *Service) BaselineApps(ctx context.Context) ([]gateway.BaselineApp, error) {
 	tok, err := s.secret(ctx, "argocd", "ci-token")
 	if err != nil {
@@ -132,18 +132,32 @@ func (s *Service) BaselineApps(ctx context.Context) ([]gateway.BaselineApp, erro
 	var out []gateway.BaselineApp
 	for _, a := range apps {
 		repo := a.Metadata.Annotations[templates.SourceRepoAnnotation]
-		if repo == "" || isPlatform(a.Metadata.Name) || a.Spec.Source == nil {
+		if repo == "" || isPlatform(a.Metadata.Name) {
 			continue
 		}
 		if ns := a.Spec.Destination.Namespace; !nsRe.MatchString(ns) || isPlatform(ns) {
 			continue
 		}
-		b := gateway.BaselineApp{App: a.Metadata.Name, Repo: repo, Target: a.Spec.Source.TargetRevision,
-			Synced: a.Status.Sync.Status == "Synced", Running: a.Status.Sync.Revision}
+		b := gateway.BaselineApp{App: a.Metadata.Name, Repo: repo, Synced: a.Status.Sync.Status == "Synced"}
+		src := a.Spec.Source
+		switch {
+		case src == nil && len(a.Spec.Sources) > 0:
+			b.Skip = "it deploys from several sources, which the change queue can't pin yet"
+		case src == nil:
+			b.Skip = "it names no source to deploy from"
+		case src.Chart != "" || (len(src.Helm) > 0 && string(src.Helm) != "null"):
+			b.Skip = "it deploys a Helm chart, which takes no image from a build"
+		}
+		if b.Skip != "" {
+			out = append(out, b)
+			continue
+		}
+		b.Target = src.TargetRevision
+		b.Running, b.Deployed = a.deployed()
 		if !commitRe.MatchString(b.Running) {
 			b.Running = ""
 		}
-		if k := a.Spec.Source.Kustomize; k != nil {
+		if k := src.Kustomize; k != nil {
 			b.Images = append([]string(nil), k.Images...)
 		}
 		branch := b.Target
@@ -160,9 +174,11 @@ func (s *Service) BaselineApps(ctx context.Context) ([]gateway.BaselineApp, erro
 	return out, nil
 }
 
-// PinRevision pins application name to commit, the one it runs now, and
-// marks it with change. Only targetRevision moves: the manifests at that
-// commit are the ones applied already, so nothing restarts.
+// PinRevision pins application name to commit, the one it last deployed,
+// and marks it with change. It reads the application again first and pins
+// only while it still runs commit (gateway.ErrPinMoved otherwise). Only
+// targetRevision moves: the manifests at that commit are the ones applied
+// already, so nothing restarts.
 func (s *Service) PinRevision(ctx context.Context, name, repo, commit string, change int64) error {
 	if !commitRe.MatchString(commit) {
 		return errors.New("a pin needs the full commit")
@@ -171,12 +187,66 @@ func (s *Service) PinRevision(ctx context.Context, name, repo, commit string, ch
 	if err != nil {
 		return err
 	}
-	if _, err := s.releasable(ctx, tok, name, repo); err != nil {
+	app, err := s.releasable(ctx, tok, name, repo)
+	if err != nil {
 		return err
+	}
+	if running, _ := app.deployed(); running != commit {
+		return gateway.ErrPinMoved
 	}
 	patch := map[string]any{
 		"metadata": map[string]any{"annotations": map[string]any{model.ChangeAnnotation: strconv.FormatInt(change, 10)}},
 		"spec":     map[string]any{"source": map[string]any{"targetRevision": commit}},
 	}
 	return s.patchRetrying(ctx, tok, name, patch)
+}
+
+// RestoreRevision puts application name back on commit and removes its
+// override of image: a rollback to what ran before the queue set an image.
+func (s *Service) RestoreRevision(ctx context.Context, name, repo, commit, image string, change int64) error {
+	if !commitRe.MatchString(commit) {
+		return errors.New("a rollback needs the full commit")
+	}
+	tok, err := s.secret(ctx, "argocd", "ci-token")
+	if err != nil {
+		return err
+	}
+	app, err := s.releasable(ctx, tok, name, repo)
+	if err != nil {
+		return err
+	}
+	images := []string{}
+	if k := app.Spec.Source.Kustomize; k != nil {
+		for _, i := range k.Images {
+			if n, _, _ := strings.Cut(i, "="); image == "" || n != image {
+				images = append(images, i)
+			}
+		}
+	}
+	ann := map[string]any{model.DeployedSHAAnnotation: commit, model.ChangeAnnotation: strconv.FormatInt(change, 10)}
+	patch := map[string]any{
+		"metadata": map[string]any{"annotations": ann},
+		"spec":     map[string]any{"source": map[string]any{"targetRevision": commit, "kustomize": map[string]any{"images": images}}},
+	}
+	if err := s.patchRetrying(ctx, tok, name, patch); err != nil {
+		return err
+	}
+	if _, err := s.argo.sync(ctx, tok, name); err != nil {
+		return fmt.Errorf("application %s is set back, but ArgoCD did not start its sync (%s): %w", name, err.Error(), gateway.ErrSyncPending)
+	}
+	return nil
+}
+
+// SyncApp starts a sync of application name: one a release set but whose
+// sync did not start.
+func (s *Service) SyncApp(ctx context.Context, name string) error {
+	if isPlatform(name) {
+		return fmt.Errorf("%q is a name the stack keeps for itself", name)
+	}
+	tok, err := s.secret(ctx, "argocd", "ci-token")
+	if err != nil {
+		return err
+	}
+	_, err = s.argo.sync(ctx, tok, name)
+	return err
 }

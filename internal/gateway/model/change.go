@@ -67,6 +67,18 @@ var ChangeKindRules = map[ChangeKind]ChangeKindRule{
 	ChangeKindBaseline: {},
 }
 
+// ReleasesWhatRuns reports whether a live change of kind put a version of
+// the app's code live, so a rollback can put it back: a code change, a
+// rollback, the first start's baseline and an install (a template app's
+// first version).
+func ReleasesWhatRuns(kind ChangeKind) bool {
+	switch kind {
+	case ChangeKindCode, ChangeKindRollback, ChangeKindBaseline, ChangeKindInstall:
+		return true
+	}
+	return false
+}
+
 // RequestableChangeKinds lists, in order, the kinds changes.request takes.
 var RequestableChangeKinds = []ChangeKind{ChangeKindCode, ChangeKindSettings, ChangeKindRemove, ChangeKindLockdown, ChangeKindRollback}
 
@@ -239,6 +251,9 @@ const (
 	// itself (the first start's).
 	ChangePushClient    = "push"
 	ChangeGatewayClient = "gateway"
+	// ChangeConsoleClient asks for the changes a person makes in the
+	// console (the acting person).
+	ChangeConsoleClient = "console"
 )
 
 // ChangeWaitsNote says, in plain words, how a change goes live. Every tool
@@ -260,6 +275,43 @@ type ChangeRelease struct {
 	// TemplateRun: a template install or remove run by the gateway waits
 	// for the change, and carries on once it is live.
 	TemplateRun bool `json:"template_run,omitempty"`
+	// Deploy is the console's template deploy (POST /api/changes/deploy):
+	// going live makes its ArgoCD application at the change's commit.
+	Deploy *ConsoleDeploy `json:"deploy,omitempty"`
+	// Secret is a secret setting's name (never its value) saved as
+	// pending: going live makes the pending value the one deploys read,
+	// and deploys a running app again to take it.
+	Secret string `json:"secret,omitempty"`
+}
+
+// SupersedeGroup is the group two changes of one app must share to
+// replace each other: the kind's group, and for settings, the same
+// component's saved settings or the same secret setting. "" never.
+func SupersedeGroup(ch Change) string {
+	grp := ChangeKindRules[ch.Kind].Group
+	if grp == "" || ch.Kind != ChangeKindSettings {
+		return grp
+	}
+	rel := ReleaseOf(ch)
+	switch {
+	case rel.Secret != "":
+		return grp + "/secret:" + rel.Secret
+	case rel.EnvVersion > 0:
+		return grp + "/env:" + rel.EnvComponent
+	}
+	return grp + "/other"
+}
+
+// ConsoleDeploy is the ArgoCD application a console template install
+// makes, as its plan's deploy step names it.
+type ConsoleDeploy struct {
+	Install    string `json:"install,omitempty"`
+	App        string `json:"app"`
+	RepoURL    string `json:"repo_url"`
+	Path       string `json:"path"`
+	Namespace  string `json:"namespace"`
+	Project    string `json:"project"`
+	SourceRepo string `json:"source_repo"`
 }
 
 // ReleaseOf reads a change's release; an empty or unreadable one is none.
@@ -295,13 +347,41 @@ type ReleaseImage struct {
 // ReleaseRecord is what one change put live for one component of an app:
 // a rollback puts it back.
 type ReleaseRecord struct {
-	AppID     string    `json:"app_id"`
-	Component string    `json:"component"`
-	Change    int64     `json:"change"`
-	Commit    string    `json:"commit"`
-	Image     string    `json:"image"`
-	Digest    string    `json:"digest"`
-	At        time.Time `json:"at"`
+	AppID     string `json:"app_id"`
+	Component string `json:"component"`
+	Change    int64  `json:"change"`
+	// ArgoApp is the ArgoCD application the component runs as.
+	ArgoApp string `json:"argo_app,omitempty"`
+	Commit  string `json:"commit"`
+	// Image and Digest are what it runs by digest; "" digest is the
+	// manifests' own image, with no override.
+	Image  string `json:"image"`
+	Digest string `json:"digest"`
+	// SyncPending: the image is set but ArgoCD's sync did not start yet.
+	SyncPending bool      `json:"sync_pending,omitempty"`
+	At          time.Time `json:"at"`
+}
+
+// The outcomes of the first start's pinning of one ArgoCD application.
+const (
+	BaselinePinned  = "pinned"
+	BaselineSkipped = "skipped"
+	BaselineFailed  = "failed"
+)
+
+// BaselineOutcome is how the first start's pinning went for one ArgoCD
+// application: pinned, or skipped or failed with why in plain words.
+type BaselineOutcome struct {
+	App     string    `json:"argo_app"`
+	Repo    string    `json:"repo"`
+	Outcome string    `json:"outcome"`
+	Reason  string    `json:"reason,omitempty"`
+	Change  int64     `json:"change,omitempty"`
+	Head    string    `json:"head,omitempty"`
+	At      time.Time `json:"at"`
+	// Outside is set when the read now finds its image changed since the
+	// queue's last release: "changed outside the queue".
+	Outside string `json:"outside,omitempty"`
 }
 
 // The change queue's marks on what it releases, and its other names.
@@ -339,6 +419,10 @@ const (
 	// ChangeBaselineRetry is how often the first start's pinning is tried
 	// again while ArgoCD can't be read.
 	ChangeBaselineRetry = time.Minute
+	// ChangeJoinWindow is how long a code change waits, after a pipeline's
+	// first report of what it built, for the other components of its
+	// repository before it goes on with what it has.
+	ChangeJoinWindow = 2 * time.Minute
 )
 
 // ChangeAnswer is what a tool that opened or joined a change answers with:
@@ -357,7 +441,13 @@ func AnswerOf(ch Change) ChangeAnswer {
 	if ch.StateReason != "" {
 		w = ch.StateReason
 	}
-	return ChangeAnswer{Change: ch.Number, State: ch.State, GoesLiveAt: ch.GoesLiveAt, Words: w}
+	ans := ChangeAnswer{Change: ch.Number, State: ch.State, Words: w}
+	if ch.State == ChangeScheduled && !ch.GoesLiveAt.IsZero() {
+		// Known only once approved and scheduled: omitted otherwise
+		// (waiting for approval, no window ahead).
+		ans.GoesLiveAt = ch.GoesLiveAt.UTC().Truncate(time.Second)
+	}
+	return ans
 }
 
 // ChangeEventWhat names what happened to a change, in its history.
@@ -400,6 +490,9 @@ type ChangeActor struct {
 	Client string `json:"client,omitempty"`
 	// Operator is the box's operator (the operator key, the CLI).
 	Operator bool `json:"operator,omitempty"`
+	// System is Hatchyard acting on its own (the first start's pinning, a
+	// sweep): it never has free rein and never approves.
+	System bool `json:"system,omitempty"`
 	// Mode is a key's or a token's change mode (ChangeModeAdmin or
 	// ChangeModeRequest) for this change's app; "" for a person.
 	Mode string `json:"mode,omitempty"`
@@ -409,6 +502,15 @@ type ChangeActor struct {
 	// stored, so a key is read again (and a token is as it asked).
 	Grants []string `json:"-"`
 }
+
+// OperatorActor is the box's operator: the operator key, the CLI. Only
+// code that knows it acts for the operator uses it, never a context
+// without a caller.
+func OperatorActor() ChangeActor { return ChangeActor{Operator: true} }
+
+// SystemActor is Hatchyard acting on its own: what it asks for needs
+// approval like an unknown person's.
+func SystemActor() ChangeActor { return ChangeActor{System: true, Role: ChangeRequesterUnknown} }
 
 // AI reports whether the actor is a key or a token, not a person.
 func (a ChangeActor) AI() bool { return a.Key != "" || a.Client != "" }

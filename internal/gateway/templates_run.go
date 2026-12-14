@@ -43,6 +43,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/templates"
@@ -103,11 +104,15 @@ type templateRun struct {
 	Steps []templateStep  `json:"steps"`
 	// Change is the change the run waits for (stepAwait); 0 for a run
 	// from before the change queue.
-	Change  int64     `json:"change,omitempty"`
-	State   string    `json:"state"`
-	Detail  string    `json:"detail,omitempty"`
-	Started time.Time `json:"started"`
-	Updated time.Time `json:"updated"`
+	Change int64 `json:"change,omitempty"`
+	// Actor and Client are who asked for the run: its in-process calls
+	// (builds.start, the commits) act as them, never as the operator.
+	Actor   *model.ChangeActor `json:"actor,omitempty"`
+	Client  string             `json:"client,omitempty"`
+	State   string             `json:"state"`
+	Detail  string             `json:"detail,omitempty"`
+	Started time.Time          `json:"started"`
+	Updated time.Time          `json:"updated"`
 }
 
 // templateStep is one step of a run.
@@ -194,6 +199,7 @@ func (g *Gateway) templateLog() *slog.Logger {
 
 // turnTemplate moves one run on, step by step, and saves it after each.
 func (g *Gateway) turnTemplate(ctx context.Context, run *templateRun) {
+	ctx = runCaller(ctx, run)
 	now := g.now().UTC()
 	if now.Sub(run.Started) > templateRunDeadline {
 		g.stopRun(ctx, run, "This did not finish within two hours, so it stopped. Call the same tool again to try again from the failed step.")

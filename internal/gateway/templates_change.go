@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/templates"
@@ -17,12 +18,36 @@ import (
 // changeAnnotation is on an ArgoCD application a release made or moved.
 const changeAnnotation = model.ChangeAnnotation
 
-// openRunChange opens the change run waits for, as ctx's caller, unless
-// it has one still open or live.
+// runCaller is ctx acting as whoever asked for run: its in-process calls
+// (builds.start, its commits) open changes as them. A run from before the
+// queue knew its asker acts as Hatchyard itself, whose changes need
+// approval.
+func runCaller(ctx context.Context, run *templateRun) context.Context {
+	if run.Actor == nil {
+		return asSystem(ctx)
+	}
+	return withCaller(ctx, *run.Actor, run.Client)
+}
+
+// openRunChange opens the change run waits for, as ctx's caller (who
+// becomes the run's asker), unless the run's change is still open. A
+// change that went live is never reused: a retry after it asks again, and
+// the run waits for the new change before going on.
 func (g *Gateway) openRunChange(ctx context.Context, run *templateRun, a App) error {
+	pol, err := g.ChangePolicy()
+	if err != nil {
+		return err
+	}
+	actor, client := g.changeCaller(ctx, a.Name, pol)
+	run.Actor, run.Client = &actor, client
 	if run.Change > 0 {
-		if ch, err := g.store.Change(run.Change); err == nil && (ch.State.Open() || ch.State == model.ChangeLive) {
+		if ch, err := g.store.Change(run.Change); err == nil && ch.State.Open() {
 			return nil
+		}
+		for i := range run.Steps {
+			if run.Steps[i].Kind == stepAwait {
+				run.Steps[i].State, run.Steps[i].Started, run.Steps[i].Detail = runWaiting, time.Time{}, ""
+			}
 		}
 	}
 	kind, summary := model.ChangeKindInstall, "Install "+a.Name+" (the "+a.Template+" template)."
@@ -102,11 +127,16 @@ func (g *Gateway) runRelease(ctx context.Context, run *templateRun, n int) (stri
 	}
 	if last == nil {
 		// Built by Jenkins: no image by digest is known here, so the
-		// commit's manifests run as they are.
+		// commit's manifests run as they are; a rollback to this install
+		// puts the commit back with no override.
+		rec := model.ReleaseRecord{AppID: run.App, Component: bs.Build.Component, Change: run.Change, Commit: commit, At: g.now()}
+		if err := g.store.PutReleases([]model.ReleaseRecord{rec}); err != nil {
+			return "", nil, err
+		}
 		return commit, nil, nil
 	}
 	image := strings.TrimSuffix(last.Image, ":"+last.Commit)
-	rec := model.ReleaseRecord{AppID: run.App, Component: last.Component, Change: run.Change, Commit: commit, Image: image, Digest: last.Digest, At: g.now()}
+	rec := model.ReleaseRecord{AppID: run.App, Component: last.Component, Change: run.Change, ArgoApp: last.App, Commit: commit, Image: image, Digest: last.Digest, At: g.now()}
 	if err := g.store.PutReleases([]model.ReleaseRecord{rec}); err != nil {
 		return "", nil, err
 	}

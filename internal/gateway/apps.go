@@ -30,6 +30,7 @@ import (
 
 	recipesfs "github.com/hatch-work/hatchyard/recipes"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 )
@@ -507,6 +508,42 @@ func contains(list []string, s string) bool {
 // sealed. name is "<need>.<field>" as the recipe names them. The value is
 // never returned by any route but the agent's.
 func (g *Gateway) PutAppCredential(ctx context.Context, keyName, id, name string, value []byte) error {
+	return g.putAppCredential(ctx, keyName, id, name, value, false)
+}
+
+// SetAppCredential is PutAppCredential for a caller whose work on what
+// runs waits for a change (a key, a token, a person acting through the
+// console who is not the operator): on an app that is deployed, the value
+// is saved as pending and a settings change opened, returned; it goes
+// live with the change. For anyone else (the operator) it is
+// PutAppCredential, and the change is nil.
+func (g *Gateway) SetAppCredential(ctx context.Context, keyName, id, name string, value []byte) (*model.Change, error) {
+	a, err := g.GetApp(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	deployed := slices.Contains([]string{"running", "needs-setup", "sleeping", "starting", "stopped"}, a.State)
+	if !deployed || !g.callerHeld(ctx) {
+		return nil, g.PutAppCredential(ctx, keyName, id, name, value)
+	}
+	if err := g.putAppCredential(ctx, keyName, id, name, value, true); err != nil {
+		return nil, err
+	}
+	ch, err := g.openToolChange(ctx, model.ChangeKindSettings, a, "Deploy "+a.Name+" again with its secret setting "+settingName(name)+".", model.ChangeRelease{Secret: name})
+	if err != nil {
+		return nil, err
+	}
+	return &ch, nil
+}
+
+// pendingCredentialPrefix starts a credential saved as pending: no deploy
+// reads it (they read store.AppCredentialPrefix only) until its change goes
+// live and promotePendingCredential makes it the live value.
+const pendingCredentialPrefix = "pending:"
+
+// putAppCredential is PutAppCredential, saving the value as pending when
+// pending is true.
+func (g *Gateway) putAppCredential(ctx context.Context, keyName, id, name string, value []byte, pending bool) error {
 	if g.secrets == nil {
 		return refuse(http.StatusServiceUnavailable, "this gateway has no secret store")
 	}
@@ -530,11 +567,36 @@ func (g *Gateway) PutAppCredential(ctx context.Context, keyName, id, name string
 	if len(names) >= maxAppValues && !contains(names, store.AppCredentialPrefix+name) {
 		return refuse(http.StatusBadRequest, "an app may hold at most %d values", maxAppValues)
 	}
-	if err := g.secrets.Put(ctx, store.AppSecretScope(id), store.AppCredentialPrefix+name, value); err != nil {
+	slot := store.AppCredentialPrefix + name
+	if pending {
+		slot = pendingCredentialPrefix + name
+	}
+	if err := g.secrets.Put(ctx, store.AppSecretScope(id), slot, value); err != nil {
 		return fmt.Errorf("the credential could not be stored")
 	}
-	g.audit(ctx, keyName, "apps.credential.put", fmt.Sprintf(`{"app":%q,"name":%q}`, id, name), StatusOK, "")
+	g.audit(ctx, keyName, "apps.credential.put", fmt.Sprintf(`{"app":%q,"name":%q,"pending":%t}`, id, name, pending), StatusOK, "")
 	return nil
+}
+
+// promotePendingCredential makes the pending value of credential name the
+// live one: its change went live. Safe to repeat: with no pending value
+// (promoted already) it does nothing.
+func (g *Gateway) promotePendingCredential(ctx context.Context, id, name string) error {
+	if g.secrets == nil {
+		return errors.New("this gateway has no secret store")
+	}
+	scope := store.AppSecretScope(id)
+	v, err := g.secrets.Get(ctx, scope, pendingCredentialPrefix+name)
+	if errors.Is(err, ErrSecretNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := g.secrets.Put(ctx, scope, store.AppCredentialPrefix+name, v); err != nil {
+		return err
+	}
+	return g.store.DeleteSecret(scope, pendingCredentialPrefix+name)
 }
 
 // DeleteAppCredential removes one credential field of the app.

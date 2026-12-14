@@ -63,6 +63,9 @@ func approverCounts(m model.ChangeMember) bool {
 // operator, an admin acting as a person, or an admin's key or token in
 // admin mode.
 func freeRein(a model.ChangeActor, p model.ChangePolicy) bool {
+	if a.System {
+		return false // Hatchyard on its own never asks for itself
+	}
 	if a.Operator {
 		return true
 	}
@@ -77,6 +80,8 @@ func freeRein(a model.ChangeActor, p model.ChangePolicy) bool {
 func approvalRight(a model.ChangeActor, ch model.Change, p model.ChangePolicy) error {
 	admin := isAdmin(a, p)
 	switch {
+	case a.System:
+		return refuse(http.StatusForbidden, "Hatchyard itself never approves changes: a person approves them.")
 	case a.Client != "":
 		return refuse(http.StatusForbidden, "An AI client can't approve changes: a person approves them in the console.")
 	case a.AI():

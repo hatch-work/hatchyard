@@ -116,13 +116,35 @@ type fakeImages struct {
 	mu       sync.Mutex
 	released []model.ReleaseImage
 	pinned   []string
+	restored []string
+	synced   []string
 	apps     []BaselineApp
+	// moved makes PinRevision answer ErrPinMoved; syncFails makes
+	// ReleaseImage set the image but not start the sync.
+	moved, syncFails bool
 }
 
 func (f *fakeImages) ReleaseImage(_ context.Context, ri model.ReleaseImage) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.released = append(f.released, ri)
+	if f.syncFails {
+		return ErrSyncPending
+	}
+	return nil
+}
+
+func (f *fakeImages) RestoreRevision(_ context.Context, app, repo, commit, image string, change int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.restored = append(f.restored, app+"@"+commit+" -"+image)
+	return nil
+}
+
+func (f *fakeImages) SyncApp(_ context.Context, app string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.synced = append(f.synced, app)
 	return nil
 }
 
@@ -135,6 +157,9 @@ func (f *fakeImages) BaselineApps(context.Context) ([]BaselineApp, error) {
 func (f *fakeImages) PinRevision(_ context.Context, app, repo, commit string, change int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.moved {
+		return ErrPinMoved
+	}
 	f.pinned = append(f.pinned, app+"@"+commit)
 	return nil
 }

@@ -229,13 +229,50 @@ type application struct {
 				Images []string `json:"images"`
 			} `json:"kustomize"`
 		} `json:"source"`
+		Sources []json.RawMessage `json:"sources"`
 	} `json:"spec"`
 	Status struct {
 		Sync struct {
 			Status   string `json:"status"`
 			Revision string `json:"revision"`
 		} `json:"sync"`
+		History        []deployRecord `json:"history"`
+		OperationState *struct {
+			SyncResult *deployRecord `json:"syncResult"`
+		} `json:"operationState"`
 	} `json:"status"`
+}
+
+// deployRecord is what one deploy of an application applied: the commit
+// and the source as it was (status.history[], operationState.syncResult).
+type deployRecord struct {
+	Revision string `json:"revision"`
+	Source   *struct {
+		Kustomize *struct {
+			Images []string `json:"images"`
+		} `json:"kustomize"`
+	} `json:"source"`
+}
+
+// deployed is the commit application a last deployed and the kustomize
+// images it ran: its newest history entry, else its last sync's result;
+// "" when it never deployed. status.sync.revision is where its spec points
+// now, not what runs.
+func (a application) deployed() (string, []string) {
+	var r *deployRecord
+	if h := a.Status.History; len(h) > 0 {
+		r = &h[len(h)-1]
+	} else if op := a.Status.OperationState; op != nil && op.SyncResult != nil {
+		r = op.SyncResult
+	}
+	if r == nil {
+		return "", nil
+	}
+	var images []string
+	if r.Source != nil && r.Source.Kustomize != nil {
+		images = append(images, r.Source.Kustomize.Images...)
+	}
+	return r.Revision, images
 }
 
 // list reads every application the token may see.
