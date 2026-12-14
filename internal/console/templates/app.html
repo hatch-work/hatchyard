@@ -108,6 +108,7 @@ a member types into are outside them. */}}
       <div><h3>Requests per minute</h3><p class="figs">{{.RPMLine}}</p>{{.RPMChart}}</div>
       <div><h3>Median response time</h3><p class="figs">{{.P50Line}}</p>{{.P50Chart}}</div>
     </div>{{else}}<p class="calm">Not known right now.</p>{{end}}</div>
+    <div data-live id="ap-bytes">{{with .Data}}<p class="errs datal">{{range $i, $f := .Figures}}{{if $i}} · {{end}}{{$f.Label}} <b>{{$f.Value}}</b>{{end}} · {{.Words}}</p>{{end}}{{with .Month}}<p class="errs datal">{{.}}</p>{{end}}</div>
     <div data-live id="ap-err">{{with .Errors}}<p class="errs">Error responses (5xx) · last hour: <b>{{.N}}</b>{{with .Href}} <a class="lnk" href="{{.}}">Show them in the logs</a>{{end}}</p>{{end}}</div>
   </section>{{end}}
 

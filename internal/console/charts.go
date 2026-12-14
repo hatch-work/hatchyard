@@ -102,6 +102,26 @@ func num(f float64) string {
 	return strconv.FormatFloat(f, 'f', -1, 64)
 }
 
+// byteUnits are plainBytes' units, a thousand apart.
+var byteUnits = []string{"B", "KB", "MB", "GB", "TB"}
+
+// plainBytes is a number of bytes in plain units, a thousand apart: whole
+// bytes, else one decimal under 10 ("1.2 MB", "56 GB"). Below 0 is 0 B.
+func plainBytes(n int64) string {
+	if n < 1000 {
+		return strconv.FormatInt(max(n, 0), 10) + " B"
+	}
+	v, u := float64(n), 0
+	for u < len(byteUnits)-1 && math.Round(v) >= 1000 {
+		v /= 1000
+		u++
+	}
+	if math.Round(v*10)/10 < 10 {
+		return strconv.FormatFloat(v, 'f', 1, 64) + " " + byteUnits[u]
+	}
+	return strconv.FormatFloat(math.Round(v), 'f', 0, 64) + " " + byteUnits[u]
+}
+
 type donutArc struct {
 	Class, Dash, Offset, Title string
 }

@@ -610,3 +610,64 @@ func TestAppLogsStreamEndsWhenRightsEnd(t *testing.T) {
 		})
 	}
 }
+
+// Requests shows the window's data in and out and the month to date, in
+// plain units, to every member who sees the app; a gateway that sends no
+// bytes shows neither line.
+func TestAppDataInOut(t *testing.T) {
+	f := newAppTeam(t)
+	monitorApps(f)
+	crm := hex32("1")
+	f.g.mu.Lock()
+	tr := f.g.traffic[crm+" 1h"]
+	tr.BytesIn, tr.BytesOut, tr.BytesKnown = 1234567, 56_000_000_000, true
+	tr.Month = &gateway.AppTrafficMonth{Since: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), In: 2_500_000_000, Out: 999}
+	f.g.traffic[crm+" 1h"] = tr
+	f.g.mu.Unlock()
+	for _, c := range []struct {
+		name string
+		b    *browser
+		in   string
+	}{{"admin", f.admin, f.adminIn}, {"developer", f.dev, f.devIn}, {"contributor", f.con, f.conIn}} {
+		body := c.b.do("GET", crmPath(c.in), nil).Body.String()
+		req := flat(visibleText(between(body, `id="requests"`, `</section>`)))
+		for _, want := range []string{"Data in 1.2 MB · Data out 56 GB · the last hour", "This month: 2.5 GB in, 999 B out (since Dec 1)"} {
+			if !strings.Contains(req, want) {
+				t.Errorf("%s: Requests lacks %q: %s", c.name, want, req)
+			}
+		}
+		noHiddenWords(t, "the app page's data lines", body)
+	}
+	// None yet: 0 B, and no month line without a month.
+	f.g.mu.Lock()
+	tr.BytesIn, tr.BytesOut, tr.Month = 0, 0, nil
+	f.g.traffic[crm+" 1h"] = tr
+	f.g.mu.Unlock()
+	f.e.clock.Advance(readTTL)
+	req := flat(visibleText(between(f.con.do("GET", crmPath(f.conIn), nil).Body.String(), `id="requests"`, `</section>`)))
+	if !strings.Contains(req, "Data in 0 B · Data out 0 B") || strings.Contains(req, "This month") {
+		t.Errorf("no bytes yet: %s", req)
+	}
+	// An older gateway: no bytes fields, no lines.
+	f.g.mu.Lock()
+	tr.BytesKnown = false
+	f.g.traffic[crm+" 1h"] = tr
+	f.g.mu.Unlock()
+	f.e.clock.Advance(readTTL)
+	req = flat(visibleText(between(f.con.do("GET", crmPath(f.conIn), nil).Body.String(), `id="requests"`, `</section>`)))
+	if strings.Contains(req, "Data in") || strings.Contains(req, "This month") {
+		t.Errorf("an older gateway: %s", req)
+	}
+}
+
+func TestPlainBytes(t *testing.T) {
+	for n, want := range map[int64]string{
+		0: "0 B", 999: "999 B", 1000: "1.0 KB", 1234: "1.2 KB", 9_949: "9.9 KB", 9_960: "10 KB",
+		999_499: "999 KB", 999_600: "1.0 MB", 56_000_000_000: "56 GB", 3_200_000_000_000: "3.2 TB",
+		4_000_000_000_000_000: "4000 TB", -5: "0 B",
+	} {
+		if got := plainBytes(n); got != want {
+			t.Errorf("plainBytes(%d) = %q, want %q", n, got, want)
+		}
+	}
+}

@@ -2499,6 +2499,7 @@ table.tools tr:has(td):hover { background: none; }
 .ap .reqs .figs { margin-bottom: 0.5rem; }
 .ap .errs { font-size: 0.84375rem; margin: 1.5rem 0 0; font-variant-numeric: tabular-nums; }
 .ap .errs b { font-weight: 600; }
+.ap .datal + .datal { margin-top: 0.375rem; }
 .ap .errs .lnk { margin-left: 0.5rem; }
 @container mainc (max-width: 640px) {
   .ap .reqs .charts.two { grid-template-columns: minmax(0, 1fr); }

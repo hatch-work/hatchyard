@@ -249,6 +249,32 @@ type requestsBox struct {
 	// Errors is Error responses, nil when the last hour was not read or
 	// the app is not running.
 	Errors *errorsLine
+	// Data is the window's data in and out, nil when the gateway sends no
+	// bytes (an older gateway); Month the month to date, "" when the
+	// gateway holds none.
+	Data  *dataLine
+	Month string
+}
+
+// dataLine is "Data in <bytes> · Data out <bytes> · <the window>".
+type dataLine struct {
+	Figures []dataFigure
+	Words   string
+}
+
+// dataFigure is one of dataLine's figures: its label and the bytes.
+type dataFigure struct{ Label, Value string }
+
+// The words of Requests' data lines.
+const (
+	dataInLabel  = "Data in"
+	dataOutLabel = "Data out"
+	monthLabel   = "This month"
+)
+
+// monthLine is "This month: 2.5 GB in, 999 B out (since Dec 1)".
+func monthLine(m gateway.AppTrafficMonth) string {
+	return monthLabel + ": " + plainBytes(m.In) + " in, " + plainBytes(m.Out) + " out (since " + m.Since.UTC().Format("Jan 2") + ")"
 }
 
 // errorsLine is "Error responses (5xx) · last hour: <N>", with Href to the
@@ -300,6 +326,12 @@ func (s *Server) requestsBoxOf(base string, a gateway.App, t appTile, m monitorQ
 		return b
 	}
 	b.Read = true
+	if tr.BytesKnown {
+		b.Data = &dataLine{Figures: []dataFigure{{dataInLabel, plainBytes(tr.BytesIn)}, {dataOutLabel, plainBytes(tr.BytesOut)}}, Words: words}
+	}
+	if tr.Month != nil {
+		b.Month = monthLine(*tr.Month)
+	}
 	peak, peakP50 := 0.0, 0.0
 	for _, p := range tr.Series {
 		peak, peakP50 = max(peak, p.RPM), max(peakP50, p.P50ms)
