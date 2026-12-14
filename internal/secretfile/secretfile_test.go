@@ -117,9 +117,15 @@ func TestPathOrSecret(t *testing.T) {
 	if _, inline := s.Secret(); err != nil || inline || s.Value != def || s.FromEnv || s.Source() != def {
 		t.Fatalf("default file: %+v %v", s, err)
 	}
-	// A value with a space inside is refused, and the error does not hold it.
-	if _, err := secretfile.PathOrSecret("EX_FILE", "", "EX_VALUE", "two words", def); err == nil || !strings.Contains(err.Error(), "EX_VALUE") || strings.Contains(err.Error(), "words") {
-		t.Fatalf("two words: %v", err)
+	// A value of two lines is refused, and the error does not hold it. A
+	// space inside is kept: passwords may have one.
+	if _, err := secretfile.PathOrSecret("EX_FILE", "", "EX_VALUE", "two\nlines", def); err == nil || !strings.Contains(err.Error(), "EX_VALUE") || strings.Contains(err.Error(), "lines") {
+		t.Fatalf("two lines: %v", err)
+	}
+	if s, err := secretfile.PathOrSecret("EX_FILE", "", "EX_VALUE", "two words", def); err != nil {
+		t.Fatalf("a space: %v", err)
+	} else if v, _ := s.Secret(); v != "two words" {
+		t.Fatal("a space was not kept")
 	}
 	// Nothing at all is not set, and one half alone names both variables
 	// of the missing half.

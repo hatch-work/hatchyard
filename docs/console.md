@@ -79,6 +79,40 @@ its default file.
 | `HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR` | At most this many orders in any hour, all accounts together. Default 10. |
 | `HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS` | How long a failed or orphaned server is kept, so its log can be read, before the console deletes it. Default 24. |
 
+### Mail
+
+The console sends password reset links and billing emails. Mail turns on
+when it has both a user and a password:
+
+| Variable | What it does |
+| --- | --- |
+| `HATCHYARD_CONSOLE_SMTP_USER` | The mail server login. Default: the content of `secrets/smtp-user`. |
+| `HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE` | A file holding the mail server's password, instead of `secrets/smtp-password`. |
+| `HATCHYARD_CONSOLE_SMTP_PASSWORD` | The password itself, for a host that can only pass settings as variables. |
+| `HATCHYARD_CONSOLE_SMTP_REGION` | The Amazon SES region. Default `us-east-2`. |
+| `HATCHYARD_CONSOLE_SMTP_HOST` | A different mail server, instead of the one from the region. |
+| `HATCHYARD_CONSOLE_SMTP_PORT` | Default 587 (STARTTLS); 465 is TLS from the start. |
+| `HATCHYARD_CONSOLE_SMTP_FROM` | The sender. Default `noreply@` plus the host of the public address. |
+
+The password comes from the `_FILE` variable, then the password variable,
+then `secrets/smtp-password`.
+
+If mail is only partly set up, or a setting is wrong, the console still
+starts. Mail stays off, the log shows one warning naming the setting, and
+emails wait in the outbox. Two mistakes stop the console: setting both
+`HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE` and `HATCHYARD_CONSOLE_SMTP_PASSWORD`,
+and a password file that every user on the machine can read.
+
+To check the settings, send one test email:
+
+```sh
+hatchyard console mail-test --to you@example.com
+```
+
+It uses the same settings as the console and prints
+`Sent to you@example.com through <host>:<port>.` If it fails, it says which
+setting to check. It never prints the password.
+
 ## The volume: back it up, keep it private
 
 The volume at `/data` holds two files that matter:

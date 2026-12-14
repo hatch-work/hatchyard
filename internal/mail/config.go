@@ -27,6 +27,7 @@ const (
 	EnvPort         = "HATCHYARD_CONSOLE_SMTP_PORT"
 	EnvUser         = "HATCHYARD_CONSOLE_SMTP_USER"
 	EnvPasswordFile = "HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE"
+	EnvPassword     = "HATCHYARD_CONSOLE_SMTP_PASSWORD"
 	EnvFrom         = "HATCHYARD_CONSOLE_SMTP_FROM"
 )
 
@@ -99,28 +100,41 @@ const (
 )
 
 // ConfigFromEnv reads the SMTP settings. Mail is on when both the user and
-// the password file are present, and off (false, no error) when neither is.
+// the password are present, and off (false, no error) when neither is.
 // The user comes from HATCHYARD_CONSOLE_SMTP_USER or, when that is unset,
-// from the file smtp-user in secretsDir; the password file is
-// HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE or, when unset, smtp-password in
-// secretsDir if it exists. An empty secretsDir means no default files. With
-// only one of the two, the error says where the other goes. Everything else
-// has a default: the host is email-smtp.<region>.amazonaws.com (region
-// default us-east-2) unless HATCHYARD_CONSOLE_SMTP_HOST overrides it, the
-// port is 587, and the sender is noreply@ plus the host of
-// HATCHYARD_CONSOLE_PUBLIC_URL. The password is read from a file, never from
-// the environment.
+// from the file smtp-user in secretsDir. The password comes, in order, from
+// the file HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE names, from
+// HATCHYARD_CONSOLE_SMTP_PASSWORD itself, or from smtp-password in
+// secretsDir if it exists; setting both variables is an error. An empty
+// secretsDir means no default files. With only one of user and password,
+// the error says where the other goes. Everything else has a default: the
+// host is email-smtp.<region>.amazonaws.com (region default us-east-2)
+// unless HATCHYARD_CONSOLE_SMTP_HOST overrides it, the port is 587, and the
+// sender is noreply@ plus the host of HATCHYARD_CONSOLE_PUBLIC_URL. The
+// password never appears in an error.
 func ConfigFromEnv(getenv func(string) string, secretsDir string) (Config, bool, error) {
 	var userDef, pwDef string
 	if secretsDir != "" {
 		userDef = filepath.Join(secretsDir, DefaultUserFile)
 		pwDef = filepath.Join(secretsDir, DefaultPasswordFile)
 	}
+	// The two mistakes that are never a half-done setup come first.
+	if err := secretfile.OnlyOne(EnvPasswordFile, getenv(EnvPasswordFile), EnvPassword, getenv(EnvPassword)); err != nil {
+		return Config{}, false, mustStop{err}
+	}
+	pwFile := strings.TrimSpace(getenv(EnvPasswordFile))
+	if pwFile == "" && strings.TrimSpace(getenv(EnvPassword)) == "" {
+		pwFile = pwDef
+	}
+	if err := checkNotWorldReadable(pwFile); err != nil {
+		return Config{}, false, mustStop{err}
+	}
+
 	userSet, err := secretfile.Value(EnvUser, getenv(EnvUser), userDef)
 	if err != nil {
 		return Config{}, false, err
 	}
-	pwSet, err := secretfile.Path(EnvPasswordFile, getenv(EnvPasswordFile), pwDef)
+	pwSet, err := secretfile.PathOrSecret(EnvPasswordFile, getenv(EnvPasswordFile), EnvPassword, getenv(EnvPassword), pwDef)
 	if err != nil {
 		return Config{}, false, err
 	}
@@ -129,6 +143,12 @@ func ConfigFromEnv(getenv func(string) string, secretsDir string) (Config, bool,
 		return Config{}, false, fmt.Errorf("mail is half set up: %w", err)
 	}
 	if !on {
+		// A server setting without a login is a setup left half done.
+		for _, env := range []string{EnvHost, EnvPort, EnvRegion, EnvFrom} {
+			if strings.TrimSpace(getenv(env)) != "" {
+				return Config{}, false, fmt.Errorf("mail is half set up: %s is set but neither the user (%s) nor the password (%s or %s) is", env, EnvUser, EnvPasswordFile, EnvPassword)
+			}
+		}
 		return Config{}, false, nil
 	}
 	user, path := userSet.Value, pwSet.Value
@@ -169,20 +189,48 @@ func ConfigFromEnv(getenv func(string) string, secretsDir string) (Config, bool,
 		return Config{}, false, fmt.Errorf("%s must be one email address", EnvFrom)
 	}
 
-	pw, err := readPasswordFile(path)
-	if err != nil {
-		return Config{}, false, err
+	pw, inline := pwSet.Secret()
+	if !inline {
+		if pw, err = readPasswordFile(path); err != nil {
+			return Config{}, false, err
+		}
 	}
 	cfg.Password = NewSecret(pw)
 	cfg.ImplicitTLS = cfg.Port == "465"
 	return cfg, true, nil
 }
 
+// mustStop marks a mail setting mistake that is never a setup left half
+// done: both password variables set, or a password file every user can
+// read. The console refuses to start with one; any other mail error only
+// turns mail off.
+type mustStop struct{ error }
+
+func (e mustStop) Unwrap() error { return e.error }
+
+// MustStop reports whether err, from ConfigFromEnv, is a mistake the console
+// must not start with. Other errors mean mail is incomplete or wrong, and the
+// console runs with mail off.
+func MustStop(err error) bool {
+	var m mustStop
+	return errors.As(err, &m)
+}
+
+// checkNotWorldReadable refuses a password file every user can read. A
+// missing file, or "", passes: other checks say so.
+func checkNotWorldReadable(path string) error {
+	if path == "" || runtime.GOOS == "windows" {
+		return nil
+	}
+	if fi, err := os.Stat(path); err == nil && fi.Mode().Perm()&0o007 != 0 {
+		return fmt.Errorf("the SMTP password file %s can be read by every user on the machine; set defaultMode: 0400 on the Secret volume, or run: chmod 600 %s", path, path)
+	}
+	return nil
+}
+
 func readPasswordFile(path string) (string, error) {
-	if runtime.GOOS != "windows" {
-		if fi, err := os.Stat(path); err == nil && fi.Mode().Perm()&0o007 != 0 {
-			return "", fmt.Errorf("the SMTP password file %s can be read by every user on the machine; set defaultMode: 0400 on the Secret volume, or run: chmod 600 %s", path, path)
-		}
+	if err := checkNotWorldReadable(path); err != nil {
+		return "", mustStop{err}
 	}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -202,6 +250,13 @@ var (
 	localPartRE = regexp.MustCompile("^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$")
 	domainRE    = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
 )
+
+// ValidAddress reports whether s is one plain address that Send accepts,
+// such as "person@example.com".
+func ValidAddress(s string) bool {
+	_, err := parseAddress(s)
+	return err == nil
+}
 
 // parseAddress accepts one plain address such as "person@example.com" and
 // returns it. Display names, quoted local parts, spaces and non-ASCII

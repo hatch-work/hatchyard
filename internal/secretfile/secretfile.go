@@ -65,8 +65,8 @@ func OnlyOne(fileEnv, file, valueEnv, value string) error {
 // PathOrSecret finds a secret that may be given as a file or as the value
 // itself. In order: the file fileEnv names, then the secret valueEnv holds,
 // then the default file when it exists. Setting both variables is an error
-// (OnlyOne). The secret from valueEnv must be one word, with no spaces or
-// line breaks. Errors name variables and files, never the secret.
+// (OnlyOne). The secret from valueEnv is trimmed and must be one line.
+// Errors name variables and files, never the secret.
 func PathOrSecret(fileEnv, file, valueEnv, value, def string) (Setting, error) {
 	if err := OnlyOne(fileEnv, file, valueEnv, value); err != nil {
 		return Setting{Env: fileEnv, ValueEnv: valueEnv, Default: def}, err
@@ -74,8 +74,8 @@ func PathOrSecret(fileEnv, file, valueEnv, value, def string) (Setting, error) {
 	if strings.TrimSpace(file) == "" {
 		if v := strings.TrimSpace(value); v != "" {
 			s := Setting{Env: fileEnv, ValueEnv: valueEnv, Default: def, FromEnv: true}
-			if strings.IndexFunc(v, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
-				return s, fmt.Errorf("%s must hold the secret alone, with no spaces or line breaks", valueEnv)
+			if strings.IndexFunc(v, func(r rune) bool { return r < ' ' || r == 0x7f }) >= 0 {
+				return s, fmt.Errorf("%s must hold the secret alone, on one line", valueEnv)
 			}
 			s.secret = &v
 			return s, nil

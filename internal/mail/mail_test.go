@@ -314,6 +314,84 @@ func TestConfigFromEnvDefaults(t *testing.T) {
 	}
 }
 
+// The password may be the variable itself. Order: the _FILE variable, then
+// HATCHYARD_CONSOLE_SMTP_PASSWORD, then the default file; both variables is
+// an error; the value never shows.
+func TestConfigFromEnvPasswordVariable(t *testing.T) {
+	dir := t.TempDir()
+	const fromVar, fromNamed, fromDefault = "pw from variable", "pw-from-named-file", "pw-from-default-file"
+	named := filepath.Join(dir, "named")
+	if err := os.WriteFile(named, []byte(fromNamed+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	load := func(extra map[string]string) (mail.Config, bool, error) {
+		env := map[string]string{mail.EnvUser: "u", mail.EnvFrom: "a@example.com"}
+		for k, v := range extra {
+			env[k] = v
+		}
+		return mail.ConfigFromEnv(func(k string) string { return env[k] }, dir)
+	}
+	noValue := func(what, s string) {
+		t.Helper()
+		for _, v := range []string{fromVar, fromNamed, fromDefault} {
+			if strings.Contains(s, v) {
+				t.Fatalf("%s holds the password: %q", what, s)
+			}
+		}
+	}
+
+	// The variable alone turns mail on, spaces inside kept.
+	cfg, on, err := load(map[string]string{mail.EnvPassword: " " + fromVar + "\n"})
+	if err != nil || !on || cfg.Password.Reveal() != fromVar {
+		t.Fatalf("variable alone: %v %v", on, err)
+	}
+	noValue("the config", fmt.Sprintf("%v %+v %#v %s", cfg, cfg, cfg, cfg))
+
+	// The variable wins over the default file.
+	if err := os.WriteFile(filepath.Join(dir, mail.DefaultPasswordFile), []byte(fromDefault+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _, err := load(map[string]string{mail.EnvPassword: fromVar}); err != nil || cfg.Password.Reveal() != fromVar {
+		t.Fatalf("variable over default file: %v", err)
+	}
+	// Without it, the default file.
+	if cfg, _, err := load(nil); err != nil || cfg.Password.Reveal() != fromDefault {
+		t.Fatalf("default file: %v", err)
+	}
+	// The _FILE variable wins over the default file.
+	if cfg, _, err := load(map[string]string{mail.EnvPasswordFile: named}); err != nil || cfg.Password.Reveal() != fromNamed {
+		t.Fatalf("_FILE variable: %v", err)
+	}
+
+	// Both variables: an error naming both, never the value.
+	_, on, err = load(map[string]string{mail.EnvPasswordFile: named, mail.EnvPassword: fromVar})
+	if on || err == nil || !strings.Contains(err.Error(), mail.EnvPasswordFile+" and "+mail.EnvPassword+" are both set") {
+		t.Fatalf("both: %v %v", on, err)
+	}
+	noValue("the error", err.Error())
+
+	// Two lines: refused, without the value.
+	_, _, err = load(map[string]string{mail.EnvPassword: "line-one\nline-two"})
+	if err == nil || !strings.Contains(err.Error(), mail.EnvPassword) || strings.Contains(err.Error(), "line-") {
+		t.Fatalf("two lines: %v", err)
+	}
+
+	// The variable without a user: half set up, naming the user's setting.
+	if err := os.Remove(filepath.Join(dir, mail.DefaultPasswordFile)); err != nil {
+		t.Fatal(err)
+	}
+	_, on, err = load(map[string]string{mail.EnvUser: "", mail.EnvPassword: fromVar})
+	if on || err == nil || !strings.Contains(err.Error(), mail.EnvPassword+" is set but "+mail.EnvUser+" is not set") {
+		t.Fatalf("no user: %v %v", on, err)
+	}
+	noValue("the error", err.Error())
+	// The user without any password names both password settings.
+	_, _, err = load(nil)
+	if err == nil || !strings.Contains(err.Error(), "neither "+mail.EnvPasswordFile+" nor "+mail.EnvPassword+" is set") {
+		t.Fatalf("no password: %v", err)
+	}
+}
+
 func TestSecretNeverFormatted(t *testing.T) {
 	const pw = "tOp-s3cret-pw"
 	cfg := mail.Config{Host: "smtp.example.com", Port: "587", User: "u", Password: mail.NewSecret(pw), From: "a@example.com"}

@@ -198,17 +198,38 @@ func newStripeWebhook(secret secretfile.Setting) (*stripe.Webhook, error) {
 	return w, nil
 }
 
-// consoleMail reads the SMTP settings (mail.ConfigFromEnv): the user and the
-// password file from their variables or from smtp-user and smtp-password in
-// the secrets folder. With neither the console sends no email (nil); a
-// half-set configuration is an error, so it never starts without mail by
-// mistake.
+// consoleMailConfig reads the SMTP settings (mail.ConfigFromEnv): the user
+// and the password from their variables or from smtp-user and smtp-password
+// in the secrets folder. The console and mail-test both use it.
+func consoleMailConfig() (mail.Config, bool, error) {
+	return mail.ConfigFromEnv(os.Getenv, consoleSecretsDir())
+}
+
+// consoleMail is the console's mail (consoleMailConfig). With neither user
+// nor password it is off (nil, no error); an incomplete or wrong setup is an
+// error that says which setting to check.
 func consoleMail() (mail.Sender, error) {
-	cfg, on, err := mail.ConfigFromEnv(os.Getenv, consoleSecretsDir())
+	cfg, on, err := consoleMailConfig()
 	if err != nil || !on {
 		return nil, err
 	}
 	return mail.New(cfg), nil
+}
+
+// startupMail is consoleMail at start-up. An incomplete or wrong mail setup
+// does not stop the console: it logs one Warn line naming the setting (never
+// a value) and runs with mail off, so emails wait in the outbox. Only the
+// mistakes mail.MustStop names stop it.
+func startupMail(logger *slog.Logger) (mail.Sender, error) {
+	m, err := consoleMail()
+	if err == nil {
+		return m, nil
+	}
+	if mail.MustStop(err) {
+		return nil, err
+	}
+	logger.Warn("mail is off: " + err.Error() + ". Emails wait in the outbox until mail is set up; check it with hatchyard console mail-test --to <address>.")
+	return nil, nil
 }
 
 // consoleBilling reads the billing settings: the Stripe key
@@ -250,7 +271,7 @@ func warnBilling(logger *slog.Logger, billing *console.BillingConfig, mailOn boo
 		logger.Warn("Stripe is in live mode: real cards are charged.")
 	}
 	if !mailOn {
-		logger.Warn("billing is on but mail is not set up (HATCHYARD_CONSOLE_SMTP_USER and HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE, or smtp-user and smtp-password in " + consoleSecretsDir() + "): billing emails wait in the outbox until SMTP is set up")
+		logger.Warn("billing is on but mail is not set up (HATCHYARD_CONSOLE_SMTP_USER and HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE or HATCHYARD_CONSOLE_SMTP_PASSWORD, or smtp-user and smtp-password in " + consoleSecretsDir() + "): billing emails wait in the outbox until SMTP is set up")
 	}
 }
 
@@ -406,6 +427,9 @@ func runConsoleContext(ctx context.Context, args []string, io IO) int {
 	if len(args) > 0 && args[0] == "billing-setup" {
 		return runConsoleBillingSetup(ctx, args[1:], io)
 	}
+	if len(args) > 0 && args[0] == "mail-test" {
+		return runConsoleMailTest(ctx, args[1:], io)
+	}
 	logger, shutdown := obs.Setup(obs.OptionsFromEnv("console", Version, io.Stderr))
 	defer shutdown()
 	fs := newFlagSet("console", io)
@@ -416,6 +440,7 @@ func runConsoleContext(ctx context.Context, args []string, io IO) int {
        hatchyard console stats
        hatchyard console import [--dry-run] [--no-mail] FILE.csv
        hatchyard console billing-setup [--live]
+       hatchyard console mail-test --to ADDRESS
 
 Runs the hosted web console. "console oidc rotate --now" replaces the key the
 console signs app sign-ins with, at once (see "hatchyard console oidc").
@@ -426,6 +451,7 @@ as Hatch, and makes their secrets (see "hatchyard console client").
 Hatch, into the console as teams and accounts (see "hatchyard console import").
 "console billing-setup" puts the plans and the webhook into Stripe before
 billing is turned on (see "hatchyard console billing-setup -h").
+"console mail-test" sends one test email with the console's mail settings.
 The console is configured by environment variables. Billing, mail and domain
 buying need none: each turns on when its files are in <data>/secrets, where
 <data> is the folder of the database. Secret files must be readable only by
@@ -463,11 +489,16 @@ their owner (chmod 600); a variable below overrides its default file.
                                        for a console on a developer's machine; never on a console people use
   HATCHYARD_CONSOLE_SMTP_USER          optional: the login for the mail server that sends password reset links
                                        (default: the content of <data>/secrets/smtp-user). Mail is on when the
-                                       user and the password file are both present (one alone stops the console);
-                                       with neither, the forgotten-password page tells people to ask an admin. The
+                                       user and the password are both present. With one alone, or another mail
+                                       setting wrong, the console starts with mail off and logs a warning naming
+                                       the setting; emails wait in the outbox. Setting both the password and
+                                       its file, or a password file every user can read, stops the console.
+                                       With neither, the forgotten-password page tells people to ask an admin. The
                                        connection is always encrypted (port 465: TLS from the start; any other
-                                       port: STARTTLS)
+                                       port: STARTTLS). Check it with: hatchyard console mail-test --to <address>
   HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE a file holding the mail server's password (default <data>/secrets/smtp-password)
+  HATCHYARD_CONSOLE_SMTP_PASSWORD      the mail server's password itself, instead of a file. Used when
+                                       HATCHYARD_CONSOLE_SMTP_PASSWORD_FILE is not set; setting both is an error
   HATCHYARD_CONSOLE_SMTP_REGION        the Amazon SES region (default us-east-2); the mail server is email-smtp.<region>.amazonaws.com
   HATCHYARD_CONSOLE_SMTP_HOST          optional: a different mail server, instead of the one from the region
   HATCHYARD_CONSOLE_SMTP_PORT          optional: the mail server's port (default 587; 465 for TLS from the start)
@@ -537,7 +568,7 @@ their owner (chmod 600); a variable below overrides its default file.
 	if err != nil {
 		return fail(io, err)
 	}
-	mailer, err := consoleMail()
+	mailer, err := startupMail(logger)
 	if err != nil {
 		return fail(io, err)
 	}
