@@ -267,7 +267,25 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
 - **Templates** (`templates:read`, `templates:deploy`): `templates.find` helps the
   AI pick a stack template: describe the project ("plain portfolio site") and it
   returns the templates that fit, best first, with when to use each and which of
-  their platform tools are installed. With `templates:deploy` the AI may also
+  their platform tools are installed. Each result also says what it is and what
+  it asks for, so a client can draw a gallery and an install form without
+  guessing:
+  - `kind`: `"template"` (a project with starter code, a build and a deploy,
+    installed with `templates.install`) or `"app-stack"` (a few ready-made apps,
+    each installed as an app of its own with `apps.install`);
+  - `installable`: whether `templates.install` takes it. It is `false` for an
+    app stack, and for a template that needs a credential from the team's vault
+    (a person installs that one from the console). A building block that is not
+    installed yet does not count here: compare `needs_platform` and `installed`;
+  - `inputs`: the template's inputs in order, each with `name`, `label` (the
+    name in plain words, such as `Site title`), `required` (it has no default,
+    so `templates.install` needs it), `secret` (write-only) and `default` (left
+    out when there is none, and always for a secret input). An app stack has
+    none: `[]`.
+
+  For example:
+  `{"name": "web-app-postgres", ..., "kind": "template", "installable": true, "inputs": [{"name": "site_title", "label": "Site title", "required": false, "secret": false, "default": "Guest book"}]}`.
+  With `templates:deploy` the AI may also
   `templates.install` one (`{"template": "website", "name": "acme", "inputs": {}}`),
   with the same steps the console runs: the install's own space on the server,
   its ArgoCD applications, and its Git repository with the starter code, whose

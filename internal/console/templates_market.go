@@ -3,7 +3,6 @@ package console
 import (
 	"net/url"
 	"sort"
-	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/listing"
 	"github.com/hatch-work/hatchyard/internal/recipes"
@@ -178,11 +177,5 @@ func templateNeeds(t *templates.Template) *recipes.Recipe {
 	return rec
 }
 
-// inputLabel is an input's name in plain words.
-func inputLabel(name string) string {
-	s := strings.ReplaceAll(name, "_", " ")
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
-}
+// inputLabel is an input's name in plain words (templates.InputLabel).
+func inputLabel(name string) string { return templates.InputLabel(name) }

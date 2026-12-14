@@ -192,3 +192,104 @@ func TestTemplatesFindNeedsItsOwnReadGrant(t *testing.T) {
 		t.Fatalf("a key with only gitea:read called %s: %+v", TemplatesFindTool, res)
 	}
 }
+
+// shopTemplate has a required input, one with a default, a secret one and
+// a credential from the team's vault, so templates.install refuses it.
+const shopTemplate = `template: 1
+name: shop
+title: Shop
+summary: A shop.
+needs_platform: [gitea, registry, argocd, rollouts]
+source: { starter: starter }
+inputs:
+  site_title: { default: "My shop" }
+  owner_email: { describe: "Who gets the orders." }
+  stripe_key: { secret: true }
+components:
+  - name: db
+    recipe: postgres
+    config: { database: shop }
+  - name: web
+    build: { from: source, dockerfile: Dockerfile, context: . }
+    expose: { port: 3000 }
+wiring:
+  web.env.DATABASE_URL: ${dep.db.url}
+  web.env.STRIPE_KEY: ${input.stripe_key}
+  web.env.TITLE: ${input.site_title}
+  web.env.OWNER: ${input.owner_email}
+credentials:
+  - { type: smtp, for: web, env: { SMTP_HOST: host, SMTP_PASSWORD: password } }
+ai:
+  tools: [gitea, builds, argocd, apps]
+`
+
+func TestFindTemplatesKindInstallableAndInputs(t *testing.T) {
+	g := newTestGateway(t)
+	shop, err := templates.Parse("shop/template.yaml", []byte(shopTemplate), recipes.BuiltinTypes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := map[string]*templates.Template{"shop": shop}
+	for n, x := range g.templates {
+		all[n] = x
+	}
+	byName := map[string]foundTemplate{}
+	for _, f := range findTemplates(all, func(string) bool { return false }, "", nil) {
+		byName[f.Name] = f
+	}
+
+	// A project template with a vault credential: kind template, but
+	// templates.install refuses it. Inputs in file order, labels derived.
+	raw, err := json.Marshal(byName["shop"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["kind"] != templates.KindTemplate || got["installable"] != false {
+		t.Errorf("shop: kind %v installable %v", got["kind"], got["installable"])
+	}
+	inputs, _ := got["inputs"].([]any)
+	want := []map[string]any{
+		{"name": "site_title", "label": "Site title", "required": false, "secret": false, "default": "My shop"},
+		{"name": "owner_email", "label": "Owner email", "required": true, "secret": false},
+		{"name": "stripe_key", "label": "Stripe key", "required": true, "secret": true},
+	}
+	if len(inputs) != len(want) {
+		t.Fatalf("shop inputs: %s", raw)
+	}
+	for i, w := range want {
+		in, _ := inputs[i].(map[string]any)
+		if len(in) != len(w) {
+			t.Errorf("shop input %d: got %v, want %v", i, in, w)
+			continue
+		}
+		for k, v := range w {
+			if in[k] != v {
+				t.Errorf("shop input %d %s: got %v, want %v", i, k, in[k], v)
+			}
+		}
+	}
+	if _, ok := inputs[2].(map[string]any)["default"]; ok {
+		t.Errorf("a secret input shows a default: %s", raw)
+	}
+
+	// A shipped project template templates.install takes.
+	if w := byName["website"]; w.Kind != templates.KindTemplate || !w.Installable || w.Inputs == nil || len(w.Inputs) != 0 {
+		t.Errorf("website: %+v", w)
+	}
+	if w := byName["web-app-postgres"]; len(w.Inputs) != 1 || w.Inputs[0].Name != "site_title" || w.Inputs[0].Required || w.Inputs[0].Default == nil || *w.Inputs[0].Default != "Guest book" {
+		t.Errorf("web-app-postgres inputs: %+v", w.Inputs)
+	}
+
+	// An app stack: installed app by app with apps.install, so not here.
+	a := byName["ad-studio"]
+	if a.Kind != templates.KindAppStack || a.Installable || a.Inputs == nil || len(a.NeedsPlatform) != 0 {
+		t.Errorf("ad-studio: %+v", a)
+	}
+	if raw, _ := json.Marshal(a); !strings.Contains(string(raw), `"kind":"app-stack","installable":false,"inputs":[]`) {
+		t.Errorf("ad-studio JSON: %s", raw)
+	}
+}

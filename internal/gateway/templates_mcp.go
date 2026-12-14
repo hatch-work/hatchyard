@@ -130,6 +130,27 @@ type installStarted struct {
 	upload  *UploadResult
 }
 
+// installRefusal is why templates.install never takes t, whatever the
+// server holds, or nil when it may: an app stack is installed app by app
+// with apps.install (as name-<component>), and a credential from the
+// team's vault is bound only by a person, in the console. templates.find
+// reports a template it refuses as installable: false.
+func installRefusal(t *templates.Template, name string) error {
+	if t.AppStack() {
+		var parts []string
+		for _, c := range t.Components {
+			parts = append(parts, fmt.Sprintf("%s-%s (recipe %s)", name, c.Name, c.Recipe))
+		}
+		return fmt.Errorf("%s is a set of ready-made apps, each installed as an app of its own: install them with apps.install, in this order: %s", t.Name, strings.Join(parts, ", "))
+	}
+	for _, c := range t.Credentials {
+		if c.IsRequired() {
+			return fmt.Errorf("%s needs a %s credential from the team's vault, which only a person can bind: install it from the console", t.Name, c.Type)
+		}
+	}
+	return nil
+}
+
 // startTemplateInstall records a template install and starts its run, or
 // tries a stopped run again.
 func (g *Gateway) startTemplateInstall(ctx context.Context, ask installAsk) (installStarted, error) {
@@ -148,17 +169,8 @@ func (g *Gateway) startTemplateInstall(ctx context.Context, ask installAsk) (ins
 		a, err := g.GetApp(ctx, id)
 		return installStarted{app: a, message: msg, upload: up}, err
 	}
-	if t.AppStack() {
-		var parts []string
-		for _, c := range t.Components {
-			parts = append(parts, fmt.Sprintf("%s-%s (recipe %s)", name, c.Name, c.Recipe))
-		}
-		return installStarted{}, fmt.Errorf("%s is a set of ready-made apps, each installed as an app of its own: install them with apps.install, in this order: %s", t.Name, strings.Join(parts, ", "))
-	}
-	for _, c := range t.Credentials {
-		if c.IsRequired() {
-			return installStarted{}, fmt.Errorf("%s needs a %s credential from the team's vault, which only a person can bind: install it from the console", t.Name, c.Type)
-		}
+	if err := installRefusal(t, name); err != nil {
+		return installStarted{}, err
 	}
 	srcRepo, srcRef, inputs, err := sourceInputs(t, inputs)
 	if err != nil {

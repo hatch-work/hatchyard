@@ -125,12 +125,42 @@ func (t *Template) line(loc ...string) int {
 // installs stacks too.
 func (t *Template) Verified() bool { return t.shipped && !t.AppStack() }
 
-// KindAppStack is the kind of a template that is an app stack.
-const KindAppStack = "app-stack"
+// The kinds of template. KindAppStack is written in template.yaml;
+// KindTemplate is how a project (kind left out) is reported to clients,
+// such as templates.find.
+const (
+	// KindTemplate is a project: starter code, a build and a deploy,
+	// installed with templates.install.
+	KindTemplate = "template"
+	// KindAppStack is an app stack: ready-made apps, each installed as an
+	// app of its own.
+	KindAppStack = "app-stack"
+)
 
 // AppStack reports whether the template is an app stack: a few ready-made
 // apps, each installed as an app of its own.
 func (t *Template) AppStack() bool { return t.Kind == KindAppStack }
+
+// KindName is the template's kind as clients see it: KindAppStack or
+// KindTemplate.
+func (t *Template) KindName() string {
+	if t.AppStack() {
+		return KindAppStack
+	}
+	return KindTemplate
+}
+
+// InputLabel is an input's (or any snake_case name's) name in plain
+// words: underscores become spaces and the first letter is upper case,
+// so site_title is "Site title". Every place that shows a name as a label
+// uses it.
+func InputLabel(name string) string {
+	s := strings.ReplaceAll(name, "_", " ")
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
 
 // Shipped reports whether the template came with the binary.
 func (t *Template) Shipped() bool { return t.shipped }

@@ -36,7 +36,10 @@ func TemplatesBundle(g *Gateway) Bundle {
 			Description: "Find the stack template that fits a project. Describe the project in `query` (for example 'plain portfolio site' or 'React app with a login') " +
 				"and, if you like, require `tags` (all must match, such as [\"database\"] or [\"no-build\"]). " +
 				"Returns every template that matches, best first: its name, title, summary, use_when (when to pick it), tags, " +
-				"the platform tools it needs and which of those are already installed on this stack, and own_repo when it can use the team's own code instead of its starter: a public repository it already has (templates.install input source_repo), or its uploaded files (templates.install files). " +
+				"the platform tools it needs and which of those are already installed on this stack, " +
+				"kind (\"" + templates.KindTemplate + "\": a project templates.install installs; \"" + templates.KindAppStack + "\": ready-made apps, each installed with apps.install), " +
+				"installable (whether templates.install takes it; false for an app stack and for one that needs a credential from the team's vault, which a person installs from the console), " +
+				"inputs (each with name, label, required, secret, and default when it has one; a secret never shows a default), and own_repo when it can use the team's own code instead of its starter: a public repository it already has (templates.install input source_repo), or its uploaded files (templates.install files). " +
 				"With no query and no tags it lists every template. This tool never installs anything; " +
 				"tell the person which template fits and why, then install it with templates.install (it needs the grant templates:deploy).",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
@@ -92,6 +95,47 @@ type foundTemplate struct {
 	// repository (source_repo), or its uploaded files (files), instead of
 	// the starter.
 	OwnRepo bool `json:"own_repo,omitempty"`
+	// Kind is templates.KindTemplate (a project templates.install
+	// installs) or templates.KindAppStack (ready-made apps, each installed
+	// with apps.install).
+	Kind string `json:"kind"`
+	// Installable says templates.install takes it (installRefusal is nil):
+	// false for an app stack and for a template that needs a credential
+	// from the team's vault. A building block not yet installed is not
+	// counted here: that is NeedsPlatform less Installed.
+	Installable bool `json:"installable"`
+	// Inputs are the template's inputs in file order, never nil.
+	Inputs []foundInput `json:"inputs"`
+}
+
+// foundInput is one input of a templates.find result, for a client to draw
+// the install form without guessing.
+type foundInput struct {
+	Name string `json:"name"`
+	// Label is the name in plain words (templates.InputLabel).
+	Label string `json:"label"`
+	// Required: the input has no default, so templates.install needs it.
+	Required bool `json:"required"`
+	// Secret inputs are write-only and never have a default.
+	Secret bool `json:"secret"`
+	// Default is the value an input left out takes; absent when it has
+	// none, and always for a secret.
+	Default *string `json:"default,omitempty"`
+}
+
+// templateInputsFound is t's inputs as templates.find shows them.
+func templateInputsFound(t *templates.Template) []foundInput {
+	out := make([]foundInput, 0, len(t.InputOrder))
+	for _, n := range t.InputOrder {
+		in := t.Inputs[n]
+		f := foundInput{Name: n, Label: templates.InputLabel(n), Required: in.Default == nil, Secret: in.Secret}
+		if !in.Secret && in.Default != nil {
+			d := *in.Default
+			f.Default = &d
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // Field weights: what the template says it is for counts most, then its
@@ -261,7 +305,8 @@ func findTemplates(all map[string]*templates.Template, installed func(string) bo
 	out := make([]foundTemplate, 0, len(pool))
 	for _, t := range pool {
 		f := foundTemplate{Name: t.Name, Title: t.Title, Summary: t.Summary, UseWhen: t.UseWhen,
-			Tags: append([]string{}, t.Tags...), NeedsPlatform: append([]string{}, t.NeedsPlatform...), Installed: []string{}, OwnRepo: t.TakesOwnRepo()}
+			Tags: append([]string{}, t.Tags...), NeedsPlatform: append([]string{}, t.NeedsPlatform...), Installed: []string{}, OwnRepo: t.TakesOwnRepo(),
+			Kind: t.KindName(), Installable: installRefusal(t, t.Name) == nil, Inputs: templateInputsFound(t)}
 		for _, p := range t.NeedsPlatform {
 			if installed(p) {
 				f.Installed = append(f.Installed, p)
