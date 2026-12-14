@@ -13,22 +13,30 @@ package gateway
 //     asked, so a probe never wakes an app; nor are apps only some networks
 //     may reach (the probe's address may not be one of them), or a server
 //     in IP mode (its apps have no names).
-//   - A probe of an app that may sleep is a HEAD request, which the sleeper
-//     never counts as a visit (sleep_metrics.go): a GET each minute would
-//     keep it from ever sleeping. Apps that never sleep get a GET. A HEAD
-//     answered 405 (the app does not take HEAD) counts as answering.
-//   - The front door: a probe carries no sign-in, so the door of a private
-//     app (Access members) answers it 401, or 302 to its sign-in page.
-//     Either counts as answering: Traefik, the certificate and the door
-//     work, and that is what a visitor reaches first. The app behind the
-//     door is not checked through it. Every 3xx counts as answering: a
-//     redirect on the same host is followed (at most
-//     model.ProbeMaxRedirects), one to another host never is.
+//   - Every probe is a HEAD request. It carries no body, so it adds no
+//     byte to an app's traffic; the sleeper never counts a HEAD as a visit
+//     (sleep_metrics.go), so a probe never keeps an app awake; and the
+//     traffic takes the probe's own requests out of each app's request
+//     counts (noteProbeRequests, traffic.go), so a probe is never counted
+//     as a customer's traffic. A HEAD answered 405 or 501 (the app does not
+//     take HEAD) counts as answering.
+//   - The front door: every answer the door of private apps makes itself
+//     carries model.DoorHeader (door.go): a sign-in (401, or 302 to its
+//     sign-in page), "not set up" (403), "can't check" (503). Any of them
+//     counts as answering, whatever its status: Traefik, the certificate
+//     and Hatchyard's door work, and that is what a visitor reaches first;
+//     the app behind the door is not checked through it, and the request
+//     never reaches it. A 401 without the header (a public app's own) is a
+//     client_error. Every 3xx counts as answering: a redirect on the same
+//     host is followed (at most model.ProbeMaxRedirects), one to another
+//     host never is.
 //   - model.ProbeFailsDown failed checks in a row make the app not
 //     answering (HealthDown) and open an incident; model.ProbeOksUp good
-//     ones make it answer again and end it. A 404 is a failure: the app
-//     is not serving its address. A 404 or 5xx of an app with no workload
-//     at all in its namespace is ProbeCauseNoDeploy.
+//     ones make it answer again and end it. Within model.ProbeUnknownGrace
+//     of the app's last change (or the probe's start) no incident opens.
+//     A 404 is a failure: the app is not serving its address. A 404 or 5xx
+//     of an app with no workload at all in its namespace is
+//     ProbeCauseNoDeploy.
 //   - The probe only observes. It never restarts, moves or resizes anything.
 
 import (
@@ -101,9 +109,7 @@ func probeRedirect(req *http.Request, via []*http.Request) error {
 // probeTarget is one app to probe.
 type probeTarget struct {
 	app         App
-	host, path  string
-	method, url string
-	private     bool
+	host, url   string
 	lastCheckAt time.Time
 }
 
@@ -245,12 +251,7 @@ func (g *Gateway) ProbeRound(ctx context.Context) {
 			continue
 		}
 		keep[a.ID] = true
-		method := http.MethodHead
-		if a.Sleep == recipes.SleepNever {
-			method = http.MethodGet
-		}
-		due = append(due, probeTarget{app: a, host: host, path: path, method: method, url: urlFor(host, path),
-			private: a.Private(), lastCheckAt: rows[a.ID].Last.At})
+		due = append(due, probeTarget{app: a, host: host, url: urlFor(host, path), lastCheckAt: rows[a.ID].Last.At})
 	}
 	if err := g.store.ForgetProbes(keep, g.now().UTC()); err != nil {
 		log.ErrorContext(ctx, "probe: the records of apps no longer probed could not be dropped", "kind", "probe", "err", err.Error())
@@ -278,16 +279,23 @@ func (g *Gateway) ProbeRound(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			c := probeOnce(ctx, client, t, g.now)
+			c, reached := probeOnce(ctx, client, t, g.now)
+			g.noteProbeRequests(t.app.ID, reached, g.now())
 			if ctx.Err() != nil {
 				return // the gateway stops: not the app's failure
 			}
 			if !c.OK && workloads != nil && (c.Cause == model.ProbeCauseNotFound || c.Cause == model.ProbeCauseServerError) {
-				if ws, err := workloads(ctx, t.app.Namespace, t.app.ID); err == nil && len(ws) == 0 {
+				wctx, cancel := context.WithTimeout(ctx, model.ProbeNoDeployTimeout)
+				ws, err := workloads(wctx, t.app.Namespace, t.app.ID)
+				cancel()
+				switch {
+				case err != nil:
+					g.appLog(log, "probe", t.app).DebugContext(ctx, "probe: the app's workloads could not be read", "err", err.Error())
+				case len(ws) == 0:
 					c.Cause = model.ProbeCauseNoDeploy
 				}
 			}
-			if _, err := g.store.RecordProbe(t.app.ID, t.app.Name, "https://"+t.host, c); err != nil {
+			if _, err := g.store.RecordProbe(t.app.ID, t.app.Name, "https://"+t.host, c, g.probeQuietUntil(t.app)); err != nil {
 				g.appLog(log, "probe", t.app).ErrorContext(ctx, "probe: the check could not be kept", "err", err.Error())
 			}
 		}()
@@ -295,38 +303,74 @@ func (g *Gateway) ProbeRound(ctx context.Context) {
 	wg.Wait()
 }
 
-// probeOnce asks t's address once.
-func probeOnce(ctx context.Context, client *http.Client, t probeTarget, now func() time.Time) model.ProbeCheck {
-	c := model.ProbeCheck{At: now().UTC()}
+// probeQuietUntil is when app a's grace ends: model.ProbeUnknownGrace
+// after its last change, or after the probe started, whichever is later.
+func (g *Gateway) probeQuietUntil(a App) time.Time {
+	g.probe.mu.Lock()
+	from := g.probe.startedAt
+	g.probe.mu.Unlock()
+	if a.UpdatedAt.After(from) {
+		from = a.UpdatedAt
+	}
+	return from.Add(model.ProbeUnknownGrace).UTC()
+}
+
+// probeOnce asks t's address once, with a HEAD. reached is how many of
+// its requests (redirects followed included) reached the app through
+// Traefik: every answer but the front door's, which the app never sees.
+func probeOnce(ctx context.Context, client *http.Client, t probeTarget, now func() time.Time) (c model.ProbeCheck, reached int) {
+	c = model.ProbeCheck{At: now().UTC()}
 	ctx, cancel := context.WithTimeout(ctx, model.ProbeTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, t.method, t.url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, t.url, nil)
 	if err != nil {
 		c.Cause = model.ProbeCauseDNS
-		return c
+		return c, 0
 	}
 	req.Header.Set("User-Agent", model.ProbeUserAgent)
+	// The redirects followed are answers too: count them.
+	counting := *client
+	follow := client.CheckRedirect
+	if follow == nil {
+		follow = probeRedirect
+	}
+	counting.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		err := follow(next, via)
+		if err == nil && next.Response != nil && !fromDoor(next.Response) {
+			reached++
+		}
+		return err
+	}
 	start := time.Now()
-	resp, err := client.Do(req)
+	resp, err := counting.Do(req)
 	if err != nil {
 		c.MS, c.Cause = time.Since(start).Milliseconds(), probeErrCause(err)
-		return c
+		return c, reached
 	}
 	_, _ = io.CopyN(io.Discard, resp.Body, model.ProbeBodyCap)
 	resp.Body.Close()
+	if !fromDoor(resp) {
+		reached++
+	}
 	c.MS, c.Status = time.Since(start).Milliseconds(), resp.StatusCode
-	c.OK, c.Cause = probeJudge(resp.StatusCode, t.method, t.private)
-	return c
+	c.OK, c.Cause = probeJudge(resp.StatusCode, fromDoor(resp))
+	return c, reached
 }
 
-// probeJudge says whether an answer counts as answering, and why not.
-func probeJudge(status int, method string, private bool) (bool, string) {
+// fromDoor says the front door made the answer itself (model.DoorHeader).
+func fromDoor(resp *http.Response) bool {
+	return resp.Header.Get(model.DoorHeader) == model.DoorHeaderValue
+}
+
+// probeJudge says whether an answer to a HEAD counts as answering, and
+// why not. door says the front door made it.
+func probeJudge(status int, door bool) (bool, string) {
 	switch {
+	case door:
+		return true, "" // Hatchyard's door answers for the app
 	case status >= 200 && status < 400:
 		return true, ""
-	case private && status == http.StatusUnauthorized:
-		return true, "" // the front door asks for a sign-in
-	case method == http.MethodHead && status == http.StatusMethodNotAllowed:
+	case status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented:
 		return true, "" // the app answers, only not to HEAD
 	case status == http.StatusNotFound || status == http.StatusGone:
 		return false, model.ProbeCauseNotFound
@@ -376,13 +420,7 @@ func (g *Gateway) healthOf(a App, row store.ProbeRow, had bool) *AppHealth {
 		}
 	}
 	if !had || row.State == model.HealthUnknown || (row.State != model.HealthUp && row.State != model.HealthDown) {
-		g.probe.mu.Lock()
-		from := g.probe.startedAt
-		g.probe.mu.Unlock()
-		if a.UpdatedAt.After(from) {
-			from = a.UpdatedAt
-		}
-		until := from.Add(model.ProbeUnknownGrace).UTC()
+		until := g.probeQuietUntil(a)
 		h.UnknownUntil = &until
 		return h
 	}

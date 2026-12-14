@@ -226,8 +226,10 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
 
   A private app's sign-in page counts as answering. Apps that sleep, are
   stopped or are being set up are not checked, and a check never wakes an
-  app. The checks only look: they never restart or change an app. Ended
-  incidents are kept 90 days.
+  app. The checks are `HEAD` requests and never count in an app's traffic.
+  For five minutes after an app changes, no incident opens. The checks
+  only look: they never restart or change an app. Ended incidents are kept
+  90 days.
 - **Who can reach an app** (`apps.allow_from`): with only a name
   (`{"name": "crm"}`) it says whether anyone can reach the app or only some
   networks, and lists them; any key with `apps:read` may ask. To change it,

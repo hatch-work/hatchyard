@@ -47,14 +47,27 @@ func TestMigrationAddsProbeTables(t *testing.T) {
 func TestRecordProbeMovesStateAndIncidents(t *testing.T) {
 	s := open(t)
 	t0 := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	// Within the grace, failures are kept but open nothing.
+	quiet := t0
 	check := func(i int, ok bool, status int, cause string) ProbeRow {
 		t.Helper()
-		r, err := s.RecordProbe("a1", "status", "https://status.example.test", model.ProbeCheck{At: t0.Add(time.Duration(i) * time.Minute), OK: ok, Status: status, MS: 12, Cause: cause})
+		r, err := s.RecordProbe("a1", "status", "https://status.example.test", model.ProbeCheck{At: t0.Add(time.Duration(i) * time.Minute), OK: ok, Status: status, MS: 12, Cause: cause}, quiet)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return r
 	}
+	for i := -5; i < 0; i++ {
+		check(i, false, 500, model.ProbeCauseServerError)
+	}
+	if r, _, _ := s.ProbeRowOf("a1"); r.State != model.HealthUnknown || r.Fails != 5 {
+		t.Fatalf("in the grace: %+v", r)
+	}
+	if inc, _ := s.ListIncidents("", false, 10); len(inc) != 0 {
+		t.Fatalf("an incident in the grace: %+v", inc)
+	}
+	check(-1, true, 200, "")
+	quiet = time.Time{}
 	if r := check(0, false, 500, model.ProbeCauseServerError); r.State != model.HealthUnknown || r.Fails != 1 {
 		t.Fatalf("one failure: %+v", r)
 	}

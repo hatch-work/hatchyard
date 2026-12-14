@@ -192,6 +192,7 @@ func (g *Gateway) keepTrafficDays(ctx context.Context, apps []App, known map[str
 	if g.store == nil {
 		return
 	}
+	g.traffic.setServiceApps(known)
 	if u := g.traffic.takeUnmapped(); len(u) > 0 {
 		g.traffic.putBackUnmapped(g.mapTraffic(ctx, apps, known, u))
 	}

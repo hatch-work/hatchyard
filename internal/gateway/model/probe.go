@@ -25,8 +25,8 @@ const (
 	// are records, not customer data; an open one is never pruned.
 	ProbeIncidentKeepDays = 90
 	// ProbeUnknownGrace is how long an app may stay HealthUnknown after
-	// its last deploy or change of state (or the gateway's start) before
-	// its first checks settle it.
+	// its last deploy or change of state (or the probe's start) before
+	// its first checks settle it. No incident opens within it.
 	ProbeUnknownGrace = 5 * time.Minute
 	// ProbeConcurrency is how many probes run at once.
 	ProbeConcurrency = 8
@@ -47,13 +47,30 @@ const (
 	// ProbeIncidentsMax is how many incidents one read returns, newest
 	// first.
 	ProbeIncidentsMax = 500
+	// ProbeNoDeployTimeout bounds the look at a failing app's workloads
+	// that tells ProbeCauseNoDeploy.
+	ProbeNoDeployTimeout = 5 * time.Second
+	// ProbeTrafficKeep is how long the probe's own requests to an app wait
+	// to be taken out of its traffic (gateway/traffic.go): a minute's read
+	// of Traefik may miss a probe that ended as it was read, so they carry
+	// over to the next reads, and are dropped after this.
+	ProbeTrafficKeep = 5 * time.Minute
 )
 
-// Health states (AppHealth.State). These are API values, never shown as
-// they are: a person reads "not answering", not "down".
+// DoorHeader, set to DoorHeaderValue, marks every answer the front door
+// of private apps makes itself (gateway/door.go): a sign-in, a refusal,
+// "can't check". The probe counts such an answer as the app's address
+// answering, whatever its status: it is Hatchyard's door, not the app.
+const (
+	DoorHeader      = "Hatchyard-Door"
+	DoorHeaderValue = "1"
+)
+
+// Health states (AppHealth.State). These are API values; a person reads
+// "not answering".
 const (
 	HealthUp      = "up"
-	HealthDown    = "down"
+	HealthDown    = "not_answering"
 	HealthUnknown = "unknown"
 )
 

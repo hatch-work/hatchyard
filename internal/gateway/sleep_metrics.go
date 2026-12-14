@@ -75,6 +75,11 @@ type ServiceMetrics struct {
 	// counter was there.
 	BytesIn, BytesOut float64
 	Bytes             bool
+	// Heads are the HEAD requests among Requests, HeadErrors those
+	// answered 5xx and HeadBuckets their histogram: the uptime probe's
+	// requests are HEADs, and the traffic leaves them out (traffic.go).
+	Heads, HeadErrors float64
+	HeadBuckets       map[float64]float64
 }
 
 // TraefikMetrics are the counters of every Traefik service, by service
@@ -188,6 +193,12 @@ func ParseTraefikMetrics(r io.Reader) (TraefikRead, error) {
 				s.Buckets = map[float64]float64{}
 			}
 			s.Buckets[le] += v
+			if strings.EqualFold(labels["method"], http.MethodHead) {
+				if s.HeadBuckets == nil {
+					s.HeadBuckets = map[float64]float64{}
+				}
+				s.HeadBuckets[le] += v
+			}
 			continue
 		}
 		if family == traefikBytesInFamily || family == traefikBytesOutFamily {
@@ -201,8 +212,15 @@ func ParseTraefikMetrics(r io.Reader) (TraefikRead, error) {
 		}
 		seen = true
 		s.Requests += v
+		head := strings.EqualFold(labels["method"], http.MethodHead)
+		if head {
+			s.Heads += v
+		}
 		if strings.HasPrefix(labels["code"], "5") {
 			s.Errors += v
+			if head {
+				s.HeadErrors += v
+			}
 		}
 		if !notVisits[strings.ToUpper(labels["method"])] {
 			s.Visits += v

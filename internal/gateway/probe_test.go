@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -60,6 +61,7 @@ func (h *probeHarness) setState(t *testing.T, id, state string) {
 	if _, err := h.g.store.UpdateApp(id, func(a *App) error {
 		a.State, a.Placed = state, true
 		a.Hosts = []string{a.Name + ".example.test"}
+		a.UpdatedAt = h.clock().Add(-model.ProbeUnknownGrace) // the grace is over
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -156,7 +158,7 @@ func TestProbeOpensAnIncidentAfterThreeFailuresAndClosesAfterTwoOks(t *testing.T
 	}
 	// The apps list and the app read carry it.
 	_, _, raw := h.do(t, h.operator, "GET", "/api/apps", nil)
-	if !strings.Contains(raw, `"health":{"state":"down"`) {
+	if !strings.Contains(raw, `"health":{"state":"not_answering"`) {
 		t.Fatalf("list: %s", raw)
 	}
 	h.round(t) // a fourth failure is counted on the same incident
@@ -245,7 +247,7 @@ func TestProbeNeverAsksAppsThatAreNotRunning(t *testing.T) {
 	}
 }
 
-func TestProbeSleepableAppsGetHeadAndADomainOfTheirOwnIsNeverAsked(t *testing.T) {
+func TestProbeAlwaysSendsHeadAndNeverAsksADomainOfTheAppsOwn(t *testing.T) {
 	var mu sync.Mutex
 	var methods []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -265,20 +267,10 @@ func TestProbeSleepableAppsGetHeadAndADomainOfTheirOwnIsNeverAsked(t *testing.T)
 		mu.Unlock()
 		return srv.URL + path
 	}
-	// uptime-kuma never sleeps: a GET.
+	// uptime-kuma never sleeps; one that may sleep is asked the same way.
 	never := h.runningApp(t, "watch")
-	h.round(t)
-	mu.Lock()
-	if !slices.Equal(methods, []string{"GET"}) {
-		t.Fatalf("an app that never sleeps: %v", methods)
-	}
-	methods, hosts = nil, nil
-	mu.Unlock()
-	h.setState(t, never, "stopped")
-	// One that may sleep: a HEAD, which the sleeper never counts as a
-	// visit, and only on the name Hatchyard gave it.
-	id := h.runningApp(t, "status")
-	if _, err := h.g.store.UpdateApp(id, func(a *App) error {
+	sleepy := h.runningApp(t, "status")
+	if _, err := h.g.store.UpdateApp(sleepy, func(a *App) error {
 		a.Hosts = []string{"www.customer.example.com", "status.example.test"}
 		a.SleepOverride = "30m"
 		return nil
@@ -289,11 +281,92 @@ func TestProbeSleepableAppsGetHeadAndADomainOfTheirOwnIsNeverAsked(t *testing.T)
 	h.round(t)
 	mu.Lock()
 	defer mu.Unlock()
-	if !slices.Equal(methods, []string{"HEAD", "HEAD"}) || !slices.Equal(hosts, []string{"status.example.test", "status.example.test"}) {
+	slices.Sort(hosts)
+	if !slices.Equal(methods, []string{"HEAD", "HEAD", "HEAD", "HEAD"}) || !slices.Equal(hosts, []string{"status.example.test", "status.example.test", "watch.example.test", "watch.example.test"}) {
 		t.Fatalf("methods %v hosts %v", methods, hosts)
 	}
-	if got := h.health(t, id); got.State != model.HealthUp || got.Status != http.StatusMethodNotAllowed {
-		t.Fatalf("a HEAD answered 405 answers: %+v", got)
+	for _, id := range []string{never, sleepy} {
+		if got := h.health(t, id); got.State != model.HealthUp || got.Status != http.StatusMethodNotAllowed {
+			t.Fatalf("a HEAD answered 405 answers: %+v", got)
+		}
+	}
+}
+
+// The front door's own answers count as answering, by its header; a 401
+// without it is the app's, a client_error.
+func TestProbeCountsTheFrontDoorsAnswersAsAnswering(t *testing.T) {
+	var status atomic.Int32
+	var door atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if door.Load() {
+			w.Header().Set(model.DoorHeader, model.DoorHeaderValue)
+		}
+		w.WriteHeader(int(status.Load()))
+	}))
+	t.Cleanup(srv.Close)
+	h := newProbeHarness(t, srv.URL)
+	id := h.runningApp(t, "wiki")
+	door.Store(true)
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable, http.StatusFound} {
+		status.Store(int32(code))
+		h.round(t)
+		h.round(t)
+		if got := h.health(t, id); got.State != model.HealthUp || got.Cause != "" || got.Status != code {
+			t.Fatalf("the door's %d: %+v", code, got)
+		}
+	}
+	// The door's answers never reached the app: nothing to take out of
+	// its traffic.
+	h.g.traffic.mu.Lock()
+	waiting := len(h.g.traffic.probes[id])
+	h.g.traffic.mu.Unlock()
+	if waiting != 0 {
+		t.Fatalf("%d door answers counted as the app's requests", waiting)
+	}
+	door.Store(false)
+	status.Store(http.StatusUnauthorized)
+	h.round(t)
+	if got := h.health(t, id); got.Cause != model.ProbeCauseClientError {
+		t.Fatalf("the app's own 401: %+v", got)
+	}
+	// The door marks its answers.
+	rec := httptest.NewRecorder()
+	h.g.writeDoorVerdict(rec, doorRequest{host: "wiki.example.test"}, doorVerdict{kind: doorSignIn})
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get(model.DoorHeader) != model.DoorHeaderValue {
+		t.Fatalf("door sign-in: %d %v", rec.Code, rec.Header())
+	}
+	rec = httptest.NewRecorder()
+	h.g.writeDoorVerdict(rec, doorRequest{host: "wiki.example.test"}, doorVerdict{kind: doorPass})
+	if rec.Header().Get(model.DoorHeader) != "" {
+		t.Fatal("a pass carries the door's mark")
+	}
+}
+
+// No incident opens within the grace after an app's last change.
+func TestProbeOpensNoIncidentWithinTheGrace(t *testing.T) {
+	srv := newStatusServer(t, http.StatusInternalServerError)
+	h := newProbeHarness(t, srv.URL)
+	id := h.runningApp(t, "status")
+	changed := h.clock()
+	if _, err := h.g.store.UpdateApp(id, func(a *App) error { a.UpdatedAt = changed; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		h.round(t)
+	}
+	got := h.health(t, id)
+	if got.State != model.HealthUnknown || got.UnknownUntil == nil || !got.UnknownUntil.Equal(changed.Add(model.ProbeUnknownGrace)) || got.Cause != model.ProbeCauseServerError {
+		t.Fatalf("in the grace: %+v", got)
+	}
+	if inc := h.incidents(t, ""); len(inc) != 0 {
+		t.Fatalf("an incident in the grace: %+v", inc)
+	}
+	h.round(t) // the grace ends
+	if got := h.health(t, id); got.State != model.HealthDown {
+		t.Fatalf("after the grace: %+v", got)
+	}
+	if inc := h.incidents(t, ""); len(inc) != 1 || inc[0].ChecksFailed != 5 || !inc[0].StartedAt.Equal(changed.Add(model.ProbeInterval)) {
+		t.Fatalf("incident %+v", inc)
 	}
 }
 
@@ -371,29 +444,29 @@ func TestProbeCapsConcurrencyAndProbesPerRound(t *testing.T) {
 	}
 }
 
-func TestProbeJudgesTheFrontDoorAsAnswering(t *testing.T) {
+func TestProbeJudge(t *testing.T) {
 	for _, tc := range []struct {
-		status  int
-		method  string
-		private bool
-		ok      bool
-		cause   string
+		status int
+		door   bool
+		ok     bool
+		cause  string
 	}{
-		{200, "GET", false, true, ""},
-		{302, "GET", true, true, ""},
-		{401, "GET", true, true, ""},
-		{401, "HEAD", true, true, ""},
-		{401, "GET", false, false, model.ProbeCauseClientError},
-		{403, "GET", true, false, model.ProbeCauseClientError},
-		{404, "GET", true, false, model.ProbeCauseNotFound},
-		{410, "GET", false, false, model.ProbeCauseNotFound},
-		{405, "HEAD", false, true, ""},
-		{405, "GET", false, false, model.ProbeCauseClientError},
-		{502, "GET", true, false, model.ProbeCauseServerError},
+		{200, false, true, ""},
+		{302, false, true, ""},
+		{401, true, true, ""},
+		{403, true, true, ""},
+		{503, true, true, ""},
+		{401, false, false, model.ProbeCauseClientError},
+		{403, false, false, model.ProbeCauseClientError},
+		{404, false, false, model.ProbeCauseNotFound},
+		{410, false, false, model.ProbeCauseNotFound},
+		{405, false, true, ""},
+		{501, false, true, ""},
+		{502, false, false, model.ProbeCauseServerError},
 	} {
-		ok, cause := probeJudge(tc.status, tc.method, tc.private)
+		ok, cause := probeJudge(tc.status, tc.door)
 		if ok != tc.ok || cause != tc.cause {
-			t.Errorf("%d %s private=%v: %v %q, want %v %q", tc.status, tc.method, tc.private, ok, cause, tc.ok, tc.cause)
+			t.Errorf("%d door=%v: %v %q, want %v %q", tc.status, tc.door, ok, cause, tc.ok, tc.cause)
 		}
 	}
 }
@@ -409,14 +482,14 @@ func TestProbeCausesOfNoAnswer(t *testing.T) {
 		{"http://" + addr + "/", model.ProbeCauseRefused},
 		{"http://name.invalid/", model.ProbeCauseDNS},
 	} {
-		c := probeOnce(context.Background(), client, probeTarget{method: "GET", url: tc.url}, time.Now)
+		c, _ := probeOnce(context.Background(), client, probeTarget{url: tc.url}, time.Now)
 		if c.OK || c.Cause != tc.cause {
 			t.Errorf("%s: %+v, want %s", tc.url, c, tc.cause)
 		}
 	}
 	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(tlsSrv.Close)
-	if c := probeOnce(context.Background(), client, probeTarget{method: "GET", url: tlsSrv.URL}, time.Now); c.OK || c.Cause != model.ProbeCauseTLS {
+	if c, _ := probeOnce(context.Background(), client, probeTarget{url: tlsSrv.URL}, time.Now); c.OK || c.Cause != model.ProbeCauseTLS {
 		t.Errorf("an untrusted certificate: %+v", c)
 	}
 	block := make(chan struct{})
@@ -424,7 +497,7 @@ func TestProbeCausesOfNoAnswer(t *testing.T) {
 	t.Cleanup(func() { close(block); slow.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if c := probeOnce(ctx, client, probeTarget{method: "GET", url: slow.URL}, time.Now); c.OK || c.Cause != model.ProbeCauseTimeout {
+	if c, _ := probeOnce(ctx, client, probeTarget{url: slow.URL}, time.Now); c.OK || c.Cause != model.ProbeCauseTimeout {
 		t.Errorf("no answer in time: %+v", c)
 	}
 }
@@ -541,5 +614,85 @@ func TestPruneDropsOldEndedIncidents(t *testing.T) {
 	}
 	if inc := h.incidents(t, ""); len(inc) != 0 {
 		t.Fatalf("an old incident was kept: %+v", inc)
+	}
+}
+
+// An app that gets only probes shows no request and no byte, in the chart
+// and in its days; a customer's requests in the same minutes still count.
+func TestProbesAreNotTheAppsTraffic(t *testing.T) {
+	h := newSleepHarness(t)
+	h.g.opts.Domain = "example.com"
+	var heads, gets atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			heads.Add(1)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	h.g.probe.urlFor = func(_, path string) string { return srv.URL + path }
+	inf := math.Inf(1)
+	reader := func(context.Context) (TraefikRead, error) {
+		hd, all := float64(heads.Load()), float64(heads.Load()+gets.Load())
+		return TraefikRead{Services: TraefikMetrics{chatSvc: {
+			Requests: all, Visits: float64(gets.Load()), Heads: hd, Bytes: true,
+			BytesIn: float64(gets.Load() * 100), BytesOut: float64(gets.Load() * 1000),
+			Buckets: map[float64]float64{0.1: all, inf: all}, HeadBuckets: map[float64]float64{0.1: hd, inf: hd},
+		}}}, nil
+	}
+	h.g.SetSleep(SleepOptions{Cluster: h.cluster, Requests: h.g.CountingRequests(reader), WakeTimeout: 10 * time.Minute, WakePoll: 5 * time.Millisecond})
+	ctx := context.Background()
+	minute := func() {
+		h.g.ProbeRound(ctx)
+		h.clock.add(time.Minute)
+		h.g.SleepTick(ctx)
+	}
+	for range 10 {
+		minute()
+	}
+	if heads.Load() < 9 {
+		t.Fatalf("only %d probes", heads.Load())
+	}
+	read := func() AppTraffic {
+		t.Helper()
+		code, _, raw := h.do(t, h.operator, "GET", "/api/apps/"+h.id+"/traffic", nil)
+		var out AppTraffic
+		if err := json.Unmarshal([]byte(raw), &out); err != nil || code != http.StatusOK {
+			t.Fatalf("traffic: %d %s", code, raw)
+		}
+		return out
+	}
+	out := read()
+	if out.RPM != 0 || out.BytesIn != 0 || out.BytesOut != 0 || out.Errors != 0 {
+		t.Fatalf("probes counted as traffic: %+v", out)
+	}
+	for _, p := range out.Series {
+		if p.RPM != 0 || p.BytesIn != 0 || p.BytesOut != 0 {
+			t.Fatalf("a point holds probes: %+v", out.Series)
+		}
+	}
+	days := func() int64 {
+		t.Helper()
+		h.g.trafficDays.flushNow(h.g.store.AddAppTrafficDays, h.g.sleepLog())
+		sum, err := h.g.store.AppTrafficMonth(ctx, h.id, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum.BytesIn != 0 && gets.Load() == 0 || sum.BytesOut != 0 && gets.Load() == 0 {
+			t.Fatalf("the days hold probe bytes: %+v", sum)
+		}
+		return sum.Requests
+	}
+	if n := days(); n != 0 {
+		t.Fatalf("the days hold %d probe requests", n)
+	}
+	// A customer's three requests in a minute with a probe: three.
+	gets.Store(3)
+	minute()
+	out = read()
+	if last := out.Series[len(out.Series)-1]; last.RPM != 3 || last.BytesIn != 300 || last.BytesOut != 3000 {
+		t.Fatalf("the customer's requests: %+v", out.Series)
+	}
+	if n := days(); n != 3 {
+		t.Fatalf("the days hold %d requests, want the customer's 3", n)
 	}
 }

@@ -76,8 +76,10 @@ func (s *Store) ProbeRowOf(appID string) (ProbeRow, bool, error) {
 // an incident from the first of them; while down, each failed check
 // updates the incident; ProbeOksUp good ones make it up and end the
 // incident at the first of them. name and url are the app's, kept on an
-// incident it opens.
-func (s *Store) RecordProbe(appID, name, url string, c model.ProbeCheck) (ProbeRow, error) {
+// incident it opens. Before quietUntil (model.ProbeUnknownGrace after the
+// app's last change) no incident opens: the checks are kept and the state
+// stays as it is.
+func (s *Store) RecordProbe(appID, name, url string, c model.ProbeCheck, quietUntil time.Time) (ProbeRow, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return ProbeRow{}, err
@@ -106,7 +108,7 @@ func (s *Store) RecordProbe(appID, name, url string, c model.ProbeCheck) (ProbeR
 			return ProbeRow{}, fmt.Errorf("update incident: %w", err)
 		}
 		r.IncidentCause = c.Cause
-	case !c.OK && r.Fails >= model.ProbeFailsDown:
+	case !c.OK && r.Fails >= model.ProbeFailsDown && !c.At.Before(quietUntil):
 		res, err := tx.Exec(`INSERT INTO incidents (app_id, app_name, app_url, started_at, cause, detail, last_status, checks_failed) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			appID, name, url, fmtTime(r.StreakAt), c.Cause, model.ProbeDetail(c.Cause, c.Status), c.Status, r.Fails)
 		if err != nil {

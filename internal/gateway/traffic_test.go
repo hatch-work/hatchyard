@@ -249,7 +249,7 @@ traefik_service_request_duration_seconds_sum{code="200",method="GET",protocol="h
 		t.Fatal(err)
 	}
 	s := m.Services["app-chat-chat-8080"]
-	if s == nil || s.Requests != 50 || s.Errors != 3 || s.Visits != 43 || s.Buckets[0.1] != 31 || s.Buckets[math.Inf(1)] != 47 || len(s.Buckets) != 2 {
+	if s == nil || s.Requests != 50 || s.Errors != 3 || s.Visits != 43 || s.Heads != 7 || s.HeadErrors != 0 || s.Buckets[0.1] != 31 || s.Buckets[math.Inf(1)] != 47 || len(s.Buckets) != 2 {
 		t.Fatalf("parsed %+v", s)
 	}
 }

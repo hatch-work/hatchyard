@@ -541,6 +541,11 @@ func doorCookieOf(r *http.Request, name string) string {
 // person's headers, or the sign-in redirect, or a refusal page.
 func (g *Gateway) writeDoorVerdict(w http.ResponseWriter, q doorRequest, v doorVerdict) {
 	browser := q.html && (q.method == "" || q.method == http.MethodGet || q.method == http.MethodHead)
+	if v.kind != doorPass {
+		// Traefik hands this answer to the visitor: it is the door's, not
+		// the app's (the uptime probe tells them apart by it).
+		w.Header().Set(model.DoorHeader, model.DoorHeaderValue)
+	}
 	switch v.kind {
 	case doorPass:
 		if v.user != "" || v.role != "" {
@@ -603,6 +608,7 @@ func (g *Gateway) doorRefusal(w http.ResponseWriter, q doorRequest, code int, ti
 // serveDoor answers /.hatchyard/door/ on a private app's address.
 func (g *Gateway) serveDoor(w http.ResponseWriter, r *http.Request, e doorEntry) {
 	wakerHeaders(w)
+	w.Header().Set(model.DoorHeader, model.DoorHeaderValue)
 	q := doorRequest{host: hostOnly(r.Host), uri: requestURI(r), method: r.Method, html: acceptsHTML(r)}
 	if !model.AllowsAddr(e.App.AllowMode, e.App.AllowFrom, clientAddr(r)) {
 		// The door Ingress has no ipAllowList: the network is checked here.

@@ -19,6 +19,16 @@ package gateway
 // responses). Not counted: the app's own outgoing calls, and traffic that
 // does not pass Traefik as HTTP.
 //
+// The uptime probe's own requests (probe.go) are left out, so a probe never
+// counts as a customer's traffic: they are HEADs, which carry no body, so
+// the bytes never hold them, and the prober tells how many of its requests
+// reached each app (noteProbeRequests). Each read takes that many out of
+// the app's HEAD requests of the minute (and their errors and times),
+// never more than the minute's HEADs, so no other request is ever taken
+// out. What a read cannot match yet (a probe that ended as Traefik was
+// read, or reached another Traefik pod) waits for the next reads, for
+// model.ProbeTrafficKeep.
+//
 // An app's services are its Ingress backends, named as Traefik names them
 // (SleepCluster.IngressServices), the way sleep maps them. The median is
 // read from the histogram by linear interpolation inside the bucket that
@@ -112,11 +122,102 @@ type trafficState struct {
 	fullWarnedAt time.Time
 	// cluster names an app's Traefik services: the sleeper's (SetSleep).
 	cluster SleepCluster
+	// svcApp is the app of each Traefik service, as the sleeper's last
+	// tick read them; probes are the probe's requests to each app not yet
+	// taken out of its traffic, by app id, oldest first.
+	svcApp map[string]string
+	probes map[string][]probeRequests
 	// bytesKnown says the last read had Traefik's byte counters.
 	bytesKnown bool
 	// capWarned, tooBigWarned: the warning of a read with too many
 	// services, or too long a body, was logged since the start.
 	capWarned, tooBigWarned bool
+}
+
+// probeRequests are n requests the probe sent to an app at.
+type probeRequests struct {
+	at time.Time
+	n  float64
+}
+
+// noteProbeRequests tells the traffic that the probe's requests reached
+// app id n times at at (probe.go).
+func (g *Gateway) noteProbeRequests(id string, n int, at time.Time) {
+	if n <= 0 {
+		return
+	}
+	s := &g.traffic
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.probes == nil {
+		s.probes = map[string][]probeRequests{}
+	}
+	s.probes[id] = append(s.probes[id], probeRequests{at: at, n: float64(n)})
+}
+
+// setServiceApps keeps which app each Traefik service is, from the
+// services the sleeper read for each app (by app id).
+func (s *trafficState) setServiceApps(known map[string][]string) {
+	m := map[string]string{}
+	for id, svcs := range known {
+		for _, svc := range svcs {
+			m[svc] = id
+		}
+	}
+	s.mu.Lock()
+	s.svcApp = m
+	s.mu.Unlock()
+}
+
+// forgetProbes drops the probe's requests older than
+// model.ProbeTrafficKeep. Caller holds mu.
+func (s *trafficState) forgetProbes(now time.Time) {
+	for id, rs := range s.probes {
+		i := 0
+		for i < len(rs) && now.Sub(rs[i].at) > model.ProbeTrafficKeep {
+			i++
+		}
+		if i == len(rs) {
+			delete(s.probes, id)
+		} else if i > 0 {
+			s.probes[id] = rs[i:]
+		}
+	}
+}
+
+// withoutProbes takes the probe's requests to svc's app out of p, at most
+// heads of them (the HEADs that reached svc since the last read), and the
+// same share of headErrs and headBuckets. Caller holds mu.
+func (s *trafficState) withoutProbes(svc string, p *trafficPoint, heads, headErrs float64, headBuckets map[float64]float64) {
+	id, ok := s.svcApp[svc]
+	if !ok || heads <= 0 {
+		return
+	}
+	rs := s.probes[id]
+	take := 0.0
+	for len(rs) > 0 && take < heads {
+		n := math.Min(rs[0].n, heads-take)
+		take += n
+		if rs[0].n -= n; rs[0].n <= 0 {
+			rs = rs[1:]
+		}
+	}
+	if len(rs) == 0 {
+		delete(s.probes, id)
+	} else {
+		s.probes[id] = rs
+	}
+	if take <= 0 {
+		return
+	}
+	share := take / heads
+	p.requests = math.Max(0, p.requests-take)
+	p.errors = math.Max(0, p.errors-headErrs*share)
+	for le, c := range headBuckets {
+		if _, ok := p.buckets[le]; ok {
+			p.buckets[le] = math.Max(0, p.buckets[le]-c*share)
+		}
+	}
 }
 
 // retiredProcess is a forgotten Traefik process: when it started, and
@@ -166,6 +267,7 @@ func (g *Gateway) recordTraffic(now time.Time, r TraefikRead) map[string]traffic
 	_, retired := s.retired[r.Process]
 	s.bases[r.Process] = &trafficBase{m: r.Services, started: r.Started, read: s.reads}
 	s.forgetBases(now)
+	s.forgetProbes(now)
 	if base == nil && (first || r.Process == "" || retired || !r.Started.After(s.heldFrom)) {
 		return nil // a baseline
 	}
@@ -183,6 +285,10 @@ func (g *Gateway) recordTraffic(now time.Time, r TraefikRead) map[string]traffic
 		}
 		p := trafficPoint{t: now, requests: counterDelta(cur.Requests, prev.Requests), errors: counterDelta(cur.Errors, prev.Errors),
 			bytesIn: counterDelta(cur.BytesIn, prev.BytesIn), bytesOut: counterDelta(cur.BytesOut, prev.BytesOut)}
+		if len(cur.Buckets) > 0 {
+			p.buckets = bucketDelta(cur.Buckets, prev.Buckets)
+		}
+		s.withoutProbes(svc, &p, counterDelta(cur.Heads, prev.Heads), counterDelta(cur.HeadErrors, prev.HeadErrors), bucketDelta(cur.HeadBuckets, prev.HeadBuckets))
 		// A minute with bytes but no finished request (a long download)
 		// still counts its bytes.
 		if p.requests <= 0 && p.bytesIn <= 0 && p.bytesOut <= 0 {
@@ -190,22 +296,6 @@ func (g *Gateway) recordTraffic(now time.Time, r TraefikRead) map[string]traffic
 		}
 		if p.errors > p.requests {
 			p.errors = p.requests
-		}
-		if len(cur.Buckets) > 0 {
-			p.buckets = make(map[float64]float64, len(cur.Buckets))
-			reset := false
-			for le, c := range cur.Buckets {
-				if c < prev.Buckets[le] {
-					reset = true
-				}
-			}
-			for le, c := range cur.Buckets {
-				if reset {
-					p.buckets[le] = c
-				} else {
-					p.buckets[le] = c - prev.Buckets[le]
-				}
-			}
 		}
 		moved[svc] = p
 		if !s.addUnmapped(svc, p) {
@@ -225,6 +315,26 @@ func (g *Gateway) recordTraffic(now time.Time, r TraefikRead) map[string]traffic
 		g.sleepLog().Warn(fmt.Sprintf("traffic: too many services wait to be matched to their apps (%d), so the traffic of %d new ones is not kept", model.TrafficMaxServices, dropped), "kind", "traffic")
 	}
 	return moved
+}
+
+// bucketDelta is how much each bucket of a histogram grew; a histogram
+// with a bucket that went down was reset, so all of it is new.
+func bucketDelta(cur, prev map[float64]float64) map[float64]float64 {
+	out := make(map[float64]float64, len(cur))
+	reset := false
+	for le, c := range cur {
+		if c < prev[le] {
+			reset = true
+		}
+	}
+	for le, c := range cur {
+		if reset {
+			out[le] = c
+		} else {
+			out[le] = c - prev[le]
+		}
+	}
+	return out
 }
 
 // forgetBases forgets the processes no read has reached for
