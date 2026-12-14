@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"time"
 
 	"golang.org/x/time/rate"
 
@@ -105,7 +106,7 @@ func connectorVersion(s string) string {
 // serveJoin is POST JoinPath.
 func (g *Gateway) serveJoin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !g.joinAllowed(clientAddr(r)) {
+	if !g.joinAllowed(joinSource(clientAddr(r))) {
 		g.recordAnon(r, StatusRateLimited, "network join: too many tries")
 		w.Header().Set("Retry-After", "60")
 		writeError(w, http.StatusTooManyRequests, "too many tries to join from this address; wait a minute and try again")
@@ -127,9 +128,24 @@ func (g *Gateway) serveJoin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the connector's public key is not a key: it is 44 characters of base64. Start the connector again; it makes its own key")
 		return
 	}
+	codeHash := joinCodeHash(strings.TrimSpace(in.Code))
+	// An unknown code is refused before the tunnel is asked anything.
+	if known, err := g.store.JoinCodeKnown(codeHash); err != nil {
+		writeQueueError(w, asServerError("the join code could not be checked", err))
+		return
+	} else if !known {
+		g.joinRefused(r, "unknown code")
+		writeError(w, http.StatusForbidden, joinUnknownText)
+		return
+	}
 	info, serverKey, err := g.tunnelInfo(r.Context())
 	if err != nil {
 		writeQueueError(w, err)
+		return
+	}
+	if key == serverKey {
+		g.joinRefused(r, "the server's own key")
+		writeError(w, http.StatusConflict, serverKeyText)
 		return
 	}
 	names, ok := g.appNameSuffix()
@@ -138,7 +154,7 @@ func (g *Gateway) serveJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := g.store.JoinConnector(store.JoinInput{
-		CodeHash:   joinCodeHash(strings.TrimSpace(in.Code)),
+		CodeHash:   codeHash,
 		PublicKey:  key.String(),
 		Version:    connectorVersion(in.Version),
 		LANAddress: officeAddress(in.LANAddress),
@@ -172,12 +188,36 @@ func (g *Gateway) serveJoin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, JoinAnswer{ServerPublicKey: serverKey.String(), Address: p.Address, Endpoint: info.Endpoint, Names: names})
 }
 
+// serverKeyText refuses a device key equal to the server's own.
+const serverKeyText = "this key is the server's own, so no device may use it. Start the connector with a new key"
+
 const joinUnknownText = "this join code is not one this server gave. Check you copied the whole line, or get a new code in the console (Private network, Add connector)"
 
-// joinRefused audits a refused join, at most once per address a while
-// (recordAnon), with why: never the code or the key.
+// joinRefused audits a refused join, at most once per source address
+// (clientAddr, as the limiter) per anonWindow, with why: never the code or
+// the key.
 func (g *Gateway) joinRefused(r *http.Request, why string) {
-	g.recordAnon(r, StatusRefused, "network join refused: "+why)
+	src := joinSource(clientAddr(r))
+	now := time.Now()
+	if last, ok := g.anonSeen.Load("join|" + src); ok && now.Sub(last.(time.Time)) < anonWindow {
+		return
+	}
+	g.anonSeen.Store("join|"+src, now)
+	_ = g.Record(r.Context(), Call{Tool: r.URL.Path, Status: StatusRefused, Error: "network join refused from " + src + ": " + why})
+}
+
+// joinSource is the key a source address is limited and audited by: the
+// address for IPv4, its /64 for IPv6 (one site has a whole /64).
+func joinSource(addr string) string {
+	a, err := netip.ParseAddr(strings.TrimSpace(addr))
+	if err != nil {
+		return addr
+	}
+	a = a.Unmap().WithZone("")
+	if a.Is6() {
+		return netip.PrefixFrom(a, 64).Masked().String()
+	}
+	return a.String()
 }
 
 // appNameSuffix is "." + the domain the team's app names are under

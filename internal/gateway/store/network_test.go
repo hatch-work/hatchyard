@@ -92,14 +92,19 @@ func TestJoinConnector(t *testing.T) {
 	if p, err := s.JoinConnector(JoinInput{CodeHash: "cc", PublicKey: "K3"}, now, seq()); err != nil || p.Address != "100.96.1.2" {
 		t.Fatalf("second join: %+v %v", p, err)
 	}
-	// A connector re-joining with a new code keeps its address, its key
-	// replaced.
+	// A connector joins once: a second code for it (none is ever made)
+	// changes nothing.
 	if _, err := s.db.Exec(`INSERT INTO network_join_codes (connector, code_hash, expires_at) VALUES ('c1', 'dd', ?)`, now.Add(time.Hour).Unix()); err != nil {
 		t.Fatal(err)
 	}
-	p, err = s.JoinConnector(JoinInput{CodeHash: "dd", PublicKey: "K9"}, now, seq())
-	if err != nil || p.Address != "100.96.1.1" || p.PublicKey != "K9" {
-		t.Fatalf("re-join: %+v %v", p, err)
+	if _, err := s.JoinConnector(JoinInput{CodeHash: "dd", PublicKey: "K9"}, now, seq()); !errors.Is(err, ErrJoinUsed) {
+		t.Fatalf("second join of one connector: %v", err)
+	}
+	if known, _ := s.JoinCodeKnown("AA"); !known {
+		t.Fatal("a used code is not known")
+	}
+	if known, _ := s.JoinCodeKnown("zz"); known {
+		t.Fatal("an unknown code is known")
 	}
 }
 

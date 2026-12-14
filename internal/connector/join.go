@@ -42,7 +42,7 @@ const (
 
 // Plain words for join refusals.
 const (
-	JoinGoneWords    = "This join code was already used or has expired. Make a new connector in Hatchyard and use its new command."
+	JoinGoneWords    = "This join code was already used or has expired. Make a new connector in Hatchyard and use its new command, then remove the old connector there."
 	JoinInvalidWords = "This join code isn't valid. Copy the whole command again from Hatchyard, or make a new connector there and use its new command."
 	// NotJoinedWords is a start with no saved join and no code.
 	NotJoinedWords = "This connector hasn't joined yet: its saved data (%s) is empty and no join code (HATCHYARD_JOIN) was given. If its data was lost, make a new connector in Hatchyard, run its new command, and remove the old connector there."

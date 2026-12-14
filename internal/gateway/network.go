@@ -69,6 +69,9 @@ const (
 	JoinPath = "/join"
 	// JoinCodeTTL is how long a join code works.
 	JoinCodeTTL = time.Hour
+	// MaxVPNPerMember is the most VPN devices one member may have, so no
+	// one fills the team's block.
+	MaxVPNPerMember = 10
 	// MaxDeviceName is the longest name of a device or an office system,
 	// in characters.
 	MaxDeviceName = 60
@@ -145,6 +148,9 @@ func (g *Gateway) SetNetworkTunnel(t NetworkTunnel, workspace string) {
 // account (dir is the token's directory), as the workspace key the tunnel
 // knows it by; "" when there is none.
 func NetworkWorkspace(tokenFile string) string {
+	if strings.TrimSpace(tokenFile) == "" {
+		return ""
+	}
 	raw, err := os.ReadFile(filepath.Join(filepath.Dir(tokenFile), "namespace"))
 	if err != nil {
 		return ""
@@ -348,7 +354,7 @@ func (g *Gateway) tunnelStatus(ctx context.Context) map[string]netpeers.Status {
 		return out
 	}
 	for _, s := range list {
-		if s.Workspace == "" || s.Workspace == t.ws {
+		if s.Workspace == t.ws {
 			out[s.Address] = s
 		}
 	}
@@ -619,6 +625,11 @@ func (g *Gateway) addVPN(ctx context.Context, name string) (VPNSetup, string, er
 	if err != nil {
 		return VPNSetup{}, a.Member, err
 	}
+	if n, err := g.store.CountMemberPeers(a.Member); err != nil {
+		return VPNSetup{}, a.Member, asServerError("the member's VPN devices could not be read", err)
+	} else if n >= MaxVPNPerMember {
+		return VPNSetup{}, a.Member, refuse(http.StatusConflict, "a member can have at most %d VPN devices; revoke one you no longer use first", MaxVPNPerMember)
+	}
 	info, serverKey, err := g.tunnelInfo(ctx)
 	if err != nil {
 		return VPNSetup{}, a.Member, err
@@ -634,6 +645,9 @@ func (g *Gateway) addVPN(ctx context.Context, name string) (VPNSetup, string, er
 			text, pub, err := tunnel.PersonConfig(serverKey, netip.MustParseAddr(addr), info.Endpoint)
 			if err != nil {
 				return "", "", fmt.Errorf("the VPN setup could not be made: %w", err)
+			}
+			if pub == serverKey {
+				return "", "", refuse(http.StatusConflict, "%s", serverKeyText)
 			}
 			config = text
 			return addr, pub.String(), nil

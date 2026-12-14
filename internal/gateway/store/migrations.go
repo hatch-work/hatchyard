@@ -749,7 +749,7 @@ CREATE TABLE baseline_apps (
 -- are its connectors and its people's VPN devices: public keys and
 -- addresses only, never a private key. A connector has no key or address
 -- until it joins; member is the console's account id of a person's
--- device. revoked_at is '' for a device in use: a revoked one is kept for
+-- device. revoked_at is 0 for a device in use: a revoked one is kept for
 -- the record, its key and address free again. Live state (last handshake,
 -- transport) comes from the tunnel and is never stored. office_targets
 -- are the names the team gives the office systems a connector reports.

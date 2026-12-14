@@ -30,7 +30,16 @@ func (g *Gateway) peersHandler() http.Handler {
 	if file == "" {
 		file = netpeers.TokenHashFile
 	}
-	return netpeers.PeersHandler(g.NetworkSnapshot, file)
+	h := netpeers.PeersHandler(g.NetworkSnapshot, file)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The tunnel calls in-cluster, straight to the gateway: a request
+		// that came through Traefik is someone else.
+		if r.Header.Get("X-Forwarded-For") != "" {
+			writeError(w, http.StatusForbidden, "the private network's devices are read only inside the cluster")
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // NetworkSnapshot is the workspace's devices as the tunnel takes them:
@@ -70,21 +79,27 @@ func (g *Gateway) NetworkSnapshot(ctx context.Context) (netpeers.Snapshot, error
 			s.OfficeTargets = append(s.OfficeTargets, netpeers.OfficeTarget{Connector: k, Target: t.Target, Name: t.Name})
 		}
 	}
-	s.PrivateNames = g.tunnelHosts()
+	if s.PrivateNames, err = g.tunnelHosts(); err != nil {
+		return netpeers.Snapshot{}, err
+	}
 	return s, nil
 }
 
 // tunnelHosts are the hosts of the apps reached only through the private
-// network, sorted.
-func (g *Gateway) tunnelHosts() []string {
+// network, sorted, from the door's cached table.
+func (g *Gateway) tunnelHosts() ([]string, error) {
+	t := g.buildDoorTable()
+	if t == nil {
+		return nil, errors.New("the apps could not be read")
+	}
 	out := []string{}
-	for h, e := range g.buildDoorTableFresh().hosts {
+	for h, e := range t.hosts {
 		if e.App.AllowMode == model.AllowTunnel {
 			out = append(out, h)
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
 // peopleReady reports whether people's devices may be accepted: the
@@ -118,6 +133,19 @@ func (g *Gateway) networkMembers(ctx context.Context) ([]DoorMember, time.Time, 
 // no longer on the team, made before the list was read. It reports
 // whether the list was read.
 func (g *Gateway) NetworkTick(ctx context.Context) bool {
+	if _, perr := g.store.PruneJoinCodes(g.now().Add(-joinCodeKeep)); perr != nil {
+		g.networkLog().WarnContext(ctx, "network: old join codes could not be removed", "err", perr.Error())
+	}
+	// While the network is off, or there is no sign-in to read members
+	// from, nothing is read: people's devices wait for the next read once
+	// it is on.
+	on, _, serr := g.store.NetworkSettings()
+	if serr != nil || !on || (g.net.members == nil && g.doorClientNow() == nil) {
+		g.net.mu.Lock()
+		g.net.membersAt = time.Time{}
+		g.net.mu.Unlock()
+		return false
+	}
 	read := g.net.members
 	if read == nil {
 		read = g.networkMembers
@@ -127,9 +155,6 @@ func (g *Gateway) NetworkTick(ctx context.Context) bool {
 		// A team always has an admin: an empty list is a fault, not
 		// everyone leaving.
 		err = errors.New("the console gave an empty member list")
-	}
-	if _, perr := g.store.PruneJoinCodes(g.now().Add(-joinCodeKeep)); perr != nil {
-		g.networkLog().WarnContext(ctx, "network: old join codes could not be removed", "err", perr.Error())
 	}
 	if err != nil {
 		g.networkLog().WarnContext(ctx, "network: the team's members could not be read; no VPN device was revoked", "err", err.Error())

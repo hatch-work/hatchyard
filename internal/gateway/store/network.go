@@ -313,9 +313,10 @@ type JoinInput struct {
 // JoinConnector uses a join code, once: it finds the code by its hash
 // (compared in constant time), checks it is unused, unexpired and for a
 // connector still in use, and records the connector's key, version and
-// office address with an address pick chooses from those in use (a
-// connector that joined before keeps its address and has its key
-// replaced). The code is marked used in the same transaction. It refuses
+// office address with an address pick chooses from those in use. A
+// connector joins once: joining again means a new connector (and removing
+// the old one), so a connector that already has a key refuses with
+// ErrJoinUsed. The code is marked used in the same transaction. It refuses
 // with ErrJoinUnknown, ErrJoinExpired, ErrJoinUsed, ErrJoinRemoved or
 // ErrKeyTaken, and then changes nothing.
 func (s *Store) JoinConnector(in JoinInput, now time.Time, pick func(used []string) (string, error)) (TunnelPeer, error) {
@@ -365,19 +366,20 @@ func (s *Store) JoinConnector(in JoinInput, now time.Time, pick func(used []stri
 		if !p.RevokedAt.IsZero() {
 			return ErrJoinRemoved
 		}
+		if p.PublicKey != "" {
+			return ErrJoinUsed
+		}
 		if taken, err := keyTaken(tx, in.PublicKey, p.ID); err != nil {
 			return err
 		} else if taken {
 			return ErrKeyTaken
 		}
-		if p.Address == "" {
-			used, err := usedAddresses(tx)
-			if err != nil {
-				return err
-			}
-			if p.Address, err = pick(used); err != nil {
-				return err
-			}
+		used, err := usedAddresses(tx)
+		if err != nil {
+			return err
+		}
+		if p.Address, err = pick(used); err != nil {
+			return err
 		}
 		p.PublicKey, p.Version, p.LANAddress = in.PublicKey, in.Version, in.LANAddress
 		if _, err := tx.Exec(`UPDATE tunnel_peers SET public_key = ?, address = ?, version = ?, lan_address = ? WHERE id = ?`,
@@ -394,6 +396,37 @@ func (s *Store) JoinConnector(in JoinInput, now time.Time, pick func(used []stri
 		return nil
 	})
 	return p, err
+}
+
+// JoinCodeKnown reports whether a code with this hash was ever given and
+// is still kept, comparing every hash in constant time. It changes
+// nothing: the gateway uses it to refuse an unknown code before asking the
+// tunnel anything.
+func (s *Store) JoinCodeKnown(codeHash string) (bool, error) {
+	rows, err := s.db.Query(`SELECT code_hash FROM network_join_codes`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	want := []byte(strings.ToLower(codeHash))
+	found := false
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return false, err
+		}
+		if subtle.ConstantTimeCompare([]byte(h), want) == 1 {
+			found = true
+		}
+	}
+	return found, rows.Err()
+}
+
+// CountMemberPeers is how many VPN devices in use member has.
+func (s *Store) CountMemberPeers(member string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM tunnel_peers WHERE kind = ? AND member = ? AND revoked_at = 0`, PeerPerson, member).Scan(&n)
+	return n, err
 }
 
 // PruneJoinCodes deletes the join codes that ended before before, and

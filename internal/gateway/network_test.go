@@ -608,6 +608,12 @@ func TestPruneAndPeopleReady(t *testing.T) {
 	if h.g.peopleReady() {
 		t.Fatal("ready before any read")
 	}
+	// While the network is off nothing is read.
+	h.members = []DoorMember{{ID: 5}}
+	if h.g.NetworkTick(context.Background()) || h.g.peopleReady() || len(h.network(t).People) != 2 {
+		t.Fatal("the members were read while the network is off")
+	}
+	h.call(t, "", "PUT", "/api/network", admin5, map[string]any{"enabled": true})
 	// A failed read revokes nothing and stays not ready.
 	h.membErr = errors.New("console down")
 	h.advance(time.Minute)
@@ -670,5 +676,103 @@ func TestJoinNeedsTheAppDomain(t *testing.T) {
 	h.g.opts.Domain = ""
 	if code, raw := h.join(t, map[string]any{"code": j.JoinCode, "public_key": newPub(t)}); code != http.StatusServiceUnavailable {
 		t.Fatalf("%d %s", code, raw)
+	}
+}
+
+// The server's own key is no device's.
+func TestServerKeyIsRefused(t *testing.T) {
+	h := newNetHarness(t)
+	j := h.addConnector(t, "Front office")
+	if code, raw := h.join(t, map[string]any{"code": j.JoinCode, "public_key": h.server.Public().String()}); code != http.StatusConflict || !strings.Contains(raw, "server's own") {
+		t.Fatalf("%d %s", code, raw)
+	}
+	// The code still works with the connector's own key.
+	if code, raw := h.join(t, map[string]any{"code": j.JoinCode, "public_key": newPub(t)}); code != 200 {
+		t.Fatalf("%d %s", code, raw)
+	}
+}
+
+// An unknown code is refused without asking the tunnel.
+func TestUnknownCodeSkipsTheTunnel(t *testing.T) {
+	h := newNetHarness(t)
+	h.tun.infoErr = errors.New("down")
+	if code, _ := h.join(t, map[string]any{"code": "nope", "public_key": newPub(t)}); code != http.StatusForbidden {
+		t.Fatalf("%d", code)
+	}
+}
+
+func TestVPNCapPerMember(t *testing.T) {
+	h := newNetHarness(t)
+	for i := range MaxVPNPerMember {
+		if code, _, raw := h.call(t, "", "POST", "/api/network/people", dev7, map[string]any{"name": "Device " + strconv.Itoa(i)}); code != http.StatusCreated {
+			t.Fatalf("%d: %d %s", i, code, raw)
+		}
+	}
+	if code, _, raw := h.call(t, "", "POST", "/api/network/people", dev7, map[string]any{"name": "One more"}); code != http.StatusConflict || !strings.Contains(raw, "at most") {
+		t.Fatalf("%d %s", code, raw)
+	}
+	if code, _, _ := h.call(t, "", "POST", "/api/network/people", dev8, map[string]any{"name": "Laptop"}); code != http.StatusCreated {
+		t.Fatalf("another member: %d", code)
+	}
+}
+
+// The peers read comes straight from the tunnel, never through Traefik.
+func TestPeersRefusedThroughTraefik(t *testing.T) {
+	h := newNetHarness(t)
+	req, _ := http.NewRequest("GET", h.srv.URL+netpeers.PeersPath, nil)
+	req.Header.Set("Authorization", "Bearer "+h.token)
+	req.Header.Set("X-Forwarded-For", "198.51.100.7")
+	resp, err := h.srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("%d", resp.StatusCode)
+	}
+}
+
+// A domain of its own added between the plan and the save never ends up
+// on a tunnel app.
+func TestTunnelModeRechecksDomainsOnSave(t *testing.T) {
+	h := newNetHarness(t)
+	app := model.App{ID: strings.Repeat("d", 32), Name: "wiki", Recipe: "wiki", Namespace: "app-wiki", State: "new",
+		Hosts: []string{}, ExtraHosts: []string{}, CreatedAt: h.now, UpdatedAt: h.now}
+	if err := h.g.store.InsertApp(app, ""); err != nil {
+		t.Fatal(err)
+	}
+	p, err := h.g.planAllow(context.Background(), "op", app.ID, AllowTunnel, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.store.UpdateApp(app.ID, func(a *App) error { a.ExtraHosts = []string{"wiki.example.com"}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.applyAllow(context.Background(), p); err == nil || !strings.Contains(err.Error(), "Hatchyard name only") {
+		t.Fatalf("%v", err)
+	}
+	got, _ := h.g.GetApp(context.Background(), app.ID)
+	if got.AllowMode == AllowTunnel {
+		t.Fatal("a tunnel app with a domain of its own")
+	}
+}
+
+func TestNetworkWorkspaceNoTokenFile(t *testing.T) {
+	if got := NetworkWorkspace(""); got != "" {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestJoinSource(t *testing.T) {
+	for in, want := range map[string]string{
+		"203.0.113.5":          "203.0.113.5",
+		"::ffff:203.0.113.5":   "203.0.113.5",
+		"2001:db8:1:2:3:4:5:6": "2001:db8:1:2::/64",
+		"2001:db8:1:2:ffff::1": "2001:db8:1:2::/64",
+		"not an address":       "not an address",
+	} {
+		if got := joinSource(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
 	}
 }

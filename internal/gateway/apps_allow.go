@@ -170,6 +170,11 @@ func (g *Gateway) applyAllow(ctx context.Context, p allowPlan) (AppAllowResult, 
 		if a.State == "stopped" {
 			return refuseFor(ReasonAppStopped, http.StatusConflict, "%s", allowStoppedText)
 		}
+		// Checked again here: domains of its own may have been added
+		// since the plan.
+		if mode == model.AllowTunnel && len(a.ExtraHosts) > 0 {
+			return refuse(http.StatusConflict, "%s", allowTunnelHostsText)
+		}
 		a.AllowMode, a.AllowFrom, a.UpdatedAt = mode, from, now
 		return nil
 	}); err != nil {
