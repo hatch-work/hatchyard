@@ -254,7 +254,7 @@ func TestSwitchPlanRequest(t *testing.T) {
 	}
 	price := e.prices[lookupKey("plus", intervalYear)]
 	f := calls[0].Form
-	if f.Get("proration_behavior") != "create_prorations" || f.Get("payment_behavior") != "pending_if_incomplete" ||
+	if f.Get("proration_behavior") != "always_invoice" || f.Get("payment_behavior") != "pending_if_incomplete" ||
 		f.Get("items[0][price]") != price || f.Get("items[0][id]") == "" || len(f) != 4 {
 		t.Errorf("update form %v", f)
 	}
@@ -302,9 +302,10 @@ func TestSwitchLines(t *testing.T) {
 		want     []string
 	}{
 		{"up, same interval", cur, plus, intervalMonth, []string{
-			"Plus starts now. The difference for the rest of this period is charged on your next invoice, on 12 Jan 2027.", "After that you pay $49 a month."}},
+			"Plus starts once it is paid. For the rest of this period, until 12 Jan 2027, you are charged now for the difference.", "After that you pay $49 a month.", switchFailedNote}},
 		{"down, same interval", billingSub{Plan: "plus", Interval: intervalYear, PeriodEnd: periodEnd}, standard, intervalYear, []string{
-			"Standard starts now. The unused part of what you paid for Plus is credited on your next invoice, on 12 Jan 2027.", "After that you pay $190 a year."}},
+			"Standard starts now, and nothing is charged now. The unused part of what you paid for Plus, until 12 Jan 2027, is credited on your next invoice; any credit left over is used for the invoices after it.",
+			"After that you pay $190 a year."}},
 		{"to yearly", cur, standard, intervalYear, []string{
 			"Standard, paid yearly, starts today. The first year, $190, is charged now for the difference: less a credit for the unused part of your current plan. Any credit left over is used for your next invoices.",
 			"Your plan then renews on 20 Dec 2027.", switchFailedNote}},

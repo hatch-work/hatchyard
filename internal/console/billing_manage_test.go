@@ -430,6 +430,20 @@ func TestSwitchPlanNeedsCSRF(t *testing.T) {
 	}
 }
 
+// A dearer plan on the same interval is paid now, so it waits for the
+// payment; a cheaper one is credited and only waits for Stripe's event.
+func TestSwitchNoticeBeforeSync(t *testing.T) {
+	cur := billingSub{Plan: "standard", Interval: intervalMonth, Status: subActive}
+	q := url.Values{"plan": {"plus"}, "interval": {intervalMonth}}
+	if got := doneNotice(donePlan, q, cur); got != lineChangePending+" "+noticeUpdating {
+		t.Errorf("up: %q", got)
+	}
+	cur.Plan, q["plan"] = "plus", []string{"standard"}
+	if got := doneNotice(donePlan, q, cur); got != noticeUpdating {
+		t.Errorf("down: %q", got)
+	}
+}
+
 // rowsOf counts the invoice rows on Billing.
 func rowsOf(raw string) int {
 	return strings.Count(raw, `<span class="pill pill-`)

@@ -664,13 +664,16 @@ new cards are entered on Stripe Checkout's page.
   status (Paid, Due, Not paid or Cancelled). **View** and **PDF** open
   Stripe's invoice page and its PDF in a new tab.
 - **Change plan** shows the plans; choosing one shows the new price and when
-  it starts before anything changes. On the same billing interval the new
-  plan starts at once, and the difference for the rest of the period is on
-  the next invoice: charged for a dearer plan, credited for a cheaper one.
-  A switch between monthly and yearly starts a new period at once and is
-  charged now for the difference, less a credit for the unused part of the
-  current plan; if that payment does not go through, the plan stays as it
-  was. A switch to the plan the team is on is refused. While a payment has
+  it starts before anything changes. Plans are paid up front: Stripe
+  invoices every switch at once. On the same billing interval, a dearer
+  plan is charged now for the difference for the rest of the period, and
+  starts once that is paid. A cheaper plan starts at once with nothing
+  charged; the unused part of the dearer plan becomes credit on the team's
+  Stripe account and is credited on the next invoice (and the ones after,
+  if any is left). A switch between monthly and yearly starts a new period
+  at once and is charged now for the difference, less a credit for the
+  unused part of the current plan. If a payment does not go through, the
+  plan stays as it was. A switch to the plan the team is on is refused. While a payment has
   not gone through, the team updates its card first.
 - **Cancel plan** asks first, then sets the plan to end at the end of its
   period. Nothing more is charged, and the workspace runs until then.

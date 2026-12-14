@@ -508,20 +508,31 @@ func intervalWord(interval string) string {
 	return "monthly"
 }
 
+// switchCharges reports whether moving cur to plan on the same interval is
+// charged now (a dearer plan) rather than credited (a cheaper one).
+func switchCharges(cur billingSub, plan billingPlan, interval string) bool {
+	from, _ := planByID(cur.Plan)
+	return centsOf(plan, interval) >= centsOf(from, cur.Interval)
+}
+
 // switchLines say when a switch from cur to plan by interval applies and
-// what it costs, as Stripe's default proration does it: on the same
-// interval the new plan starts now and the difference for the rest of the
-// period goes on the next invoice; a new interval starts a new period now,
-// charged at once less a credit for the unused time.
+// what it costs, as Stripe does it with proration_behavior=always_invoice:
+// the change is invoiced at once. On the same interval a dearer plan is
+// charged now for the rest of the period and starts once that is paid; a
+// cheaper one starts now, and as that invoice comes to less than nothing,
+// Stripe keeps the rest as credit on the account and takes it off the
+// next invoices. A new interval starts a new period now, charged at once
+// less a credit for the unused time.
 func switchLines(cur billingSub, plan billingPlan, interval string, now time.Time) []string {
 	from, _ := planByID(cur.Plan)
 	if interval == cur.Interval {
 		next := cur.PeriodEnd.Format(billingDate)
-		if centsOf(plan, interval) >= centsOf(from, cur.Interval) {
-			return []string{plan.Name + " starts now. The difference for the rest of this period is charged on your next invoice, on " + next + ".",
-				"After that you pay " + intervalPrice(plan, interval) + "."}
+		if switchCharges(cur, plan, interval) {
+			return []string{plan.Name + " starts once it is paid. For the rest of this period, until " + next + ", you are charged now for the difference.",
+				"After that you pay " + intervalPrice(plan, interval) + ".", switchFailedNote}
 		}
-		return []string{plan.Name + " starts now. The unused part of what you paid for " + from.Name + " is credited on your next invoice, on " + next + ".",
+		return []string{plan.Name + " starts now, and nothing is charged now. The unused part of what you paid for " + from.Name + ", until " + next +
+			", is credited on your next invoice; any credit left over is used for the invoices after it.",
 			"After that you pay " + intervalPrice(plan, interval) + "."}
 	}
 	first, renews := "month", now.AddDate(0, 1, 0)
@@ -718,7 +729,9 @@ func doneNotice(done string, q url.Values, sub billingSub) string {
 		if p, ok := planByID(sub.Plan); ok && q.Get("plan") == sub.Plan && q.Get("interval") == sub.Interval {
 			return "Your plan is now " + p.Name + ", paid " + intervalWord(sub.Interval) + "."
 		}
-		if q.Get("interval") != sub.Interval {
+		// A switch paid now (another interval, or a dearer plan) starts
+		// once Stripe says the payment went through.
+		if to, ok := planByID(q.Get("plan")); ok && (q.Get("interval") != sub.Interval || switchCharges(sub, to, sub.Interval)) {
 			return lineChangePending + " " + noticeUpdating
 		}
 		return noticeUpdating

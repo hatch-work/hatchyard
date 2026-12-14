@@ -423,7 +423,7 @@ func TestBillingEndToEnd(t *testing.T) {
 		t.Fatalf("plan change = %+v, %v", changed, err)
 	}
 	req = fake.Requests()[len(fake.Requests())-1]
-	if req.Form.Get("proration_behavior") != "create_prorations" || req.Form.Get("payment_behavior") != "pending_if_incomplete" ||
+	if req.Form.Get("proration_behavior") != "always_invoice" || req.Form.Get("payment_behavior") != "pending_if_incomplete" ||
 		req.Form.Get("items[0][id]") != sub.Items.Data[0].ID {
 		t.Fatalf("plan change sent %v", req.Form)
 	}

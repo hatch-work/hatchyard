@@ -434,13 +434,14 @@ func (c *Client) GetSubscription(ctx context.Context, id string) (*Subscription,
 }
 
 // ChangeSubscriptionPrice moves one subscription item to another price (a
-// plan change) with Stripe's default proration
-// (proration_behavior=create_prorations). On the same interval the
-// difference for the rest of the period goes on the next invoice, as a
-// charge or a credit. A change of interval starts a new period at once and
-// is invoiced straight away, less a credit for the unused time; if that
-// payment does not go through, the change waits as a pending update
-// instead of taking effect (payment_behavior=pending_if_incomplete).
+// plan change), paid up front (proration_behavior=always_invoice): the
+// difference for the rest of the period is invoiced and charged at once.
+// When that invoice comes to less than nothing (a cheaper plan), nothing is
+// charged and Stripe keeps the rest as credit on the customer, taken off
+// the next invoices. A change of interval starts a new period at once,
+// invoiced less a credit for the unused time. If a payment does not go
+// through, the change waits as a pending update instead of taking effect
+// (payment_behavior=pending_if_incomplete).
 func (c *Client) ChangeSubscriptionPrice(ctx context.Context, subscriptionID, itemID, priceID, idemKey string) (*Subscription, error) {
 	path, err := objectPath("/v1/subscriptions", subscriptionID)
 	if err != nil {
@@ -451,7 +452,7 @@ func (c *Client) ChangeSubscriptionPrice(ctx context.Context, subscriptionID, it
 	}
 	params := map[string]any{
 		"items":              []map[string]any{{"id": itemID, "price": priceID}},
-		"proration_behavior": "create_prorations",
+		"proration_behavior": "always_invoice",
 		"payment_behavior":   "pending_if_incomplete",
 	}
 	var out Subscription
