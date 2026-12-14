@@ -553,7 +553,7 @@ func InstallKind(r InstallRequest) string {
 		case "add":
 			return "deploy"
 		case RoutesAction:
-			return "routes"
+			return RoutesAction
 		}
 		return r.Action
 	case "backup":
