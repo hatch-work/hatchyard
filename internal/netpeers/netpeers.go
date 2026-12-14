@@ -10,6 +10,16 @@
 //     gateway reads both with TunnelClient.
 //
 // Nothing here carries a private key or a join code.
+//
+// The tunnel's side of the contract:
+//   - It keys each snapshot by the gateway it read it from (the namespace
+//     in that gateway's address), and refuses a snapshot whose Workspace
+//     differs from it, "" included.
+//   - A public key in more than one workspace's snapshot is refused for all
+//     of them, and logged; never last-wins. The tunnel's own key is never
+//     a device's.
+//   - It notices changes by the ETag (or the body), never by Rev alone:
+//     PeopleReady and PrivateNames change without a write.
 package netpeers
 
 import (
