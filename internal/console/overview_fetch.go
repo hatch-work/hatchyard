@@ -526,7 +526,8 @@ type giteaRepo struct {
 // readRepos lists the repositories the platform made, newest first, and
 // the newest commit of the first few: those of the templates'
 // organisation, and those an AI made under the Git hosting's own account
-// (aiCommitter, through gitea.create_current_user_repo). That account is
+// (aiCommitter, through gitea.create_current_user_repo): the owners in
+// templates.GiteaToolOwners, as the gateway's Gitea tools allow. That account is
 // Gitea's site admin, so its search also finds members' own repositories,
 // private ones too: only its own are kept, never anyone else's. A Gitea
 // that cannot search keeps the organisation's.
@@ -540,7 +541,7 @@ func readRepos(ctx context.Context, sess *mcp.ClientSession, snap *stackSnap) er
 	}
 	if callTool(ctx, sess, "gitea.repo_search", map[string]any{"sort": "updated", "order": "desc", "limit": overviewRepos}, &found) == nil {
 		for _, r := range found.Data {
-			if r.Owner.Login != aiCommitter {
+			if !templates.IsGiteaToolOwner(r.Owner.Login) {
 				continue
 			}
 			if !slices.ContainsFunc(repos, func(o giteaRepo) bool { return o.FullName == r.FullName }) {
