@@ -226,6 +226,31 @@ func withWaiting(page string, env gateway.AppEnv) string {
 	return page + sep + waitingParam + "=" + strconv.FormatInt(n, 10)
 }
 
+// heldLineFor is the line for held change h of in, for a page drawn by a
+// handler outside withInstall: text while it waits, or when it goes live
+// when it is scheduled. It keeps the page's own notice.
+func (s *Server) heldLineFor(in *Install, h client.Held, text string) *heldLine {
+	l := s.heldLineOf(in, h.Change, h.GoesLiveAt, false)
+	if h.GoesLiveAt.IsZero() {
+		l.Text = text
+	}
+	l.KeepNotice = true
+	return l
+}
+
+// setHeldLine has the page drawn next on w show l.
+func setHeldLine(w http.ResponseWriter, l *heldLine) {
+	if lw, ok := w.(*logWriter); ok {
+		lw.held = l
+	}
+}
+
+// heldShown reports whether the page drawn next on w shows a held line.
+func heldShown(w http.ResponseWriter) bool {
+	lw, ok := w.(*logWriter)
+	return ok && lw.heldNow() != nil
+}
+
 // heldLineAt is the line for ?held=<n>, read from in's gateway: nil when
 // n is no number, the change is not in, or it no longer waits.
 func (s *Server) heldLineAt(r *http.Request, in *Install) *heldLine {

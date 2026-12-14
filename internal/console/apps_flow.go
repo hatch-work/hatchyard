@@ -1039,8 +1039,10 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 	}
 	fields := rec.CredentialFields()
 	var failed bool
-	// Deleting the values is the owner's change too: it goes as theirs.
-	dctx := client.WithActing(ctx, s.actingFor(r, in))
+	// Deleting the values is the owner's change too: it goes as theirs,
+	// and may wait for approval.
+	dels := s.actingFor(r, in)
+	dctx := client.WithActing(ctx, dels)
 	for _, n := range needs {
 		for _, f := range fields[n] {
 			if err := cl.DeleteAppCredential(dctx, appID, n+"."+f); err != nil && client.StatusCode(err) != http.StatusNotFound {
@@ -1052,6 +1054,15 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 	if failed {
 		s.renderCredentials(w, r, http.StatusOK, notice+" The workspace did not delete every value; someone on the team should update the app's credentials.")
 		return
+	}
+	if dels != nil {
+		if h := dels.Held(); h.Waiting() {
+			// Not deleted yet: say it waits, with the change; nothing is
+			// redeployed until it goes live.
+			setHeldLine(w, s.heldLineFor(in, h, changeCredDeleteWaitsText))
+			s.renderCredentials(w, r, http.StatusOK, notice)
+			return
+		}
 	}
 	notice += " The workspace deleted its copy for " + a.Name + "."
 	// Only an app that is on the box is redeployed; a removed or never

@@ -100,6 +100,9 @@ const (
 	changeGoesLiveText = "Your change goes live at "
 	// changeSecretWaitsText is the same for a new secret value.
 	changeSecretWaitsText = "The new value waits for approval; the app keeps the current one until then."
+	// changeCredDeleteWaitsText says a revoked credential's values stay in
+	// the workspace until the change that deletes them goes live.
+	changeCredDeleteWaitsText = "Deleting the workspace's copy of the values waits for approval; until it goes live, the app keeps them."
 	// changeZoneText refuses a time zone the console doesn't know.
 	changeZoneText = "Choose a time zone such as Europe/Amsterdam or America/New_York."
 )

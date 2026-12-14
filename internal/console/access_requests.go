@@ -436,7 +436,7 @@ func (s *Server) renderDecide(w http.ResponseWriter, r *http.Request, status int
 	if notice != "" {
 		v.Lines = []string{notice}
 	}
-	if req.State == reqOpen {
+	if req.State == reqOpen && !heldShown(w) {
 		v.Decide = &accessDecide{Action: "/access/requests/" + req.ID, NoteMax: accessNoteMax}
 	}
 	s.renderAccess(w, r, status, l.Who+" asks to open "+req.AppName, errMsg, v)
@@ -509,9 +509,17 @@ func (s *Server) approveAccess(w http.ResponseWriter, r *http.Request, req acces
 	} else if err != nil {
 		panic(err)
 	}
-	lasting, status, msg := s.addToApp(ctx, req, admin)
+	lasting, status, msg, held := s.addToApp(ctx, req, admin)
 	if status != 0 {
 		s.renderDecide(w, r, status, req, msg, "")
+		return
+	}
+	if held != nil {
+		// Not approved yet: the request stays open until the change goes
+		// live, and the page says it waits, with the change.
+		s.audit(admin, "access_approval_held", "stack "+req.StackID+" app "+req.AppID+" account "+subjectOf(req.AccountID)+" "+held.Href)
+		setHeldLine(w, held)
+		s.renderDecide(w, r, http.StatusOK, req, "", "")
 		return
 	}
 	if lasting {
@@ -560,17 +568,17 @@ func (s *Server) accessApp(ctx context.Context, req accessRequest) (*client.Clie
 // reports that they already had a place for good there, or need none
 // (everyone on the team may open it): an approval for a time must then
 // not end it. It answers a status and the page's words when it could not.
-func (s *Server) addToApp(ctx context.Context, req accessRequest, admin int64) (lasting bool, status int, msg string) {
+func (s *Server) addToApp(ctx context.Context, req accessRequest, admin int64) (lasting bool, status int, msg string, held *heldLine) {
 	c, a, in, err := s.accessApp(ctx, req)
 	if errors.Is(err, ErrNotFound) || client.StatusCode(err) == http.StatusNotFound || (err == nil && appGone(a.State)) {
-		return false, http.StatusConflict, "This app is no longer on the team's servers. Nothing was changed."
+		return false, http.StatusConflict, "This app is no longer on the team's servers. Nothing was changed.", nil
 	}
 	if err != nil {
 		s.log.WarnContext(ctx, "an app's server could not be read to approve a request", "err", err)
-		return false, http.StatusBadGateway, accessCantReadText + " Nothing was changed."
+		return false, http.StatusBadGateway, accessCantReadText + " Nothing was changed.", nil
 	}
 	if a.Access != gateway.AccessMembers || a.MemberScope != gateway.MemberScopeListed {
-		return true, 0, ""
+		return true, 0, "", nil
 	}
 	if slices.Contains(a.Members, req.AccountID) {
 		timed, err := s.store.hasRunningGrant(req.TeamID, req.StackID, req.AppID, req.AccountID)
@@ -578,27 +586,34 @@ func (s *Server) addToApp(ctx context.Context, req accessRequest, admin int64) (
 			panic(err)
 		}
 		if !timed {
-			return true, 0, ""
+			return true, 0, "", nil
 		}
 	}
 	// The approving admin adds them (acting, with their role now).
 	who, ok := s.memberActing(in, req.TeamID, admin)
 	if !ok {
-		return false, http.StatusForbidden, "Only a team admin can approve this. Nothing was changed."
+		return false, http.StatusForbidden, "Only a team admin can approve this. Nothing was changed.", nil
 	}
 	cctx, cancel := context.WithTimeout(client.WithActing(client.WithoutActing(ctx), who), gatewayTimeout)
 	defer cancel()
 	if _, err := c.AddAppMembers(cctx, a.ID, []int64{req.AccountID}); err != nil {
 		if client.StatusCode(err) == http.StatusBadRequest {
 			if t := client.RefusalText(err); t != "" {
-				return false, http.StatusBadRequest, sentence(t) + " Nothing was changed."
+				return false, http.StatusBadRequest, sentence(t) + " Nothing was changed.", nil
 			}
 		}
 		s.log.WarnContext(ctx, "an app's server did not take a new person", "err", err)
-		return false, http.StatusBadGateway, "The app's server did not take the change. Try again in a minute. Nothing was changed."
+		return false, http.StatusBadGateway, "The app's server did not take the change. Try again in a minute. Nothing was changed.", nil
 	}
 	s.accessApps.drop(in.ID)
-	return false, 0, ""
+	if who != nil {
+		if h := who.Held(); h.Waiting() {
+			// Held for the team's approval: they can open it once the
+			// change goes live.
+			return false, 0, "", s.heldLineFor(&in, h, accessHeldText(req.AppName))
+		}
+	}
+	return false, 0, "", nil
 }
 
 // appsCacheFor is how long the request page keeps a server's apps: a
@@ -840,4 +855,9 @@ func (s *Server) removeFromApp(ctx context.Context, g accessRequest) error {
 	}
 	s.accessApps.drop(in.ID)
 	return nil
+}
+
+// accessHeldText says an approval waits for its change.
+func accessHeldText(app string) string {
+	return "Waiting for approval. They can open " + app + " once the change goes live."
 }

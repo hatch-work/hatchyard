@@ -230,3 +230,52 @@ func TestActingAccessApprovalGoesAsTheAdmin(t *testing.T) {
 		t.Fatalf("the add went as %+v", got)
 	}
 }
+
+// A revoked credential whose deletion the workspace holds is not said to
+// be deleted: the page says it waits, with the change, and nothing is
+// redeployed.
+func TestActingRevokeHeldSaysItWaits(t *testing.T) {
+	f := newAppTeam(t)
+	bossCred := f.admin.mustAddCredential("openai.api_key", "Boss OpenAI", "me", openAIKey("H"))
+	appID := installChat(t, f, bossCred)
+	g := f.g
+	g.apps[0].State, g.apps[0].Placed = "running", true
+	for i := range g.requests {
+		g.requests[i].State = "done"
+	}
+	g.holdCalls(7, "")
+	queued := len(g.queued)
+	rec := f.admin.do("POST", "/credentials/"+bossCred+"/revoke", url.Values{"csrf": {f.admin.csrf("/credentials")}, "app": {appRef(gwInstallID, appID)}})
+	page := html.UnescapeString(rec.Body.String())
+	if rec.Code != http.StatusOK || strings.Contains(page, "deleted its copy") || strings.Contains(page, "being redeployed") {
+		t.Fatalf("revoke: %d %s", rec.Code, between(page, "<main", "</main>"))
+	}
+	assertHas(t, "held revoke", page, changeCredDeleteWaitsText)
+	assertHas(t, "held revoke", page, "Revoked.")
+	if !strings.Contains(rec.Body.String(), `/changes/7"`) {
+		t.Error("the page does not link the change")
+	}
+	if len(g.queued) != queued {
+		t.Fatalf("redeployed while the delete waits: %+v", g.queued[queued:])
+	}
+}
+
+// An approval the workspace holds says it waits, with the change, keeps
+// the request open and mails no one.
+func TestActingAccessApprovalHeldSaysItWaits(t *testing.T) {
+	f := newAccessFix(t)
+	f.ask(f.dev, "", "")
+	id := f.requests(reqOpen)[0].ID
+	f.g.holdCalls(8, "")
+	r := f.decide(id, url.Values{"decision": {"approve"}, "for": {"7"}})
+	body := html.UnescapeString(r.body)
+	if r.code != http.StatusOK || strings.Contains(body, "Approved.") || !strings.Contains(body, accessHeldText("crm")) || !strings.Contains(r.body, `/changes/8"`) {
+		t.Fatalf("held approve: %d %s", r.code, between(r.body, "<main", "</main>"))
+	}
+	if strings.Contains(r.body, `name="decision"`) {
+		t.Error("the page offers to decide again while the change waits")
+	}
+	if len(f.requests(reqOpen)) != 1 || f.mails("access-decided:"+id) != 0 {
+		t.Fatal("a held approval decided the request or mailed the asker")
+	}
+}
