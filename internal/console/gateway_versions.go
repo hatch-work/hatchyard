@@ -14,7 +14,7 @@ const (
 	minNetworkGatewayVersion = "v9.0.0"
 	// minActingGatewayVersion is the first release that takes acting (the
 	// change queue, acting.go). Until a server runs it, no acting goes.
-	minActingGatewayVersion = "v9.0.0"
+	minActingGatewayVersion = "v0.3.38"
 )
 
 // errNetworkTooOld is a read of a server whose release has no private
