@@ -102,7 +102,7 @@ const (
 	netOnceUsedVPN   = "This VPN setup was already made. Revoke it below if you did not keep it."
 	netOnceUsedJoin  = "This connector was already added. Remove it below if you did not keep its join code."
 	netOnceStale     = "The form is out of date. Reload the page and try again. Nothing was changed."
-	netOnceFull      = "Try again in a minute."
+	netOnceFull      = "Try again in a few minutes." // the cap frees as values age out (netOnceLife)
 	netMaybeMade     = "We could not tell whether it was made. Check the list below before trying again."
 	// netLockedText is an app already reached only through the network on
 	// a server whose release does not have it (or is not known): it stays
@@ -303,6 +303,19 @@ func (s *Server) noteStack(ctx context.Context, in *Install, put func(ids []stri
 // than half of a server's person devices, or more than this many.
 const leaverRevokeMax = 5
 
+// leaverSmallServer is the most person devices a server can have for its
+// only VPN users leaving to be no mass revoke: the half rule does not
+// apply there (leaverHalfRule).
+const leaverSmallServer = 2
+
+// leaverHalfRule reports whether revoking count of all person devices
+// would take more than half of a server's, on a server with more than
+// leaverSmallServer: one with fewer, whose only users left, is not a
+// sign of a wrong member list.
+func leaverHalfRule(count, all int) bool {
+	return all > leaverSmallServer && 2*count > all
+}
+
 // leaverBudgetSpan is how long the leaver revoke's budget and its hold
 // after a trip last.
 const leaverBudgetSpan = 24 * time.Hour
@@ -340,7 +353,7 @@ func (b *leaverBudget) reserve(server string, count, all int, now time.Time) int
 		}
 		delete(b.held, server)
 	}
-	if count > leaverRevokeMax || 2*count > all {
+	if count > leaverRevokeMax || leaverHalfRule(count, all) {
 		b.held[server] = now.Add(leaverBudgetSpan)
 		return budgetTripped
 	}
@@ -352,16 +365,28 @@ func (b *leaverBudget) reserve(server string, count, all int, now time.Time) int
 	for range count {
 		recent = append(recent, now)
 	}
-	b.spent[server] = recent
+	b.keep(server, recent)
 	return budgetOK
+}
+
+// keep records server's bookings, and forgets a server with none.
+func (b *leaverBudget) keep(server string, recent []time.Time) {
+	if len(recent) == 0 {
+		delete(b.spent, server)
+		return
+	}
+	b.spent[server] = recent
 }
 
 // refund gives back n devices booked on server that were not revoked.
 func (b *leaverBudget) refund(server string, n int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.spent == nil {
+		return
+	}
 	s := b.spent[server]
-	b.spent[server] = s[:max(0, len(s)-n)]
+	b.keep(server, s[:max(0, len(s)-n)])
 }
 
 // consoleOwn marks ctx as the console's own call, not a member's: the
@@ -429,6 +454,12 @@ func (s *Server) revokeLeavers(ctx context.Context, in *Install, c *client.Clien
 		}
 	}
 	server := in.InstallID + " " + in.URL
+	if 2*count > len(n.People) && !leaverHalfRule(count, len(n.People)) {
+		// The server's only VPN users left: no mass revoke, so it goes
+		// the usual way, said here rather than as an Error.
+		s.log.WarnContext(ctx, "the only VPN users of a server are no longer on the team; revoking their devices",
+			"install", in.ID, "would_revoke", count, "devices", len(n.People))
+	}
 	switch s.leaverBudget.reserve(server, count, len(n.People), s.now()) {
 	case budgetHeld:
 		return n // held after a trip; said when it tripped

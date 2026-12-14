@@ -1078,7 +1078,6 @@ func TestNetworkLeaverRevokeSafeguard(t *testing.T) {
 	}{
 		{"exactly half", 1, 1, true},
 		{"more than half", 2, 1, false},
-		{"1 of 1", 1, 0, false},
 		{"exactly 5", leaverRevokeMax, 20, true},
 		{"6", leaverRevokeMax + 1, 20, false},
 	} {
@@ -1096,6 +1095,36 @@ func TestNetworkLeaverRevokeSafeguard(t *testing.T) {
 				t.Errorf("warning for site admins: %v", warned)
 			}
 		})
+	}
+}
+
+// A server whose only VPN users leave (2 or fewer person devices) is not
+// a mass revoke: they are revoked through the usual budget, said at Warn,
+// with no 24-hour hold and no Error for site admins.
+func TestNetworkLeaverRevokeSmallServer(t *testing.T) {
+	for _, n := range []int{1, 2} {
+		f := netTeam(t)
+		turnOn(t, f)
+		netPeople(f, n, 0)
+		leaverDevices(t, f)
+		readAsSweep(t, f)
+		if slices.ContainsFunc(f.g.netNow().People, func(d client.Device) bool { return d.Member == subjectOf(f.devID) }) {
+			t.Fatalf("%d of %d: not revoked (%v)", n, n, leaverRevokes(f))
+		}
+		log := f.e.log.String()
+		if strings.Contains(log, "level=ERROR") || strings.Contains(log, "revoked none") {
+			t.Errorf("%d of %d: logged as a mass revoke: %s", n, n, log)
+		}
+		if !strings.Contains(log, "level=WARN") || !strings.Contains(log, "only VPN") {
+			t.Errorf("%d of %d: no warning: %s", n, n, log)
+		}
+		b := &f.e.srv.leaverBudget
+		b.mu.Lock()
+		held := len(b.held)
+		b.mu.Unlock()
+		if held != 0 {
+			t.Errorf("%d of %d: a hold latched", n, n)
+		}
 	}
 }
 
@@ -1166,6 +1195,22 @@ func TestNetworkLeaverRevokeBudget(t *testing.T) {
 			t.Error("the budget is not per server")
 		}
 	})
+	t.Run("forgets a server with nothing booked", func(t *testing.T) {
+		var b leaverBudget
+		now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+		b.reserve("s", 2, 20, now)
+		b.refund("s", 2)
+		if _, ok := b.spent["s"]; ok {
+			t.Error("a refund to nothing kept the server")
+		}
+		b.reserve("t", 2, 20, now)
+		if b.reserve("t", 0, 20, now.Add(leaverBudgetSpan)) != budgetOK {
+			t.Fatal("nothing booked")
+		}
+		if _, ok := b.spent["t"]; ok {
+			t.Error("a server whose bookings aged out was kept")
+		}
+	})
 }
 
 // Another team's row for the same server with another key still counts
@@ -1215,6 +1260,10 @@ func TestNetworkCreateOncePerSession(t *testing.T) {
 	}
 	code, body := netPost(f.dev, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"One more"}})
 	if code != http.StatusTooManyRequests || !strings.Contains(body, netOnceFull) {
+		t.Fatalf("%d %s", code, body)
+	}
+	// The cap frees itself as values age out, over up to 10 minutes.
+	if !strings.Contains(body, "Try again in a few minutes.") {
 		t.Errorf("past the session's cap: %d", code)
 	}
 	if code, _ := netPost(f.admin, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"Boss phone"}}); code != http.StatusCreated {
