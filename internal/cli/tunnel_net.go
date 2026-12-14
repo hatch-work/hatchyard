@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/hatch-work/hatchyard/internal/connector"
 	"github.com/hatch-work/hatchyard/internal/tunnel"
@@ -133,9 +132,13 @@ func runTunnel(args []string, io IO) int {
 	createKey := fs.Bool("create-key", false, "make the key file when it doesn't exist")
 	udp := fs.String("udp", envOr("HATCHYARD_TUNNEL_UDP", ":"+strconv.Itoa(tunnel.UDPPort)), "UDP listen address (or HATCHYARD_TUNNEL_UDP)")
 	upstream := fs.String("upstream", envOr("HATCHYARD_TUNNEL_UPSTREAM", ""), "host:port that receives the HTTPS streams, behind a PROXY v2 header (or HATCHYARD_TUNNEL_UPSTREAM)")
-	listen := fs.String("listen", envOr("HATCHYARD_TUNNEL_LISTEN", ":8080"), "where the fallback's WebSocket is served, at "+tunnel.WebSocketPath+" (or HATCHYARD_TUNNEL_LISTEN)")
+	listen := fs.String("listen", envOr("HATCHYARD_TUNNEL_LISTEN", tunnel.DefaultFallbackListen),
+		"where the fallback's WebSocket is served, at "+tunnel.WebSocketPath+", over plain HTTP (or HATCHYARD_TUNNEL_LISTEN). "+
+			"Put it behind the HTTPS entrypoint; never expose it directly on a public address")
+	trusted := fs.String("trusted-proxy", envOr("HATCHYARD_TUNNEL_TRUSTED_PROXY", ""),
+		"comma-separated networks of the proxy in front of the fallback, whose X-Forwarded-For names the client (or HATCHYARD_TUNNEL_TRUSTED_PROXY)")
 	peers := peerFlags{}
-	fs.Var(peers, "peer", "<public key>=<address>: a device allowed in; repeatable")
+	fs.Var(peers, "peer", "<public key>=<address>: a device allowed in, for testing by hand; repeatable. Devices normally come from the gateway")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -146,8 +149,19 @@ func runTunnel(args []string, io IO) int {
 	if err != nil {
 		return fail(io, err)
 	}
+	var proxies []netip.Prefix
+	for _, p := range strings.Split(*trusted, ",") {
+		if p = strings.TrimSpace(p); p == "" {
+			continue
+		}
+		pfx, err := netip.ParsePrefix(p)
+		if err != nil {
+			return fail(io, fmt.Errorf("--trusted-proxy %q is not a network like 10.42.0.0/16", p))
+		}
+		proxies = append(proxies, pfx)
+	}
 	log := slog.New(slog.NewTextHandler(io.Stderr, nil))
-	srv, err := tunnel.New(tunnel.Config{PrivateKey: key, UDPAddr: *udp, Upstream: *upstream, Logger: log})
+	srv, err := tunnel.New(tunnel.Config{PrivateKey: key, UDPAddr: *udp, Upstream: *upstream, TrustedProxies: proxies, Logger: log})
 	if err != nil {
 		return fail(io, err)
 	}
@@ -163,7 +177,7 @@ func runTunnel(args []string, io IO) int {
 	}
 	mux := http.NewServeMux()
 	mux.Handle(tunnel.WebSocketPath, srv.WebSocketHandler())
-	hs := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	hs := &http.Server{Handler: mux, ReadHeaderTimeout: tunnel.ReadHeaderTimeout, IdleTimeout: tunnel.HTTPIdleTimeout}
 	go func() { _ = hs.Serve(ln) }()
 	defer hs.Close()
 

@@ -95,6 +95,11 @@ func TestTunnelCommandStartsAndStops(t *testing.T) {
 		t.Fatal("the private key reached the log")
 	}
 	errb.Reset()
+	if code := Run([]string{"tunnel", "--key-file", keyFile, "--trusted-proxy", "nonsense", "--udp", "127.0.0.1:0",
+		"--listen", "127.0.0.1:0", "--upstream", "127.0.0.1:1"}, &out, &errb); code == 0 || !strings.Contains(errb.String(), "trusted-proxy") {
+		t.Fatalf("bad trusted proxy: exit %d, %s", code, errb.String())
+	}
+	errb.Reset()
 	if code := Run([]string{"tunnel", "--udp", "127.0.0.1:0"}, &out, &errb); code == 0 || !strings.Contains(errb.String(), "key") {
 		t.Fatalf("no key file: exit %d, %s", code, errb.String())
 	}
