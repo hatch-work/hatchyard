@@ -240,6 +240,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	if err := g.RegisterBundle(ctx, gateway.EnvBundle(g)); err != nil {
 		return fail(io, fmt.Errorf("the built-in env tools could not be registered: %v", err))
 	}
+	if err := g.RegisterBundle(ctx, gateway.ChangesBundle(g)); err != nil {
+		return fail(io, fmt.Errorf("the built-in changes tools could not be registered: %v", err))
+	}
 	if *devFake {
 		if err := g.RegisterBundle(ctx, fake.Bundle()); err != nil {
 			return fail(io, err)
@@ -364,6 +367,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	keepRunning("the health check", g.RunHealth)
 	keepRunning("the template runner", g.RunTemplates)
 	keepRunning("the door", g.RunDoor)
+	keepRunning("the change queue", g.RunChanges)
 	// The uptime probe runs as the gateway's own goroutine, which the
 	// deferred WaitBackground waits for.
 	g.StartProber(ctx)

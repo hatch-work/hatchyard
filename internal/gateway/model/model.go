@@ -63,6 +63,21 @@ type Key struct {
 	// ClientID is the token's client_id: the OAuth client it was issued
 	// to. Set with Member only.
 	ClientID string `json:"client_id,omitempty"`
+	// Role is a token's role claim (RoleAdmin and so on); "" for a key.
+	Role string `json:"role,omitempty"`
+	// The change queue (gateway/changes_authority.go). Owner is the
+	// console account that made a hy_ key ("" for a key made on the box);
+	// ChangeMode is ChangeModeAdmin or ChangeModeRequest, for a token
+	// request when its chg claim says so or its role is not admin;
+	// ChangeApps, when not empty, are the only apps a key in admin mode
+	// has free rein on (it requests for the others); ChangeApproverSet is
+	// who approves the key's changes; MayApprove is the owner's switch
+	// that lets an admin's key approve others' changes.
+	Owner             string   `json:"owner,omitempty"`
+	ChangeMode        string   `json:"change_mode,omitempty"`
+	ChangeApps        []string `json:"change_apps,omitempty"`
+	ChangeApproverSet string   `json:"change_approver_set,omitempty"`
+	MayApprove        bool     `json:"may_approve,omitempty"`
 }
 
 // Status is the outcome of one audited call.

@@ -30,8 +30,8 @@ func TestMigrationAddsProbeTables(t *testing.T) {
 		t.Fatalf("open after the migration: %v", err)
 	}
 	defer s.Close()
-	if v, _ := s.SchemaVersion(); v != 38 {
-		t.Fatalf("schema version %d, want 38", v)
+	if v, _ := s.SchemaVersion(); v != len(migrations) {
+		t.Fatalf("schema version %d, want %d", v, len(migrations))
 	}
 	if a, _, err := s.GetApp("a1"); err != nil || a.Name != "status" {
 		t.Fatalf("old app: %+v %v", a, err)

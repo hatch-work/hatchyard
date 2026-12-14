@@ -1,0 +1,406 @@
+package model
+
+// The change queue (gateway/changes*.go): every name, state, kind, limit
+// and duration of it lives here, so the gateway, its store, its client and
+// the console read one list.
+//
+// A change is anything that puts new code or new settings live. It is
+// requested, approved (by a person with the right, or at once when the
+// requester has free rein), scheduled into the team's next change window
+// and then released. In this version the release itself does nothing yet:
+// deploys still happen the way they did (ChangeNotEnforcedNote).
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// ChangeKind is what a change puts live.
+type ChangeKind string
+
+const (
+	// ChangeKindCode is a new commit of a built app.
+	ChangeKindCode ChangeKind = "code"
+	// ChangeKindInstall is a new app.
+	ChangeKindInstall ChangeKind = "install"
+	// ChangeKindSettings is new settings of an app.
+	ChangeKindSettings ChangeKind = "settings"
+	// ChangeKindRemove takes an app down.
+	ChangeKindRemove ChangeKind = "remove"
+	// ChangeKindLockdown tightens who may reach an app.
+	ChangeKindLockdown ChangeKind = "lockdown"
+	// ChangeKindRollback puts an earlier live change back.
+	ChangeKindRollback ChangeKind = "rollback"
+	// ChangeKindBaseline records what ran when the queue started.
+	ChangeKindBaseline ChangeKind = "baseline"
+)
+
+// ChangeKindRule is how a kind of change moves through the queue.
+type ChangeKindRule struct {
+	// Requestable kinds may be asked for with changes.request.
+	Requestable bool
+	// Builds: the change waits in building for its candidates first.
+	Builds bool
+	// SkipsWindows: once approved it goes live at once, not in the next
+	// window (the owner's rule for lock-downs and removals).
+	SkipsWindows bool
+	// SkipsFreezes: it goes live during a freeze too. Only a lock-down
+	// does: holding it would leave an app open for the freeze's length.
+	SkipsFreezes bool
+	// Group: two changes of one group for one app replace each other (a
+	// newer unapproved one supersedes an older unapproved one; of two
+	// approved ones due together, the newer goes live). "" never.
+	Group string
+}
+
+// ChangeKindRules are the rules of each kind. A kind not listed is unknown
+// and refused.
+var ChangeKindRules = map[ChangeKind]ChangeKindRule{
+	ChangeKindCode:     {Requestable: true, Builds: true, Group: "release"},
+	ChangeKindRollback: {Requestable: true, Group: "release"},
+	ChangeKindSettings: {Requestable: true, Group: "settings"},
+	ChangeKindRemove:   {Requestable: true, SkipsWindows: true},
+	ChangeKindLockdown: {Requestable: true, SkipsWindows: true, SkipsFreezes: true},
+	ChangeKindInstall:  {Group: "install"},
+	ChangeKindBaseline: {},
+}
+
+// RequestableChangeKinds lists, in order, the kinds changes.request takes.
+var RequestableChangeKinds = []ChangeKind{ChangeKindCode, ChangeKindSettings, ChangeKindRemove, ChangeKindLockdown, ChangeKindRollback}
+
+// ChangeState is where a change stands.
+type ChangeState string
+
+const (
+	ChangeBuilding        ChangeState = "building"
+	ChangeWaitingApproval ChangeState = "waiting_approval"
+	ChangeScheduled       ChangeState = "scheduled"
+	ChangeGoingLive       ChangeState = "going_live"
+	ChangeLive            ChangeState = "live"
+	ChangeDeclined        ChangeState = "declined"
+	ChangeFailed          ChangeState = "failed"
+	ChangeCancelled       ChangeState = "cancelled"
+	ChangeSuperseded      ChangeState = "superseded"
+	ChangeExpired         ChangeState = "expired"
+	ChangeRolledBack      ChangeState = "rolled_back"
+)
+
+// OpenChangeStates are the states a change can still move on from by
+// itself or by a decision; every other state is an end (live moves on
+// only to rolled_back).
+var OpenChangeStates = []ChangeState{ChangeBuilding, ChangeWaitingApproval, ChangeScheduled, ChangeGoingLive}
+
+// Open reports whether s is one of OpenChangeStates.
+func (s ChangeState) Open() bool {
+	for _, o := range OpenChangeStates {
+		if s == o {
+			return true
+		}
+	}
+	return false
+}
+
+// Cancellable reports whether a change in s may still be cancelled: not
+// once it is going live.
+func (s ChangeState) Cancellable() bool {
+	return s == ChangeBuilding || s == ChangeWaitingApproval || s == ChangeScheduled
+}
+
+// ChangeRisk is how much a change could break, in Hatch's words.
+type ChangeRisk string
+
+const (
+	ChangeRiskContent ChangeRisk = "content"
+	ChangeRiskDesign  ChangeRisk = "design"
+	ChangeRiskFeature ChangeRisk = "feature"
+	ChangeRiskData    ChangeRisk = "data"
+	ChangeRiskUnknown ChangeRisk = "unknown"
+)
+
+// ChangeRisks lists every risk, in order.
+var ChangeRisks = []ChangeRisk{ChangeRiskContent, ChangeRiskDesign, ChangeRiskFeature, ChangeRiskData, ChangeRiskUnknown}
+
+// Member roles, as the console's tokens and change policy carry them.
+const (
+	RoleAdmin       = "admin"
+	RoleDeveloper   = "developer"
+	RoleContributor = "contributor"
+)
+
+// MemberRoles are the roles a member may have.
+var MemberRoles = []string{RoleAdmin, RoleDeveloper, RoleContributor}
+
+// How a key's or a token's changes are decided.
+const (
+	// ChangeModeAdmin: the key acts with its owner's admin rights, so its
+	// changes need no approval (free rein) when its owner is an admin.
+	ChangeModeAdmin = "admin"
+	// ChangeModeRequest: its changes always wait for approval.
+	ChangeModeRequest = "request"
+	// ChangeClaimRequest is the only value of a token's optional chg
+	// claim: an admin narrowing one OAuth client to requests.
+	ChangeClaimRequest = "request"
+)
+
+// Who may approve a change.
+const (
+	// ChangeApproversAny: admins and the policy's approvers (the default).
+	ChangeApproversAny = "approvers"
+	// ChangeApproversAdmins: admins only (an AI key's narrower rule).
+	ChangeApproversAdmins = "admins"
+)
+
+// Limits and durations of the queue.
+const (
+	// ChangeAwaitMaxAge: building or waiting_approval longer than this
+	// expires.
+	ChangeAwaitMaxAge = 14 * 24 * time.Hour
+	// ChangeScheduledMaxAge: approved but not live after this expires.
+	ChangeScheduledMaxAge = 30 * 24 * time.Hour
+	// ChangeWindowMinLeft: a go-live never starts closer than this to a
+	// window's end.
+	ChangeWindowMinLeft = 10 * time.Minute
+	// ChangeTick is how often the scheduler looks at the queue.
+	ChangeTick = 30 * time.Second
+	// ChangeLiveTimeout: going_live longer than this has failed, and what
+	// ran before still runs.
+	ChangeLiveTimeout = 15 * time.Minute
+	// ChangeSearchDays is how far ahead the next window is looked for.
+	ChangeSearchDays = 400
+
+	MaxChangeWindows      = 14
+	MaxChangeFreezes      = 50
+	MaxChangeMembers      = 1000
+	MaxChangeSummary      = 500 // runes, also a decision note or a reason
+	MaxChangePages        = 50
+	MaxChangeChecks       = 50
+	MaxChangeItem         = 200 // runes of one page or check, or a freeze's reason
+	MaxChangeEstimate     = 24 * 60
+	MaxChangeURL          = 512
+	MaxChangeRef          = 255
+	MaxChangeClientRef    = 128
+	MaxChangeApps         = 50
+	MaxChangeList         = 100
+	DefaultChangeList     = 50
+	MaxChangeFreezeID     = 64
+	MaxChangeEmail        = 254
+	MaxChangePolicyHash   = 128
+	ChangeOperatorClient  = "operator"
+	ChangeKeyClientPrefix = "key:"
+)
+
+// ChangeNotEnforcedNote says, in plain words, what this version of the
+// queue does not do yet. It is shown with the tools and the docs until the
+// holds put every deploy through the queue.
+const ChangeNotEnforcedNote = "The change queue is not enforced yet: changes are recorded, approved and scheduled here, but going live does not deploy anything yet, and deploys still happen the way they did."
+
+// ChangeEventWhat names what happened to a change, in its history.
+type ChangeEventWhat string
+
+const (
+	ChangeEventOpened       ChangeEventWhat = "opened"
+	ChangeEventCandidates   ChangeEventWhat = "candidates"
+	ChangeEventReady        ChangeEventWhat = "ready"
+	ChangeEventApproved     ChangeEventWhat = "approved"
+	ChangeEventAutoApproved ChangeEventWhat = "auto_approved"
+	ChangeEventDeclined     ChangeEventWhat = "declined"
+	ChangeEventCancelled    ChangeEventWhat = "cancelled"
+	ChangeEventSuperseded   ChangeEventWhat = "superseded"
+	ChangeEventExpired      ChangeEventWhat = "expired"
+	ChangeEventApprovalLost ChangeEventWhat = "approval_lost"
+	ChangeEventGoLiveNow    ChangeEventWhat = "go_live_now"
+	ChangeEventGoingLive    ChangeEventWhat = "going_live"
+	ChangeEventLive         ChangeEventWhat = "live"
+	ChangeEventFailed       ChangeEventWhat = "failed"
+	ChangeEventRolledBack   ChangeEventWhat = "rolled_back"
+)
+
+// ChangeActor is who did something to a change: a person through the
+// console, the box's operator, a key or a token.
+type ChangeActor struct {
+	// Member is the console account id: a token's sub, a key's owner or
+	// the acting person. "" for the operator or a key made on the box.
+	Member string `json:"member,omitempty"`
+	Email  string `json:"email,omitempty"`
+	// Role is the member's role as the token, the acting body or the
+	// policy said when it acted.
+	Role string `json:"role,omitempty"`
+	// Key is the hy_ key's name, or a token's member:<sub> principal.
+	Key string `json:"key,omitempty"`
+	// Client is a token's OAuth client; "" for a key or a person.
+	Client string `json:"client,omitempty"`
+	// Operator is the box's operator (the operator key, the CLI).
+	Operator bool `json:"operator,omitempty"`
+	// Mode is a key's or a token's change mode (ChangeModeAdmin or
+	// ChangeModeRequest) for this change's app; "" for a person.
+	Mode string `json:"mode,omitempty"`
+	// MayApprove is the key's may_approve switch.
+	MayApprove bool `json:"may_approve,omitempty"`
+}
+
+// AI reports whether the actor is a key or a token, not a person.
+func (a ChangeActor) AI() bool { return a.Key != "" || a.Client != "" }
+
+// ChangeCandidate is one built and scanned component of a code change.
+type ChangeCandidate struct {
+	Component string `json:"component"`
+	Image     string `json:"image"`
+	Digest    string `json:"digest"`
+	BuildID   int64  `json:"build_id,omitempty"`
+	// Scan is ChangeScanPassed, ChangeScanBlocked or ChangeScanError.
+	Scan string `json:"scan"`
+}
+
+// A candidate's scan result.
+const (
+	ChangeScanPassed  = "passed"
+	ChangeScanBlocked = "blocked"
+	ChangeScanError   = "error"
+)
+
+// Change is one change in the queue.
+type Change struct {
+	// Number is the change's number on this server, never reused.
+	Number      int64       `json:"number"`
+	Kind        ChangeKind  `json:"kind"`
+	State       ChangeState `json:"state"`
+	StateReason string      `json:"state_reason"`
+	// AppID and AppName are the target; "" for a new install until it is
+	// made.
+	AppID   string `json:"app_id"`
+	AppName string `json:"app_name"`
+	// Repo, Commit and Ref, for code: org/name, the full commit and the
+	// branch or tag it was asked as.
+	Repo            string     `json:"repo,omitempty"`
+	Commit          string     `json:"commit,omitempty"`
+	Ref             string     `json:"ref,omitempty"`
+	Summary         string     `json:"summary"`
+	Risk            ChangeRisk `json:"risk"`
+	EstimateMinutes int        `json:"estimate_minutes"`
+	Pages           []string   `json:"pages"`
+	Checks          []string   `json:"checks"`
+	PreviewURL      string     `json:"preview_url,omitempty"`
+	PRURL           string     `json:"pr_url,omitempty"`
+	// ClientID and ClientRef: the client that asked and its own id for the
+	// change; a second request with both the same is the same change.
+	ClientID    string      `json:"client_id"`
+	ClientRef   string      `json:"client_ref,omitempty"`
+	RequestedBy ChangeActor `json:"requested_by"`
+	// ApprovalNeeded is false when the requester had free rein.
+	ApprovalNeeded bool   `json:"approval_needed"`
+	ApproverSet    string `json:"approver_set"`
+	// DecidedBy approved or declined it; for free rein, the requester.
+	DecidedBy    *ChangeActor `json:"decided_by,omitempty"`
+	DecisionNote string       `json:"decision_note,omitempty"`
+	// RollbackOf, for a rollback: the change whose release comes back.
+	RollbackOf   int64             `json:"rollback_of,omitempty"`
+	SupersededBy int64             `json:"superseded_by,omitempty"`
+	Candidates   []ChangeCandidate `json:"candidates"`
+	// Release is what going live does (images, an environment version, an
+	// install request); empty in this version.
+	Release json.RawMessage `json:"release,omitempty"`
+	// GoesLiveAt is when an approved change goes live: the next window
+	// open to it.
+	GoesLiveAt   time.Time `json:"goes_live_at,omitzero"`
+	OpenedAt     time.Time `json:"opened_at"`
+	ReadyAt      time.Time `json:"ready_at,omitzero"`
+	DecidedAt    time.Time `json:"decided_at,omitzero"`
+	GoingLiveAt  time.Time `json:"going_live_at,omitzero"`
+	LiveAt       time.Time `json:"live_at,omitzero"`
+	EndedAt      time.Time `json:"ended_at,omitzero"`
+	RolledBackAt time.Time `json:"rolled_back_at,omitzero"`
+	Error        string    `json:"error,omitempty"`
+}
+
+// ChangeEvent is one line of a change's history. Seq orders every event
+// of the server: the cursor the console and clients poll with (since=).
+type ChangeEvent struct {
+	Seq    int64           `json:"seq"`
+	Change int64           `json:"change"`
+	At     time.Time       `json:"at"`
+	What   ChangeEventWhat `json:"what"`
+	Actor  *ChangeActor    `json:"actor,omitempty"`
+	Detail string          `json:"detail,omitempty"`
+}
+
+// ChangeWindow is when changes may go live: on Days, from Start to End
+// ("HH:MM", the team's zone). An End at or before Start ends the next day.
+type ChangeWindow struct {
+	// Days are weekdays, 0 Sunday to 6 Saturday.
+	Days  []time.Weekday `json:"days"`
+	Start string         `json:"start"`
+	End   string         `json:"end"`
+}
+
+// ChangeFreeze is a time nothing goes live: From to To, whole days
+// (YYYY-MM-DD, both included, the team's zone).
+type ChangeFreeze struct {
+	ID     string `json:"id"`
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Reason string `json:"reason"`
+}
+
+// ChangeMember is one member of the team as the policy knows them.
+type ChangeMember struct {
+	Account  string `json:"account"`
+	Email    string `json:"email,omitempty"`
+	Role     string `json:"role"`
+	Approver bool   `json:"approver"`
+}
+
+// ChangePolicy is the team's change policy, sent whole by the console
+// (PUT /api/change-policy); its version only goes up, as with the team's
+// settings.
+type ChangePolicy struct {
+	// Version is 0 for none received: then DefaultChangePolicy holds.
+	Version     int    `json:"version"`
+	ContentHash string `json:"content_hash"`
+	// TimeZone is an IANA zone, such as Europe/Amsterdam.
+	TimeZone string `json:"time_zone"`
+	// AnyTime: changes go live as soon as they are approved (no windows).
+	// False with no Windows: nothing goes live until windows are set.
+	AnyTime bool           `json:"any_time"`
+	Windows []ChangeWindow `json:"windows"`
+	Freezes []ChangeFreeze `json:"freezes"`
+	Members []ChangeMember `json:"members"`
+}
+
+// Member is the policy's entry for account, if it has one.
+func (p ChangePolicy) Member(account string) (ChangeMember, bool) {
+	if account == "" {
+		return ChangeMember{}, false
+	}
+	for _, m := range p.Members {
+		if m.Account == account {
+			return m, true
+		}
+	}
+	return ChangeMember{}, false
+}
+
+// DefaultChangePolicy is the policy before the console sends one: changes
+// go live at any time, and only admins approve (no members are known).
+func DefaultChangePolicy() ChangePolicy {
+	return ChangePolicy{TimeZone: "UTC", AnyTime: true, Windows: []ChangeWindow{}, Freezes: []ChangeFreeze{}, Members: []ChangeMember{}}
+}
+
+// The built-in changes bundle (gateway/changes_mcp.go): its scopes, so its
+// grants changes:read and so on, and its tools.
+const (
+	ChangesBundleName   = "changes"
+	ChangesReadScope    = "read"
+	ChangesProposeScope = "propose"
+	ChangesApproveScope = "approve"
+	// ChangesReportScope is grant-only: a pipeline reports candidates
+	// with it. It is never in a token.
+	ChangesReportScope = "report"
+	ChangesReportGrant = ChangesBundleName + ":" + ChangesReportScope
+
+	ChangesListTool    = "changes.list"
+	ChangesGetTool     = "changes.get"
+	ChangesRequestTool = "changes.request"
+	ChangesApproveTool = "changes.approve"
+	ChangesDeclineTool = "changes.decline"
+	ChangesCancelTool  = "changes.cancel"
+)

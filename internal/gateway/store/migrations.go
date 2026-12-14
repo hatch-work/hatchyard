@@ -605,4 +605,86 @@ CREATE TABLE incidents (
 CREATE INDEX incidents_app ON incidents (app_id, id);
 CREATE INDEX incidents_ended ON incidents (ended_at);
 `,
+	`
+-- The change queue (gateway/changes.go, model/change.go). changes are the
+-- changes, numbered by id and never reused; their candidates are the
+-- built and scanned components of a code change; change_events are each
+-- change's history, and their seq is the cursor clients poll with.
+-- change_policy is the team's windows, freezes and members as the console
+-- last sent them. The keys' columns say how a key's changes are decided:
+-- its owner (the console account that made it, '' on the box), its mode
+-- (admin: grandfathered, as only admins made keys so far), the apps its
+-- free rein covers ('[]' all), who approves its changes, and whether it
+-- may approve others' (off until the owner turns it on).
+CREATE TABLE changes (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind             TEXT NOT NULL,
+  state            TEXT NOT NULL,
+  state_reason     TEXT NOT NULL DEFAULT '',
+  app_id           TEXT NOT NULL DEFAULT '',
+  app_name         TEXT NOT NULL DEFAULT '',
+  repo             TEXT NOT NULL DEFAULT '',
+  commit_sha       TEXT NOT NULL DEFAULT '',
+  ref              TEXT NOT NULL DEFAULT '',
+  summary          TEXT NOT NULL DEFAULT '',
+  risk             TEXT NOT NULL DEFAULT 'unknown',
+  estimate_minutes INTEGER NOT NULL DEFAULT 0,
+  pages_json       TEXT NOT NULL DEFAULT '[]',
+  checks_json      TEXT NOT NULL DEFAULT '[]',
+  preview_url      TEXT NOT NULL DEFAULT '',
+  pr_url           TEXT NOT NULL DEFAULT '',
+  client_id        TEXT NOT NULL DEFAULT '',
+  client_ref       TEXT NOT NULL DEFAULT '',
+  requested_json   TEXT NOT NULL,
+  approval_needed  INTEGER NOT NULL,
+  approver_set     TEXT NOT NULL DEFAULT 'approvers',
+  decided_json     TEXT NOT NULL DEFAULT '',
+  decision_note    TEXT NOT NULL DEFAULT '',
+  rollback_of      INTEGER NOT NULL DEFAULT 0,
+  superseded_by    INTEGER NOT NULL DEFAULT 0,
+  release_json     TEXT NOT NULL DEFAULT '',
+  goes_live_at     TEXT,
+  opened_at        TEXT NOT NULL,
+  ready_at         TEXT,
+  decided_at       TEXT,
+  going_live_at    TEXT,
+  live_at          TEXT,
+  ended_at         TEXT,
+  rolled_back_at   TEXT,
+  error            TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX changes_client_ref ON changes (client_id, client_ref) WHERE client_ref <> '';
+CREATE INDEX changes_open ON changes (state, app_id);
+CREATE INDEX changes_commit ON changes (repo, commit_sha);
+CREATE TABLE change_candidates (
+  change_id INTEGER NOT NULL,
+  component TEXT NOT NULL,
+  build_id  INTEGER NOT NULL DEFAULT 0,
+  image     TEXT NOT NULL,
+  digest    TEXT NOT NULL,
+  scan      TEXT NOT NULL,
+  PRIMARY KEY (change_id, component)
+);
+CREATE TABLE change_events (
+  seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+  change_id  INTEGER NOT NULL,
+  at         TEXT NOT NULL,
+  what       TEXT NOT NULL,
+  actor_json TEXT NOT NULL DEFAULT '',
+  detail     TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX change_events_change ON change_events (change_id, seq);
+CREATE TABLE change_policy (
+  one          INTEGER PRIMARY KEY CHECK (one = 1),
+  version      INTEGER NOT NULL,
+  content_hash TEXT NOT NULL,
+  policy_json  TEXT NOT NULL,
+  updated_at   TEXT NOT NULL
+);
+ALTER TABLE keys ADD COLUMN owner TEXT NOT NULL DEFAULT '';
+ALTER TABLE keys ADD COLUMN change_mode TEXT NOT NULL DEFAULT 'admin';
+ALTER TABLE keys ADD COLUMN change_apps_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE keys ADD COLUMN change_approver_set TEXT NOT NULL DEFAULT 'approvers';
+ALTER TABLE keys ADD COLUMN may_approve INTEGER NOT NULL DEFAULT 0;
+`,
 }

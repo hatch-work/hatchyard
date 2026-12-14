@@ -18,7 +18,9 @@ package gateway
 // token, signed by another key, never passes), typ at+jwt, iss, aud equal
 // to the policy's audience, install_id equal to the policy's, the times
 // (60 s leeway, and no longer than max_ttl from iat to exp), and sub,
-// client_id, team_id, role and jti present. Its grants come from scope;
+// client_id, team_id, role and jti present, and chg, when present,
+// "request" (the change queue: an admin's client narrowed to asking for
+// changes; changes_authority.go). Its grants come from scope;
 // operator, observer and agent, and the machine grants scans:report and
 // registry:push, are dropped, so a token never opens the operator API, the
 // agent's routes or a pipeline's. The principal is an in-memory key named
@@ -44,6 +46,8 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // TrustedIssuer is the issuer policy: which console's access tokens the
@@ -93,8 +97,7 @@ var (
 	memberSubRe   = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 	clientIDRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	kidPrefixRe   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
-	tokenRoles    = map[string]bool{"admin": true, "developer": true, "contributor": true}
-	tokenNoGrants = map[string]bool{OperatorGrant: true, ObserverGrant: true, AgentGrant: true, ScansReportGrant: true, RegistryPushGrant: true}
+	tokenNoGrants = map[string]bool{OperatorGrant: true, ObserverGrant: true, AgentGrant: true, ScansReportGrant: true, RegistryPushGrant: true, model.ChangesReportGrant: true}
 )
 
 // checkTrustedIssuer checks a policy the console sends.
@@ -206,6 +209,7 @@ type accessClaims struct {
 	TeamID    *int64          `json:"team_id"`
 	InstallID *int64          `json:"install_id"`
 	Role      string          `json:"role"`
+	Chg       string          `json:"chg"`
 	Scope     string          `json:"scope"`
 	Iat       *int64          `json:"iat"`
 	Nbf       *int64          `json:"nbf"`
@@ -286,8 +290,11 @@ func checkAccessClaims(p *TrustedIssuer, c accessClaims, now time.Time) (Key, er
 	if !clientIDRe.MatchString(c.ClientID) {
 		return Key{}, errToken("no client_id")
 	}
-	if !tokenRoles[c.Role] {
+	if !slices.Contains(model.MemberRoles, c.Role) {
 		return Key{}, errToken("role is not admin, developer or contributor")
+	}
+	if c.Chg != "" && c.Chg != model.ChangeClaimRequest {
+		return Key{}, errToken("chg is not request")
 	}
 	if c.Jti == "" || len(c.Jti) > 256 {
 		return Key{}, errToken("no jti")
@@ -318,13 +325,21 @@ func checkAccessClaims(p *TrustedIssuer, c accessClaims, now time.Time) (Key, er
 		}
 		grants = append(grants, gr)
 	}
+	// An admin's token acts as an admin in the change queue, unless the
+	// admin narrowed this client to requests (chg); any other role's asks.
+	mode := model.ChangeModeRequest
+	if c.Role == model.RoleAdmin && c.Chg == "" {
+		mode = model.ChangeModeAdmin
+	}
 	return Key{
-		Name:      MemberKeyPrefix + c.Sub,
-		Grants:    grants,
-		CreatedAt: iat,
-		ExpiresAt: exp,
-		Member:    c.Sub,
-		ClientID:  c.ClientID,
+		Name:       MemberKeyPrefix + c.Sub,
+		Grants:     grants,
+		CreatedAt:  iat,
+		ExpiresAt:  exp,
+		Member:     c.Sub,
+		ClientID:   c.ClientID,
+		Role:       c.Role,
+		ChangeMode: mode,
 	}, nil
 }
 

@@ -1,0 +1,368 @@
+package store
+
+// The change queue's rows (gateway/changes.go): changes, their candidates
+// and history, and the team's change policy. Every write goes through
+// Changes, one transaction, and a state change is made only from the state
+// the caller read (ErrChangeMoved otherwise).
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
+)
+
+// ErrChangeMoved is an update of a change that is no longer in the state
+// it was read in.
+var ErrChangeMoved = errors.New("the change moved on")
+
+// ErrChangeRefTaken is a second change with the same client and client
+// reference.
+var ErrChangeRefTaken = errors.New("client reference taken")
+
+const changeColumns = `id, kind, state, state_reason, app_id, app_name, repo, commit_sha, ref, summary, risk, estimate_minutes,
+	pages_json, checks_json, preview_url, pr_url, client_id, client_ref, requested_json, approval_needed, approver_set,
+	decided_json, decision_note, rollback_of, superseded_by, release_json, goes_live_at, opened_at, ready_at, decided_at,
+	going_live_at, live_at, ended_at, rolled_back_at, error`
+
+// nullTime is t as stored, or NULL for the zero time.
+func nullTime(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return fmtTime(t)
+}
+
+func jsonOf(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// changeValues are a change's columns after id, in changeColumns' order.
+func changeValues(c model.Change) []any {
+	pages, checks := c.Pages, c.Checks
+	if pages == nil {
+		pages = []string{}
+	}
+	if checks == nil {
+		checks = []string{}
+	}
+	decided := ""
+	if c.DecidedBy != nil {
+		decided = jsonOf(c.DecidedBy)
+	}
+	approval := 0
+	if c.ApprovalNeeded {
+		approval = 1
+	}
+	return []any{string(c.Kind), string(c.State), c.StateReason, c.AppID, c.AppName, c.Repo, c.Commit, c.Ref, c.Summary, string(c.Risk), c.EstimateMinutes,
+		jsonOf(pages), jsonOf(checks), c.PreviewURL, c.PRURL, c.ClientID, c.ClientRef, jsonOf(c.RequestedBy), approval, c.ApproverSet,
+		decided, c.DecisionNote, c.RollbackOf, c.SupersededBy, string(c.Release), nullTime(c.GoesLiveAt), fmtTime(c.OpenedAt), nullTime(c.ReadyAt), nullTime(c.DecidedAt),
+		nullTime(c.GoingLiveAt), nullTime(c.LiveAt), nullTime(c.EndedAt), nullTime(c.RolledBackAt), c.Error}
+}
+
+func scanChange(row interface{ Scan(...any) error }) (model.Change, error) {
+	var c model.Change
+	var kind, state, risk, pages, checks, requested, decided, release, opened string
+	var approval int
+	var goes, ready, decidedAt, going, live, ended, rolled sql.NullString
+	err := row.Scan(&c.Number, &kind, &state, &c.StateReason, &c.AppID, &c.AppName, &c.Repo, &c.Commit, &c.Ref, &c.Summary, &risk, &c.EstimateMinutes,
+		&pages, &checks, &c.PreviewURL, &c.PRURL, &c.ClientID, &c.ClientRef, &requested, &approval, &c.ApproverSet,
+		&decided, &c.DecisionNote, &c.RollbackOf, &c.SupersededBy, &release, &goes, &opened, &ready, &decidedAt,
+		&going, &live, &ended, &rolled, &c.Error)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return c, ErrNotFound
+		}
+		return c, err
+	}
+	c.Kind, c.State, c.Risk = model.ChangeKind(kind), model.ChangeState(state), model.ChangeRisk(risk)
+	c.ApprovalNeeded = approval == 1
+	if err := json.Unmarshal([]byte(pages), &c.Pages); err != nil {
+		return c, fmt.Errorf("change %d pages: %w", c.Number, err)
+	}
+	if err := json.Unmarshal([]byte(checks), &c.Checks); err != nil {
+		return c, fmt.Errorf("change %d checks: %w", c.Number, err)
+	}
+	if err := json.Unmarshal([]byte(requested), &c.RequestedBy); err != nil {
+		return c, fmt.Errorf("change %d requester: %w", c.Number, err)
+	}
+	if decided != "" {
+		var a model.ChangeActor
+		if err := json.Unmarshal([]byte(decided), &a); err != nil {
+			return c, fmt.Errorf("change %d decider: %w", c.Number, err)
+		}
+		c.DecidedBy = &a
+	}
+	if release != "" {
+		c.Release = json.RawMessage(release)
+	}
+	c.OpenedAt, _ = time.Parse(timeLayout, opened)
+	c.GoesLiveAt, c.ReadyAt, c.DecidedAt = parseTime(goes), parseTime(ready), parseTime(decidedAt)
+	c.GoingLiveAt, c.LiveAt, c.EndedAt, c.RolledBackAt = parseTime(going), parseTime(live), parseTime(ended), parseTime(rolled)
+	c.Candidates = []model.ChangeCandidate{}
+	return c, nil
+}
+
+// querier is a *sql.DB or a *sql.Tx.
+type querier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// changeByNumber reads a change with its candidates.
+func changeByNumber(q querier, n int64) (model.Change, error) {
+	c, err := scanChange(q.QueryRow(`SELECT `+changeColumns+` FROM changes WHERE id = ?`, n))
+	if err != nil {
+		return c, err
+	}
+	c.Candidates, err = changeCandidates(q, n)
+	return c, err
+}
+
+func changeCandidates(q querier, n int64) ([]model.ChangeCandidate, error) {
+	rows, err := q.Query(`SELECT component, build_id, image, digest, scan FROM change_candidates WHERE change_id = ? ORDER BY component`, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.ChangeCandidate{}
+	for rows.Next() {
+		var cd model.ChangeCandidate
+		if err := rows.Scan(&cd.Component, &cd.BuildID, &cd.Image, &cd.Digest, &cd.Scan); err != nil {
+			return nil, err
+		}
+		out = append(out, cd)
+	}
+	return out, rows.Err()
+}
+
+// Change reads change n with its candidates.
+func (s *Store) Change(n int64) (model.Change, error) { return changeByNumber(s.db, n) }
+
+// ChangeByClientRef reads the change a client asked for with ref.
+func (s *Store) ChangeByClientRef(client, ref string) (model.Change, error) {
+	var n int64
+	err := s.db.QueryRow(`SELECT id FROM changes WHERE client_id = ? AND client_ref = ? AND client_ref <> ''`, client, ref).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Change{}, ErrNotFound
+	}
+	if err != nil {
+		return model.Change{}, err
+	}
+	return s.Change(n)
+}
+
+// ChangeFilter picks changes to list, newest first.
+type ChangeFilter struct {
+	AppID string
+	// Open: only changes in model.OpenChangeStates.
+	Open bool
+	// States, when set, are the only states listed.
+	States []model.ChangeState
+	// Member: only changes this account asked for; Key: this key.
+	Member string
+	Key    string
+	// Repo and Commit: only code changes of this commit.
+	Repo, Commit string
+	// Since: only changes with an event after this seq.
+	Since int64
+	Limit int
+}
+
+// ListChanges lists changes, newest first, without candidates.
+func (s *Store) ListChanges(f ChangeFilter) ([]model.Change, error) {
+	var where []string
+	var args []any
+	if f.AppID != "" {
+		where, args = append(where, "app_id = ?"), append(args, f.AppID)
+	}
+	states := f.States
+	if f.Open {
+		states = model.OpenChangeStates
+	}
+	if len(states) > 0 {
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(states)), ",")
+		where = append(where, "state IN ("+marks+")")
+		for _, st := range states {
+			args = append(args, string(st))
+		}
+	}
+	if f.Member != "" {
+		where, args = append(where, "json_extract(requested_json, '$.member') = ?"), append(args, f.Member)
+	}
+	if f.Key != "" {
+		where, args = append(where, "json_extract(requested_json, '$.key') = ?"), append(args, f.Key)
+	}
+	if f.Commit != "" {
+		where, args = append(where, "repo = ? AND commit_sha = ?"), append(args, f.Repo, f.Commit)
+	}
+	if f.Since > 0 {
+		where, args = append(where, "id IN (SELECT change_id FROM change_events WHERE seq > ?)"), append(args, f.Since)
+	}
+	q := `SELECT ` + changeColumns + ` FROM changes`
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " ORDER BY id DESC"
+	if f.Limit > 0 {
+		q += fmt.Sprintf(" LIMIT %d", f.Limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.Change{}
+	for rows.Next() {
+		c, err := scanChange(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ChangeEvents is change n's history, oldest first.
+func (s *Store) ChangeEvents(n int64) ([]model.ChangeEvent, error) {
+	rows, err := s.db.Query(`SELECT seq, change_id, at, what, actor_json, detail FROM change_events WHERE change_id = ? ORDER BY seq`, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.ChangeEvent{}
+	for rows.Next() {
+		var e model.ChangeEvent
+		var at, what, actor string
+		if err := rows.Scan(&e.Seq, &e.Change, &at, &what, &actor, &e.Detail); err != nil {
+			return nil, err
+		}
+		e.At, _ = time.Parse(timeLayout, at)
+		e.What = model.ChangeEventWhat(what)
+		if actor != "" {
+			var a model.ChangeActor
+			if err := json.Unmarshal([]byte(actor), &a); err != nil {
+				return nil, fmt.Errorf("change %d event %d actor: %w", n, e.Seq, err)
+			}
+			e.Actor = &a
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ChangeSeq is the newest event's seq, 0 for none.
+func (s *Store) ChangeSeq() (int64, error) {
+	var n sql.NullInt64
+	err := s.db.QueryRow(`SELECT max(seq) FROM change_events`).Scan(&n)
+	return n.Int64, err
+}
+
+// ChangeTx is one transaction over the change queue (Store.Changes).
+type ChangeTx struct{ tx *sql.Tx }
+
+// Changes runs fn in one transaction: it commits when fn returns nil.
+func (s *Store) Changes(fn func(*ChangeTx) error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(&ChangeTx{tx: tx}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Get reads change n inside the transaction.
+func (t *ChangeTx) Get(n int64) (model.Change, error) { return changeByNumber(t.tx, n) }
+
+// Insert adds c and sets its Number; ErrChangeRefTaken when its client
+// already asked with its client reference.
+func (t *ChangeTx) Insert(c *model.Change) error {
+	if c.ClientRef != "" {
+		var n int
+		if err := t.tx.QueryRow(`SELECT count(*) FROM changes WHERE client_id = ? AND client_ref = ?`, c.ClientID, c.ClientRef).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrChangeRefTaken
+		}
+	}
+	cols := strings.TrimPrefix(changeColumns, "id, ")
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(changeValues(*c))), ",")
+	res, err := t.tx.Exec(`INSERT INTO changes (`+cols+`) VALUES (`+marks+`)`, changeValues(*c)...)
+	if err != nil {
+		return fmt.Errorf("insert change: %w", err)
+	}
+	c.Number, err = res.LastInsertId()
+	return err
+}
+
+// Update writes c whole, if it is still in state from; ErrChangeMoved if
+// not.
+func (t *ChangeTx) Update(c model.Change, from model.ChangeState) error {
+	cols := strings.Split(strings.TrimPrefix(changeColumns, "id, "), ",")
+	for i := range cols {
+		cols[i] = strings.TrimSpace(cols[i]) + " = ?"
+	}
+	args := append(changeValues(c), c.Number, string(from))
+	res, err := t.tx.Exec(`UPDATE changes SET `+strings.Join(cols, ", ")+` WHERE id = ? AND state = ?`, args...)
+	if err != nil {
+		return fmt.Errorf("update change %d: %w", c.Number, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrChangeMoved
+	}
+	return nil
+}
+
+// Event adds a line to change n's history.
+func (t *ChangeTx) Event(e model.ChangeEvent) error {
+	actor := ""
+	if e.Actor != nil {
+		actor = jsonOf(e.Actor)
+	}
+	_, err := t.tx.Exec(`INSERT INTO change_events (change_id, at, what, actor_json, detail) VALUES (?, ?, ?, ?, ?)`,
+		e.Change, fmtTime(e.At), string(e.What), actor, e.Detail)
+	return err
+}
+
+// PutCandidates sets change n's candidates, replacing any for the same
+// components.
+func (t *ChangeTx) PutCandidates(n int64, cands []model.ChangeCandidate) error {
+	for _, c := range cands {
+		if _, err := t.tx.Exec(`INSERT INTO change_candidates (change_id, component, build_id, image, digest, scan) VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT (change_id, component) DO UPDATE SET build_id = excluded.build_id, image = excluded.image, digest = excluded.digest, scan = excluded.scan`,
+			n, c.Component, c.BuildID, c.Image, c.Digest, c.Scan); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ChangePolicy is the change policy as the console last sent it: ok is
+// false when it never has.
+func (s *Store) ChangePolicy() (policyJSON string, ok bool, err error) {
+	err = s.db.QueryRow(`SELECT policy_json FROM change_policy WHERE one = 1`).Scan(&policyJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return policyJSON, err == nil, err
+}
+
+// PutChangePolicy replaces the change policy.
+func (s *Store) PutChangePolicy(version int, contentHash, policyJSON string, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO change_policy (one, version, content_hash, policy_json, updated_at) VALUES (1, ?, ?, ?, ?)
+		ON CONFLICT (one) DO UPDATE SET version = excluded.version, content_hash = excluded.content_hash, policy_json = excluded.policy_json, updated_at = excluded.updated_at`,
+		version, contentHash, policyJSON, fmtTime(at))
+	return err
+}

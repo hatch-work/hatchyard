@@ -11,10 +11,12 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 )
 
@@ -232,4 +234,77 @@ func (g *Gateway) VisibleTools(key Key) []Tool {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// KeyChangePatch changes how a key's changes are decided (PATCH
+// /api/keys/{name}); a field left out stays as it is.
+type KeyChangePatch struct {
+	// Owner is the console account that made the key; "" for none.
+	Owner *string `json:"owner"`
+	// ChangeMode is model.ChangeModeAdmin or model.ChangeModeRequest.
+	ChangeMode *string `json:"change_mode"`
+	// ChangeApps are the apps an admin-mode key has free rein on; empty
+	// for all.
+	ChangeApps *[]string `json:"change_apps"`
+	// ChangeApproverSet is model.ChangeApproversAny or
+	// model.ChangeApproversAdmins.
+	ChangeApproverSet *string `json:"change_approver_set"`
+	// MayApprove lets an admin's key approve others' changes.
+	MayApprove *bool `json:"may_approve"`
+}
+
+// SetKeyChange changes how an active key's changes are decided.
+func (g *Gateway) SetKeyChange(ctx context.Context, name string, p KeyChangePatch) (Key, error) {
+	if name == AgentKeyName {
+		return Key{}, refuse(http.StatusBadRequest, "%s is the box's agent key; it asks for no changes", AgentKeyName)
+	}
+	k, err := g.store.ActiveKey(name)
+	if errors.Is(err, store.ErrNotFound) {
+		return Key{}, refuse(http.StatusNotFound, "there is no active key named %.80q", name)
+	}
+	if err != nil {
+		return Key{}, asServerError("the key could not be read", err)
+	}
+	c := store.KeyChange{Owner: k.Owner, Mode: k.ChangeMode, Apps: k.ChangeApps, ApproverSet: k.ChangeApproverSet, MayApprove: k.MayApprove}
+	if p.Owner != nil {
+		if *p.Owner != "" && !memberSubRe.MatchString(*p.Owner) {
+			return Key{}, refuse(http.StatusBadRequest, "owner must be a console account id, or empty for none")
+		}
+		c.Owner = *p.Owner
+	}
+	if p.ChangeMode != nil {
+		if *p.ChangeMode != model.ChangeModeAdmin && *p.ChangeMode != model.ChangeModeRequest {
+			return Key{}, refuse(http.StatusBadRequest, "change_mode must be %s or %s", model.ChangeModeAdmin, model.ChangeModeRequest)
+		}
+		c.Mode = *p.ChangeMode
+	}
+	if p.ChangeApps != nil {
+		apps := *p.ChangeApps
+		if len(apps) > model.MaxChangeApps {
+			return Key{}, refuse(http.StatusBadRequest, "change_apps may list at most %d apps", model.MaxChangeApps)
+		}
+		for i, a := range apps {
+			if CheckAppName(a) != nil || slices.Contains(apps[:i], a) {
+				return Key{}, refuse(http.StatusBadRequest, "change_apps must be different app names")
+			}
+		}
+		c.Apps = apps
+	}
+	if p.ChangeApproverSet != nil {
+		if *p.ChangeApproverSet != model.ChangeApproversAny && *p.ChangeApproverSet != model.ChangeApproversAdmins {
+			return Key{}, refuse(http.StatusBadRequest, "change_approver_set must be %s or %s", model.ChangeApproversAny, model.ChangeApproversAdmins)
+		}
+		c.ApproverSet = *p.ChangeApproverSet
+	}
+	if p.MayApprove != nil {
+		c.MayApprove = *p.MayApprove
+	}
+	out, err := g.store.SetKeyChange(name, c)
+	if errors.Is(err, store.ErrNotFound) {
+		return Key{}, refuse(http.StatusNotFound, "there is no active key named %.80q", name)
+	}
+	if err != nil {
+		return Key{}, asServerError("the key could not be changed", err)
+	}
+	return out, nil
 }

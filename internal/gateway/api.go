@@ -62,6 +62,7 @@ func (g *Gateway) newAPI() http.Handler {
 	g.registerEnvRoutes(mux)
 	g.registerTemplateRoutes(mux)
 	g.registerBackupAPI(mux)
+	g.registerChangeRoutes(mux)
 	// Operator keys only: not observer routes.
 	mux.HandleFunc("GET /api/health/problems", g.apiProblems)
 	mux.HandleFunc("GET /api/logs/recent", g.apiRecentLogs)
@@ -95,6 +96,7 @@ var observerRoutes = map[string]bool{
 	"GET /api/bundles":      true,
 	"GET /api/install":      true,
 	"GET /api/incidents":    true,
+	"GET /api/changes":      true,
 }
 
 // observerAppReads are the reads of one app an observer key may make, by
@@ -105,13 +107,16 @@ var observerRoutes = map[string]bool{
 var observerAppReads = []string{"/traffic", "/health", "/env", "/env/versions"}
 
 // observerAllowed says an observer key may make r: one of observerRoutes,
-// or one of observerAppReads.
+// one of observerAppReads, or a read of one change.
 func observerAllowed(r *http.Request) bool {
 	if observerRoutes[r.Method+" "+r.URL.Path] || signinBundleRead(r) {
 		return true
 	}
 	if r.Method != http.MethodGet {
 		return false
+	}
+	if changeNumberPath.MatchString(r.URL.Path) {
+		return true
 	}
 	rest, ok := strings.CutPrefix(r.URL.Path, "/api/apps/")
 	if !ok {

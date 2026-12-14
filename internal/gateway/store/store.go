@@ -120,15 +120,16 @@ func (s *Store) InsertKey(name, hash string, grants []string) (model.Key, error)
 	}
 	id, _ := res.LastInsertId()
 	t, _ := time.Parse(timeLayout, created)
-	return model.Key{ID: id, Name: name, Grants: grants, CreatedAt: t}, nil
+	return model.Key{ID: id, Name: name, Grants: grants, CreatedAt: t, ChangeMode: model.ChangeModeAdmin, ChangeApproverSet: model.ChangeApproversAny}, nil
 }
 
 func scanKey(row interface{ Scan(...any) error }) (model.Key, error) {
 	var k model.Key
 	var grants, created string
 	var lastUsed, expires sql.NullString
-	var revoked int
-	if err := row.Scan(&k.ID, &k.Name, &grants, &created, &lastUsed, &revoked, &expires); err != nil {
+	var revoked, mayApprove int
+	var apps string
+	if err := row.Scan(&k.ID, &k.Name, &grants, &created, &lastUsed, &revoked, &expires, &k.Owner, &k.ChangeMode, &apps, &k.ChangeApproverSet, &mayApprove); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return k, ErrNotFound
 		}
@@ -141,10 +142,53 @@ func scanKey(row interface{ Scan(...any) error }) (model.Key, error) {
 	k.LastUsedAt = parseTime(lastUsed)
 	k.Revoked = revoked == 1
 	k.ExpiresAt = parseTime(expires)
+	if err := json.Unmarshal([]byte(apps), &k.ChangeApps); err != nil {
+		return k, fmt.Errorf("key %q change apps: %w", k.Name, err)
+	}
+	if len(k.ChangeApps) == 0 {
+		k.ChangeApps = nil
+	}
+	k.MayApprove = mayApprove == 1
 	return k, nil
 }
 
-const keyColumns = `id, name, grants, created_at, last_used_at, revoked, expires_at`
+const keyColumns = `id, name, grants, created_at, last_used_at, revoked, expires_at, owner, change_mode, change_apps_json, change_approver_set, may_approve`
+
+// KeyChange is how an active key's changes are decided (model.Key).
+type KeyChange struct {
+	Owner       string
+	Mode        string
+	Apps        []string
+	ApproverSet string
+	MayApprove  bool
+}
+
+// SetKeyChange sets how an active key's changes are decided, and returns
+// the key.
+func (s *Store) SetKeyChange(name string, c KeyChange) (model.Key, error) {
+	if c.Apps == nil {
+		c.Apps = []string{}
+	}
+	apps, _ := json.Marshal(c.Apps)
+	may := 0
+	if c.MayApprove {
+		may = 1
+	}
+	res, err := s.db.Exec(`UPDATE keys SET owner = ?, change_mode = ?, change_apps_json = ?, change_approver_set = ?, may_approve = ? WHERE name = ? AND revoked = 0`,
+		c.Owner, c.Mode, string(apps), c.ApproverSet, may, name)
+	if err != nil {
+		return model.Key{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return model.Key{}, ErrNotFound
+	}
+	return s.ActiveKey(name)
+}
+
+// ActiveKey is the key with name that is not revoked.
+func (s *Store) ActiveKey(name string) (model.Key, error) {
+	return scanKey(s.db.QueryRow(`SELECT `+keyColumns+` FROM keys WHERE name = ? AND revoked = 0`, name))
+}
 
 // KeyByHash finds a key by the hash of its plain value, revoked or not.
 func (s *Store) KeyByHash(hash string) (model.Key, error) {

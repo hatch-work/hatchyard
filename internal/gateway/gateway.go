@@ -210,6 +210,8 @@ type Gateway struct {
 	env envRuntime
 	// The uptime probe of apps' addresses (probe.go).
 	probe probeState
+	// The change queue (changes.go).
+	chg changeState
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.
@@ -249,6 +251,7 @@ func New(s *store.Store, opts Options) (*Gateway, error) {
 	g := &Gateway{store: s, secrets: opts.Secrets, opts: opts, bundles: map[string]Bundle{}, tools: map[string]Tool{}, executors: map[string]Executor{}, tokenHTTP: opts.TokenHTTP}
 	g.executors["http"] = HTTPExecutor{}
 	g.health.init()
+	g.chg.init()
 	if err := g.initInstalls(); err != nil {
 		return nil, err
 	}
