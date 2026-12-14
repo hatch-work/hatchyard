@@ -1,8 +1,11 @@
 package console
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"strconv"
+	"sync"
 )
 
 // The first gateway release each console feature needs. Each is a
@@ -60,8 +63,21 @@ const (
 )
 
 // networkStatus is whether in's server release has the private network:
-// the one check, which networkReady and the member drop sweep read.
-func (s *Server) networkStatus(in *Install) int {
+// the one check, which networkReady and the member drop sweep read. In a
+// request (trace gives its context a netMemo) each server is read once.
+func (s *Server) networkStatus(ctx context.Context, in *Install) int {
+	memo := netMemoOf(ctx)
+	key := netMemoKeyOf(in)
+	if v, ok := memo.get(key); ok {
+		return v
+	}
+	v := s.networkStatusNow(in)
+	memo.put(key, v)
+	return v
+}
+
+// networkStatusNow is networkStatus read now.
+func (s *Server) networkStatusNow(in *Install) int {
 	v := s.gatewayVersionOf(in)
 	switch {
 	case v == "":
@@ -75,18 +91,66 @@ func (s *Server) networkStatus(in *Install) int {
 	return networkOld
 }
 
+// netMemo is one request's networkStatus answers, by server as
+// gatewayVersionOf reads it (team, install id and address): a page asks
+// for several (navigation, switcher, list, cards) and reads each once.
+// A nil netMemo keeps nothing (a sweep reads afresh each time).
+type netMemo struct {
+	mu sync.Mutex
+	m  map[string]int
+}
+
+func netMemoKeyOf(in *Install) string {
+	return strconv.FormatInt(in.TeamID, 10) + " " + in.InstallID + " " + in.URL
+}
+
+type netMemoKey struct{}
+
+// withNetMemo gives ctx, a request's, a new netMemo.
+func withNetMemo(ctx context.Context) context.Context {
+	return context.WithValue(ctx, netMemoKey{}, &netMemo{})
+}
+
+// netMemoOf is the memo of the request ctx belongs to, nil outside one.
+func netMemoOf(ctx context.Context) *netMemo {
+	m, _ := ctx.Value(netMemoKey{}).(*netMemo)
+	return m
+}
+
+func (m *netMemo) get(key string) (int, bool) {
+	if m == nil {
+		return 0, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.m[key]
+	return v, ok
+}
+
+func (m *netMemo) put(key string, v int) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.m == nil {
+		m.m = map[string]int{}
+	}
+	m.m[key] = v
+}
+
 // networkReady is the private network's gate: in's server runs
 // minNetworkGatewayVersion or later. Below it, or when its release is not
 // known, nothing of the network shows and nothing calls it: no Team
 // switch, tab, header line, badge or reach choice (an app already private
 // stays so, locked), its routes answer 404, and no read, reconcile or
 // revoke goes to it.
-func (s *Server) networkReady(in *Install) bool {
-	return s.networkStatus(in) == networkReadyNow
+func (s *Server) networkReady(ctx context.Context, in *Install) bool {
+	return s.networkStatus(ctx, in) == networkReadyNow
 }
 
 // networkShown is networkReady and the console's copy of in's network
 // says on: what the sidebar, header, badge and switcher show by.
-func (s *Server) networkShown(in *Install) bool {
-	return s.networkReady(in) && s.store.networkOn(in.ID)
+func (s *Server) networkShown(ctx context.Context, in *Install) bool {
+	return s.networkReady(ctx, in) && s.store.networkOn(in.ID)
 }

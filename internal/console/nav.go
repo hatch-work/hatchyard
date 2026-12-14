@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"html/template"
 	"net/http"
 	"strings"
@@ -166,7 +167,7 @@ func (n navInfo) sectionRoot() crumb {
 
 // navFor works out the sidebar, top bar and header for a page about to be
 // drawn.
-func (s *Server) navFor(name string, p *page) navInfo {
+func (s *Server) navFor(ctx context.Context, name string, p *page) navInfo {
 	n := navInfo{Section: pageSections[name]}
 	if p.Hub != nil {
 		n.Section = p.Hub.Section
@@ -214,7 +215,7 @@ func (s *Server) navFor(name string, p *page) navInfo {
 			n.StackShort = short[current]
 			for _, in := range ins {
 				sub := sectionSubs[n.Section]
-				if n.Section == "network" && !s.networkShown(&in) {
+				if n.Section == "network" && !s.networkShown(ctx, &in) {
 					sub = "" // its network is off: its overview, not a page saying so
 				}
 				n.Switch = append(n.Switch, switchLink{Name: in.Name, Short: short[in.ID], Href: "/installs/" + in.ID + sub, Current: in.ID == current})
@@ -230,7 +231,7 @@ func (s *Server) navFor(name string, p *page) navInfo {
 		n.AppCount, n.AppCountKnown = s.workspaceAppCount(shown)
 		// The release check needs the row's address: load it whole.
 		full, err := s.store.Install(p.Account.TeamID, shown.ID)
-		if n.Network = err == nil && s.networkShown(&full); n.Network {
+		if n.Network = err == nil && s.networkShown(ctx, &full); n.Network {
 			n.VPN = s.vpnIndicatorFor(shown.ID, p.Account.ID)
 		}
 	}

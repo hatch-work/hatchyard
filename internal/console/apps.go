@@ -704,7 +704,7 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	}
 	// The list is drawn from the apps just read: search, filter and sort
 	// read nothing more.
-	p.List = s.appsListOf(in, apps, parseAppsQuery(r.URL.Query()), s.now(), s.workspaceBuildsCode(in.TeamID, in))
+	p.List = s.appsListOf(r.Context(), in, apps, parseAppsQuery(r.URL.Query()), s.now(), s.workspaceBuildsCode(in.TeamID, in))
 	p.List.CanDeploy = p.CanDeploy
 	s.render(w, http.StatusOK, "apps", p)
 }

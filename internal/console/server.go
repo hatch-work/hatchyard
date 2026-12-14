@@ -1203,7 +1203,7 @@ func (s *Server) trace(next http.Handler) http.Handler {
 		}
 		w.Header().Set("X-Trace-Id", id)
 		w.Header().Set(requestIDHeader, reqID)
-		ctx := withRequestID(obs.WithTrace(r.Context(), id), reqID)
+		ctx := withNetMemo(withRequestID(obs.WithTrace(r.Context(), id), reqID))
 		next.ServeHTTP(&logWriter{ResponseWriter: w, ctx: ctx}, r.WithContext(ctx))
 	})
 }
@@ -1814,7 +1814,11 @@ type page struct {
 // render executes a page into a buffer first, so a template error is a clean
 // 500 rather than half a page.
 func (s *Server) render(w http.ResponseWriter, status int, name string, p page) {
-	p.Nav = s.navFor(name, &p)
+	ctx := context.Background()
+	if lw, ok := w.(*logWriter); ok && lw.ctx != nil {
+		ctx = lw.ctx // the request's, with its netMemo
+	}
+	p.Nav = s.navFor(ctx, name, &p)
 	p.ContactEmail = s.contactEmail
 	if lw, ok := w.(*logWriter); ok && lw.view != nil {
 		p.ViewAs = lw.view

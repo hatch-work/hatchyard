@@ -249,7 +249,7 @@ func (c *netReads) drop(id string) {
 // says; cached says a read from the last netReadTTL will do.
 func (s *Server) readNetwork(ctx context.Context, in *Install, cached bool) (client.Network, error) {
 	now := s.now()
-	if !s.networkReady(in) {
+	if !s.networkReady(ctx, in) {
 		return client.Network{}, errNetworkTooOld
 	}
 	if cached {
@@ -546,7 +546,7 @@ func (s *Server) reconcileNetworks(ctx context.Context) {
 			return
 		}
 		key := strconv.FormatInt(ins[i].TeamID, 10) + " " + s.stackIdentity(ins[i])
-		if seen[key] || !s.networkReady(&ins[i]) {
+		if seen[key] || !s.networkReady(ctx, &ins[i]) {
 			continue
 		}
 		seen[key] = true
@@ -573,7 +573,7 @@ func networkRoutes(s *Server) []installRoute {
 	for i := range rs {
 		h := rs[i].h
 		rs[i].h = func(w http.ResponseWriter, r *http.Request, in *Install) {
-			if !s.networkReady(in) {
+			if !s.networkReady(r.Context(), in) {
 				s.notFound(w)
 				return
 			}
@@ -906,7 +906,7 @@ func (s *Server) vpnIndicatorFor(id string, account int64) *vpnIndicator {
 func (s *Server) networkMe(w http.ResponseWriter, r *http.Request, in *Install) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	if !s.networkShown(in) {
+	if !s.networkShown(r.Context(), in) {
 		w.Write([]byte(`{"on":false,"devices":0,"connected":false}` + "\n"))
 		return
 	}
@@ -1283,7 +1283,7 @@ func (s *Server) teamNetworkOf(r *http.Request, teamID int64) *teamNetworkView {
 		panic(err)
 	}
 	short := s.shortIDs(teamID, ins)
-	ins = slices.DeleteFunc(s.dedupeStacks(ins, stateOf(r).account.ID), func(in Install) bool { return !s.networkReady(&in) })
+	ins = slices.DeleteFunc(s.dedupeStacks(ins, stateOf(r).account.ID), func(in Install) bool { return !s.networkReady(r.Context(), &in) })
 	if len(ins) == 0 {
 		return nil
 	}
@@ -1340,7 +1340,7 @@ func (s *Server) revokeMemberVPNsAll(ctx context.Context, teamID, account int64)
 	var wg sync.WaitGroup
 	for i := range ins {
 		in := &ins[i]
-		if !s.networkReady(in) {
+		if !s.networkReady(ctx, in) {
 			continue // no network on its release: nothing to revoke
 		}
 		wg.Add(1)

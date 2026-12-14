@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"html"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"slices"
@@ -1594,7 +1595,7 @@ func TestNetworkVersionFromOwnTeam(t *testing.T) {
 	if err := f.e.store.recordCheckin(otherIn, minNetworkGatewayVersion, f.e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if f.e.srv.networkReady(ownIn(t, f)) {
+	if f.e.srv.networkReady(t.Context(), ownIn(t, f)) {
 		t.Error("another team's check-in made this team's server ready")
 	}
 	networkAt(t, f, "v8.9.9")
@@ -1602,11 +1603,11 @@ func TestNetworkVersionFromOwnTeam(t *testing.T) {
 	if err := f.e.store.recordCheckin(otherIn, minNetworkGatewayVersion, f.e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if f.e.srv.networkReady(ownIn(t, f)) {
+	if f.e.srv.networkReady(t.Context(), ownIn(t, f)) {
 		t.Error("another team's later check-in decided this team's release")
 	}
 	networkAt(t, f, minNetworkGatewayVersion)
-	if !f.e.srv.networkReady(ownIn(t, f)) {
+	if !f.e.srv.networkReady(t.Context(), ownIn(t, f)) {
 		t.Error("its own check-in at the minimum is not ready")
 	}
 }
@@ -1619,4 +1620,34 @@ func ownIn(t *testing.T, f *appTeam) *Install {
 		t.Fatal(err)
 	}
 	return &in
+}
+
+// In one request the release check reads each server once: a second ask
+// gives the first answer without a query; another request reads again.
+// Outside a request (a sweep) every ask reads.
+func TestNetworkStatusOncePerRequest(t *testing.T) {
+	f := netTeam(t)
+	f.e.srv.uncheckedGatewayVersion = ""
+	networkAt(t, f, minNetworkGatewayVersion)
+	req := withNetMemo(t.Context())
+	if !f.e.srv.networkReady(req, ownIn(t, f)) {
+		t.Fatal("not ready at the minimum")
+	}
+	networkAt(t, f, "v0.0.1")
+	if !f.e.srv.networkReady(req, ownIn(t, f)) {
+		t.Error("the same request read the release again")
+	}
+	if f.e.srv.networkReady(withNetMemo(t.Context()), ownIn(t, f)) {
+		t.Error("another request kept the first request's answer")
+	}
+	if f.e.srv.networkReady(t.Context(), ownIn(t, f)) {
+		t.Error("outside a request the answer was kept")
+	}
+	var got *netMemo
+	f.e.srv.trace(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = netMemoOf(r.Context())
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	if got == nil {
+		t.Error("a request has no memo")
+	}
 }

@@ -153,7 +153,7 @@ func (s *Server) reachWho(w http.ResponseWriter, r *http.Request, in *Install, c
 	}
 	if a.AllowMode == client.AllowTunnel {
 		switch {
-		case netLocked(s, in, a):
+		case netLocked(r.Context(), s, in, a):
 			private, networks = true, false
 		case r.PostForm.Get("private_shown") != "1":
 			private = !networks

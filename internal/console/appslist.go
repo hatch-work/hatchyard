@@ -7,6 +7,7 @@ package console
 // the apps the page already read: filtering makes no read of its own.
 
 import (
+	"context"
 	"html"
 	"html/template"
 	"net/url"
@@ -250,7 +251,7 @@ func (s *Server) lastBuildOf(a gateway.App, sn *stackSnap, now time.Time) string
 }
 
 // appsListOf draws the list of the shown apps for q.
-func (s *Server) appsListOf(in *Install, apps []gateway.App, q appsQuery, now time.Time, buildsCode bool) *appsList {
+func (s *Server) appsListOf(ctx context.Context, in *Install, apps []gateway.App, q appsQuery, now time.Time, buildsCode bool) *appsList {
 	base := "/installs/" + in.ID + "/apps"
 	shown := shownApps(apps)
 	tiles := make([]appTile, 0, len(shown))
@@ -269,7 +270,7 @@ func (s *Server) appsListOf(in *Install, apps []gateway.App, q appsQuery, now ti
 		}
 	}
 	rows := make([]listRow, 0, len(tiles))
-	netOn := s.networkShown(in)
+	netOn := s.networkShown(ctx, in)
 	for i, t := range tiles {
 		r := listRow{appTile: t, WorksWith: with[t.ID], NotInCatalog: shown[i].NotInCatalog, LastUsed: "Not used yet"}
 		if netOn && shown[i].AllowMode == client.AllowTunnel {

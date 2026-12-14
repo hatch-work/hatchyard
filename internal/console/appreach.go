@@ -75,7 +75,7 @@ func (s *Server) reachBoxOf(r *http.Request, in *Install, a gateway.App, ours bo
 	if b.NetChoice && !b.NetReady {
 		b.NetNone = netNoDevicesText
 	}
-	if b.NetLocked = netLocked(s, in, a); b.NetLocked {
+	if b.NetLocked = netLocked(r.Context(), s, in, a); b.NetLocked {
 		b.NetNone = netLockedText
 	}
 	for _, e := range a.AllowFrom {
@@ -106,7 +106,7 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 		return
 	}
 	switch action := r.PostForm.Get("action"); {
-	case netLocked(s, in, a) && (action == "mode" || action == "add" || action == "remove"):
+	case netLocked(r.Context(), s, in, a) && (action == "mode" || action == "add" || action == "remove"):
 		s.renderApp(w, r, in, c, a, http.StatusConflict, netLockedText+" Nothing was changed.", "")
 		return
 	}
@@ -165,8 +165,8 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 // netLocked says app a is reached only through the private network while
 // in's server release has none, or is not known: nothing may change how
 // it is reached until the server is updated.
-func netLocked(s *Server, in *Install, a gateway.App) bool {
-	return a.AllowMode == client.AllowTunnel && !s.networkReady(in)
+func netLocked(ctx context.Context, s *Server, in *Install, a gateway.App) bool {
+	return a.AllowMode == client.AllowTunnel && !s.networkReady(ctx, in)
 }
 
 // reachNetOf says whether the card offers Only through your network
@@ -176,10 +176,10 @@ func netLocked(s *Server, in *Install, a gateway.App) bool {
 // costs no gateway call.
 func (s *Server) reachNetOf(ctx context.Context, in *Install, a gateway.App) (choice, ready bool) {
 	private := a.AllowMode == client.AllowTunnel
-	if private && !s.networkReady(in) {
+	if private && !s.networkReady(ctx, in) {
 		return true, false // stays shown and chosen: never public by accident
 	}
-	if !s.networkReady(in) || !private && !s.store.networkOn(in.ID) {
+	if !s.networkReady(ctx, in) || !private && !s.store.networkOn(in.ID) {
 		return false, false
 	}
 	n, err := s.readNetwork(ctx, in, true)
