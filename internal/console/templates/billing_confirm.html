@@ -1,0 +1,15 @@
+{{define "content"}}{{with .BillingConfirm}}<section class="card card-narrow{{if .Danger}} card-danger{{end}}" aria-labelledby="h-confirm">
+<form method="post" action="{{.Action}}" class="form">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">{{range .Fields}}
+  <input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+  <h2 id="h-confirm">{{.Heading}}</h2>
+  <dl class="meta">{{range .Rows}}
+    <dt>{{.Name}}</dt><dd>{{.Value}}</dd>{{end}}
+  </dl>{{range .Lines}}
+  <p>{{.}}</p>{{end}}
+  <div class="btn-row">
+    <button type="submit"{{if .Danger}} class="btn-danger"{{end}}>{{.Button}}</button>
+    <a class="btn btn-secondary" href="/billing">Back to Billing</a>
+  </div>
+</form>
+</section>{{end}}{{end}}

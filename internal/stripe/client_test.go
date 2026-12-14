@@ -117,8 +117,27 @@ func posts(c *stripe.Client) map[string]func(ctx context.Context, key string) er
 			}, k)
 			return err
 		},
-		"CreatePortalSession": func(ctx context.Context, k string) error {
-			_, err := c.CreatePortalSession(ctx, stripe.PortalSessionParams{Customer: "cus_test123", ReturnURL: "https://console.example.com/billing"}, k)
+		"CreateCheckoutSession setup": func(ctx context.Context, k string) error {
+			_, err := c.CreateCheckoutSession(ctx, stripe.CheckoutSessionParams{
+				Mode: "setup", Customer: "cus_test123", Currency: "usd",
+				SuccessURL: "https://console.example.com/ok", CancelURL: "https://console.example.com/no",
+			}, k)
+			return err
+		},
+		"SetCustomerPaymentMethod": func(ctx context.Context, k string) error {
+			_, err := c.SetCustomerPaymentMethod(ctx, "cus_test123", "pm_test123", k)
+			return err
+		},
+		"SetSubscriptionPaymentMethod": func(ctx context.Context, k string) error {
+			_, err := c.SetSubscriptionPaymentMethod(ctx, "sub_test123", "pm_test123", k)
+			return err
+		},
+		"SetCancelAtPeriodEnd": func(ctx context.Context, k string) error {
+			_, err := c.SetCancelAtPeriodEnd(ctx, "sub_test123", true, k)
+			return err
+		},
+		"PayInvoice": func(ctx context.Context, k string) error {
+			_, err := c.PayInvoice(ctx, "in_test123", k)
 			return err
 		},
 		"ChangeSubscriptionPrice": func(ctx context.Context, k string) error {
@@ -395,7 +414,7 @@ func TestBillingEndToEnd(t *testing.T) {
 	sub, err := c.GetSubscription(ctx, string(got.Subscription))
 	if err != nil || sub.Status != "active" || string(sub.Customer) != cus.ID || len(sub.Items.Data) != 1 ||
 		sub.Items.Data[0].Price.LookupKey != "hatchyard_basic_month" || sub.Metadata["team"] != "team_test1" ||
-		sub.DefaultPaymentMethod == "" || sub.Items.Data[0].CurrentPeriodEnd == 0 {
+		sub.DefaultPaymentMethod.ID == "" || sub.Items.Data[0].CurrentPeriodEnd == 0 {
 		t.Fatalf("subscription = %+v, %v", sub, err)
 	}
 
@@ -404,14 +423,9 @@ func TestBillingEndToEnd(t *testing.T) {
 		t.Fatalf("plan change = %+v, %v", changed, err)
 	}
 	req = fake.Requests()[len(fake.Requests())-1]
-	if req.Form.Get("proration_behavior") != "always_invoice" || req.Form.Get("payment_behavior") != "pending_if_incomplete" ||
+	if req.Form.Get("proration_behavior") != "create_prorations" || req.Form.Get("payment_behavior") != "pending_if_incomplete" ||
 		req.Form.Get("items[0][id]") != sub.Items.Data[0].ID {
 		t.Fatalf("plan change sent %v", req.Form)
-	}
-
-	portal, err := c.CreatePortalSession(ctx, stripe.PortalSessionParams{Customer: cus.ID, ReturnURL: "https://console.example.com/billing"}, "portal-1")
-	if err != nil || portal.URL == "" || portal.ID == "" {
-		t.Fatalf("portal = %+v, %v", portal, err)
 	}
 
 	canceled, err := c.CancelSubscription(ctx, sub.ID, "cancel-"+sub.ID)

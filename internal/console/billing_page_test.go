@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -48,9 +49,23 @@ func (e *billingEnv) apiWorkspace(token string) map[string]any {
 	return jsonMap(e.t, rec)
 }
 
-// portalForms counts the forms on body that post to the portal.
-func portalForms(body string) int {
-	return strings.Count(body, `action="/billing/portal"`)
+// formsTo counts the forms on body that post to action.
+func formsTo(body, action string) int {
+	return strings.Count(body, `method="post" action="`+action+`"`)
+}
+
+// formKeyField finds a form key on a page.
+var formKeyField = regexp.MustCompile(`name="key" value="([0-9a-f]{32})"`)
+
+// keyOn is the form key on the page at path, as b sees it.
+func (e *billingEnv) keyOn(b *browser, path string) string {
+	e.t.Helper()
+	rec := b.do("GET", path, nil)
+	m := formKeyField.FindStringSubmatch(rec.Body.String())
+	if m == nil {
+		e.t.Fatalf("no form key on %s: %d %s", path, rec.Code, plainText(rec.Body.String()))
+	}
+	return m[1]
 }
 
 func TestBillingPageStates(t *testing.T) {
@@ -60,26 +75,25 @@ func TestBillingPageStates(t *testing.T) {
 		held   string
 		status string
 		line   string
-		// action is the first button's words; portal is whether it posts
-		// to the portal (else it links to Choose or Change plan).
-		action string
-		portal bool
-		next   bool
+		// The buttons: Choose or Change plan link to the plans, card and
+		// resume post, cancel links to Cancel plan.
+		choose, change, card, resume, cancel bool
+		next, ends                           bool
 	}{
-		{"active", func(s *billingSub) {}, "", "Running", "Your plan renews on 12 Jan 2027.", "Change plan", false, true},
+		{"active", func(s *billingSub) {}, "", "Running", "Your plan renews on 12 Jan 2027.", false, true, true, false, true, true, false},
 		{"cancel at period end", func(s *billingSub) { s.CancelAtPeriodEnd = true }, "", "Running",
-			"Your plan ends on 12 Jan 2027. Choose a plan to keep your workspace running after that.", "Choose a plan", true, false},
+			"Your plan ends on 12 Jan 2027 and is not renewed. Choose Keep my plan to have it renew as usual.", false, false, true, true, false, false, true},
 		{"past due", func(s *billingSub) { s.Status = subPastDue }, "", "Needs your input",
-			"Your last payment didn't go through. Update your card to keep your workspace running.", "Update card", true, false},
+			"Your last payment didn't go through. Update your card to keep your workspace running.", false, false, true, false, false, false, false},
 		{"unpaid in the grace period", func(s *billingSub) { s.Status = subUnpaid }, "", "Needs your input",
-			"Your last payment didn't go through. Update your card to keep your workspace running.", "Update card", true, false},
+			"Your last payment didn't go through. Update your card to keep your workspace running.", false, false, true, false, false, false, false},
 		{"unpaid, held", func(s *billingSub) { s.Status = subUnpaid }, holdUnpaid, "Stopped",
-			"Your workspace is stopped because the plan is unpaid. Your data is kept. Update your card to start it again.", "Update card", true, false},
+			"Your workspace is stopped because the plan is unpaid. Your data is kept. Update your card to start it again.", false, false, true, false, false, false, false},
 		// Canceled but not held yet: the apps still run (ruling I1).
 		{"canceled, not held", func(s *billingSub) { s.Status = subCanceled }, "", "Needs your input",
-			"Your plan has ended. Choose a plan to keep your workspace running.", "Choose a plan", false, false},
+			"Your plan has ended. Choose a plan to keep your workspace running.", true, false, false, false, false, false, false},
 		{"canceled, held", func(s *billingSub) { s.Status = subCanceled }, holdEnded, "Stopped",
-			"Your plan has ended, so your workspace's apps are stopped. Their data is kept. Choose a plan to start them again.", "Choose a plan", false, false},
+			"Your plan has ended, so your workspace's apps are stopped. Their data is kept. Choose a plan to start them again.", true, false, false, false, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newBillingEnv(t)
@@ -96,30 +110,35 @@ func TestBillingPageStates(t *testing.T) {
 			}
 			raw := rec.Body.String()
 			body := plainText(raw)
-			for _, want := range []string{"Billing", "Plus", "$490 a year", tc.status, tc.line, "Manage payment and invoices", tc.action} {
+			for _, want := range []string{"Billing", "Plus", "$490 a year", tc.status, tc.line, "Invoices", "No invoices yet."} {
 				if !strings.Contains(body, want) {
 					t.Errorf("the page lacks %q:\n%s", want, body)
 				}
 			}
-			if got := strings.Contains(raw, "<dt>Next payment</dt><dd>12 Jan 2027</dd>"); got != tc.next {
-				t.Errorf("next payment shown %t, want %t", got, tc.next)
+			for what, got := range map[string][2]bool{
+				// The card paying for a live plan (Checkout set it on the
+				// plan); an ended plan pays with nothing.
+				"the card":        {!tc.choose, strings.Contains(raw, "<dt>Card</dt><dd>Visa ending in 4242</dd>")},
+				"Choose a plan":   {tc.choose, strings.Contains(raw, `<a class="btn" href="/billing/plans">Choose a plan</a>`)},
+				"Change plan":     {tc.change, strings.Contains(raw, `<a class="btn" href="/billing/plans">Change plan</a>`)},
+				"Update card":     {tc.card, formsTo(raw, "/billing/card") == 1},
+				"Keep my plan":    {tc.resume, formsTo(raw, "/billing/resume") == 1},
+				"Cancel plan":     {tc.cancel, strings.Contains(raw, `href="/billing/cancel"`)},
+				"Next payment":    {tc.next, strings.Contains(raw, "<dt>Next payment</dt><dd>12 Jan 2027</dd>")},
+				"Ends on":         {tc.ends, strings.Contains(raw, "<dt>Ends on</dt><dd>12 Jan 2027</dd>")},
+				"card is primary": {tc.card && !tc.change && !tc.resume, strings.Contains(raw, `<button type="submit">Update card</button>`)},
+			} {
+				if got[0] != got[1] {
+					t.Errorf("%s shown %t, want %t", what, got[1], got[0])
+				}
 			}
-			wantPortal := 1
-			if tc.portal {
-				wantPortal = 2
-			}
-			if n := portalForms(raw); n != wantPortal {
-				t.Errorf("%d forms post to the portal, want %d", n, wantPortal)
-			}
-			if !tc.portal && !strings.Contains(raw, `href="/billing/plans"`) {
-				t.Error("no link to the plans")
-			}
-			for _, bad := range []string{"GB", "CPU", "memory", "droplet", "bundle", "failed", "past_due", "canceled", "unpaid ", "sleeping"} {
+			for _, bad := range []string{"GB", "CPU", "memory", "droplet", "bundle", "failed", "past_due", "canceled", "unpaid ",
+				"sleeping", "portal", "Portal", "Manage payment", "proration", "setup intent"} {
 				if strings.Contains(body, bad) {
 					t.Errorf("the page shows %q", bad)
 				}
 			}
-			if strings.Contains(withoutConsoleJS(raw), "<script") {
+			if strings.Contains(withoutConsoleJS(raw), "<script") || strings.Contains(raw, "js.stripe.com") {
 				t.Error("the page loads a script")
 			}
 			if tc.held == "" && (strings.Contains(body, "Stopped") || strings.Contains(body, "start your workspace again")) {
@@ -144,7 +163,7 @@ func TestBillingPageEnterpriseAndNoPlan(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(plainText(raw), "Your team is on Enterprise.") {
 		t.Fatalf("enterprise: %d %s", rec.Code, raw)
 	}
-	if strings.Contains(raw, "<button") && strings.Contains(raw, "/billing/") || strings.Contains(raw, "Change plan") {
+	if strings.Contains(raw, "<button") && strings.Contains(raw, "/billing/") || strings.Contains(raw, "Change plan") || strings.Contains(raw, "Invoices") {
 		t.Errorf("enterprise sees billing buttons:\n%s", raw)
 	}
 	if rec := e.admin().do("GET", "/billing/plans", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/billing" {
@@ -152,12 +171,12 @@ func TestBillingPageEnterpriseAndNoPlan(t *testing.T) {
 	}
 }
 
-func TestChangePlanSendsAlwaysInvoice(t *testing.T) {
+func TestSwitchPlanRequest(t *testing.T) {
 	e := newBillingEnv(t)
 	team, subID := e.subscribed("standard", intervalMonth)
 	before := e.sub(team)
 	b := e.admin()
-	oldPrice, invoice := e.subPriceAndInvoice(subID)
+	oldPrice, _ := e.subPriceAndInvoice(subID)
 
 	rec := b.do("GET", "/billing/plans", nil)
 	raw := rec.Body.String()
@@ -165,31 +184,69 @@ func TestChangePlanSendsAlwaysInvoice(t *testing.T) {
 		t.Fatalf("change plan page: %d %s", rec.Code, raw)
 	}
 	body := plainText(raw)
-	for _, want := range []string{changeTitle, changeIntro, "Current plan", "Change to Plus", "Billing"} {
+	for _, want := range []string{changeTitle, changeIntro, "Current plan", "Review the switch to Plus", "Billing"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("Change plan lacks %q", want)
 		}
 	}
-	if strings.Contains(raw, `action="/billing/checkout"`) || strings.Count(raw, `action="/billing/plan"`) != len(billingPlans) {
-		t.Errorf("Change plan forms do not post to /billing/plan:\n%s", raw)
+	// Change plan only leads to Switch plan: a GET, without the CSRF token.
+	if strings.Contains(raw, `action="/billing/checkout"`) || strings.Count(raw, `<form method="get" action="/billing/plan"`) != len(billingPlans) ||
+		strings.Contains(raw, `name="csrf"`) && strings.Contains(raw, `method="post" action="/billing/plan"`) {
+		t.Errorf("Change plan forms do not lead to Switch plan:\n%s", raw)
 	}
 	if strings.Count(body, "Current plan") != 1 {
 		t.Errorf("more than one current plan:\n%s", body)
 	}
 
-	// The same plan and interval: nothing to change.
+	// The same plan and interval: nothing to change, on the page and in a post.
+	if rec := b.do("GET", "/billing/plan?plan=standard&interval=month", nil); rec.Code != http.StatusBadRequest ||
+		!strings.Contains(plainText(rec.Body.String()), lineSamePlan) {
+		t.Errorf("same plan page: %d %s", rec.Code, plainText(rec.Body.String()))
+	}
 	tok := b.csrf("/billing/plans")
-	if rec := b.do("POST", "/billing/plan", url.Values{"csrf": {tok}, "plan": {"standard"}, "interval": {intervalMonth}}); rec.Code != http.StatusBadRequest ||
+	if rec := b.do("POST", "/billing/plan", url.Values{"csrf": {tok}, "plan": {"standard"}, "interval": {intervalMonth}, "key": {formKey()}}); rec.Code != http.StatusBadRequest ||
 		!strings.Contains(plainText(rec.Body.String()), lineSamePlan) {
 		t.Errorf("same plan: %d %s", rec.Code, rec.Body.String())
 	}
 	if n := len(e.stripeCalls("POST", "/v1/subscriptions/")); n != 0 {
 		t.Fatalf("%d subscription updates for the same plan", n)
 	}
+	// Unknown plans and intervals are refused.
+	for _, q := range []string{"plan=gold&interval=month", "plan=plus&interval=week", ""} {
+		if rec := b.do("GET", "/billing/plan?"+q, nil); rec.Code != http.StatusBadRequest {
+			t.Errorf("GET /billing/plan?%s: %d", q, rec.Code)
+		}
+	}
 
-	rec = b.do("POST", "/billing/plan", url.Values{"csrf": {tok}, "plan": {"plus"}, "interval": {intervalYear}})
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/billing?changed=1" {
-		t.Fatalf("change: %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	// Switch plan says the new price and when it applies, before anything
+	// changes.
+	page := b.do("GET", "/billing/plan?plan=plus&interval=year", nil)
+	text := plainText(page.Body.String())
+	for _, want := range []string{switchTitle, "Standard, $19 a month", "Plus, $490 a year", "Plus, paid yearly, starts today.",
+		"The first year, $490, is charged now for the difference", "Your plan then renews on", switchFailedNote, "Switch to Plus, yearly", "Back to Billing"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("Switch plan lacks %q:\n%s", want, text)
+		}
+	}
+	if n := len(e.stripeCalls("POST", "/v1/subscriptions/")); n != 0 {
+		t.Fatal("Switch plan changed the plan before it was confirmed")
+	}
+	key := formKeyField.FindStringSubmatch(page.Body.String())[1]
+	form := url.Values{"csrf": {tok}, "plan": {"plus"}, "interval": {intervalYear}, "key": {key}}
+	// A post without its key is refused before Stripe is asked.
+	noKey := url.Values{"csrf": {tok}, "plan": {"plus"}, "interval": {intervalYear}, "key": {"not-a-key"}}
+	if rec := b.do("POST", "/billing/plan", noKey); rec.Code != http.StatusBadRequest {
+		t.Errorf("no key: %d", rec.Code)
+	}
+	wantLoc := "/billing?done=plan&interval=year&plan=plus"
+	// A double click: the second post finds Stripe on the new plan already,
+	// while the stored copy is not yet, so it sends nothing and says
+	// Updating.
+	for i := 0; i < 2; i++ {
+		rec = b.do("POST", "/billing/plan", form)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != wantLoc {
+			t.Fatalf("change %d: %d %q %s", i, rec.Code, rec.Header().Get("Location"), rec.Body.String())
+		}
 	}
 	calls := e.stripeCalls("POST", "/v1/subscriptions/"+subID)
 	if len(calls) != 1 {
@@ -197,26 +254,73 @@ func TestChangePlanSendsAlwaysInvoice(t *testing.T) {
 	}
 	price := e.prices[lookupKey("plus", intervalYear)]
 	f := calls[0].Form
-	if f.Get("proration_behavior") != "always_invoice" || f.Get("payment_behavior") != "pending_if_incomplete" ||
-		f.Get("items[0][price]") != price || f.Get("items[0][id]") == "" {
+	if f.Get("proration_behavior") != "create_prorations" || f.Get("payment_behavior") != "pending_if_incomplete" ||
+		f.Get("items[0][price]") != price || f.Get("items[0][id]") == "" || len(f) != 4 {
 		t.Errorf("update form %v", f)
 	}
-	if want := subID + ":" + oldPrice + ":" + price + ":" + invoice; calls[0].IdempotencyKey != want {
-		t.Errorf("Idempotency-Key %q, want %q", calls[0].IdempotencyKey, want)
+	want := "plan:" + subID + ":" + oldPrice + ":" + price + ":" + key
+	for _, c := range calls {
+		if c.IdempotencyKey != want {
+			t.Errorf("Idempotency-Key %q, want %q", c.IdempotencyKey, want)
+		}
 	}
 	if len(e.stripeCalls("GET", "/v1/subscriptions/"+subID)) == 0 {
 		t.Error("the subscription was not read again before the change")
 	}
-	// Nothing is written until Stripe's events say so.
+	// Nothing is written until Stripe's events say so: Updating.
 	if got := e.sub(team); got.Plan != "standard" || got.Interval != intervalMonth || got.StripeUpdated != before.StripeUpdated {
 		t.Errorf("the change was written locally: %+v", got)
 	}
-	if body := plainText(b.do("GET", "/billing?changed=1", nil).Body.String()); !strings.Contains(body, lineChangePending) ||
-		!strings.Contains(body, "Standard") {
+	if body := plainText(b.do("GET", wantLoc, nil).Body.String()); !strings.Contains(body, lineChangePending) ||
+		!strings.Contains(body, noticeUpdating) || !strings.Contains(body, "Standard") {
 		t.Errorf("after the change:\n%s", body)
 	}
-	if body := plainText(b.do("GET", "/billing", nil).Body.String()); strings.Contains(body, lineChangePending) {
-		t.Error("the change notice shows without ?changed=1")
+	e.subEvent("evt_switched", "customer.subscription.updated", subID, e.clock.Now())
+	if body := plainText(b.do("GET", wantLoc, nil).Body.String()); !strings.Contains(body, "Your plan is now Plus, paid yearly.") ||
+		strings.Contains(body, noticeUpdating) {
+		t.Errorf("after the event:\n%s", body)
+	}
+	if body := plainText(b.do("GET", "/billing", nil).Body.String()); strings.Contains(body, noticeUpdating) || strings.Contains(body, "Your plan is now") {
+		t.Error("the change notice shows without ?done=plan")
+	}
+	var n int
+	if err := e.store.db.QueryRow(`SELECT count(*) FROM audit WHERE action = 'billing_plan_change'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d plan change audits, %v", n, err)
+	}
+}
+
+func TestSwitchLines(t *testing.T) {
+	now := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	cur := billingSub{Plan: "standard", Interval: intervalMonth, PeriodEnd: periodEnd}
+	plus, _ := planByID("plus")
+	standard, _ := planByID("standard")
+	for _, tc := range []struct {
+		name     string
+		cur      billingSub
+		plan     billingPlan
+		interval string
+		want     []string
+	}{
+		{"up, same interval", cur, plus, intervalMonth, []string{
+			"Plus starts now. The difference for the rest of this period is charged on your next invoice, on 12 Jan 2027.", "After that you pay $49 a month."}},
+		{"down, same interval", billingSub{Plan: "plus", Interval: intervalYear, PeriodEnd: periodEnd}, standard, intervalYear, []string{
+			"Standard starts now. The unused part of what you paid for Plus is credited on your next invoice, on 12 Jan 2027.", "After that you pay $190 a year."}},
+		{"to yearly", cur, standard, intervalYear, []string{
+			"Standard, paid yearly, starts today. The first year, $190, is charged now for the difference: less a credit for the unused part of your current plan. Any credit left over is used for your next invoices.",
+			"Your plan then renews on 20 Dec 2027.", switchFailedNote}},
+		{"to monthly", billingSub{Plan: "plus", Interval: intervalYear, PeriodEnd: periodEnd}, plus, intervalMonth, []string{
+			"Plus, paid monthly, starts today. The first month, $49, is charged now for the difference: less a credit for the unused part of your current plan. Any credit left over is used for your next invoices.",
+			"Your plan then renews on 20 Jan 2027.", switchFailedNote}},
+	} {
+		got := switchLines(tc.cur, tc.plan, tc.interval, now)
+		if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
+		}
+		for _, bad := range []string{"prorat", "Proration", "subscription", "invoice item"} {
+			if strings.Contains(strings.Join(got, " "), bad) {
+				t.Errorf("%s says %q", tc.name, bad)
+			}
+		}
 	}
 }
 
@@ -231,8 +335,9 @@ func (e *billingEnv) subPriceAndInvoice(subID string) (price, invoice string) {
 	return sub.Items.Data[0].Price.ID, string(sub.LatestInvoice)
 }
 
-// A to B, back to A and to B again before any sync: every switch reaches
-// Stripe as its own request and is made (ruling I2).
+// A to B, back to A and to B again before any sync: every switch is its
+// own visit to Switch plan, so it reaches Stripe as its own request and is
+// made (ruling I2), even though a same-interval switch makes no invoice.
 func TestChangePlanBackAndForthBeforeSync(t *testing.T) {
 	e := newBillingEnv(t)
 	team, subID := e.subscribed("standard", intervalMonth)
@@ -241,8 +346,14 @@ func TestChangePlanBackAndForthBeforeSync(t *testing.T) {
 	tok := b.csrf("/billing/plans")
 	keys := map[string]bool{}
 	for i, plan := range []string{"plus", "standard", "plus"} {
-		rec := b.do("POST", "/billing/plan", url.Values{"csrf": {tok}, "plan": {plan}, "interval": {intervalMonth}})
-		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/billing?changed=1" {
+		// The stored copy still says Standard, so Switch plan to Standard
+		// is "no change" there; the post goes by Stripe's word.
+		key := formKey()
+		if i != 1 {
+			key = e.keyOn(b, "/billing/plan?plan="+plan+"&interval=month")
+		}
+		rec := b.do("POST", "/billing/plan", url.Values{"csrf": {tok}, "plan": {plan}, "interval": {intervalMonth}, "key": {key}})
+		if rec.Code != http.StatusSeeOther || !strings.HasPrefix(rec.Header().Get("Location"), "/billing?done=plan") {
 			t.Fatalf("switch %d to %s: %d %s", i, plan, rec.Code, rec.Body.String())
 		}
 		if got, _ := e.subPriceAndInvoice(subID); got != e.prices[lookupKey(plan, intervalMonth)] {
@@ -258,13 +369,23 @@ func TestChangePlanBackAndForthBeforeSync(t *testing.T) {
 		t.Errorf("idempotency keys reused: %v", keys)
 	}
 	// Stripe is on Plus now while the stored copy still says Standard:
-	// Plus is the same plan, Standard is a change.
+	// Plus is no change by Stripe's word, so nothing is sent, and Billing
+	// says Updating until the event lands.
 	if got := e.sub(team); got.Plan != before.Plan || got.StripeUpdated != before.StripeUpdated {
 		t.Fatalf("written locally: %+v", got)
 	}
-	if rec := b.do("POST", "/billing/plan", url.Values{"csrf": {tok}, "plan": {"plus"}, "interval": {intervalMonth}}); rec.Code != http.StatusBadRequest ||
-		!strings.Contains(plainText(rec.Body.String()), lineSamePlan) {
-		t.Errorf("same as Stripe's plan: %d", rec.Code)
+	plus := url.Values{"csrf": {tok}, "plan": {"plus"}, "interval": {intervalMonth}, "key": {formKey()}}
+	if rec := b.do("POST", "/billing/plan", plus); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/billing?done=plan&interval=month&plan=plus" {
+		t.Errorf("same as Stripe's plan: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if n := len(e.stripeCalls("POST", "/v1/subscriptions/"+subID)); n != 3 {
+		t.Errorf("%d updates; a switch to Stripe's own plan was sent", n)
+	}
+	// Once the stored copy says Plus too, it is refused as no change.
+	e.subEvent("evt_on_plus", "customer.subscription.updated", subID, e.clock.Now())
+	plus.Set("key", formKey())
+	if rec := b.do("POST", "/billing/plan", plus); rec.Code != http.StatusBadRequest || !strings.Contains(plainText(rec.Body.String()), lineSamePlan) {
+		t.Errorf("same plan after the sync: %d", rec.Code)
 	}
 }
 
@@ -274,7 +395,7 @@ func TestChangePlanRefusedWhilePastDue(t *testing.T) {
 	b := e.admin()
 	tok := b.csrf("/account")
 	change := func() *http.Response {
-		rec := b.do("POST", "/billing/plan", url.Values{"csrf": {tok}, "plan": {"plus"}, "interval": {intervalMonth}})
+		rec := b.do("POST", "/billing/plan", url.Values{"csrf": {tok}, "plan": {"plus"}, "interval": {intervalMonth}, "key": {formKey()}})
 		return rec.Result()
 	}
 	// Stripe says past_due while the stored copy still says active: the
@@ -286,7 +407,7 @@ func TestChangePlanRefusedWhilePastDue(t *testing.T) {
 	// Stored past_due: refused before Stripe is asked.
 	e.setSub(team, func(s *billingSub) { s.Status = subPastDue })
 	reads := len(e.stripeCalls("GET", "/v1/subscriptions/"))
-	rec := b.do("POST", "/billing/plan", url.Values{"csrf": {tok}, "plan": {"plus"}, "interval": {intervalMonth}})
+	rec := b.do("POST", "/billing/plan", url.Values{"csrf": {tok}, "plan": {"plus"}, "interval": {intervalMonth}, "key": {formKey()}})
 	if rec.Code != http.StatusConflict || !strings.Contains(plainText(rec.Body.String()), lineUpdateCardFirst) {
 		t.Fatalf("stored past_due: %d %s", rec.Code, rec.Body.String())
 	}
@@ -296,64 +417,51 @@ func TestChangePlanRefusedWhilePastDue(t *testing.T) {
 	if n := len(e.stripeCalls("POST", "/v1/subscriptions/")); n != 0 {
 		t.Errorf("%d subscription updates while past_due", n)
 	}
-	// The plans page sends a past_due team to Billing (Update card).
-	if rec := b.do("GET", "/billing/plans", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/billing" {
-		t.Errorf("plans while past_due: %d %q", rec.Code, rec.Header().Get("Location"))
+	// The plans page and Switch plan send a past_due team to Billing
+	// (Update card).
+	for _, p := range []string{"/billing/plans", "/billing/plan?plan=plus&interval=month"} {
+		if rec := b.do("GET", p, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/billing" {
+			t.Errorf("%s while past_due: %d %q", p, rec.Code, rec.Header().Get("Location"))
+		}
 	}
 }
 
-func TestPortalReturnURLFromPublicURL(t *testing.T) {
+// The customer portal is gone: its route is the console's 404, and no
+// billing page links to or mentions it.
+func TestPortalGone(t *testing.T) {
 	e := newBillingEnv(t)
 	e.subscribed("standard", intervalMonth)
 	b := e.admin()
-	b.header.Set("X-Forwarded-Host", "evil.example.test")
-	b.header.Set("X-Forwarded-Proto", "http")
-	b.header.Set("Forwarded", "host=evil.example.test")
 	tok := b.csrf("/billing")
-	for i := 0; i < 2; i++ {
-		rec := b.do("POST", "/billing/portal", url.Values{"csrf": {tok}})
-		if rec.Code != http.StatusSeeOther || !strings.HasPrefix(rec.Header().Get("Location"), e.stripe.URL+"/portal/") {
-			t.Fatalf("portal: %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	rec := b.do("POST", "/billing/portal", url.Values{"csrf": {tok}})
+	if rec.Code != http.StatusNotFound || !strings.Contains(plainText(rec.Body.String()), "Page not found") {
+		t.Errorf("POST /billing/portal: %d", rec.Code)
+	}
+	for _, p := range []string{"/billing", "/billing/plans", "/billing/plan?plan=plus&interval=year", "/billing/cancel"} {
+		raw := b.do("GET", p, nil).Body.String()
+		if strings.Contains(strings.ToLower(raw), "portal") || strings.Contains(raw, "billing.stripe.com") || strings.Contains(raw, "Manage payment") {
+			t.Errorf("%s mentions the portal", p)
 		}
 	}
-	calls := e.stripeCalls("POST", "/v1/billing_portal/sessions")
-	if len(calls) != 2 {
-		t.Fatalf("portal sessions: %+v", calls)
-	}
-	for _, c := range calls {
-		if got := c.Form.Get("return_url"); got != testPublicURL+"/billing" {
-			t.Errorf("return_url %q", got)
-		}
-		if !strings.HasPrefix(c.IdempotencyKey, "portal:") {
-			t.Errorf("Idempotency-Key %q", c.IdempotencyKey)
-		}
-	}
-	if calls[0].IdempotencyKey == calls[1].IdempotencyKey {
-		t.Error("two clicks share an idempotency key")
-	}
-	// A team that never paid has no customer: Choose a plan instead.
-	other, _ := e.signedInBrowser("other@example.test", "192.0.2.199")
-	rec := other.do("POST", "/billing/portal", url.Values{"csrf": {other.csrf("/account")}})
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/billing/plans" {
-		t.Errorf("no customer: %d %q", rec.Code, rec.Header().Get("Location"))
+	if n := len(e.stripeCalls("POST", "/v1/billing_portal")); n != 0 {
+		t.Errorf("%d portal sessions", n)
 	}
 }
 
 func TestBillingFormsCSP(t *testing.T) {
 	e := newBillingEnv(t)
-	want := cspWith("https://checkout.stripe.com", "https://billing.stripe.com")
+	want := cspWith("https://checkout.stripe.com")
 	if rec := e.admin().do("GET", "/billing/plans", nil); rec.Header().Get("Content-Security-Policy") != want {
 		t.Errorf("Choose a plan CSP %q", rec.Header().Get("Content-Security-Policy"))
 	}
 	e.subscribed("standard", intervalMonth)
-	for _, p := range []string{"/billing", "/billing/plans"} {
+	for _, p := range []string{"/billing", "/billing/plans", "/billing/plan?plan=plus&interval=month", "/billing/cancel"} {
 		rec := e.admin().do("GET", p, nil)
 		if rec.Code != http.StatusOK || rec.Header().Get("Content-Security-Policy") != want {
 			t.Errorf("%s: %d CSP %q", p, rec.Code, rec.Header().Get("Content-Security-Policy"))
 		}
 	}
 }
-
 func TestWorkspaceAPIPlanStatus(t *testing.T) {
 	// The order of the checks, for every role.
 	for _, tc := range []struct {

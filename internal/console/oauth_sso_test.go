@@ -124,7 +124,7 @@ func TestSSOFindsTheSessionOnlyOnItsRoutes(t *testing.T) {
 			t.Errorf("HEAD %s: %d", path, rec.Code)
 		}
 	}
-	for _, path := range []string{"/account", "/", "/team", "/oauth/authorizex", "/signup/x", "/billing/", "/billing/returns", "/billing/checkout", "/billing/portal"} {
+	for _, path := range []string{"/account", "/", "/team", "/oauth/authorizex", "/signup/x", "/billing/", "/billing/returns", "/billing/checkout", "/billing/portal", "/billing/card"} {
 		if rec := askWith(h, "GET", path, sso); rec.Body.String() != "none" {
 			t.Errorf("GET %s found %q through the sso cookie", path, rec.Body.String())
 		}

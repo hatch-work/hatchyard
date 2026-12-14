@@ -1,6 +1,7 @@
 // Package stripe is a small Stripe REST client for the console's billing:
-// customers, Checkout Sessions, billing portal sessions, subscriptions,
-// prices by lookup key, payment intents and refunds, plus the webhook
+// customers and their cards, Checkout Sessions, setup intents,
+// subscriptions, invoices, prices by lookup key, payment intents and
+// refunds, plus the webhook
 // signature check. It is a port of Hatch's hand-rolled client, written
 // against the REST API with the standard library only, so the API version is
 // pinned here and moved on purpose.

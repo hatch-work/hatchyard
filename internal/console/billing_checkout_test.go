@@ -22,7 +22,7 @@ func TestChoosePlanPage(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 	csp := rec.Header().Get("Content-Security-Policy")
-	if !strings.Contains(csp, "form-action 'self' https://checkout.stripe.com https://billing.stripe.com") ||
+	if !strings.Contains(csp, "form-action 'self' https://checkout.stripe.com;") ||
 		!strings.Contains(csp, "script-src 'self';") {
 		t.Errorf("CSP %q", csp)
 	}

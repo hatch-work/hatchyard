@@ -12,13 +12,27 @@
     {{if .Price}}<dt>Price</dt><dd>{{.Price}}</dd>{{end}}
     <dt>Status</dt><dd>{{.Status}}</dd>
     {{if .NextPayment}}<dt>Next payment</dt><dd>{{.NextPayment}}</dd>{{end}}
+    {{if .EndsOn}}<dt>Ends on</dt><dd>{{.EndsOn}}</dd>{{end}}
+    {{if .Card}}<dt>Card</dt><dd>{{.Card}}</dd>{{end}}
   </dl>
   <div class="form">
   <div class="btn-row">
-    {{if .ActionPortal}}<form method="post" action="/billing/portal"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">{{.Action}}</button></form>
-    {{else}}<a class="btn" href="{{.ActionHref}}">{{.Action}}</a>
-    {{end}}<form method="post" action="/billing/portal"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Manage payment and invoices</button></form>
+    {{if .ChoosePlan}}<a class="btn" href="/billing/plans">Choose a plan</a>{{end}}
+    {{if .Resume}}<form method="post" action="/billing/resume"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="key" value="{{.Key}}"><button type="submit">{{.KeepLabel}}</button></form>{{end}}
+    {{if .ChangePlan}}<a class="btn" href="/billing/plans">Change plan</a>{{end}}
+    {{if .UpdateCard}}<form method="post" action="/billing/card"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="key" value="{{.Key}}"><button type="submit"{{if not .CardFirst}} class="secondary"{{end}}>{{.CardLabel}}</button></form>{{end}}
+    {{if .Cancel}}<a class="btn btn-danger-ghost" href="/billing/cancel">{{.CancelLabel}}</a>{{end}}
   </div>
-  <p class="help">Payments are handled by Stripe. Receipts and invoices come from Stripe by email.</p>
+  <p class="help">{{.Note}}</p>
   </div>
-</section>{{end}}{{end}}{{end}}
+</section>
+{{with .Invoices}}<section class="card" id="invoices" aria-labelledby="h-invoices">
+  <div class="card-head"><div><h2 id="h-invoices">Invoices</h2><p class="card-sub">Newest first. Each opens on Stripe in a new tab.</p></div></div>
+  {{if .Rows}}<div class="table-wrap"><table>
+    <tr><th>Date</th><th>Period</th><th class="num">Amount</th><th>Status</th><th>Invoice</th></tr>
+    {{range .Rows}}<tr><td>{{.Date}}</td><td>{{.Period}}</td><td class="num">{{.Amount}}</td><td><span class="pill pill-{{.Tone}}">{{.Status}}</span></td><td>{{if .View}}<a href="{{.View}}" target="_blank" rel="noopener noreferrer">View{{with .Number}}<span class="sr-only"> invoice {{.}}</span>{{end}}</a>{{end}}{{if and .View .PDF}} · {{end}}{{if .PDF}}<a href="{{.PDF}}" target="_blank" rel="noopener noreferrer">PDF{{with .Number}}<span class="sr-only"> of invoice {{.}}</span>{{end}}</a>{{end}}</td></tr>
+    {{end}}
+  </table></div>
+  {{else}}<p class="hint">{{.Message}}</p>{{end}}
+  {{if or .More .Newest}}<div class="btn-row">{{with .More}}<a class="btn btn-secondary" href="{{.}}">Load more</a>{{end}}{{with .Newest}}<a class="lnk" href="{{.}}">Newest invoices</a>{{end}}</div>{{end}}
+</section>{{end}}{{end}}{{end}}{{end}}

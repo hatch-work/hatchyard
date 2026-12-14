@@ -99,7 +99,7 @@ func TestBillingPagesAndMailsUseCustomerWords(t *testing.T) {
 		{"active", "Running", "Your plan renews on 12 Jan 2027.", func(s *billingSub) {}},
 		// Nothing stops the workspace at the period end until Task 9, so
 		// the line never says it stops.
-		{"cancel at period end", "Running", "Your plan ends on 12 Jan 2027. Choose a plan to keep your workspace running after that.",
+		{"cancel at period end", "Running", "Your plan ends on 12 Jan 2027 and is not renewed. Choose Keep my plan to have it renew as usual.",
 			func(s *billingSub) { s.CancelAtPeriodEnd = true }},
 		{"past due", "Needs your input", linePastDueAdmin, func(s *billingSub) { s.Status = subPastDue }},
 		{"unpaid", "Needs your input", linePastDueAdmin, func(s *billingSub) { s.Status = subUnpaid }},

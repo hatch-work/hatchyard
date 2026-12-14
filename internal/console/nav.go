@@ -90,6 +90,7 @@ var pageSections = map[string]string{
 	"install_new":       "",
 	"billing":           "billing",
 	"billing_plans":     "billing",
+	"billing_confirm":   "billing",
 	"domains":           "domains",
 	"domains_buy":       "domains",
 	"domain":            "domains",

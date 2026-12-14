@@ -81,7 +81,8 @@ func TestBillingNeedsOrdering(t *testing.T) {
 // calls. With billing off, every one is the catch-all's 404.
 var billingPaths = []struct{ method, path string }{
 	{"GET", "/billing"}, {"GET", "/billing/plans"}, {"POST", "/billing/checkout"}, {"GET", "/billing/return"},
-	{"POST", "/billing/plan"}, {"POST", "/billing/portal"}, {"POST", "/api/stripe/webhook"},
+	{"GET", "/billing/plan"}, {"POST", "/billing/plan"}, {"POST", "/billing/card"}, {"GET", "/billing/card/return"},
+	{"GET", "/billing/cancel"}, {"POST", "/billing/cancel"}, {"POST", "/billing/resume"}, {"POST", "/api/stripe/webhook"},
 }
 
 func TestBillingOffChangesNothing(t *testing.T) {

@@ -625,15 +625,20 @@ func newSweepWorldWithBilling(t *testing.T) *sweepWorld {
 		if pattern == "GET /billing/return" {
 			return "GET", "/billing/return?c=chk_first"
 		}
+		if pattern == "GET /billing/plan" {
+			return "GET", "/billing/plan?plan=plus&interval=year"
+		}
 		return fill(pattern)
 	}
 	w.public = map[string]int{"POST " + StripeWebhookPath: http.StatusBadRequest}
 	w.own = map[string]bool{
 		"GET /billing": true, "GET /billing/plans": true, "POST /billing/checkout": true,
-		"POST /billing/plan": true, "POST /billing/portal": true, "POST " + StripeWebhookPath: true,
+		"GET /billing/plan": true, "POST /billing/plan": true, "POST /billing/card": true, "GET /billing/card/return": true,
+		"GET /billing/cancel": true, "POST /billing/cancel": true, "POST /billing/resume": true, "POST " + StripeWebhookPath: true,
 	}
 	// The return page sends the first account on to its workspaces.
-	w.sendsOn = map[string]bool{"GET /billing/return": true, "GET /installs/{id}/stop": true, "GET /installs/{id}/start": true}
+	// The card return page carries a Stripe session the sweep has none of.
+	w.sendsOn = map[string]bool{"GET /billing/return": true, "GET /billing/card/return": true, "GET /installs/{id}/stop": true, "GET /installs/{id}/start": true}
 	w.firstTeam = func() string { return teamBillingRows(t, w.e.store.db, team) }
 	return w
 }

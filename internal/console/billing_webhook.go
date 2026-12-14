@@ -123,6 +123,10 @@ func (s *Server) handleEvent(ctx context.Context, ev *stripe.Event) error {
 			return nil
 		case cs.Mode == "subscription":
 			return s.applyCheckout(ctx, cs, ev.Created)
+		case cs.Mode == "setup":
+			// A new card, from Update card (billing_manage.go).
+			_, err := s.applyCardSetup(ctx, cs, 0)
+			return err
 		case cs.Mode == "payment":
 			// Payment mode is domain buying's (domains_register.go). It
 			// is applied with domain buying off too: a paid domain is

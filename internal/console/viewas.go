@@ -208,7 +208,7 @@ func viewRefusal(r *http.Request) string {
 	p := r.URL.Path
 	switch {
 	case strings.HasPrefix(p, "/oauth/"), strings.HasPrefix(p, "/invite/"), strings.HasPrefix(p, "/password/"),
-		p == "/signup", p == "/setup", p == "/billing/return", p == "/domains/return",
+		p == "/signup", p == "/setup", p == "/billing/return", p == billingCardReturnPath, p == "/domains/return",
 		strings.HasPrefix(p, "/credentials/") && strings.HasSuffix(p, "/edit"):
 		return "This page is not open in a read-only view: it signs in, shows a secret or finishes a payment as the customer. Exit the view at the top of the page to work as yourself."
 	}

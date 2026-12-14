@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -72,7 +73,7 @@ func (s *Server) withBrowserSession(h http.HandlerFunc) http.HandlerFunc {
 }
 
 // billingCSP is the policy of billing pages whose forms end at Stripe.
-var billingCSP = cspWith("https://checkout.stripe.com", "https://billing.stripe.com")
+var billingCSP = cspWith("https://checkout.stripe.com")
 
 // Billing's words (spec §5.6).
 const (
@@ -92,13 +93,16 @@ const (
 	// The Billing page and Change plan (spec §5.6).
 	billingTitle        = "Billing"
 	changeTitle         = "Change plan"
-	changeIntro         = "A change is charged straight away, for the rest of the current period. Your new plan starts once that payment goes through."
+	changeIntro         = "Choose a plan and how often to pay. You see the new price, and when it starts, before anything changes."
 	lineChangePending   = "Your new plan starts once the payment for it goes through."
 	lineSamePlan        = "Your team is already on this plan. Choose another plan, or another way to pay."
 	lineUpdateCardFirst = "Update your card first, then change the plan."
 	lineChangeOff       = "Your plan was not changed, and nothing was charged. Please try again later."
-	lineCardDeclined    = "Your card was declined, so your plan was not changed. Update your card in Manage payment and invoices, then try again."
-	linePortalOff       = "Payment settings can't be opened right now. Please try again later."
+	lineCardDeclined    = "Your card was declined, so your plan was not changed. Update your card on Billing, then try again."
+	// linePlanEnds is a plan set to end at the end of its period. Nothing
+	// stops the workspace at the period end until holds are built (Task
+	// 9), so it promises no stop.
+	linePlanEnds = "Your plan ends on %s and is not renewed. Choose " + keepButton + " to have it renew as usual."
 )
 
 // checkoutExpiry is how long a Checkout Session stays open. Stripe refuses
@@ -433,10 +437,7 @@ func billingLine(sub billingSub, held string) (status, line string) {
 	case sub.Status == subPastDue || sub.Status == subUnpaid:
 		return shownLabel(shownNeedsInput), linePastDueAdmin
 	case sub.CancelAtPeriodEnd:
-		// Nothing stops the workspace at the period end until holds are
-		// built (Task 9), so the line promises no stop.
-		return shownLabel(shownRunning), "Your plan ends on " + sub.PeriodEnd.Format(billingDate) +
-			". Choose a plan to keep your workspace running after that."
+		return shownLabel(shownRunning), fmt.Sprintf(linePlanEnds, sub.PeriodEnd.Format(billingDate))
 	}
 	return shownLabel(shownRunning), "Your plan renews on " + sub.PeriodEnd.Format(billingDate) + "."
 }
@@ -493,25 +494,33 @@ type billingView struct {
 	Status     string // the status word
 	StClass    string // its dot (stClass)
 	Line       string
-	// NextPayment is the next payment's date, "" when none is due.
-	NextPayment string
-	// The first button: Action's words, posting to the portal when
-	// ActionPortal is set, else a link to ActionHref.
-	Action       string
-	ActionPortal bool
-	ActionHref   string
+	// NextPayment is the next payment's date, "" when none is due; EndsOn
+	// the day a plan set to end ends, "" otherwise.
+	NextPayment, EndsOn string
+	// Card is the card on file in words ("Visa ending in 4242"), "" when
+	// it is not known.
+	Card string
+	// The buttons, in this order. ChoosePlan and ChangePlan link to the
+	// plans; UpdateCard posts to the card page (a primary button when
+	// CardFirst, as when a payment did not go through); Resume undoes a
+	// pending cancel; Cancel links to Cancel plan.
+	ChoosePlan, ChangePlan, UpdateCard, CardFirst, Resume, Cancel bool
+	// Key is the forms' key (formKey).
+	Key string
+	// The buttons' words, and the note under them.
+	KeepLabel, CancelLabel, CardLabel, Note string
+	// Invoices is the Invoices section, nil for a team with no Stripe
+	// customer.
+	Invoices *invoicesView
 }
 
 // billingViewOf is the Billing page of sub, held as teamBilling gives it.
 func billingViewOf(sub billingSub, held string) billingView {
 	status, line := billingLine(sub, held)
-	v := billingView{Status: status, Line: line}
+	v := billingView{Status: status, Line: line, KeepLabel: keepButton, CancelLabel: cancelTitle, CardLabel: cardTitle, Note: billingCardsLine}
 	if p, ok := planByID(sub.Plan); ok {
 		v.Plan = p.Name
-		v.Price = dollars(p.MonthCents) + " a month"
-		if sub.Interval == intervalYear {
-			v.Price = dollars(p.YearCents) + " a year"
-		}
+		v.Price = intervalPrice(p, sub.Interval)
 	}
 	switch status {
 	case shownLabel(shownRunning):
@@ -523,23 +532,27 @@ func billingViewOf(sub billingSub, held string) billingView {
 	}
 	switch {
 	case held == holdEnded || sub.Status == subCanceled:
-		v.Action, v.ActionHref = "Choose a plan", "/billing/plans"
+		v.ChoosePlan = true
 	case held == holdUnpaid || sub.Status == subPastDue || sub.Status == subUnpaid:
-		v.Action, v.ActionPortal = "Update card", true
+		v.UpdateCard, v.CardFirst = true, true
 	case sub.CancelAtPeriodEnd:
-		// Stripe's portal renews a plan set to end (F12).
-		v.Action, v.ActionPortal = "Choose a plan", true
+		// Undo is offered only while the cancel is pending.
+		v.Resume, v.UpdateCard = true, true
+		v.EndsOn = sub.PeriodEnd.Format(billingDate)
 	default:
-		v.Action, v.ActionHref = "Change plan", "/billing/plans"
+		v.ChangePlan, v.UpdateCard, v.Cancel = true, true, true
 		v.NextPayment = sub.PeriodEnd.Format(billingDate)
 	}
 	return v
 }
 
-// billingPage is GET /billing: the team's plan, its status and line, and
-// the ways to change the plan and the card. A team with no plan is sent to
-// Choose a plan; one whose payment is being confirmed sees Setting up.
+// billingPage is GET /billing: the team's plan, its status and line, the
+// card on file, the ways to change them, and the invoices
+// (?after=<invoice> lists the ones older than it). A team with no plan is
+// sent to Choose a plan; one whose payment is being confirmed sees Setting
+// up. ?done= says what an action just did (doneNotice).
 func (s *Server) billingPage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	st := stateOf(r)
 	team := st.member.TeamID
 	w.Header().Set("Content-Security-Policy", billingCSP)
@@ -566,17 +579,24 @@ func (s *Server) billingPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/billing/plans", http.StatusSeeOther)
 		return
 	}
-	v := billingViewOf(*sub, held)
-	p.Billing = &v
-	if r.URL.Query().Get("changed") == "1" && sub.Status == subActive {
-		p.Notice = lineChangePending
+	q := r.URL.Query()
+	after := q.Get("after")
+	if after != "" && !invoiceIDPattern.MatchString(after) {
+		after = ""
 	}
+	v := billingViewOf(*sub, held)
+	v.Key = formKey()
+	v.Card = s.cardOnFile(ctx, team, sub)
+	v.Invoices = s.teamInvoices(ctx, team, after)
+	p.Billing = &v
+	p.Notice = doneNotice(q.Get("done"), q, *sub)
 	s.render(w, http.StatusOK, "billing", p)
 }
 
-// billingChangePlan is POST /billing/plan: the live subscription moves to
-// another plan or interval, charged at once. Nothing is written here: the
-// subscription's events bring the new plan once its payment goes through.
+// billingChangePlan is POST /billing/plan, from Switch plan
+// (billingSwitchPage): the live subscription's item moves to the new price
+// with Stripe's default proration (ChangeSubscriptionPrice). Nothing is
+// written here: the subscription's events bring the new plan.
 func (s *Server) billingChangePlan(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	st := stateOf(r)
@@ -601,6 +621,11 @@ func (s *Server) billingChangePlan(w http.ResponseWriter, r *http.Request) {
 		s.renderPlans(w, r, http.StatusBadRequest, row, "", plansPickOne)
 		return
 	}
+	key := postedKey(r)
+	if key == "" {
+		s.message(w, http.StatusBadRequest, "The plan was not changed", lineFormExpired)
+		return
+	}
 	price, ok := s.checkedPrice(ctx, plan, interval)
 	if !ok {
 		s.message(w, http.StatusServiceUnavailable, "The plan was not changed", lineChangeOff)
@@ -623,16 +648,23 @@ func (s *Server) billingChangePlan(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusServiceUnavailable, "The plan was not changed", lineChangeOff)
 		return
 	}
-	// Same plan, and the key, by Stripe's word, not the stored copy (ruling
-	// I2): every applied or attempted change makes a new latest invoice, so
-	// A to B, back to A and to B again before a sync are three requests,
-	// while a double click reads the same subscription and is one.
+	// Same plan by Stripe's word, not the stored copy (ruling I2): nothing
+	// is sent. When Stripe is on it already but the stored copy is not yet
+	// (a double click, or a second tab, before the event lands), the change
+	// is on its way, and Billing says Updating. The key is the Switch plan
+	// page's form key, so A to B, back to A and to B again before a sync
+	// are three visits to the page, three keys and three requests.
+	done := "/billing?" + url.Values{"done": {donePlan}, "plan": {plan.ID}, "interval": {interval}}.Encode()
 	current := sub.Items.Data[0].Price.ID
 	if current == price.ID {
-		s.renderPlans(w, r, http.StatusBadRequest, row, "", lineSamePlan)
+		if row.Plan == plan.ID && row.Interval == interval {
+			s.renderPlans(w, r, http.StatusBadRequest, row, "", lineSamePlan)
+			return
+		}
+		seeOther(w, done)
 		return
 	}
-	idem := sub.ID + ":" + current + ":" + price.ID + ":" + string(sub.LatestInvoice)
+	idem := "plan:" + sub.ID + ":" + current + ":" + price.ID + ":" + key
 	if _, err := s.billing.Stripe.ChangeSubscriptionPrice(ctx, sub.ID, sub.Items.Data[0].ID, price.ID, idem); err != nil {
 		var se *stripe.Error
 		if errors.As(err, &se) && se.Type == "card_error" {
@@ -645,35 +677,5 @@ func (s *Server) billingChangePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(st.account.ID, "billing_plan_change", "subscription "+sub.ID+" to "+plan.ID+" "+interval)
-	seeOther(w, "/billing?changed=1")
-}
-
-// billingPortal is POST /billing/portal: a Stripe customer portal session
-// for the team's customer, where the card, the invoices and cancelling
-// are, then 303 to it. Stripe sends the browser back to Billing.
-func (s *Server) billingPortal(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	st := stateOf(r)
-	team := st.member.TeamID
-	customer, err := s.store.BillingCustomer(team)
-	if errors.Is(err, ErrNotFound) {
-		// Nobody in the team has paid yet: nothing to manage.
-		http.Redirect(w, r, "/billing/plans", http.StatusSeeOther)
-		return
-	}
-	if err != nil {
-		panic(err)
-	}
-	key, err := newRowID()
-	if err != nil {
-		panic(err)
-	}
-	ps, err := s.billing.Stripe.CreatePortalSession(ctx, stripe.PortalSessionParams{Customer: customer,
-		ReturnURL: s.publicURL + "/billing"}, "portal:"+key)
-	if err != nil {
-		s.log.ErrorContext(ctx, "billing: the customer portal could not be opened", "team_id", team, "err", err)
-		s.message(w, http.StatusServiceUnavailable, "Payment settings are unavailable", linePortalOff)
-		return
-	}
-	seeOther(w, ps.URL)
+	seeOther(w, done)
 }

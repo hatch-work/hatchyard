@@ -615,14 +615,15 @@ the Stripe dashboard.
 It runs in Stripe's test mode: it refuses a live key unless you add `--live`.
 Run it with a test key first, and use `--live` only with the owner's OK.
 
-**Set two things in the Stripe dashboard.** billing-setup cannot set these:
+**Set these in the Stripe dashboard.** billing-setup cannot set them:
 
-- For failed payments, when all retries fail, mark the subscription as
-  **unpaid** (not canceled). The team then sees Needs your input and can
-  update its card, rather than losing its plan.
-- In the customer portal, allow customers to update their card, see their
-  invoices, and cancel, with a cancel taking effect **at the end of the
-  billing period**.
+- For failed subscription payments: when all retries fail, mark the
+  subscription as **unpaid** (not canceled). The team then sees Needs your
+  input and can update its card, rather than losing its plan.
+- Keep retries on for failed payments (Smart Retries, or a retry schedule),
+  so a declined renewal is tried again before the plan is marked unpaid.
+- Nothing for the customer portal: the console never uses it, so leave it
+  off.
 
 **Plans.** Standard is $19 a month or $190 a year; Plus is $49 a month or
 $490 a year. A year costs ten months. Customers never see sizes, CPU or
@@ -637,9 +638,9 @@ billing page.
 | --- | --- | --- |
 | None yet | | Choose a hosting plan, and how often to pay. Back from Stripe without paying: "Nothing was charged." |
 | Paid, payment being confirmed | Setting up | "Your payment is being confirmed. We set up your workspace as soon as it goes through; you can leave this page." |
-| Active | Running | "Your plan renews on 12 Jan 2027." with **Change plan** and **Manage payment and invoices**. |
-| Cancelled for the end of the period | Running | "Your plan ends on 12 Jan 2027. Choose a plan to keep your workspace running after that." |
-| A payment did not go through (Stripe still retrying, or retries over) | Needs your input | "Your last payment didn't go through. Update your card to keep your workspace running." |
+| Active | Running | "Your plan renews on 12 Jan 2027." with **Change plan**, **Update card** and **Cancel plan**. |
+| Cancelled for the end of the period | Running | "Your plan ends on 12 Jan 2027 and is not renewed. Choose Keep my plan to have it renew as usual." with **Keep my plan** and **Update card**. |
+| A payment did not go through (Stripe still retrying, or retries over) | Needs your input | "Your last payment didn't go through. Update your card to keep your workspace running." with **Update card**. |
 | Ended | Needs your input | "Your plan has ended. Choose a plan to keep your workspace running." |
 | Enterprise | | "Your team is on Enterprise. Billing is arranged with us directly." No buttons. |
 
@@ -648,11 +649,37 @@ line that asks a team admin to act in Billing. Apps such as Hatch read the same 
 `/api/workspace`, with the workspace's gateway and MCP addresses (see
 [Sign-in for MCP clients](#sign-in-for-mcp-clients)).
 
-**Change plan** charges straight away for the rest of the current period,
-and the new plan starts once that payment goes through. While a payment has
-not gone through, the team updates its card first. **Manage payment and
-invoices** opens Stripe's customer portal, where the admin updates the card,
-reads invoices and cancels.
+Everything about the plan is managed on the console's own pages. Stripe's
+customer portal is not used, and no Stripe script is loaded: payments and
+new cards are entered on Stripe Checkout's page.
+
+- **The card on file** shows as, for example, "Visa ending in 4242".
+  **Update card** opens a Stripe Checkout page that saves a card and charges
+  nothing. When the admin comes back, or when Stripe's webhook says so,
+  that card becomes the default for the team's invoices and for its plan.
+  If a payment had not gone through, the console tries it again with the
+  new card at once. The console stores nothing about the card.
+- **Invoices** lists the team's invoices, newest first, 20 at a time with
+  **Load more**: the date, the period it pays for, the amount and its
+  status (Paid, Due, Not paid or Cancelled). **View** and **PDF** open
+  Stripe's invoice page and its PDF in a new tab.
+- **Change plan** shows the plans; choosing one shows the new price and when
+  it starts before anything changes. On the same billing interval the new
+  plan starts at once, and the difference for the rest of the period is on
+  the next invoice: charged for a dearer plan, credited for a cheaper one.
+  A switch between monthly and yearly starts a new period at once and is
+  charged now for the difference, less a credit for the unused part of the
+  current plan; if that payment does not go through, the plan stays as it
+  was. A switch to the plan the team is on is refused. While a payment has
+  not gone through, the team updates its card first.
+- **Cancel plan** asks first, then sets the plan to end at the end of its
+  period. Nothing more is charged, and the workspace runs until then.
+  **Keep my plan** undoes it, and is offered only while the cancel is
+  pending.
+
+Stripe's webhook stays the source of truth: after an action, Billing says
+"Updating…" until Stripe's event has brought the change. Every change is
+recorded in the audit log, without card details.
 
 **Emails.** Each time a plan's payment is declined, every team admin gets
 "Your Hatchyard payment didn't go through", with a link to Billing. The
@@ -687,8 +714,7 @@ sent to Sentry once while it lasts, when the console has a Sentry DSN:
    (`chmod 600`, owned by that user).
 2. Run `hatchyard console billing-setup` with a test key first.
 3. In the Stripe dashboard, set failed payments to mark the subscription
-   unpaid once all retries fail, and let the portal cancel at the end of the
-   period.
+   unpaid once all retries fail, with retries on.
 4. Restart the console. The log lists billing among the features on.
 5. Make a test purchase with one of Stripe's test cards, and check that the
    workspace is made.

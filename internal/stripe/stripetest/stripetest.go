@@ -6,7 +6,9 @@
 // Idempotency-Key is refused. It also signs webhook payloads.
 //
 // Payment method "pm_card_declined" makes a confirmed payment intent fail
-// with a 402 card decline, as Stripe's test card does.
+// with a 402 card decline, as Stripe's test card does. A completed setup
+// Checkout Session saves a test Visa ending in 4242 (or SetupCard's) for
+// the session's customer.
 package stripetest
 
 import (
@@ -73,6 +75,11 @@ type Server struct {
 	webhooks      map[string]map[string]any
 	webhookOrder  []string
 	stale         map[string]bool
+	methods       map[string]map[string]any
+	setupIntents  map[string]map[string]any
+	invoices      map[string]map[string]any
+	invoiceOrder  []string
+	setupCard     [2]string // brand and last four of the next saved card
 }
 
 // New starts a fake that accepts key, and closes it when the test ends.
@@ -93,12 +100,20 @@ func New(t testing.TB, key string) *Server {
 		intents:       map[string]map[string]any{},
 		products:      map[string]map[string]any{},
 		webhooks:      map[string]map[string]any{},
+		methods:       map[string]map[string]any{},
+		setupIntents:  map[string]map[string]any{},
+		invoices:      map[string]map[string]any{},
+		setupCard:     [2]string{"visa", "4242"},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/customers", s.createCustomer)
 	mux.HandleFunc("POST /v1/checkout/sessions", s.createSession)
 	mux.HandleFunc("GET /v1/checkout/sessions/{id}", s.getSession)
-	mux.HandleFunc("POST /v1/billing_portal/sessions", s.createPortal)
+	mux.HandleFunc("GET /v1/customers/{id}", s.getCustomer)
+	mux.HandleFunc("POST /v1/customers/{id}", s.updateCustomer)
+	mux.HandleFunc("GET /v1/setup_intents/{id}", s.getSetupIntent)
+	mux.HandleFunc("GET /v1/invoices", s.listInvoices)
+	mux.HandleFunc("POST /v1/invoices/{id}/pay", s.payInvoice)
 	mux.HandleFunc("GET /v1/subscriptions/{id}", s.getSubscription)
 	mux.HandleFunc("POST /v1/subscriptions/{id}", s.updateSubscription)
 	mux.HandleFunc("DELETE /v1/subscriptions/{id}", s.cancelSubscription)
@@ -190,9 +205,11 @@ func (s *Server) ReplayStaleNext(path string) {
 	s.stale[path] = true
 }
 
-// CompleteCheckout marks a session paid and complete, as if the customer
-// paid: subscription mode makes a subscription, payment mode a succeeded
-// payment intent. It returns the session JSON, ready for SignedEvent.
+// CompleteCheckout marks a session complete, as if the customer paid or,
+// in setup mode, saved a card: subscription mode makes a subscription paid
+// by a new card, payment mode a succeeded payment intent, and setup mode a
+// succeeded setup intent with a new card attached to the customer. It
+// returns the session JSON, ready for SignedEvent.
 func (s *Server) CompleteCheckout(sessionID string) (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -201,10 +218,22 @@ func (s *Server) CompleteCheckout(sessionID string) (json.RawMessage, error) {
 		return nil, fmt.Errorf("stripetest: no session %s", sessionID)
 	}
 	cs["status"] = "complete"
+	if cs["mode"] == "setup" {
+		cs["payment_status"] = "no_payment_required"
+		pm := s.newMethod(cs["customer"])
+		si := s.newID("seti")
+		s.setupIntents[si] = map[string]any{
+			"id": si, "object": "setup_intent", "status": "succeeded", "customer": cs["customer"],
+			"payment_method": pm, "created": s.now().Unix(), "metadata": cs["_si_metadata"],
+		}
+		cs["setup_intent"] = si
+		return json.Marshal(public(cs))
+	}
 	cs["payment_status"] = "paid"
 	if cs["customer"] == nil {
 		cus := s.newID("cus")
-		s.customers[cus] = map[string]any{"id": cus, "object": "customer", "metadata": map[string]string{}, "livemode": false}
+		s.customers[cus] = map[string]any{"id": cus, "object": "customer", "metadata": map[string]string{}, "livemode": false,
+			"invoice_settings": map[string]any{"default_payment_method": nil}}
 		cs["customer"] = cus
 	}
 	lines := cs["_lines"].([]map[string]any)
@@ -220,7 +249,7 @@ func (s *Server) CompleteCheckout(sessionID string) (json.RawMessage, error) {
 		s.subscriptions[subID] = map[string]any{
 			"id": subID, "object": "subscription", "customer": cs["customer"], "status": "active",
 			"cancel_at_period_end": false, "canceled_at": nil, "created": s.now().Unix(),
-			"default_payment_method": s.newID("pm"), "latest_invoice": s.newID("in"),
+			"default_payment_method": s.newMethod(cs["customer"]), "latest_invoice": s.newID("in"),
 			"metadata": cs["_sub_metadata"], "livemode": false,
 			"items": map[string]any{"object": "list", "data": items},
 		}
@@ -238,6 +267,127 @@ func (s *Server) CompleteCheckout(sessionID string) (json.RawMessage, error) {
 	return json.Marshal(public(cs))
 }
 
+// newMethod saves a card payment method for customer (nil for none), the
+// brand and last four digits SetupCard set, and returns its id.
+func (s *Server) newMethod(customer any) string {
+	id := s.newID("pm")
+	s.methods[id] = map[string]any{
+		"id": id, "object": "payment_method", "type": "card", "created": s.now().Unix(), "customer": customer,
+		"card": map[string]any{"brand": s.setupCard[0], "last4": s.setupCard[1], "exp_month": int64(12), "exp_year": int64(2030)},
+	}
+	return id
+}
+
+// SetupCard sets the brand and last four digits of the cards saved from
+// now on (a Visa ending in 4242 at first).
+func (s *Server) SetupCard(brand, last4 string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setupCard = [2]string{brand, last4}
+}
+
+// SetupIntentJSON is the setup intent id as it stands. It panics when the
+// fake has no such setup intent.
+func (s *Server) SetupIntentJSON(id string) json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	si, ok := s.setupIntents[id]
+	if !ok {
+		panic("stripetest: no setup intent " + id)
+	}
+	return mustJSON(si)
+}
+
+// SetSetupIntent changes the setup intent id in place, as SetSubscription
+// does. It panics when the fake has no such setup intent.
+func (s *Server) SetSetupIntent(id string, f func(si map[string]any)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	si, ok := s.setupIntents[id]
+	if !ok {
+		panic("stripetest: no setup intent " + id)
+	}
+	f(si)
+}
+
+// CustomerJSON is the customer id as it stands, its default payment method
+// not expanded. It panics when the fake has no such customer.
+func (s *Server) CustomerJSON(id string) json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.customers[id]
+	if !ok {
+		panic("stripetest: no customer " + id)
+	}
+	return mustJSON(c)
+}
+
+// InvoiceSpec is an invoice for AddInvoice. A zero Created is now; a zero
+// PeriodStart and PeriodEnd give the invoice no line.
+type InvoiceSpec struct {
+	Customer                        string
+	Subscription                    string
+	Status                          string // "" is paid
+	Total                           int64
+	Currency                        string // "" is usd
+	Created, PeriodStart, PeriodEnd time.Time
+}
+
+// AddInvoice adds a finalized invoice (a draft when Status is "draft") and
+// returns its id. Listing shows the newest first, the last added first
+// among equal times.
+func (s *Server) AddInvoice(spec InvoiceSpec) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := s.newID("in")
+	status, currency := spec.Status, spec.Currency
+	if status == "" {
+		status = "paid"
+	}
+	if currency == "" {
+		currency = "usd"
+	}
+	created := spec.Created
+	if created.IsZero() {
+		created = s.now()
+	}
+	paid := int64(0)
+	if status == "paid" {
+		paid = spec.Total
+	}
+	var lines []map[string]any
+	if !spec.PeriodEnd.IsZero() {
+		lines = append(lines, map[string]any{"id": s.newID("il"), "object": "line_item", "amount": spec.Total,
+			"period": map[string]any{"start": spec.PeriodStart.Unix(), "end": spec.PeriodEnd.Unix()}})
+	}
+	in := map[string]any{
+		"id": id, "object": "invoice", "number": fmt.Sprintf("TEST-%04d", s.seq), "status": status,
+		"customer": spec.Customer, "total": spec.Total, "amount_due": spec.Total, "amount_paid": paid,
+		"currency": currency, "created": created.Unix(), "livemode": false,
+		"period_start": created.Unix(), "period_end": created.Unix(),
+		"hosted_invoice_url": "https://invoice.stripe.com/i/" + id, "invoice_pdf": "https://pay.stripe.com/invoice/" + id + "/pdf",
+		"lines": map[string]any{"object": "list", "data": lines},
+	}
+	if status == "draft" {
+		in["hosted_invoice_url"], in["invoice_pdf"], in["number"] = nil, nil, nil
+	}
+	if spec.Subscription != "" {
+		in["parent"] = map[string]any{"type": "subscription_details",
+			"subscription_details": map[string]any{"subscription": spec.Subscription}}
+	}
+	s.invoices[id] = in
+	s.invoiceOrder = append(s.invoiceOrder, id)
+	return id
+}
+
+// InvoiceStatus is the invoice id's status, "" when the fake has none.
+func (s *Server) InvoiceStatus(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, _ := s.invoices[id]["status"].(string)
+	return st
+}
+
 // SetPaymentStatus sets a session's payment_status, such as "unpaid" for a
 // completed session whose delayed payment is still on its way.
 func (s *Server) SetPaymentStatus(sessionID, status string) error {
@@ -252,7 +402,7 @@ func (s *Server) SetPaymentStatus(sessionID, status string) error {
 }
 
 // SetSubscription changes the subscription id in place, as Stripe would
-// (a renewal that fails, a plan changed in the portal, a cancel), by calling
+// (a renewal that fails, a plan changed in the dashboard, a cancel), by calling
 // f with it under the fake's lock. Its items are under
 // sub["items"].(map[string]any)["data"].([]map[string]any). It panics when
 // the fake has no such subscription.
@@ -528,6 +678,7 @@ func (s *Server) createCustomer(w http.ResponseWriter, r *http.Request) {
 	c := map[string]any{
 		"id": id, "object": "customer", "email": r.Form.Get("email"), "name": r.Form.Get("name"),
 		"metadata": nested(r.Form, "metadata"), "livemode": false, "created": s.now().Unix(),
+		"invoice_settings": map[string]any{"default_payment_method": nil},
 	}
 	s.customers[id] = c
 	writeJSON(w, c)
@@ -539,8 +690,12 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mode := f.Get("mode")
-	if mode != "subscription" && mode != "payment" {
+	if mode != "subscription" && mode != "payment" && mode != "setup" {
 		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid_empty", "Invalid mode.")
+		return
+	}
+	if mode == "setup" && f.Get("currency") == "" {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_missing", "Missing required param: currency.")
 		return
 	}
 	var customer any
@@ -584,9 +739,15 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		currency = pobj["currency"].(string)
 		lines = append(lines, map[string]any{"price": pobj, "quantity": q})
 	}
-	if len(lines) == 0 {
+	switch {
+	case mode == "setup" && len(lines) > 0:
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_unknown", "line_items cannot be used in setup mode.")
+		return
+	case mode != "setup" && len(lines) == 0:
 		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_missing", "Missing required param: line_items.")
 		return
+	case mode == "setup":
+		currency = f.Get("currency")
 	}
 	id := s.newID("cs")
 	expires := s.now().Add(24 * time.Hour).Unix()
@@ -596,13 +757,14 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	cs := map[string]any{
 		"id": id, "object": "checkout.session", "url": s.URL + "/pay/" + id, "mode": mode,
 		"status": "open", "payment_status": "unpaid", "customer": customer,
-		"subscription": nil, "payment_intent": nil,
+		"subscription": nil, "payment_intent": nil, "setup_intent": nil,
 		"client_reference_id": f.Get("client_reference_id"), "metadata": nested(f, "metadata"),
 		"amount_total": total, "currency": currency, "expires_at": expires,
 		"created": s.now().Unix(), "livemode": false,
 		"success_url": f.Get("success_url"), "cancel_url": f.Get("cancel_url"),
 		"_lines": lines, "_sub_metadata": nested(f, "subscription_data[metadata]"),
 		"_pi_metadata": nested(f, "payment_intent_data[metadata]"),
+		"_si_metadata": nested(f, "setup_intent_data[metadata]"),
 	}
 	s.sessions[id] = cs
 	writeJSON(w, public(cs))
@@ -618,20 +780,138 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, public(cs))
 }
 
-func (s *Server) createPortal(w http.ResponseWriter, r *http.Request) {
-	if !required(w, r.Form, "customer", "return_url") {
+// expanded is m with each field in fields that names a saved payment
+// method replaced by the method, as an expand[] asks.
+func (s *Server) expanded(m map[string]any, fields map[string]bool) map[string]any {
+	out := public(m)
+	for _, f := range []string{"payment_method", "default_payment_method"} {
+		if id, ok := out[f].(string); ok && fields[f] && s.methods[id] != nil {
+			out[f] = s.methods[id]
+		}
+	}
+	if fields["invoice_settings.default_payment_method"] {
+		is, _ := out["invoice_settings"].(map[string]any)
+		if id, ok := is["default_payment_method"].(string); ok && s.methods[id] != nil {
+			out["invoice_settings"] = map[string]any{"default_payment_method": s.methods[id]}
+		}
+	}
+	return out
+}
+
+func expandOf(form url.Values) map[string]bool {
+	out := map[string]bool{}
+	for _, e := range form["expand[]"] {
+		out[e] = true
+	}
+	return out
+}
+
+func (s *Server) getCustomer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	c, ok := s.customers[id]
+	if !ok {
+		missing(w, "customer", id)
 		return
 	}
-	c := r.Form.Get("customer")
-	if _, ok := s.customers[c]; !ok {
-		writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such customer: '"+c+"'")
+	writeJSON(w, s.expanded(c, expandOf(r.Form)))
+}
+
+// updateCustomer sets invoice_settings[default_payment_method], which must
+// be a payment method attached to the customer, as in Stripe.
+func (s *Server) updateCustomer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	c, ok := s.customers[id]
+	if !ok {
+		missing(w, "customer", id)
 		return
 	}
-	id := s.newID("bps")
-	writeJSON(w, map[string]any{
-		"id": id, "object": "billing_portal.session", "url": s.URL + "/portal/" + id,
-		"customer": c, "return_url": r.Form.Get("return_url"),
-	})
+	if !required(w, r.Form, "invoice_settings[default_payment_method]") {
+		return
+	}
+	pm := r.Form.Get("invoice_settings[default_payment_method]")
+	if m, ok := s.methods[pm]; !ok || m["customer"] != id {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing",
+			"No such PaymentMethod: '"+pm+"'; it must be attached to the customer.")
+		return
+	}
+	c["invoice_settings"] = map[string]any{"default_payment_method": pm}
+	writeJSON(w, public(c))
+}
+
+func (s *Server) getSetupIntent(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	si, ok := s.setupIntents[id]
+	if !ok {
+		missing(w, "setup_intent", id)
+		return
+	}
+	writeJSON(w, s.expanded(si, expandOf(r.Form)))
+}
+
+// listInvoices lists a customer's invoices, newest first, limit at a time
+// after starting_after, as Stripe does.
+func (s *Server) listInvoices(w http.ResponseWriter, r *http.Request) {
+	f := r.Form
+	limit := 10
+	if l := f.Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 || n > 100 {
+			writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid_integer", "Invalid limit.")
+			return
+		}
+		limit = n
+	}
+	var all []map[string]any
+	for i := len(s.invoiceOrder) - 1; i >= 0; i-- {
+		in := s.invoices[s.invoiceOrder[i]]
+		if c := f.Get("customer"); c != "" && in["customer"] != c {
+			continue
+		}
+		all = append(all, in)
+	}
+	// Newest first; among equal times the last added first.
+	for i := 1; i < len(all); i++ {
+		for j := i; j > 0 && all[j]["created"].(int64) > all[j-1]["created"].(int64); j-- {
+			all[j], all[j-1] = all[j-1], all[j]
+		}
+	}
+	if after := f.Get("starting_after"); after != "" {
+		at := -1
+		for i, in := range all {
+			if in["id"] == after {
+				at = i
+			}
+		}
+		if at < 0 {
+			missing(w, "invoice", after)
+			return
+		}
+		all = all[at+1:]
+	}
+	more := len(all) > limit
+	if more {
+		all = all[:limit]
+	}
+	if all == nil {
+		all = []map[string]any{}
+	}
+	writeJSON(w, map[string]any{"object": "list", "url": "/v1/invoices", "has_more": more, "data": all})
+}
+
+// payInvoice pays an open invoice in full.
+func (s *Server) payInvoice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	in, ok := s.invoices[id]
+	if !ok {
+		missing(w, "invoice", id)
+		return
+	}
+	if in["status"] != "open" {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "invoice_not_open", "Invoice is not open: it is "+fmt.Sprint(in["status"])+".")
+		return
+	}
+	in["status"], in["amount_paid"] = "paid", in["amount_due"]
+	writeJSON(w, in)
 }
 
 func (s *Server) getSubscription(w http.ResponseWriter, r *http.Request) {
@@ -641,9 +921,13 @@ func (s *Server) getSubscription(w http.ResponseWriter, r *http.Request) {
 		missing(w, "subscription", id)
 		return
 	}
-	writeJSON(w, sub)
+	writeJSON(w, s.expanded(sub, expandOf(r.Form)))
 }
 
+// updateSubscription changes the item's price (items[0], with
+// proration_behavior and payment_behavior), cancel_at_period_end, or
+// default_payment_method: at least one of the three, as the client sends
+// them.
 func (s *Server) updateSubscription(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sub, ok := s.subscriptions[id]
@@ -651,47 +935,104 @@ func (s *Server) updateSubscription(w http.ResponseWriter, r *http.Request) {
 		missing(w, "subscription", id)
 		return
 	}
-	if !required(w, r.Form, "items[0][id]", "items[0][price]") {
+	f := r.Form
+	items := f.Get("items[0][id]") != "" || f.Get("items[0][price]") != ""
+	cancel, pm := f.Get("cancel_at_period_end"), f.Get("default_payment_method")
+	if !items && cancel == "" && pm == "" {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_missing", "Nothing to update.")
 		return
 	}
-	if !required(w, r.Form, "proration_behavior", "payment_behavior") {
+	if sub["status"] == "canceled" {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "",
+			"A canceled subscription can only update its cancellation_details and metadata.")
 		return
 	}
-	switch r.Form.Get("proration_behavior") {
-	case "always_invoice", "create_prorations", "none":
-	default:
-		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid", "Invalid proration_behavior.")
+	if cancel != "" && cancel != "true" && cancel != "false" {
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid", "Invalid boolean: "+cancel)
 		return
 	}
-	switch r.Form.Get("payment_behavior") {
-	case "allow_incomplete", "default_incomplete", "error_if_incomplete", "pending_if_incomplete":
-	default:
-		writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid", "Invalid payment_behavior.")
-		return
-	}
-	priceID := r.Form.Get("items[0][price]")
-	price, ok := s.prices[priceID]
-	if !ok {
-		writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such price: '"+priceID+"'")
-		return
-	}
-	items := sub["items"].(map[string]any)["data"].([]map[string]any)
-	found := false
-	for _, it := range items {
-		if it["id"] == r.Form.Get("items[0][id]") {
-			it["price"] = price
-			found = true
+	if pm != "" {
+		if m, ok := s.methods[pm]; !ok || m["customer"] != sub["customer"] {
+			writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing",
+				"No such PaymentMethod: '"+pm+"'; it must be attached to the subscription's customer.")
+			return
 		}
 	}
-	if !found {
-		writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such subscription item.")
-		return
+	var price map[string]any
+	if items {
+		if !required(w, f, "items[0][id]", "items[0][price]", "proration_behavior", "payment_behavior") {
+			return
+		}
+		switch f.Get("proration_behavior") {
+		case "always_invoice", "create_prorations", "none":
+		default:
+			writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid", "Invalid proration_behavior.")
+			return
+		}
+		switch f.Get("payment_behavior") {
+		case "allow_incomplete", "default_incomplete", "error_if_incomplete", "pending_if_incomplete":
+		default:
+			writeErr(w, http.StatusBadRequest, "invalid_request_error", "parameter_invalid", "Invalid payment_behavior.")
+			return
+		}
+		priceID := f.Get("items[0][price]")
+		if price, ok = s.prices[priceID]; !ok {
+			writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such price: '"+priceID+"'")
+			return
+		}
+		found := false
+		for _, it := range sub["items"].(map[string]any)["data"].([]map[string]any) {
+			if it["id"] == f.Get("items[0][id]") {
+				found = true
+			}
+		}
+		if !found {
+			writeErr(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such subscription item.")
+			return
+		}
 	}
-	if r.Form.Get("proration_behavior") == "always_invoice" {
-		// The change is invoiced at once: a new latest invoice.
-		sub["latest_invoice"] = s.newID("in")
+	if price != nil {
+		var oldInterval any
+		for _, it := range sub["items"].(map[string]any)["data"].([]map[string]any) {
+			if it["id"] == f.Get("items[0][id]") {
+				if old, ok := it["price"].(map[string]any); ok {
+					oldInterval = intervalOf(old)
+				}
+				it["price"] = price
+				if intervalOf(price) != oldInterval {
+					// A new interval starts a new period now, invoiced at once.
+					it["current_period_end"] = periodEnd(s.now(), intervalOf(price))
+				}
+			}
+		}
+		if f.Get("proration_behavior") == "always_invoice" || intervalOf(price) != oldInterval {
+			// The change is invoiced at once: a new latest invoice.
+			sub["latest_invoice"] = s.newID("in")
+		}
+	}
+	if cancel != "" {
+		sub["cancel_at_period_end"] = cancel == "true"
+	}
+	if pm != "" {
+		sub["default_payment_method"] = pm
 	}
 	writeJSON(w, sub)
+}
+
+// intervalOf is a price's recurring interval, nil for a one-off price.
+func intervalOf(price map[string]any) any {
+	if rec, ok := price["recurring"].(map[string]any); ok {
+		return rec["interval"]
+	}
+	return nil
+}
+
+// periodEnd is the end of a period of interval starting at from.
+func periodEnd(from time.Time, interval any) int64 {
+	if interval == "year" {
+		return from.AddDate(1, 0, 0).Unix()
+	}
+	return from.AddDate(0, 1, 0).Unix()
 }
 
 func (s *Server) cancelSubscription(w http.ResponseWriter, r *http.Request) {
