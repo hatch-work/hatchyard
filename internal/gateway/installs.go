@@ -264,13 +264,18 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 		if in.Kind != "policy" {
 			return InstallRequest{}, refuse(http.StatusBadRequest, "set is only for policy requests")
 		}
+	case RoutesAction:
+		// An app's routes applied again, nothing else (network_routes.go).
+		if in.Kind != "recipe" && in.Kind != "template" {
+			return InstallRequest{}, refuse(http.StatusBadRequest, "routes is only for apps")
+		}
 	case "publish":
 		// Publishing an app whose setup was done by hand: recipe requests only.
 		if in.Kind != "recipe" {
 			return InstallRequest{}, refuse(http.StatusBadRequest, "publish is only for apps")
 		}
 	default:
-		return InstallRequest{}, refuse(http.StatusBadRequest, "action must be add, upgrade, remove or publish; now or restore for a backup; set for a policy request; run for an upgrade of Hatchyard or a park")
+		return InstallRequest{}, refuse(http.StatusBadRequest, "action must be add, upgrade, remove, publish or routes; now or restore for a backup; set for a policy request; run for an upgrade of Hatchyard or a park")
 	}
 	// One at a time with a stop (appctl.go): the app's state read by
 	// queueRecipe and the request stored below are one step.
@@ -387,7 +392,13 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 		g.clearRemoval(ctx, r)
 	}
 	g.auditInstall(ctx, keyName, "installs.create", r, fmt.Sprintf(`,"requested_by":%q`, r.RequestedBy))
-	if r.Kind == "recipe" {
+	if (r.Kind == "recipe" || r.Kind == "template") && r.App != "" && r.Action != RoutesAction {
+		// A deploy renders the app again, perhaps while the private
+		// network's block can't be read: its routes are applied again
+		// after it (network_routes.go).
+		g.routesStale(r.App)
+	}
+	if r.Kind == "recipe" && r.Action != RoutesAction {
 		// Publishing (or any other change to the app) ends its setup page.
 		g.EndSetupSessions(ctx, r.App, "a "+r.Action+" request was queued")
 	}
@@ -517,6 +528,9 @@ func (g *Gateway) ReportInstall(ctx context.Context, keyName, id string, u Insta
 	}
 	if u.State == "failed" {
 		g.logInstallFailure(ctx, r)
+		if r.Action == RoutesAction {
+			g.routesStale(r.App)
+		}
 	}
 	switch {
 	case u.State != "running":
@@ -535,8 +549,11 @@ func (g *Gateway) ReportInstall(ctx context.Context, keyName, id string, u Insta
 func InstallKind(r InstallRequest) string {
 	switch r.Kind {
 	case "recipe", "template":
-		if r.Action == "add" {
+		switch r.Action {
+		case "add":
 			return "deploy"
+		case RoutesAction:
+			return "routes"
 		}
 		return r.Action
 	case "backup":

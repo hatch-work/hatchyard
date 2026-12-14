@@ -91,7 +91,9 @@ func (g *Gateway) refuseHeld() error {
 func holdBlocks(in InstallInput) bool {
 	switch in.Kind {
 	case "", "bundle", "recipe", "template":
-		return in.Action != "remove"
+		// A remove takes nothing new; routes only apply who can reach
+		// what already runs.
+		return in.Action != "remove" && in.Action != RoutesAction
 	case "upgrade":
 		return true
 	}

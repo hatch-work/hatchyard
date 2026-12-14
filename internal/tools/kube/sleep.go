@@ -346,9 +346,10 @@ func (s Sleep) SetWakerHosts(ctx context.Context, hosts []string) error {
 }
 
 // TunnelWakerHosts lists the hosts the waker routes on the tunnel entry
-// point; none when its Ingress is absent.
-func (s Sleep) TunnelWakerHosts(ctx context.Context) ([]string, error) {
-	return s.gatewayIngressHosts(ctx, gatewayIngressPath(WakerTunnelIngress))
+// point and the workspace it routes them for; none when its Ingress is
+// absent (tunnelIngressRoute).
+func (s Sleep) TunnelWakerHosts(ctx context.Context) ([]string, string, error) {
+	return s.tunnelIngressRoute(ctx, gatewayIngressPath(WakerTunnelIngress))
 }
 
 // SetTunnelWakerHosts makes the waker's tunnel Ingress route exactly
@@ -374,18 +375,49 @@ func gatewayIngressPath(name string) string {
 // gatewayIngressHosts lists the hosts of one of the gateway's Ingresses,
 // sorted; none when it is absent.
 func (s Sleep) gatewayIngressHosts(ctx context.Context, path string) ([]string, error) {
+	hosts, _, err := s.readGatewayIngress(ctx, path)
+	return hosts, err
+}
+
+// tunnelIngressRoute lists the hosts of one of the gateway's tunnel
+// Ingresses and the workspace it routes them for: its WorkspaceLabel,
+// and "" when its entry point or middleware is not what that workspace
+// gets (TunnelMiddleware), so the gateway writes it again.
+func (s Sleep) tunnelIngressRoute(ctx context.Context, path string) ([]string, string, error) {
+	hosts, meta, err := s.readGatewayIngress(ctx, path)
+	if err != nil || hosts == nil {
+		return hosts, "", err
+	}
+	ws := meta.Labels[WorkspaceLabel]
+	if ws == "" || meta.Annotations[ingress.EntrypointsAnnotation] != netpeers.TunnelEntryPoint ||
+		meta.Annotations[middlewaresAnnotation] != TunnelMiddleware(ws) {
+		ws = ""
+	}
+	return hosts, ws, nil
+}
+
+// ingressMeta is what is read of an Ingress's metadata.
+type ingressMeta struct {
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
+}
+
+// readGatewayIngress reads one of the gateway's Ingresses: its hosts,
+// sorted, and its metadata; no hosts when it is absent.
+func (s Sleep) readGatewayIngress(ctx context.Context, path string) ([]string, ingressMeta, error) {
 	data, err := s.E.do(ctx, "GET", path, "", nil, "")
 	if notFound(err) {
-		return nil, nil
+		return nil, ingressMeta{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, ingressMeta{}, err
 	}
 	var ing struct {
-		Spec ingressSpec `json:"spec"`
+		Metadata ingressMeta `json:"metadata"`
+		Spec     ingressSpec `json:"spec"`
 	}
 	if err := json.Unmarshal(data, &ing); err != nil {
-		return nil, fmt.Errorf("the cluster's answer was not understood")
+		return nil, ingressMeta{}, fmt.Errorf("the cluster's answer was not understood")
 	}
 	var out []string
 	for _, r := range ing.Spec.Rules {
@@ -394,7 +426,7 @@ func (s Sleep) gatewayIngressHosts(ctx context.Context, path string) ([]string, 
 		}
 	}
 	sort.Strings(out)
-	return out, nil
+	return out, ing.Metadata, nil
 }
 
 // deleteGatewayIngress removes one of the gateway's Ingresses; gone
@@ -453,6 +485,16 @@ type gatewayRoute struct {
 	tunnel                     bool
 }
 
+// WorkspaceLabel names, on a tunnel Ingress of the gateway's, the
+// workspace it routes for.
+const WorkspaceLabel = "hatchyard.dev/workspace"
+
+// TunnelMiddleware is how a tunnel Ingress of the gateway's names the
+// tunnel allow list of workspace, in wakerNamespace.
+func TunnelMiddleware(workspace string) string {
+	return wakerNamespace + "-" + netpeers.TunnelAllowListName(workspace) + "@kubernetescrd"
+}
+
 // workspacePattern is a workspace key: a namespace name.
 var workspacePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
@@ -479,12 +521,21 @@ func gatewayIngress(r gatewayRoute, hosts []string, class, wildcard string) ([]b
 	}
 	ann := ingress.TLSAnnotations(wildcard, hs...)
 	ann["traefik.ingress.kubernetes.io/router.priority"] = r.priority
+	labels := map[string]string{"app.kubernetes.io/managed-by": "hatchyard", "app.kubernetes.io/part-of": "hatchyard"}
 	if r.tunnel {
 		if !workspacePattern.MatchString(r.workspace) {
 			return nil, fmt.Errorf("%q is not a workspace the %s may route for", r.workspace, r.what)
 		}
+		if r.workspace != wakerNamespace {
+			// The cluster makes the workspace's tunnel allow list in the
+			// workspace's namespace (cluster.TunnelAllowList), and these
+			// Ingresses live in wakerNamespace and name it there: the two
+			// agree only for the gateway of that namespace.
+			return nil, fmt.Errorf("the private network's workspace %q is not this gateway's namespace %q, so the %s's tunnel routes are not written", r.workspace, wakerNamespace, r.what)
+		}
 		ann[ingress.EntrypointsAnnotation] = netpeers.TunnelEntryPoint
-		ann[middlewaresAnnotation] = wakerNamespace + "-" + netpeers.TunnelAllowListName(r.workspace) + "@kubernetescrd"
+		ann[middlewaresAnnotation] = TunnelMiddleware(r.workspace)
+		labels[WorkspaceLabel] = r.workspace
 	}
 	return json.Marshal(map[string]any{
 		"apiVersion": "networking.k8s.io/v1",
@@ -492,7 +543,7 @@ func gatewayIngress(r gatewayRoute, hosts []string, class, wildcard string) ([]b
 		"metadata": map[string]any{
 			"name":        r.name,
 			"namespace":   wakerNamespace,
-			"labels":      map[string]string{"app.kubernetes.io/managed-by": "hatchyard", "app.kubernetes.io/part-of": "hatchyard"},
+			"labels":      labels,
 			"annotations": ann,
 		},
 		"spec": map[string]any{

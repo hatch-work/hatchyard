@@ -92,9 +92,11 @@ func (e *Engine) runTemplate(ctx context.Context, req gateway.InstallRequest, tm
 			}
 		}
 		return Result{}, e.remove(ctx, r, app, req.Purge)
+	case gateway.RoutesAction:
+		return e.routes(ctx, r, app, func() (Result, error) { return e.template(ctx, r, pc, app, req.Template, tmplFS) })
 	case "add":
 	default:
-		return Result{}, fmt.Errorf("the action %q is not add or remove", req.Action)
+		return Result{}, fmt.Errorf("the action %q is not add, routes or remove", req.Action)
 	}
 	e.report(ctx, r, app.ID, gateway.AppStatus{State: "installing", Message: "setting up the cluster part"})
 	res, err := e.template(ctx, r, pc, app, req.Template, tmplFS)
@@ -206,9 +208,12 @@ func (e *Engine) template(ctx context.Context, r *run, pc ProjectCluster, app ga
 			return Result{}, err
 		}
 	}
-	// The building blocks its components run on, installed and ready first.
-	if err := e.ensureBlocks(ctx, r, app.Name, nodes); err != nil {
-		return Result{}, err
+	// The building blocks its components run on, installed and ready
+	// first; routes only run on what is there.
+	if !r.routesOnly {
+		if err := e.ensureBlocks(ctx, r, app.Name, nodes); err != nil {
+			return Result{}, err
+		}
 	}
 
 	// Generate: the namespace's guards, the recipe components, the env
@@ -303,6 +308,9 @@ func (e *Engine) template(ctx context.Context, r *run, pc ProjectCluster, app ga
 	label(guards)
 	label(envs)
 	label(ings)
+	if r.routesOnly {
+		return e.applyRoutes(ctx, r, app, ns, append(append([][]generate.Object{guards}, sets...), ings))
+	}
 
 	// Apply: the namespace through its own closed path, the project
 	// through its own, then the rest in order.

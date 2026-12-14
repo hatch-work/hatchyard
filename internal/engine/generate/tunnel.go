@@ -55,11 +55,11 @@ func TunnelAllowList(ns, app string, t Tunnel) (Object, string, error) {
 		return Object{}, "", fmt.Errorf("tunnel allow list: no namespace")
 	}
 	if !workspaceRe.MatchString(t.Workspace) {
-		return Object{}, "", fmt.Errorf("the private network's workspace %q of %s is not one Hatchyard makes; deploy the app again later", t.Workspace, app)
+		return Object{}, "", fmt.Errorf("%s was not changed: the private network gave a team name (%q) Hatchyard does not use, so its address range can't be trusted. The app stays as it was, and nobody outside the private network can reach it; Hatchyard tries again by itself within a few minutes", app, t.Workspace)
 	}
 	p, err := netip.ParsePrefix(t.Block)
 	if err != nil || !p.Addr().Is4() || p.Bits() != TunnelBlockBits || p != p.Masked() {
-		return Object{}, "", fmt.Errorf("the private network's block %q of %s is not one Hatchyard makes; deploy the app again later", t.Block, app)
+		return Object{}, "", fmt.Errorf("%s was not changed: the private network's address range (%q) is not one Hatchyard gives a team, so it can't be trusted. The app stays as it was, and nobody outside the private network can reach it; Hatchyard tries again by itself within a few minutes", app, t.Block)
 	}
 	name := netpeers.TunnelAllowListName(t.Workspace)
 	o := Object{Object: map[string]any{

@@ -57,6 +57,9 @@ func (e *Engine) appURL(host string) string {
 // with no route; once it is set up, it is deployed again with them.
 func (e *Engine) placeDocker(ctx context.Context, r *run, p placement) (Result, error) {
 	app, rec, top := p.app, p.rec, p.top
+	if r.routesOnly {
+		return Result{}, errors.New("this server runs apps with Docker, which has no private network, so there are no routes to apply")
+	}
 	// Hosts: none of the app's may be routed to another app.
 	routed, err := e.Docker.RouteHosts(ctx)
 	if err != nil {

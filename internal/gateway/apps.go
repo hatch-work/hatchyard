@@ -383,7 +383,6 @@ func (g *Gateway) GetApp(ctx context.Context, id string) (App, error) {
 	}
 	g.markWithdrawn(&a)
 	g.fillDependencies(&a)
-	g.fillTunnel(ctx, &a)
 	return g.peeredWithSleep(a)
 }
 
@@ -944,6 +943,13 @@ func (g *Gateway) queueRecipe(keyName string, in InstallInput, to *AppRevision, 
 		if a.State != "needs-setup" {
 			return refuse(http.StatusConflict, "app %s is %s; only an app waiting for its setup can be published", a.Name, a.State)
 		}
+	}
+	if in.Action == RoutesAction {
+		if err := routable(a); err != nil {
+			return err
+		}
+		r.Kind, r.App, r.Recipe = "recipe", a.ID, a.Recipe+"@"+a.RecipeVersion
+		return nil
 	}
 	if in.Action != "remove" {
 		if a.State == "removing" {

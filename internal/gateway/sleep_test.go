@@ -94,10 +94,10 @@ func (f *fakeSleepCluster) SetWakerHosts(_ context.Context, hosts []string) erro
 	return nil
 }
 
-func (f *fakeSleepCluster) TunnelWakerHosts(context.Context) ([]string, error) {
+func (f *fakeSleepCluster) TunnelWakerHosts(context.Context) ([]string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.tunnelWaker), nil
+	return slices.Clone(f.tunnelWaker), f.tunnelWS, nil
 }
 
 func (f *fakeSleepCluster) SetTunnelWakerHosts(_ context.Context, ws string, hosts []string) error {

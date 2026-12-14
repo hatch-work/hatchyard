@@ -265,6 +265,10 @@ func (g *Gateway) apiGetApp(w http.ResponseWriter, r *http.Request) {
 		writeQueueError(w, err)
 		return
 	}
+	// The agent's engine reads the app here to deploy it: a tunnel-only
+	// app's block goes with this read only (fillTunnel), never with the
+	// app lists or the MCP tools.
+	g.fillTunnel(r.Context(), &a)
 	writeJSON(w, http.StatusOK, a)
 }
 

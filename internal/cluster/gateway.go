@@ -551,6 +551,19 @@ func sleepObjects() []any {
 					Message: "The gateway may write only its waker and door Ingresses, and only with routes to itself.",
 				},
 				{
+					// The tunnel ones only on the tunnel entry point, behind
+					// a tunnel allow list and nothing else; the public ones
+					// only on the public entry point.
+					Expression: "request.resource.resource != 'ingresses' || (" +
+						"has(object.metadata.annotations) && '" + annEntrypoints + "' in object.metadata.annotations && " +
+						"(object.metadata.name in " + celStrings([]string{gatewayWakerTunnel, gatewayDoorTunnel}) + " ? " +
+						"(object.metadata.annotations['" + annEntrypoints + "'] == '" + TunnelEntryPoint + "' && " +
+						"'" + annMiddlewares + "' in object.metadata.annotations && " +
+						"object.metadata.annotations['" + annMiddlewares + "'].matches('^" + gatewayNamespace + "-tunnel-only-[a-z0-9-]+@kubernetescrd$')) : " +
+						"object.metadata.annotations['" + annEntrypoints + "'] == '" + ingress.PublicEntryPoint + "'))",
+					Message: "The gateway's tunnel Ingresses must be on the tunnel entry point behind a tunnel allow list, and its other Ingresses on the public entry point.",
+				},
+				{
 					Expression: "request.resource.resource != 'rollouts' || " + celIsSubresource + " || (" +
 						celSameObject + " && " + celSameExcept("object.spec", "oldObject.spec", "restartAt") + ")",
 					Message: "The gateway may only restart a Rollout, never change what it runs.",
@@ -583,6 +596,12 @@ func sleepObjects() []any {
 	}
 	return []any{policy, policyBinding, wakerRole, wakerBinding}
 }
+
+// Traefik's Ingress annotations the policy checks.
+const (
+	annEntrypoints = ingress.EntrypointsAnnotation
+	annMiddlewares = "traefik.ingress.kubernetes.io/router.middlewares"
+)
 
 // gatewayIngresses are the Ingresses the gateway may write, all in its own
 // namespace.

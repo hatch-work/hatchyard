@@ -244,17 +244,31 @@ func (g *Gateway) buildDoorTable() *doorTable {
 	return t
 }
 
-// privateHosts are the hosts of every private app, sorted.
-func (g *Gateway) privateHosts() []string {
-	t := g.buildDoorTableFresh()
-	var out []string
+// privateHostsOf are the hosts of every private app in t, sorted: all of
+// them, those the public door routes, and those of apps reached only
+// through the private network, which only the door's tunnel Ingress
+// routes. Every host is in all and in exactly one of the other two, from
+// the one table, so a host whose app can't be told is never public: a
+// nil table gives none.
+func privateHostsOf(t *doorTable) (all, public, tunnel []string) {
+	if t == nil {
+		return nil, nil, nil
+	}
 	for h, e := range t.hosts {
-		if e.App.Private() {
-			out = append(out, h)
+		if !e.App.Private() {
+			continue
+		}
+		all = append(all, h)
+		if e.App.AllowMode == AllowTunnel {
+			tunnel = append(tunnel, h)
+		} else {
+			public = append(public, h)
 		}
 	}
-	sort.Strings(out)
-	return out
+	sort.Strings(all)
+	sort.Strings(public)
+	sort.Strings(tunnel)
+	return all, public, tunnel
 }
 
 // buildDoorTableFresh reads the table again now.

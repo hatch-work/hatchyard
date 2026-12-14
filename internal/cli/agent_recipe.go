@@ -108,9 +108,9 @@ func agentKey(dir string) string {
 // size and settings come from the app record.
 func (a *agent) checkRecipe(req gateway.InstallRequest) string {
 	switch req.Action {
-	case "add", "upgrade", "publish", "remove":
+	case "add", "upgrade", "publish", "remove", gateway.RoutesAction:
 	default:
-		return fmt.Sprintf("The action %q is not one this agent knows (add, upgrade, publish or remove), so nothing was run.", req.Action)
+		return fmt.Sprintf("The action %q is not one this agent knows (add, upgrade, publish, routes or remove), so nothing was run.", req.Action)
 	}
 	if req.Purge && req.Action != "remove" {
 		return "purge is only allowed with remove, so nothing was run."
@@ -129,9 +129,9 @@ func (a *agent) checkRecipe(req gateway.InstallRequest) string {
 // built into this binary.
 func (a *agent) checkTemplate(req gateway.InstallRequest) string {
 	switch req.Action {
-	case "add", "remove":
+	case "add", "remove", gateway.RoutesAction:
 	default:
-		return fmt.Sprintf("The action %q is not one a template install takes (add or remove), so nothing was run.", req.Action)
+		return fmt.Sprintf("The action %q is not one a template install takes (add, routes or remove), so nothing was run.", req.Action)
 	}
 	if req.Purge && req.Action != "remove" {
 		return "purge is only allowed with remove, so nothing was run."
@@ -142,7 +142,7 @@ func (a *agent) checkTemplate(req gateway.InstallRequest) string {
 	if req.Bundle != "" || len(req.Set) > 0 || req.Recipe != "" {
 		return "A template request takes no building block, recipe or settings. Nothing was run."
 	}
-	if req.Action == "add" && req.Template == nil {
+	if (req.Action == "add" || req.Action == gateway.RoutesAction) && req.Template == nil {
 		return "The template request carries no plan, so nothing was run."
 	}
 	if req.Action == "remove" && req.Template != nil {
@@ -184,8 +184,11 @@ func (a *agent) runRecipe(ctx context.Context, io IO, req gateway.InstallRequest
 		// Install what the app runs on before it, under the lock held here.
 		eng.Blocks = agentBlocks{dir: a.dir, io: io}
 	}
-	// A sleeping app is started first (agent_sleep.go).
-	_ = a.wakeForRequest(ctx, req, func(s string) { fmt.Fprintln(io.Stdout, s) })
+	// A sleeping app is started first (agent_sleep.go); never for its
+	// routes, which change nothing that runs.
+	if req.Action != gateway.RoutesAction {
+		_ = a.wakeForRequest(ctx, req, func(s string) { fmt.Fprintln(io.Stdout, s) })
+	}
 	var res engine.Result
 	if req.Kind == "template" {
 		res, err = runner.RunTemplate(ctx, req)
@@ -196,6 +199,8 @@ func (a *agent) runRecipe(ctx context.Context, io IO, req gateway.InstallRequest
 		return err
 	}
 	switch {
+	case req.Action == gateway.RoutesAction:
+		fmt.Fprintln(io.Stdout, "The app's routes are applied; nothing else was changed.")
 	case req.Kind == "template" && req.Action == "remove":
 		fmt.Fprintln(io.Stdout, "The install's cluster part is removed.")
 	case req.Kind == "template" && len(res.URLs) > 0:

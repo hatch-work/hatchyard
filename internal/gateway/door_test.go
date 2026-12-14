@@ -983,10 +983,10 @@ type fakeDoorCluster struct {
 	tunnelWS string
 }
 
-func (f *fakeDoorCluster) TunnelDoorHosts(context.Context) ([]string, error) {
+func (f *fakeDoorCluster) TunnelDoorHosts(context.Context) ([]string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.tunnel), nil
+	return slices.Clone(f.tunnel), f.tunnelWS, nil
 }
 
 func (f *fakeDoorCluster) SetTunnelDoorHosts(_ context.Context, ws string, hosts []string) error {

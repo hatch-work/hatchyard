@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"net/netip"
 	"strings"
 	"testing"
@@ -20,9 +22,53 @@ func insertRoutesApp(t *testing.T, h *netHarness, id byte, name, mode, state str
 	return a
 }
 
-// routeRequests are the queued install requests of the private network's
-// routes, by app id.
-func routeRequests(t *testing.T, h *netHarness) map[string]int {
+// apiApp reads app id through the API, as the agent's engine does.
+func apiApp(t *testing.T, h *netHarness, id string) model.App {
+	t.Helper()
+	code, _, body := h.call(t, "", "GET", "/api/apps/"+id, nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	var a model.App
+	if err := json.Unmarshal([]byte(body), &a); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// The API read of a tunnel-only app carries the workspace and its block
+// once the tunnel says them; any other app's, a read while the tunnel
+// can't be read, and every read inside the gateway (lists, MCP) carry
+// neither.
+func TestAPIAppCarriesTheTunnel(t *testing.T) {
+	h := newNetHarness(t)
+	wiki := insertRoutesApp(t, h, 'a', "wiki", model.AllowTunnel, "running")
+	blog := insertRoutesApp(t, h, 'b', "blog", model.AllowAnyone, "running")
+	if got := apiApp(t, h, wiki.ID); got.TunnelWorkspace != "team-a" || got.TunnelBlock != "100.96.5.0/24" {
+		t.Fatalf("%q %q", got.TunnelWorkspace, got.TunnelBlock)
+	}
+	if got, _ := h.g.GetApp(context.Background(), wiki.ID); got.TunnelWorkspace != "" || got.TunnelBlock != "" {
+		t.Fatalf("an inside read carries the block: %q %q", got.TunnelWorkspace, got.TunnelBlock)
+	}
+	if list, _ := h.g.ListApps(context.Background()); len(list) != 2 || list[0].TunnelBlock != "" || list[1].TunnelBlock != "" {
+		t.Fatalf("the list carries the block: %+v", list)
+	}
+	if got := apiApp(t, h, blog.ID); got.TunnelWorkspace != "" || got.TunnelBlock != "" {
+		t.Fatalf("anyone: %q %q", got.TunnelWorkspace, got.TunnelBlock)
+	}
+	h.g.SetNetworkTunnel(h.tun, "team-a") // forgets the block
+	h.tun.infoErr = errors.New("down")
+	if got := apiApp(t, h, wiki.ID); got.TunnelWorkspace != "" || got.TunnelBlock != "" {
+		t.Fatalf("tunnel down: %q %q", got.TunnelWorkspace, got.TunnelBlock)
+	}
+	h.g.SetNetworkTunnel(nil, "")
+	if got := apiApp(t, h, wiki.ID); got.TunnelBlock != "" {
+		t.Fatalf("no tunnel: %q", got.TunnelBlock)
+	}
+}
+
+// routesReqs are the routes requests queued, by app id.
+func routesReqs(t *testing.T, h *netHarness) map[string]int {
 	t.Helper()
 	reqs, err := h.g.store.ListInstallRequests(100)
 	if err != nil {
@@ -30,148 +76,154 @@ func routeRequests(t *testing.T, h *netHarness) map[string]int {
 	}
 	out := map[string]int{}
 	for _, r := range reqs {
-		if r.KeyName == NetworkKeyName {
+		if r.Action == RoutesAction {
+			if r.KeyName != NetworkKeyName || r.Kind != "recipe" {
+				t.Fatalf("routes request %+v", r)
+			}
 			out[r.App]++
+		}
+		if r.KeyName == NetworkKeyName && r.Action != RoutesAction {
+			t.Fatalf("the network queued a %s request: a deploy, not routes", r.Action)
 		}
 	}
 	return out
 }
 
-// A read of a tunnel-only app carries the workspace and its block once the
-// tunnel says them; any other app's, or one while the tunnel can't be
-// read, carries neither.
-func TestGetAppFillsTheTunnel(t *testing.T) {
-	h := newNetHarness(t)
-	wiki := insertRoutesApp(t, h, 'a', "wiki", model.AllowTunnel, "running")
-	blog := insertRoutesApp(t, h, 'b', "blog", model.AllowAnyone, "running")
-	got, err := h.g.GetApp(context.Background(), wiki.ID)
-	if err != nil || got.TunnelWorkspace != "team-a" || got.TunnelBlock != "100.96.5.0/24" {
-		t.Fatalf("%q %q %v", got.TunnelWorkspace, got.TunnelBlock, err)
-	}
-	if got, _ := h.g.GetApp(context.Background(), blog.ID); got.TunnelWorkspace != "" || got.TunnelBlock != "" {
-		t.Fatalf("anyone: %q %q", got.TunnelWorkspace, got.TunnelBlock)
-	}
-	h.g.SetNetworkTunnel(h.tun, "team-a") // forgets the block
-	h.tun.infoErr = errors.New("down")
-	if got, _ := h.g.GetApp(context.Background(), wiki.ID); got.TunnelWorkspace != "" || got.TunnelBlock != "" {
-		t.Fatalf("tunnel down: %q %q", got.TunnelWorkspace, got.TunnelBlock)
-	}
-	h.g.SetNetworkTunnel(nil, "")
-	if got, _ := h.g.GetApp(context.Background(), wiki.ID); got.TunnelBlock != "" {
-		t.Fatalf("no tunnel: %q", got.TunnelBlock)
-	}
-}
-
-// Tunnel-only apps are deployed again once when the block is first
-// learned, and once more when it changes; never on every tick, nor after a
-// restart for a block already routed.
-func TestNetworkRoutesTickOncePerBlock(t *testing.T) {
+// Tunnel-only apps get a routes request (never a deploy) once the block is
+// known: again after a restart, after a new block, after another deploy
+// of the app, and after a routes request that failed; never twice for the
+// same block otherwise. The app's state never moves.
+func TestNetworkRoutesTick(t *testing.T) {
 	h := newNetHarness(t)
 	wiki := insertRoutesApp(t, h, 'a', "wiki", model.AllowTunnel, "running")
 	insertRoutesApp(t, h, 'b', "blog", model.AllowAnyone, "running")
 	insertRoutesApp(t, h, 'c', "notes", model.AllowTunnel, "new")
+	sleepy := insertRoutesApp(t, h, 'd', "docs", model.AllowTunnel, "sleeping")
 	ctx := context.Background()
-
-	h.tun.infoErr = errors.New("down")
-	if n := h.g.NetworkRoutesTick(ctx); n != 0 || len(routeRequests(t, h)) != 0 {
-		t.Fatalf("block unknown: %d %v", n, routeRequests(t, h))
-	}
-	h.tun.infoErr = nil
-	h.advance(tunnelRangeFailTTL)
-	if n := h.g.NetworkRoutesTick(ctx); n != 1 {
-		t.Fatalf("block learned: queued %d", n)
-	}
-	if got := routeRequests(t, h); len(got) != 1 || got[wiki.ID] != 1 {
-		t.Fatalf("requests %v", got)
-	}
-	if v, _ := h.g.store.NetworkRouted(); v != "team-a 100.96.5.0/24" {
-		t.Fatalf("recorded %q", v)
-	}
-	for range 3 {
-		if n := h.g.NetworkRoutesTick(ctx); n != 0 {
-			t.Fatalf("again: %d", n)
+	tick := func(want int, why string) {
+		t.Helper()
+		if n := h.g.NetworkRoutesTick(ctx); n != want {
+			t.Fatalf("%s: queued %d, want %d (%v)", why, n, want, routesReqs(t, h))
 		}
 	}
-	// A restart: nothing in memory, the record stands.
+
+	h.tun.infoErr = errors.New("down")
+	tick(0, "block unknown")
+	h.tun.infoErr = nil
+	h.advance(tunnelRangeFailTTL)
+	tick(2, "block learned")
+	if got := routesReqs(t, h); got[wiki.ID] != 1 || got[sleepy.ID] != 1 || len(got) != 2 {
+		t.Fatalf("requests %v", got)
+	}
+	tick(0, "again")
+	tick(0, "and again")
+	for _, id := range []string{wiki.ID, sleepy.ID} {
+		if a, _ := h.g.GetApp(ctx, id); a.State != map[string]string{wiki.ID: "running", sleepy.ID: "sleeping"}[id] {
+			t.Fatalf("%s moved to %s", a.Name, a.State)
+		}
+	}
+	finishRouteRequests(t, h, "done")
+
+	// A deploy of the app (say, during a short outage of the tunnel):
+	// its routes go again once it has run.
+	if _, err := h.g.QueueInstall(ctx, "op", InstallInput{Kind: "recipe", Action: "upgrade", App: wiki.ID}); err != nil {
+		t.Fatal(err)
+	}
+	tick(0, "while the deploy waits")
+	finishRouteRequests(t, h, "done")
+	tick(1, "after the deploy")
+
+	// A routes request that failed is sent again.
+	finishRouteRequests(t, h, "failed")
+	tick(1, "after a failure")
+	finishRouteRequests(t, h, "done")
+	tick(0, "settled")
+
+	// A restart: nothing in memory, so every app's routes go once.
 	h.g.SetNetworkTunnel(h.tun, "team-a")
 	h.g.net.routes = networkRoutes{}
-	if n := h.g.NetworkRoutesTick(ctx); n != 0 {
-		t.Fatalf("after a restart: %d", n)
-	}
-	// A request already waiting is not doubled: the route waits for it to
-	// end, then follows.
+	tick(2, "after a restart")
+	finishRouteRequests(t, h, "done")
+
+	// A new block.
 	h.tun.mu.Lock()
 	h.tun.info.Range = netip.MustParsePrefix("100.96.6.0/24")
 	h.tun.mu.Unlock()
 	h.advance(tunnelRangeTTL)
-	if n := h.g.NetworkRoutesTick(ctx); n != 0 {
-		t.Fatalf("while one waits: %d", n)
+	tick(2, "new block")
+	tick(0, "new block again")
+}
+
+// A routes request is refused for an app with nothing to route.
+func TestRoutesRequestNeedsADeployedApp(t *testing.T) {
+	h := newNetHarness(t)
+	for i, state := range []string{"new", "failed", "needs-setup", "installing", "removing"} {
+		a := insertRoutesApp(t, h, byte('a'+i), "app"+state[:3], model.AllowTunnel, state)
+		if _, err := h.g.QueueInstall(context.Background(), NetworkKeyName, InstallInput{Kind: "recipe", Action: RoutesAction, App: a.ID}); err == nil {
+			t.Fatalf("%s: routes queued", state)
+		}
 	}
-	if v, _ := h.g.store.NetworkRouted(); v != "team-a 100.96.5.0/24" {
-		t.Fatalf("recorded %q before every app was on its way", v)
-	}
-	finishRouteRequests(t, h)
-	// The block changes.
-	if n := h.g.NetworkRoutesTick(ctx); n != 1 || routeRequests(t, h)[wiki.ID] != 2 {
-		t.Fatalf("new block: %d %v", n, routeRequests(t, h))
-	}
-	if n := h.g.NetworkRoutesTick(ctx); n != 0 {
-		t.Fatalf("new block again: %d", n)
+	if _, err := h.g.QueueInstall(context.Background(), NetworkKeyName, InstallInput{Kind: "backup", Action: RoutesAction}); err == nil {
+		t.Fatal("routes for a backup")
 	}
 }
 
-// finishRouteRequests marks every request done.
-func finishRouteRequests(t *testing.T, h *netHarness) {
+// finishRouteRequests ends every open request with state.
+func finishRouteRequests(t *testing.T, h *netHarness, state string) {
 	t.Helper()
 	reqs, err := h.g.store.ListInstallRequests(100)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range reqs {
-		if _, err := h.g.store.UpdateInstallRequest(r.ID, func(x *model.InstallRequest) error { x.State = "done"; return nil }); err != nil {
+		if r.State == "done" || r.State == "failed" {
+			continue
+		}
+		if _, err := h.g.store.UpdateInstallRequest(r.ID, func(x *model.InstallRequest) error { x.State = "running"; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.g.ReportInstall(context.Background(), "agent", r.ID, InstallUpdate{State: state}); err != nil {
 			t.Fatal(err)
 		}
 	}
 }
 
-// A sleeping tunnel-only app's hosts go on the waker's tunnel Ingress, for
-// the gateway's workspace, never on the public waker; without the tunnel
-// they are on neither.
-func TestWakerKeepsTunnelHostsOffThePublicIngress(t *testing.T) {
-	h := newNetHarness(t)
-	c := newFakeSleepCluster()
-	h.g.sleep.opts.Cluster = c
-	for _, a := range []model.App{
-		insertRoutesApp(t, h, 'a', "wiki", model.AllowTunnel, "running"),
-		insertRoutesApp(t, h, 'b', "blog", model.AllowAnyone, "running"),
-	} {
-		if _, err := h.g.store.UpdateApp(a.ID, func(x *App) error {
-			x.State, x.Asleep = "sleeping", &AppAsleep{Phase: "sleeping", Since: h.now, Replicas: map[string]int32{"Deployment/x": 1}}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+// The door's hosts are split from one table: with none, no host goes
+// anywhere; a tunnel-only app's host is never public.
+func TestPrivateHostsOfFailsClosed(t *testing.T) {
+	if all, public, tunnel := privateHostsOf(nil); all != nil || public != nil || tunnel != nil {
+		t.Fatalf("nil table: %v %v %v", all, public, tunnel)
 	}
-	if err := h.g.applyWaker(context.Background()); err != nil {
-		t.Fatal(err)
+	tb := &doorTable{hosts: map[string]doorEntry{
+		"wiki.example.com": {App: App{AllowMode: model.AllowTunnel, Access: model.AccessMembers}},
+		"blog.example.com": {App: App{AllowMode: model.AllowAnyone, Access: model.AccessMembers}},
+		"open.example.com": {App: App{AllowMode: model.AllowTunnel, Access: model.AccessAnyone}},
+	}}
+	all, public, tunnel := privateHostsOf(tb)
+	if strings.Join(all, ",") != "blog.example.com,wiki.example.com" || strings.Join(public, ",") != "blog.example.com" || strings.Join(tunnel, ",") != "wiki.example.com" {
+		t.Fatalf("%v %v %v", all, public, tunnel)
 	}
-	c.mu.Lock()
-	public, tunnel, ws := c.waker, c.tunnelWaker, c.tunnelWS
-	c.mu.Unlock()
-	if len(public) != 1 || public[0] != "blog.team-a.example.test" {
-		t.Fatalf("public waker %v", public)
+}
+
+// A tunnel Ingress routing the right hosts for another workspace (or with
+// its middleware changed) is written again.
+func TestApplyTunnelHostsComparesTheWorkspace(t *testing.T) {
+	var sets []string
+	have, haveWS := []string{"wiki.example.com"}, "old"
+	get := func(context.Context) ([]string, string, error) { return have, haveWS, nil }
+	set := func(_ context.Context, ws string, hosts []string) error {
+		sets = append(sets, ws+":"+strings.Join(hosts, ","))
+		have, haveWS = hosts, ws
+		return nil
 	}
-	if len(tunnel) != 1 || tunnel[0] != "wiki.team-a.example.test" || ws != "team-a" {
-		t.Fatalf("tunnel waker %v for %q", tunnel, ws)
+	ctx := context.Background()
+	if err := applyTunnelHosts(ctx, "team-a", []string{"wiki.example.com"}, get, set); err != nil || len(sets) != 1 || sets[0] != "team-a:wiki.example.com" {
+		t.Fatalf("%v %v", sets, err)
 	}
-	h.g.SetNetworkTunnel(nil, "")
-	if err := h.g.applyWaker(context.Background()); err != nil {
-		t.Fatal(err)
+	if err := applyTunnelHosts(ctx, "team-a", []string{"wiki.example.com"}, get, set); err != nil || len(sets) != 1 {
+		t.Fatalf("written again: %v", sets)
 	}
-	c.mu.Lock()
-	public, tunnel = c.waker, c.tunnelWaker
-	c.mu.Unlock()
-	if len(tunnel) != 0 || len(public) != 1 || public[0] != "blog.team-a.example.test" {
-		t.Fatalf("without the tunnel: public %v, tunnel %v", public, tunnel)
+	if err := applyTunnelHosts(ctx, "", []string{"wiki.example.com"}, get, set); err != nil || len(sets) != 2 || sets[1] != ":" {
+		t.Fatalf("no workspace: %v", sets)
 	}
 }

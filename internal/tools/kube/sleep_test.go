@@ -20,11 +20,13 @@ type sleepAPI struct {
 	mu    sync.Mutex
 	calls []string
 	waker []byte // the waker Ingress, nil when absent
+	// ings are the gateway's other Ingresses, by name.
+	ings map[string][]byte
 }
 
 func newSleepAPI(t *testing.T) (Sleep, *sleepAPI) {
 	t.Helper()
-	api := &sleepAPI{}
+	api := &sleepAPI{ings: map[string][]byte{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/namespaces/app-chat", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"metadata":{"name":"app-chat","labels":{"app.kubernetes.io/managed-by":"hatchyard","hatchyard.dev/app-id":"` + sleepID + `"}}}`))
@@ -99,6 +101,29 @@ func newSleepAPI(t *testing.T) (Sleep, *sleepAPI) {
 				return
 			}
 			api.waker = nil
+			w.Write([]byte(`{}`))
+		}
+	})
+	mux.HandleFunc("/apis/networking.k8s.io/v1/namespaces/hatchyard/ingresses/{name}", func(w http.ResponseWriter, r *http.Request) {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		name := r.PathValue("name")
+		switch r.Method {
+		case "GET":
+			if api.ings[name] == nil {
+				http.Error(w, `{"kind":"Status","code":404}`, http.StatusNotFound)
+				return
+			}
+			w.Write(api.ings[name])
+		case "PATCH":
+			api.ings[name], _ = io.ReadAll(r.Body)
+			w.Write(api.ings[name])
+		case "DELETE":
+			if api.ings[name] == nil {
+				http.Error(w, `{"kind":"Status","code":404}`, http.StatusNotFound)
+				return
+			}
+			delete(api.ings, name)
 			w.Write([]byte(`{}`))
 		}
 	})

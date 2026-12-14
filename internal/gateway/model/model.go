@@ -542,8 +542,10 @@ type App struct {
 	// an empty AllowFrom means nobody can reach the app yet.
 	AllowMode string       `json:"allow_mode"`
 	AllowFrom []AllowEntry `json:"allow_from"`
-	// TunnelWorkspace and TunnelBlock, set by the gateway on a read of one
-	// app reached only through the private network and never stored, are
+	// TunnelWorkspace and TunnelBlock, set by the gateway only on the API
+	// read of one app (GET /api/apps/{id}, which the agent's engine
+	// deploys from) reached only through the private network, and never
+	// stored, are
 	// the workspace's key in the tunnel and its block there ("100.96.7.0/24"),
 	// once the tunnel has said it. The engine then routes the app on the
 	// tunnel's entry point behind that block; while they are empty the app

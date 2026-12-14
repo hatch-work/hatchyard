@@ -50,9 +50,10 @@ func (s Sleep) SetDoorHosts(ctx context.Context, hosts []string) error {
 }
 
 // TunnelDoorHosts lists the hosts the door routes on the tunnel entry
-// point; none when its Ingress is absent.
-func (s Sleep) TunnelDoorHosts(ctx context.Context) ([]string, error) {
-	return s.gatewayIngressHosts(ctx, gatewayIngressPath(DoorTunnelIngress))
+// point and the workspace it routes them for; none when its Ingress is
+// absent (tunnelIngressRoute).
+func (s Sleep) TunnelDoorHosts(ctx context.Context) ([]string, string, error) {
+	return s.tunnelIngressRoute(ctx, gatewayIngressPath(DoorTunnelIngress))
 }
 
 // SetTunnelDoorHosts makes the door's tunnel Ingress route exactly hosts'

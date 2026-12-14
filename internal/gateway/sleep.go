@@ -114,7 +114,9 @@ type SleepCluster interface {
 	// waker's second Ingress, on the tunnel entry point behind the
 	// tunnel allow list of workspace: the hosts of apps reached only
 	// through the private network, which the public one never routes.
-	TunnelWakerHosts(ctx context.Context) ([]string, error)
+	// TunnelWakerHosts also says the workspace the Ingress routes for
+	// ("" when its middleware or entry point is not that workspace's).
+	TunnelWakerHosts(ctx context.Context) ([]string, string, error)
 	SetTunnelWakerHosts(ctx context.Context, workspace string, hosts []string) error
 }
 
@@ -1034,18 +1036,22 @@ func (g *Gateway) applyWaker(ctx context.Context) error {
 }
 
 // applyTunnelHosts makes a tunnel Ingress of the gateway's route exactly
-// want for workspace; with no workspace known it routes nothing.
+// want for workspace; with no workspace known it routes nothing. It is
+// written again when its hosts or the workspace it routes for differ.
 func applyTunnelHosts(ctx context.Context, workspace string, want []string,
-	get func(context.Context) ([]string, error), set func(context.Context, string, []string) error) error {
+	get func(context.Context) ([]string, string, error), set func(context.Context, string, []string) error) error {
 	if workspace == "" {
 		want = nil
 	}
-	have, err := get(ctx)
+	have, haveWS, err := get(ctx)
 	if err != nil {
 		return err
 	}
 	sort.Strings(have)
-	if slices.Equal(have, want) || (len(have) == 0 && len(want) == 0) {
+	if len(have) == 0 && len(want) == 0 {
+		return nil
+	}
+	if slices.Equal(have, want) && haveWS == workspace {
 		return nil
 	}
 	return set(ctx, workspace, want)

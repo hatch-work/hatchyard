@@ -42,6 +42,11 @@ func tunnelOf(app gateway.App) generate.Tunnel {
 // placeKube places p on the cluster.
 func (e *Engine) placeKube(ctx context.Context, r *run, p placement) (_ Result, retErr error) {
 	all, rec, app, secrets, nodes, top, pending, publish := p.all, p.rec, p.app, p.secrets, p.nodes, p.top, p.pending, p.publish
+	if r.routesOnly && pending {
+		// Its address is held back until its setup is done; nothing is
+		// rendered, so nothing of its setup is touched either.
+		return Result{}, fmt.Errorf("%s waits for its setup, so it has no routes to apply yet", app.Name)
+	}
 	// Hosts: none of the app's may be served by anything else.
 	existing, err := e.Cluster.IngressHosts(ctx)
 	if err != nil {
@@ -58,9 +63,12 @@ func (e *Engine) placeKube(ctx context.Context, r *run, p placement) (_ Result, 
 			return Result{}, err
 		}
 	}
-	// The building blocks it runs on, installed and ready first.
-	if err := e.ensureBlocks(ctx, r, app.Name, nodes); err != nil {
-		return Result{}, err
+	// The building blocks it runs on, installed and ready first; routes
+	// only run on what is there.
+	if !r.routesOnly {
+		if err := e.ensureBlocks(ctx, r, app.Name, nodes); err != nil {
+			return Result{}, err
+		}
 	}
 
 	// Generate.
@@ -169,6 +177,13 @@ func (e *Engine) placeKube(ctx context.Context, r *run, p placement) (_ Result, 
 	}
 	if nsLabels == nil {
 		return Result{}, errors.New("the generator made no namespace for the app")
+	}
+	if r.routesOnly {
+		var routeSets [][]generate.Object
+		for _, n := range nodes {
+			routeSets = append(routeSets, n.objects)
+		}
+		return e.applyRoutes(ctx, r, app, app.Namespace, routeSets)
 	}
 	var held []generate.Object
 	if pending {

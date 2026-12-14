@@ -176,8 +176,8 @@ func (g *Gateway) queueTemplate(in InstallInput, r *InstallRequest) error {
 	if in.Bundle != "" || len(in.Set) > 0 {
 		return refuse(http.StatusBadRequest, "a template request names an app and carries its plan's cluster work, nothing else")
 	}
-	if in.Action != "add" && in.Action != "remove" {
-		return refuse(http.StatusBadRequest, "a template request is add (which is also how it is run again) or remove")
+	if in.Action != "add" && in.Action != "remove" && in.Action != RoutesAction {
+		return refuse(http.StatusBadRequest, "a template request is add (which is also how it is run again), routes or remove")
 	}
 	a, err := g.GetApp(context.Background(), in.App)
 	if err != nil {
@@ -200,7 +200,11 @@ func (g *Gateway) queueTemplate(in InstallInput, r *InstallRequest) error {
 	if a.State == "removing" {
 		return refuse(http.StatusConflict, "app %s is being removed", a.Name)
 	}
-	if err := g.checkReinstallSize(a); err != nil {
+	if in.Action == RoutesAction {
+		if err := routable(a); err != nil {
+			return err
+		}
+	} else if err := g.checkReinstallSize(a); err != nil {
 		return err
 	}
 	w := in.Template

@@ -234,6 +234,9 @@ type run struct {
 	values []string
 	// shared are the app's databases on shared instances (shared.go).
 	shared []sharedUse
+	// routesOnly says the request applies the app's routes and nothing
+	// else (routes.go).
+	routesOnly bool
 }
 
 func (e *Engine) now() time.Time {
@@ -311,6 +314,9 @@ func (e *Engine) runRecipe(ctx context.Context, req gateway.InstallRequest, seen
 	}
 	if app.Namespace != cluster.AppNamespacePrefix+app.Name {
 		return Result{}, fmt.Errorf("app %s has namespace %s, not %s%s", app.Name, app.Namespace, cluster.AppNamespacePrefix, app.Name)
+	}
+	if req.Action == gateway.RoutesAction {
+		return e.routes(ctx, r, app, func() (Result, error) { return e.deploy(ctx, r, app, false) })
 	}
 	if req.Action == "remove" {
 		if app.Placed {

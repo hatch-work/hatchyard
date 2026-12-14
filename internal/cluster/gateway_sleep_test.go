@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -96,9 +97,16 @@ func wakerIng(name, namespace string, mod func(*networkingv1.Ingress)) *networki
 		return networkingv1.HTTPIngressPath{Path: "/", Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{
 			Name: svc, Port: networkingv1.ServiceBackendPort{Number: 80}}}}
 	}
+	// As tools/kube writes them: the tunnel ones on the tunnel entry
+	// point behind the tunnel allow list, the others on websecure.
+	ann := map[string]string{"traefik.ingress.kubernetes.io/router.entrypoints": "websecure"}
+	if strings.HasSuffix(name, "-tunnel") {
+		ann = map[string]string{"traefik.ingress.kubernetes.io/router.entrypoints": "tunnel",
+			"traefik.ingress.kubernetes.io/router.middlewares": "hatchyard-tunnel-only-hatchyard@kubernetescrd"}
+	}
 	ing := &networkingv1.Ingress{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "Ingress"},
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: ann},
 		Spec: networkingv1.IngressSpec{Rules: []networkingv1.IngressRule{
 			{Host: "a.example.com", IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{Paths: []networkingv1.HTTPIngressPath{path("hatchyard")}}}},
 		}},
@@ -144,6 +152,33 @@ func TestGatewaySleepPolicyCEL(t *testing.T) {
 		{name: "a tunnel ingress in an app namespace", resource: "ingresses", namespace: "app-chat", op: admission.Create, obj: wakerIng("hatchyard-waker-tunnel", "app-chat", nil)},
 		{name: "a name like a tunnel ingress", resource: "ingresses", namespace: "hatchyard", op: admission.Create, obj: wakerIng("hatchyard-waker-tunnel-2", "hatchyard", nil)},
 		{name: "another tunnel name", resource: "ingresses", namespace: "hatchyard", op: admission.Create, obj: wakerIng("hatchyard-tunnel", "hatchyard", nil)},
+		{name: "a tunnel ingress on websecure", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard-waker-tunnel", "hatchyard", func(i *networkingv1.Ingress) {
+			i.Annotations["traefik.ingress.kubernetes.io/router.entrypoints"] = "websecure"
+		})},
+		{name: "a tunnel ingress on both entry points", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard-door-tunnel", "hatchyard", func(i *networkingv1.Ingress) {
+			i.Annotations["traefik.ingress.kubernetes.io/router.entrypoints"] = "tunnel,websecure"
+		})},
+		{name: "a tunnel ingress without the allow list", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard-waker-tunnel", "hatchyard", func(i *networkingv1.Ingress) {
+			delete(i.Annotations, "traefik.ingress.kubernetes.io/router.middlewares")
+		})},
+		{name: "a tunnel ingress with another middleware first", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard-waker-tunnel", "hatchyard", func(i *networkingv1.Ingress) {
+			i.Annotations["traefik.ingress.kubernetes.io/router.middlewares"] = "hatchyard-other@kubernetescrd,hatchyard-tunnel-only-hatchyard@kubernetescrd"
+		})},
+		{name: "a tunnel ingress naming another namespace's allow list", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard-waker-tunnel", "hatchyard", func(i *networkingv1.Ingress) {
+			i.Annotations["traefik.ingress.kubernetes.io/router.middlewares"] = "app-x-tunnel-only-hatchyard@kubernetescrd"
+		})},
+		{name: "a tunnel ingress with no annotations", resource: "ingresses", namespace: "hatchyard", op: admission.Create, obj: wakerIng("hatchyard-door-tunnel", "hatchyard", func(i *networkingv1.Ingress) {
+			i.Annotations = nil
+		})},
+		{name: "the public waker on the tunnel", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard-waker", "hatchyard", func(i *networkingv1.Ingress) {
+			i.Annotations["traefik.ingress.kubernetes.io/router.entrypoints"] = "tunnel"
+		})},
+		{name: "the public door on both entry points", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard-door", "hatchyard", func(i *networkingv1.Ingress) {
+			i.Annotations["traefik.ingress.kubernetes.io/router.entrypoints"] = "websecure,tunnel"
+		})},
+		{name: "the public waker with no entry point", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard-waker", "hatchyard", func(i *networkingv1.Ingress) {
+			i.Annotations = nil
+		})},
 		{name: "another ingress in hatchyard", resource: "ingresses", namespace: "hatchyard", op: admission.Create, obj: wakerIng("other", "hatchyard", nil)},
 		{name: "the gateway's own ingress", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard", "hatchyard", nil)},
 		{name: "a waker routed elsewhere", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard-waker", "hatchyard", func(i *networkingv1.Ingress) {
