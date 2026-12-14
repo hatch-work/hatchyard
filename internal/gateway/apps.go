@@ -324,6 +324,9 @@ func (g *Gateway) SetAppExtraHosts(ctx context.Context, keyName, id string, host
 		if a.State == "removing" {
 			return refuse(http.StatusConflict, "app %s is being removed", a.Name)
 		}
+		if a.AllowMode == model.AllowTunnel && len(extra) > 0 {
+			return refuse(http.StatusConflict, "%s is reached only through your private network, which works with its Hatchyard name only for now: it can't have domains of its own", a.Name)
+		}
 		if a.Stopped != nil && !slices.Equal(a.ExtraHosts, extra) {
 			// Deployed by the start (appctl.go).
 			a.Stopped.DeployBy = keyName

@@ -38,6 +38,7 @@ type AllowEntry = model.AllowEntry
 const (
 	AllowAnyone   = model.AllowAnyone
 	AllowNetworks = model.AllowNetworks
+	AllowTunnel   = model.AllowTunnel
 )
 
 // templateWorkLookback is how many of the newest requests are searched for
@@ -60,6 +61,11 @@ const (
 	allowStoppedText = "Start the app first, then change who can reach it."
 	allowNoPlanText  = "This app can't be updated right now. Try again after its current setup finishes, or set it up again."
 	allowIPModeText  = "Who can reach an app can't be set on a server without a domain: every visitor arrives through your own proxy, so limit them there."
+	// allowTunnelDockerText: the Docker edition has no private network.
+	allowTunnelDockerText = "Only through your network needs a Hatchyard server: this server runs apps with Docker, which has no private network. Choose Only these networks instead."
+	// allowTunnelHostsText: a private app uses its Hatchyard name only
+	// (design §10 "Other").
+	allowTunnelHostsText = "Only through your network works with the app's Hatchyard name only, for now: remove the app's own domains first, then choose it again."
 )
 
 // AppAllowResult is a change to who can reach an app: the app as saved,
@@ -125,6 +131,10 @@ func (g *Gateway) planAllow(ctx context.Context, keyName, id, mode string, from 
 	switch {
 	case g.ipMode():
 		return allowPlan{}, refuse(http.StatusConflict, "%s", allowIPModeText)
+	case mode == model.AllowTunnel && g.runtime() == RuntimeDocker:
+		return allowPlan{}, refuse(http.StatusConflict, "%s", allowTunnelDockerText)
+	case mode == model.AllowTunnel && len(cur.ExtraHosts) > 0:
+		return allowPlan{}, refuse(http.StatusConflict, "%s", allowTunnelHostsText)
 	case cur.State == "removing":
 		return allowPlan{}, refuse(http.StatusConflict, "app %s is being removed", cur.Name)
 	case cur.AllowMode == mode && slices.Equal(cur.AllowFrom, from):

@@ -295,19 +295,20 @@ type allowStored struct {
 // allowJSON is who can reach the app as stored: an empty string for
 // anyone, so a record from before the choice reads the same.
 func allowJSON(a model.App) string {
-	if a.AllowMode != model.AllowNetworks {
+	if !model.Restricted(a.AllowMode) {
 		return ""
 	}
 	from := a.AllowFrom
-	if from == nil {
+	if from == nil || a.AllowMode == model.AllowTunnel {
 		from = []model.AllowEntry{}
 	}
-	b, _ := json.Marshal(allowStored{Mode: model.AllowNetworks, From: from})
+	b, _ := json.Marshal(allowStored{Mode: a.AllowMode, From: from})
 	return string(b)
 }
 
 // readAllow fills the app's AllowMode and AllowFrom from allow_json,
-// always with one of the two modes and a list that is not nil.
+// always with one of the modes and a list that is not nil. A stored mode
+// it does not know reads as networks with no list: nobody, never anyone.
 func readAllow(a *model.App, s string) error {
 	a.AllowMode, a.AllowFrom = model.AllowAnyone, []model.AllowEntry{}
 	if s == "" {
@@ -317,11 +318,18 @@ func readAllow(a *model.App, s string) error {
 	if err := json.Unmarshal([]byte(s), &v); err != nil {
 		return fmt.Errorf("app %s networks: %w", a.ID, err)
 	}
-	if v.Mode == model.AllowNetworks {
+	switch v.Mode {
+	case model.AllowAnyone, "":
+		// Never written so; kept public as before.
+	case model.AllowTunnel:
+		a.AllowMode = model.AllowTunnel
+	case model.AllowNetworks:
 		a.AllowMode = model.AllowNetworks
 		if v.From != nil {
 			a.AllowFrom = v.From
 		}
+	default:
+		a.AllowMode = model.AllowNetworks
 	}
 	return nil
 }

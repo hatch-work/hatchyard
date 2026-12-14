@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // AllowListName names the Middleware in an app's namespace.
@@ -102,12 +104,16 @@ func AttachMiddleware(objs []Object, ref string) {
 }
 
 // Restrict puts the allow list on a set of an app's objects when mode is
-// "networks": the Middleware first in the first set (so it exists before
-// any Ingress names it), and the annotation on every Ingress of every set.
-// It does nothing for any other mode. sets is changed in place.
+// restricted (model.Restricted; "tunnel" lists nobody): the Middleware
+// first in the first set (so it exists before any Ingress names it), and
+// the annotation on every Ingress of every set. It does nothing for any
+// other mode. sets is changed in place.
 func Restrict(ns, app, mode string, cidrs []string, sets [][]Object) ([][]Object, error) {
-	if mode != "networks" || len(sets) == 0 {
+	if !model.Restricted(mode) || len(sets) == 0 {
 		return sets, nil
+	}
+	if mode == model.AllowTunnel {
+		cidrs = nil
 	}
 	mw, ref, err := AllowList(ns, app, cidrs)
 	if err != nil {

@@ -247,8 +247,15 @@ func AccessChangeKind(tightens bool) ChangeKind {
 
 // AllowTightens reports whether network list (mode, from) lets in no one
 // the current one (curMode, curFrom) keeps out: anyone to a list, or a
-// list to fewer of its own entries.
+// list to fewer of its own entries. Moving to tunnel tightens; moving away
+// from tunnel loosens.
 func AllowTightens(curMode string, curFrom []AllowEntry, mode string, from []AllowEntry) bool {
+	if mode == AllowTunnel {
+		return true
+	}
+	if curMode == AllowTunnel {
+		return false
+	}
 	if mode == AllowAnyone {
 		return curMode == AllowAnyone
 	}

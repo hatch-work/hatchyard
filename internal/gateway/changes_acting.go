@@ -474,6 +474,9 @@ func reachWords(mode string, from []AllowEntry) string {
 	if mode == "" || mode == AllowAnyone {
 		return "any network"
 	}
+	if mode == model.AllowTunnel {
+		return "only your private network"
+	}
 	if len(from) == 0 {
 		return "no network"
 	}

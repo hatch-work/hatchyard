@@ -18,12 +18,14 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // AllowTunnel is the allow_mode of an app reached only through the team's
-// private network (model.AllowTunnel once the gateway side lands): set it
+// private network (model.AllowTunnel): set it
 // with SetAppAllow. Moving to it tightens; moving away from it loosens.
-const AllowTunnel = "tunnel"
+const AllowTunnel = model.AllowTunnel
 
 // Device kinds.
 const (

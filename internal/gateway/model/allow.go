@@ -14,12 +14,24 @@ import (
 	"unicode/utf8"
 )
 
-// The two choices of AllowMode. The empty value means AllowAnyone: every
-// app recorded before the choice existed is public.
+// The choices of AllowMode. The empty value means AllowAnyone: every app
+// recorded before the choice existed is public.
 const (
 	AllowAnyone   = "anyone"
 	AllowNetworks = "networks"
+	// AllowTunnel is an app reached only through the team's private
+	// network: its connectors and its people's VPN devices. It takes no
+	// list. Until the server's private-network entrypoint routes it, it
+	// is reachable by nobody (fail closed).
+	AllowTunnel = "tunnel"
 )
+
+// Restricted reports whether mode limits who can reach an app: networks
+// and tunnel. Every check of a mode goes through it, so a new limiting
+// mode can't be mistaken for anyone.
+func Restricted(mode string) bool {
+	return mode == AllowNetworks || mode == AllowTunnel
+}
 
 // Limits on the list.
 const (
@@ -48,7 +60,10 @@ func allowErr(format string, args ...any) error {
 
 // NormalizeAllow checks a mode and its list and returns them as kept:
 //
-//   - mode is "anyone" (or "") or "networks"; "" becomes "anyone".
+//   - mode is "anyone" (or ""), "networks" or "tunnel"; "" becomes
+//     "anyone".
+//   - with "tunnel" the list must be empty: only the team's private
+//     network reaches the app.
 //   - with "anyone" the list must be empty: anyone may reach the app.
 //   - with "networks" the list may be empty: then nobody can reach the app
 //     until networks are added. An empty list never means public.
@@ -68,9 +83,14 @@ func NormalizeAllow(mode string, entries []AllowEntry) (string, []AllowEntry, er
 			return "", nil, allowErr("with anyone, every network can reach the app, so it takes no list of networks; choose networks to limit it to the ones listed")
 		}
 		return AllowAnyone, []AllowEntry{}, nil
+	case AllowTunnel:
+		if len(entries) > 0 {
+			return "", nil, allowErr("an app reached only through your private network takes no list of networks; choose networks to list them instead")
+		}
+		return AllowTunnel, []AllowEntry{}, nil
 	case AllowNetworks:
 	default:
-		return "", nil, allowErr("who can reach the app is either anyone or networks, not %q", mode)
+		return "", nil, allowErr("who can reach the app is anyone, networks or tunnel, not %q", mode)
 	}
 	if len(entries) > MaxAllowEntries {
 		return "", nil, allowErr("an app can list at most %d networks; this list has %d", MaxAllowEntries, len(entries))
@@ -154,11 +174,16 @@ func MinAllowBits(addr netip.Addr) int {
 // AllowsAddr reports whether a client at addr may reach an app with this
 // mode and list. Anyone (or "") allows every client; networks allows a
 // client only inside one of the listed ranges, so an empty list allows
-// nobody. An address that does not parse is refused. The list is read as
-// NormalizeAllow keeps it; an entry that does not parse is skipped.
+// nobody; tunnel allows nobody here (its visitors come through the private
+// network's own entrypoint, never a public address). An address that does
+// not parse is refused. The list is read as NormalizeAllow keeps it; an
+// entry that does not parse is skipped.
 func AllowsAddr(mode string, entries []AllowEntry, addr string) bool {
-	if mode != AllowNetworks {
+	if !Restricted(mode) {
 		return true
+	}
+	if mode == AllowTunnel {
+		return false
 	}
 	a, err := netip.ParseAddr(strings.TrimSpace(addr))
 	if err != nil {
@@ -177,15 +202,20 @@ func AllowsAddr(mode string, entries []AllowEntry, addr string) bool {
 	return false
 }
 
-// Restricted says only the listed networks may reach the app.
-func (a App) Restricted() bool { return a.AllowMode == AllowNetworks }
+// Restricted says the app is not open to every network: only the listed
+// networks, or only the team's private network, may reach it.
+func (a App) Restricted() bool { return Restricted(a.AllowMode) }
 
 // Allows reports whether a client at addr may reach the app (AllowsAddr).
 func (a App) Allows(addr string) bool { return AllowsAddr(a.AllowMode, a.AllowFrom, addr) }
 
-// AllowCIDRs are the app's listed ranges, in order.
+// AllowCIDRs are the app's listed ranges, in order. A tunnel app has
+// none, whatever its record holds.
 func (a App) AllowCIDRs() []string {
 	out := make([]string, 0, len(a.AllowFrom))
+	if a.AllowMode == AllowTunnel {
+		return out
+	}
 	for _, e := range a.AllowFrom {
 		out = append(out, e.CIDR)
 	}

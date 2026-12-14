@@ -83,7 +83,9 @@ func DoorRouting(ns, app, access string) ([]Object, []string, error) {
 }
 
 // Reach puts who can reach and open an app on a set of its objects: the
-// allow list when mode is "networks", the door when access is "members".
+// allow list when mode is restricted (model.Restricted: "networks" with
+// its list, "tunnel" with none, so nobody reaches it on the public
+// entrypoint), the door when access is "members".
 // Their Middlewares go first in the first set (so they exist before any
 // Ingress names them), and every Ingress of every set names them in this
 // order: ipAllowList, forwardAuth, strip, then any it named before. sets
@@ -94,7 +96,10 @@ func Reach(ns, app, mode string, cidrs []string, access string, sets [][]Object)
 	}
 	var objs []Object
 	var refs []string
-	if mode == model.AllowNetworks {
+	if model.Restricted(mode) {
+		if mode == model.AllowTunnel {
+			cidrs = nil
+		}
 		mw, ref, err := AllowList(ns, app, cidrs)
 		if err != nil {
 			return nil, err

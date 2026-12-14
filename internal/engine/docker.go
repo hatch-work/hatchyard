@@ -77,7 +77,7 @@ func (e *Engine) placeDocker(ctx context.Context, r *run, p placement) (Result, 
 		AppID:      app.ID,
 		Shared:     sharedPeers(r.shared, top.App),
 		Publish:    !p.pending,
-		Restricted: app.AllowMode == "networks",
+		Restricted: app.Restricted(),
 		Allow:      app.AllowCIDRs(),
 	}
 	for _, n := range p.nodes {

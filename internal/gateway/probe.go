@@ -116,7 +116,7 @@ type probeTarget struct {
 // probeable says whether app a is probed, and where: its host and health
 // path.
 func (g *Gateway) probeable(a App) (host, path string, ok bool) {
-	if a.State != "running" || a.Asleep != nil || a.Stopped != nil || a.AllowMode == model.AllowNetworks || g.ipMode() || g.opts.Domain == "" {
+	if a.State != "running" || a.Asleep != nil || a.Stopped != nil || model.Restricted(a.AllowMode) || g.ipMode() || g.opts.Domain == "" {
 		return "", "", false
 	}
 	var ours []string
