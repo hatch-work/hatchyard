@@ -552,4 +552,19 @@ CREATE TABLE app_host_claims (
 );
 CREATE INDEX app_host_claims_app ON app_host_claims(app_id);
 `,
+	`
+-- Each app's traffic per UTC day (gateway/traffic_days.go): bytes Traefik
+-- received for it (in) and sent for it (out), and requests, added each
+-- minute. Kept 400 days (model.TrafficKeepDays) for usage pricing; a
+-- removed app's rows stay until the prune.
+CREATE TABLE app_traffic_days (
+  app_id    TEXT NOT NULL,
+  day       TEXT NOT NULL,
+  bytes_in  INTEGER NOT NULL DEFAULT 0,
+  bytes_out INTEGER NOT NULL DEFAULT 0,
+  requests  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (app_id, day)
+);
+CREATE INDEX app_traffic_days_day ON app_traffic_days (day);
+`,
 }

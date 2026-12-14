@@ -179,9 +179,11 @@ type Gateway struct {
 	sleep sleepState
 	// The health check's problems (health.go).
 	health healthState
-	// An app's own logs (applogs.go) and its traffic (traffic.go).
-	logs    appLogState
-	traffic trafficState
+	// An app's own logs (applogs.go) and its traffic (traffic.go), with
+	// its bytes per day waiting to be written (traffic_days.go).
+	logs        appLogState
+	traffic     trafficState
+	trafficDays trafficDays
 	// What an app uses now (resources.go).
 	usage usageState
 	// The call archive (archive.go).

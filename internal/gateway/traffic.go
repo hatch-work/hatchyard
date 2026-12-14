@@ -7,12 +7,17 @@ package gateway
 // Each minute the sleeper reads Traefik's metrics (sleep_metrics.go); the
 // same read feeds this. The gateway keeps, per Traefik service and in
 // memory only, 24 hours of what changed between two reads: requests, 5xx
-// errors and the request-duration histogram; and 7 days of the same summed
-// per clock hour, for the 7d window (a point an hour). A minute or hour
-// with no request is not kept at all, so an idle service costs nothing.
-// Nothing is written
-// to disk and no Prometheus runs: a gateway that restarts starts empty,
-// and Since says from when it holds traffic.
+// errors, the request-duration histogram, and bytes in and out; and 7
+// days of the same summed per clock hour, for the 7d window (a point an
+// hour). A minute or hour with no request and no byte is not kept at all,
+// so an idle service costs nothing. No Prometheus runs: a gateway that
+// restarts starts empty, and Since says from when it holds traffic.
+//
+// Only each app's bytes and requests per UTC day are written to disk
+// (traffic_days.go), for the month to date. Bytes in are what Traefik
+// received for the app (its requests), bytes out what it sent (its
+// responses). Not counted: the app's own outgoing calls, and traffic that
+// does not pass Traefik as HTTP.
 //
 // An app's services are its Ingress backends, named as Traefik names them
 // (SleepCluster.IngressServices), the way sleep maps them. The median is
@@ -51,6 +56,8 @@ type trafficPoint struct {
 	errors   float64
 	// buckets: by upper bound, requests that took at most that long.
 	buckets map[float64]float64
+	// bytesIn, bytesOut: bytes received and sent.
+	bytesIn, bytesOut float64
 }
 
 // trafficState is the traffic kept in memory.
@@ -68,6 +75,8 @@ type trafficState struct {
 	hours map[string][]trafficPoint
 	// cluster names an app's Traefik services: the sleeper's (SetSleep).
 	cluster SleepCluster
+	// bytesKnown says the last read had Traefik's byte counters.
+	bytesKnown bool
 }
 
 // counterDelta is how much a counter grew; a counter that went down was
@@ -79,28 +88,40 @@ func counterDelta(cur, prev float64) float64 {
 	return cur - prev
 }
 
-// recordTraffic keeps what changed since the last read.
-func (g *Gateway) recordTraffic(now time.Time, m TraefikMetrics) {
+// recordTraffic keeps what changed since the last read, and returns it
+// by service.
+func (g *Gateway) recordTraffic(now time.Time, m TraefikMetrics) map[string]trafficPoint {
 	s := &g.traffic
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.points == nil {
 		s.points = map[string][]trafficPoint{}
 	}
+	s.bytesKnown = false
+	for _, cur := range m {
+		if cur.Bytes {
+			s.bytesKnown = true
+			break
+		}
+	}
 	if s.lastAt.IsZero() {
 		s.last, s.lastAt = m, now
 		if s.heldFrom.IsZero() {
 			s.heldFrom = now
 		}
-		return
+		return nil
 	}
+	moved := map[string]trafficPoint{}
 	for svc, cur := range m {
 		prev := s.last[svc]
 		if prev == nil {
 			prev = &ServiceMetrics{} // a new service: everything is new
 		}
-		p := trafficPoint{t: now, requests: counterDelta(cur.Requests, prev.Requests), errors: counterDelta(cur.Errors, prev.Errors)}
-		if p.requests <= 0 {
+		p := trafficPoint{t: now, requests: counterDelta(cur.Requests, prev.Requests), errors: counterDelta(cur.Errors, prev.Errors),
+			bytesIn: counterDelta(cur.BytesIn, prev.BytesIn), bytesOut: counterDelta(cur.BytesOut, prev.BytesOut)}
+		// A minute with bytes but no finished request (a long download)
+		// still counts its bytes.
+		if p.requests <= 0 && p.bytesIn <= 0 && p.bytesOut <= 0 {
 			continue
 		}
 		if p.errors > p.requests {
@@ -124,11 +145,13 @@ func (g *Gateway) recordTraffic(now time.Time, m TraefikMetrics) {
 		}
 		s.points[svc] = append(s.points[svc], p)
 		s.addHour(svc, p)
+		moved[svc] = p
 	}
 	s.last, s.lastAt = m, now
 	// Forget minutes older than a day, and hours older than 7 days.
 	forget(s.points, now.Add(-trafficKeep))
 	forget(s.hours, now.Add(-trafficHourKeep-time.Hour))
+	return moved
 }
 
 // addHour adds a minute's point to its hour's sum.
@@ -144,6 +167,8 @@ func (s *trafficState) addHour(svc string, p trafficPoint) {
 	h := &hs[len(hs)-1]
 	h.requests += p.requests
 	h.errors += p.errors
+	h.bytesIn += p.bytesIn
+	h.bytesOut += p.bytesOut
 	for le, c := range p.buckets {
 		if h.buckets == nil {
 			h.buckets = map[float64]float64{}
@@ -184,20 +209,24 @@ func (g *Gateway) CountingRequests(read MetricsReader) RequestCounter {
 			g.trafficReadFailed()
 			return nil, err
 		}
-		g.recordTraffic(g.now(), m)
+		now := g.now()
+		g.keepTrafficDays(ctx, now, g.recordTraffic(now, m))
 		return m.Visits(), nil
 	}
 }
 
 // trafficSum adds points up.
 type trafficSum struct {
-	requests, errors float64
-	buckets          map[float64]float64
+	requests, errors  float64
+	buckets           map[float64]float64
+	bytesIn, bytesOut float64
 }
 
 func (s *trafficSum) add(p trafficPoint) {
 	s.requests += p.requests
 	s.errors += p.errors
+	s.bytesIn += p.bytesIn
+	s.bytesOut += p.bytesOut
 	for le, c := range p.buckets {
 		if s.buckets == nil {
 			s.buckets = map[float64]float64{}
@@ -267,7 +296,7 @@ func (g *Gateway) trafficFor(services []string, window, step time.Duration, now 
 	s := &g.traffic
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := AppTraffic{Series: []AppTrafficPoint{}}
+	out := AppTraffic{Series: []AppTrafficPoint{}, BytesKnown: s.bytesKnown}
 	if s.heldFrom.IsZero() {
 		return out
 	}
@@ -300,13 +329,15 @@ func (g *Gateway) trafficFor(services []string, window, step time.Duration, now 
 		if !t.Add(step).After(since) {
 			continue // before the traffic kept
 		}
-		total.add(trafficPoint{requests: sum.requests, errors: sum.errors, buckets: sum.buckets})
+		total.add(trafficPoint{requests: sum.requests, errors: sum.errors, buckets: sum.buckets, bytesIn: sum.bytesIn, bytesOut: sum.bytesOut})
 		out.Series = append(out.Series, AppTrafficPoint{
 			T:         t.UTC(),
 			RPM:       round(sum.requests/step.Minutes(), 2),
 			P50ms:     round(sum.median(), 1),
 			ErrorsPct: round(sum.errorsPct(), 2),
 			Errors:    int64(math.Round(sum.errors)),
+			BytesIn:   int64(math.Round(sum.bytesIn)),
+			BytesOut:  int64(math.Round(sum.bytesOut)),
 		})
 	}
 	from := start
@@ -319,6 +350,8 @@ func (g *Gateway) trafficFor(services []string, window, step time.Duration, now 
 	out.P50ms = round(total.median(), 1)
 	out.ErrorsPct = round(total.errorsPct(), 2)
 	out.Errors = int64(math.Round(total.errors))
+	out.BytesIn = int64(math.Round(total.bytesIn))
+	out.BytesOut = int64(math.Round(total.bytesOut))
 	return out
 }
 
@@ -344,7 +377,11 @@ func (g *Gateway) AppTrafficFor(ctx context.Context, id, window string) (AppTraf
 		// than an error: the page still works.
 		services, _ = cluster.IngressServices(ctx, a.Namespace, a.ID)
 	}
-	return g.trafficFor(services, w.window, w.step, g.now()), nil
+	now := g.now()
+	out := g.trafficFor(services, w.window, w.step, now)
+	// The month cannot be read: the page still shows the window.
+	out.Month, _ = g.trafficMonth(ctx, a.ID, now)
+	return out, nil
 }
 
 func (g *Gateway) apiAppTraffic(w http.ResponseWriter, r *http.Request) {

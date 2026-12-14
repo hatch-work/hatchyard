@@ -390,7 +390,7 @@ func (g *Gateway) Prune(ctx context.Context, retainDays int) (int64, error) {
 	if rollErr != nil {
 		rollErr = fmt.Errorf("the daily call counts could not be updated: %w", rollErr)
 	}
-	return n, errors.Join(err, rollErr)
+	return n, errors.Join(err, rollErr, g.pruneTrafficDays(ctx, now))
 }
 
 // withMember fills in the member and OAuth client of a row made for the

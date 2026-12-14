@@ -99,6 +99,7 @@ type (
 	AppLogGap         = model.AppLogGap
 	AppTraffic        = model.AppTraffic
 	AppTrafficPoint   = model.AppTrafficPoint
+	AppTrafficMonth   = model.AppTrafficMonth
 )
 
 // Uploads of a website's files and template installs from the console

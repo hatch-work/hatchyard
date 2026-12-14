@@ -70,6 +70,18 @@ type AppTraffic struct {
 	P50ms     float64 `json:"p50_ms"`
 	ErrorsPct float64 `json:"errors_pct"`
 	Errors    int64   `json:"errors"`
+	// BytesIn is what Traefik received for the app over the window (the
+	// requests' bytes), BytesOut what it sent (the responses' bytes).
+	// BytesKnown says Traefik's byte counters were in the gateway's last
+	// read: false from an older Traefik or gateway, and the bytes are 0.
+	// Not counted: the app's own outgoing calls, and traffic that is not
+	// HTTP through Traefik.
+	BytesIn    int64 `json:"bytes_in"`
+	BytesOut   int64 `json:"bytes_out"`
+	BytesKnown bool  `json:"bytes_known"`
+	// Month is the month to date, from the gateway's store; nil when it
+	// holds nothing for this month.
+	Month *AppTrafficMonth `json:"month,omitempty"`
 	// Series is one point a minute for a 1h window, one every 15 minutes
 	// for 24h, one an hour for 7d, oldest first, from Since on. T is the
 	// start of its step.
@@ -83,4 +95,28 @@ type AppTrafficPoint struct {
 	P50ms     float64   `json:"p50_ms"`
 	ErrorsPct float64   `json:"errors_pct"`
 	Errors    int64     `json:"errors"`
+	BytesIn   int64     `json:"bytes_in"`
+	BytesOut  int64     `json:"bytes_out"`
 }
+
+// AppTrafficMonth is an app's bytes in and out this month, by UTC day:
+// Since is the start of the current UTC month, or the first day after it
+// the gateway holds for the app when that is later. It survives the
+// gateway's restarts and feeds usage pricing.
+type AppTrafficMonth struct {
+	Since time.Time `json:"since"`
+	In    int64     `json:"bytes_in"`
+	Out   int64     `json:"bytes_out"`
+}
+
+// The bounds of an app's traffic (gateway/traffic.go).
+const (
+	// TrafficMaxSeries is the most series lines one read of Traefik's
+	// metrics parses; past it the read stops and the gateway warns once.
+	TrafficMaxSeries = 50000
+	// TrafficMaxPendingDays is the most (app, day) sums waiting to be
+	// written; past it, after a failed write, they are dropped.
+	TrafficMaxPendingDays = 10000
+	// TrafficKeepDays is how many days each app's daily traffic is kept.
+	TrafficKeepDays = 400
+)

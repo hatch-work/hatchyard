@@ -4,10 +4,16 @@ package gateway
 // and each app's traffic (traffic.go). Traefik serves Prometheus text on
 // its metrics port; the installer turns on its per-service labels, its
 // duration buckets and a Service in front of it (internal/cluster,
-// TraefikACME). Two families are read:
+// TraefikACME). Four families are read:
 //
 //	traefik_service_requests_total{code="200",method="GET",protocol="http",service="app-chat-chat-8080@kubernetes"} 42
 //	traefik_service_request_duration_seconds_bucket{code="200",method="GET",protocol="http",service="app-chat-chat-8080@kubernetes",le="0.1"} 40
+//	traefik_service_requests_bytes_total{code="200",method="GET",protocol="http",service="app-chat-chat-8080@kubernetes"} 5120
+//	traefik_service_responses_bytes_total{code="200",method="GET",protocol="http",service="app-chat-chat-8080@kubernetes"} 901120
+//
+// The two byte counters (Traefik v3) are what Traefik received for a
+// service (data in) and sent for it (data out); an older Traefik has
+// neither, and the bytes stay 0.
 //
 // For sleep, requests are summed per service over everything but HEAD
 // and OPTIONS, which uptime checks and browsers' pre-flight requests use
@@ -20,18 +26,34 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // The families read.
 const (
 	traefikRequestsFamily = "traefik_service_requests_total"
 	traefikDurationFamily = "traefik_service_request_duration_seconds_bucket"
+	traefikBytesInFamily  = "traefik_service_requests_bytes_total"
+	traefikBytesOutFamily = "traefik_service_responses_bytes_total"
 )
+
+// traefikFamilies are the families read; every other line is skipped.
+var traefikFamilies = map[string]bool{
+	traefikRequestsFamily: true, traefikDurationFamily: true,
+	traefikBytesInFamily: true, traefikBytesOutFamily: true,
+}
+
+// seriesCapWarned makes the warning of a read cut at
+// model.TrafficMaxSeries come once.
+var seriesCapWarned atomic.Bool
 
 // maxMetricsBody bounds one read of Traefik's metrics.
 const maxMetricsBody = 16 << 20
@@ -49,6 +71,11 @@ type ServiceMetrics struct {
 	// Buckets is the request-duration histogram: by upper bound in
 	// seconds (+Inf included), how many requests took at most that long.
 	Buckets map[float64]float64
+	// BytesIn is what Traefik received for the service (requests'
+	// bytes), BytesOut what it sent (responses' bytes); Bytes says either
+	// counter was there.
+	BytesIn, BytesOut float64
+	Bytes             bool
 }
 
 // TraefikMetrics are the counters of every Traefik service, by service
@@ -64,8 +91,10 @@ func (m TraefikMetrics) Visits() map[string]float64 {
 	return out
 }
 
-// ParseTraefikMetrics reads the request counters and the request-duration
-// histogram per service from Prometheus text. Other families, comments
+// ParseTraefikMetrics reads the request counters, the request-duration
+// histogram and the byte counters per service from Prometheus text, each
+// summed over its series (codes, methods, entry points). It reads at most
+// model.TrafficMaxSeries series lines. Other families, comments
 // and lines it cannot read are skipped. A body with no request counter
 // that names a service is an error: Traefik's per-service labels are off,
 // so traffic cannot be seen, and no app may be put to sleep. (On a box
@@ -82,13 +111,20 @@ func ParseTraefikMetrics(r io.Reader) (TraefikMetrics, error) {
 		return s
 	}
 	seen := false
+	series := 0
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
 		line := sc.Text()
 		family, rest, ok := strings.Cut(line, "{")
-		if !ok || (family != traefikRequestsFamily && family != traefikDurationFamily) {
+		if !ok || !traefikFamilies[family] {
 			continue
+		}
+		if series++; series > model.TrafficMaxSeries {
+			if !seriesCapWarned.Swap(true) {
+				slog.Warn(fmt.Sprintf("Traefik's metrics hold more than %d series; the rest of each read is skipped", model.TrafficMaxSeries), "kind", "traffic")
+			}
+			break
 		}
 		end := strings.LastIndex(rest, "}")
 		if end < 0 {
@@ -122,6 +158,16 @@ func ParseTraefikMetrics(r io.Reader) (TraefikMetrics, error) {
 			s.Buckets[le] += v
 			continue
 		}
+		if family == traefikBytesInFamily || family == traefikBytesOutFamily {
+			s := get(svc)
+			s.Bytes = true
+			if family == traefikBytesInFamily {
+				s.BytesIn += v
+			} else {
+				s.BytesOut += v
+			}
+			continue
+		}
 		seen = true
 		s := get(svc)
 		s.Requests += v
@@ -151,8 +197,8 @@ func ParseServiceRequests(r io.Reader) (map[string]float64, error) {
 	}
 	out := m.Visits()
 	for svc, s := range m {
-		if s.Requests == 0 && s.Visits == 0 && s.Buckets != nil {
-			delete(out, svc) // only in the histogram: no counter line
+		if s.Requests == 0 && s.Visits == 0 && (s.Buckets != nil || s.Bytes) {
+			delete(out, svc) // only in the histogram or bytes: no counter line
 		}
 	}
 	return out, nil
