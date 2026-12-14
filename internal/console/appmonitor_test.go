@@ -638,14 +638,14 @@ func TestAppDataInOut(t *testing.T) {
 		}
 		noHiddenWords(t, "the app page's data lines", body)
 	}
-	// None yet: 0 B, and no month line without a month.
+	// None yet: 0 B, and a month of nothing.
 	f.g.mu.Lock()
 	tr.BytesIn, tr.BytesOut, tr.Month = 0, 0, nil
 	f.g.traffic[crm+" 1h"] = tr
 	f.g.mu.Unlock()
 	f.e.clock.Advance(readTTL)
 	req := flat(visibleText(between(f.con.do("GET", crmPath(f.conIn), nil).Body.String(), `id="requests"`, `</section>`)))
-	if !strings.Contains(req, "Data in 0 B · Data out 0 B") || strings.Contains(req, "This month") {
+	if !strings.Contains(req, "Data in 0 B · Data out 0 B") || !strings.Contains(req, "This month: 0 B in, 0 B out") || strings.Contains(req, "since") {
 		t.Errorf("no bytes yet: %s", req)
 	}
 	// An older gateway: no bytes fields, no lines.

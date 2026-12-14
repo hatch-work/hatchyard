@@ -251,7 +251,7 @@ type requestsBox struct {
 	Errors *errorsLine
 	// Data is the window's data in and out, nil when the gateway sends no
 	// bytes (an older gateway); Month the month to date, "" when the
-	// gateway holds none.
+	// gateway sends neither bytes nor a month.
 	Data  *dataLine
 	Month string
 }
@@ -272,8 +272,12 @@ const (
 	monthLabel   = "This month"
 )
 
-// monthLine is "This month: 2.5 GB in, 999 B out (since Dec 1)".
-func monthLine(m gateway.AppTrafficMonth) string {
+// monthLine is "This month: 2.5 GB in, 999 B out (since Dec 1)"; with
+// no month held (nothing this month), "This month: 0 B in, 0 B out".
+func monthLine(m *gateway.AppTrafficMonth) string {
+	if m == nil {
+		return monthLabel + ": " + plainBytes(0) + " in, " + plainBytes(0) + " out"
+	}
 	return monthLabel + ": " + plainBytes(m.In) + " in, " + plainBytes(m.Out) + " out (since " + m.Since.UTC().Format("Jan 2") + ")"
 }
 
@@ -329,8 +333,8 @@ func (s *Server) requestsBoxOf(base string, a gateway.App, t appTile, m monitorQ
 	if tr.BytesKnown {
 		b.Data = &dataLine{Figures: []dataFigure{{dataInLabel, plainBytes(tr.BytesIn)}, {dataOutLabel, plainBytes(tr.BytesOut)}}, Words: words}
 	}
-	if tr.Month != nil {
-		b.Month = monthLine(*tr.Month)
+	if tr.Month != nil || tr.BytesKnown {
+		b.Month = monthLine(tr.Month)
 	}
 	peak, peakP50 := 0.0, 0.0
 	for _, p := range tr.Series {

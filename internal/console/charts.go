@@ -107,6 +107,7 @@ var byteUnits = []string{"B", "KB", "MB", "GB", "TB"}
 
 // plainBytes is a number of bytes in plain units, a thousand apart: whole
 // bytes, else one decimal under 10 ("1.2 MB", "56 GB"). Below 0 is 0 B.
+// Every size the console shows goes through it (traffic, backups).
 func plainBytes(n int64) string {
 	if n < 1000 {
 		return strconv.FormatInt(max(n, 0), 10) + " B"

@@ -70,7 +70,7 @@ func TestBackupsPage(t *testing.T) {
 		t.Errorf("kept stack id %q", stack)
 	}
 	for _, want := range []string{"Last backup: ", "Restore</button>", "hatchyard backup restore gateway",
-		"(last good)", "4.0 MB, hourly backup", "before an upgrade", "Copies taken just before a restore", "2.0 KB, before a restore", "--from-stack stack-one", "Choose a backup"} {
+		"(last good)", "4.2 MB, hourly backup", "before an upgrade", "Copies taken just before a restore", "2.0 KB, before a restore", "--from-stack stack-one", "Choose a backup"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}

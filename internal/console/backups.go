@@ -13,7 +13,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -157,18 +156,6 @@ func (s *Server) keepBackupKey(ctx context.Context, c *client.Client, in *Instal
 
 func backupKeyAAD(stackID string) string { return "backup-key/" + stackID }
 
-func sizeText(n int64) string {
-	switch {
-	case n >= 1<<30:
-		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
-	case n >= 1<<20:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
-	case n >= 1<<10:
-		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
-	}
-	return fmt.Sprintf("%d bytes", n)
-}
-
 // whyText says in words why a snapshot was taken.
 func whyText(reason string) string {
 	switch reason {
@@ -220,7 +207,7 @@ func (s *Server) backupsViewOf(in *Install, st gateway.BackupStatus, admin, depl
 			if !backupSnapRe.MatchString(sn.ID) {
 				continue
 			}
-			sr := snapRow{ID: sn.ID, When: day(sn.Time), Size: sizeText(sn.Bytes), Why: whyText(sn.Reason), Last: sn.ID == it.LastSnapshot}
+			sr := snapRow{ID: sn.ID, When: day(sn.Time), Size: plainBytes(sn.Bytes), Why: whyText(sn.Reason), Last: sn.ID == it.LastSnapshot}
 			if sn.Reason == "pre-restore" {
 				row.Undos = append(row.Undos, sr)
 			} else {
