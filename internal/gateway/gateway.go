@@ -208,6 +208,8 @@ type Gateway struct {
 	bg sync.WaitGroup
 	// The environment of built components (env.go).
 	env envRuntime
+	// The uptime probe of apps' addresses (probe.go).
+	probe probeState
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.

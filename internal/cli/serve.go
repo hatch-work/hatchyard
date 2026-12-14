@@ -364,6 +364,9 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	keepRunning("the health check", g.RunHealth)
 	keepRunning("the template runner", g.RunTemplates)
 	keepRunning("the door", g.RunDoor)
+	// The uptime probe runs as the gateway's own goroutine, which the
+	// deferred WaitBackground waits for.
+	g.StartProber(ctx)
 	go func() { errc <- srv.Serve(ln) }()
 	if *agentSock != "" {
 		aln, err := listenUnix(*agentSock, 0o660)

@@ -554,6 +554,11 @@ type App struct {
 	// who can reach the app cannot be changed on this server (IP mode:
 	// visitors arrive through the self-hoster's own proxy).
 	AllowFixed bool `json:"allow_fixed,omitempty"`
+	// Health is whether the app's public address answers, as the uptime
+	// probe last saw it (gateway/probe.go). The gateway fills it on every
+	// read; it is never stored here. State says what the gateway did;
+	// Health says whether visitors get an answer.
+	Health *AppHealth `json:"health,omitempty"`
 }
 
 // AppPersonalSignin is an app's personal sign-in. Available says its

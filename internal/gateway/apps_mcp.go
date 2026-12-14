@@ -18,9 +18,10 @@ import (
 
 // AppsBundle is the built-in bundle that lets an AI see and install apps:
 //
-//   - read:   apps.list, apps.get, apps.allow_from and apps.access
+//   - read:   apps.list, apps.get, apps.allow_from, apps.access
 //     (reading who can reach or open an app; changing either needs
-//     admin, apps_allow.go and apps_access.go)
+//     admin, apps_allow.go and apps_access.go) and apps.incidents (the
+//     times an app's address was not answering, probe.go)
 //   - deploy: read, plus apps.install, apps.restart, apps.stop, apps.start
 //   - admin:  deploy, plus apps.remove, and changing who can reach an app
 //
@@ -62,7 +63,11 @@ func AppsBundle(g *Gateway) Bundle {
 		`"members_add":{"type":"array","maxItems":` + fmt.Sprint(model.MaxMembers) + `,"items":{"type":"string"},"description":"Email addresses to add to the list, as it is when saved."},` +
 		`"members_remove":{"type":"array","maxItems":` + fmt.Sprint(model.MaxMembers) + `,"items":{"type":"string"},"description":"Email addresses to take off the list, as it is when saved. With member_scope listed, taking off the last person leaves team admins only."}` +
 		`},"required":["name"],"additionalProperties":false}`)
-	read := []string{"apps.list", "apps.get", "apps.allow_from", "apps.access"}
+	incidentsSchema := json.RawMessage(`{"type":"object","properties":{` +
+		`"app":{"type":"string","description":"The app's name; leave out for every app"},` +
+		`"open_only":{"type":"boolean","description":"Only the incidents still open: the address is not answering now"}` +
+		`},"additionalProperties":false}`)
+	read := []string{"apps.list", "apps.get", "apps.allow_from", "apps.access", "apps.incidents"}
 	deploy := append(append([]string{}, read...), "apps.install", "apps.set_secret", "apps.restart", "apps.stop", "apps.start")
 	admin := append(append([]string{}, deploy...), "apps.remove")
 	return Bundle{
@@ -100,6 +105,8 @@ func AppsBundle(g *Gateway) Bundle {
 					}
 					return json.Marshal(g.viewOf(a))
 				}},
+			{Name: "apps.incidents", Description: "The times an app's public address was not answering, newest first: when each started and ended (no ended_at: still open), why (cause: not_found, server_error, client_error, timeout, tls, dns, refused or no_deploy), a sentence saying what was seen, the last HTTP status and how many checks failed. Hatchyard checks each running app's address every minute; three failed checks in a row open an incident and two good ones end it. Ended incidents are kept 90 days.", InputSchema: incidentsSchema,
+				Handler: g.mcpIncidents},
 			{Name: "apps.install", Description: "Install an app from a recipe, or install again an app that was removed. Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.", InputSchema: installSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {

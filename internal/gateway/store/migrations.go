@@ -567,4 +567,42 @@ CREATE TABLE app_traffic_days (
 );
 CREATE INDEX app_traffic_days_day ON app_traffic_days (day);
 `,
+	`
+-- The uptime probe of apps' public addresses (gateway/probe.go). app_probes
+-- is where each probed app stands: its health state (up, down or unknown)
+-- and since when, the failed or good checks in a row and when that run
+-- began, the last check (when, HTTP status, milliseconds, ok and cause),
+-- and its open incident (0: none). incidents are the times an address was
+-- not answering; they are records, not customer data, and ended ones are
+-- pruned after model.ProbeIncidentKeepDays. app_name and app_url are kept
+-- as they were, so an incident still reads after its app is gone.
+CREATE TABLE app_probes (
+  app_id      TEXT PRIMARY KEY,
+  state       TEXT NOT NULL DEFAULT 'unknown',
+  since       TEXT NOT NULL DEFAULT '',
+  fails       INTEGER NOT NULL DEFAULT 0,
+  oks         INTEGER NOT NULL DEFAULT 0,
+  streak_at   TEXT NOT NULL DEFAULT '',
+  checked_at  TEXT NOT NULL,
+  status      INTEGER NOT NULL DEFAULT 0,
+  ms          INTEGER NOT NULL DEFAULT 0,
+  ok          INTEGER NOT NULL DEFAULT 0,
+  cause       TEXT NOT NULL DEFAULT '',
+  incident_id INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE incidents (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  app_id        TEXT NOT NULL,
+  app_name      TEXT NOT NULL,
+  app_url       TEXT NOT NULL,
+  started_at    TEXT NOT NULL,
+  ended_at      TEXT,
+  cause         TEXT NOT NULL,
+  detail        TEXT NOT NULL,
+  last_status   INTEGER NOT NULL DEFAULT 0,
+  checks_failed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX incidents_app ON incidents (app_id, id);
+CREATE INDEX incidents_ended ON incidents (ended_at);
+`,
 }

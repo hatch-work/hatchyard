@@ -73,6 +73,9 @@ type (
 	AppAsleep         = model.AppAsleep
 	AppStopped        = model.AppStopped
 	AppHostsInput     = model.AppHostsInput
+	AppHealth         = model.AppHealth
+	Incident          = model.Incident
+	IncidentApp       = model.IncidentApp
 	AppSecrets        = model.AppSecrets
 	AppStatus         = model.AppStatus
 	AppLogin          = model.AppLogin

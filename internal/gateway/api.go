@@ -94,14 +94,15 @@ var observerRoutes = map[string]bool{
 	"GET /api/apps":         true,
 	"GET /api/bundles":      true,
 	"GET /api/install":      true,
+	"GET /api/incidents":    true,
 }
 
 // observerAppReads are the reads of one app an observer key may make, by
 // what follows /api/apps/<32 hex>: its traffic (counts and times only),
-// and its environment's names and history (env.go answers an observer no
-// value, plain or secret). An app's log is not: it can hold customer
-// data.
-var observerAppReads = []string{"/traffic", "/env", "/env/versions"}
+// whether its address answers (probe.go), and its environment's names and
+// history (env.go answers an observer no value, plain or secret). An
+// app's log is not: it can hold customer data.
+var observerAppReads = []string{"/traffic", "/health", "/env", "/env/versions"}
 
 // observerAllowed says an observer key may make r: one of observerRoutes,
 // or one of observerAppReads.

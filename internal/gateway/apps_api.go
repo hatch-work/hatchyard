@@ -23,6 +23,10 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps/{id}/logs", g.apiAppLogs)
 	mux.HandleFunc("GET /api/apps/{id}/logs/stream", g.apiAppLogStream)
 	mux.HandleFunc("GET /api/apps/{id}/traffic", g.apiAppTraffic)
+	// Whether the app's address answers, and the times it did not
+	// (probe.go). Observer keys may read both.
+	mux.HandleFunc("GET /api/apps/{id}/health", g.apiAppHealth)
+	mux.HandleFunc("GET /api/incidents", g.apiIncidents)
 	// The app's size, limits, reserved and used CPU and memory, for the
 	// operator's own tracking (resources.go). Operator keys only.
 	mux.HandleFunc("GET /api/apps/{id}/resources", g.apiAppResources)

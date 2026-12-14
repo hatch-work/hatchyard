@@ -40,7 +40,7 @@ Worked out from the template, not taken from the publisher's word.
 - **Network**: can reach the internet. Cannot reach your other apps, the workspace's own services, private networks or the cloud metadata address.
 - **Resources**: small: 1 CPU, 2 GB memory; medium: 2 CPU, 4 GB memory; large: 4 CPU, 8 GB memory. Hard limits: it cannot use more than the size you pick.
 - **Data it keeps**: Activepieces: `/usr/src/app/cache`, 5 GB (makes its own encryption key, jwt secret, kept in the secret store).
-- **AI tools**: 10 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
+- **AI tools**: 11 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.
 
 ## Security
 
@@ -51,13 +51,13 @@ Not verified. It has not been through the verified review yet. Hatchyard's valid
 
 ## Tools your AI gets
 
-10 tools: 4 read, 6 write.
+11 tools: 5 read, 6 write.
 
 Your AI reaches these through the workspace's AI gateway, at one MCP address. Each key gets only the rights you tick on Connect your AI, and every call is logged.
 
 ### Apps read (read)
 
-Needs the right `apps:read`. 4 tools.
+Needs the right `apps:read`. 5 tools.
 
 #### `apps.list`
 
@@ -155,6 +155,30 @@ Example call:
       "members": ["<members>"],
       "members_add": ["<members_add>"],
       "members_remove": ["<members_remove>"]
+    }
+  }
+}
+```
+
+#### `apps.incidents`
+
+The times an app's public address was not answering, newest first: when each started and ended (no ended\_at: still open), why (cause: not\_found, server\_error, client\_error, timeout, tls, dns, refused or no\_deploy), a sentence saying what was seen, the last HTTP status and how many checks failed. Hatchyard checks each running app's address every minute; three failed checks in a row open an incident and two good ones end it. Ended incidents are kept 90 days.
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `app` | string | optional | The app's name; leave out for every app |
+| `open_only` | boolean | optional | Only the incidents still open: the address is not answering now |
+
+Example call:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "apps.incidents",
+    "arguments": {
+      "app": "<app>",
+      "open_only": false
     }
   }
 }

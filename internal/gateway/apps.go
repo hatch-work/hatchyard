@@ -361,6 +361,7 @@ func (g *Gateway) ListApps(ctx context.Context) ([]App, error) {
 		apps[i].AccessFixed = g.accessFixed()
 	}
 	g.fillSigninAll(apps)
+	g.fillHealthAll(apps)
 	return apps, nil
 }
 
@@ -389,6 +390,7 @@ func (g *Gateway) peeredWithSleep(a App) (App, error) {
 		a.AllowFixed = g.ipMode()
 		a.AccessFixed = g.accessFixed()
 		g.fillSigninOne(&a)
+		g.fillHealthOne(&a)
 	}
 	return a, err
 }

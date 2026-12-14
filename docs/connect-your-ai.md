@@ -205,6 +205,29 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
   deleted. `apps:admin` adds `apps.remove`. The AI never sees a credential's
   value, and never binds one from the team's vault: a person does that in the
   console.
+- **When an app's address was not answering** (`apps.incidents`, any key
+  with `apps:read`): Hatchyard checks the public address of each running app
+  every minute, the way a visitor reaches it. Three failed checks in a row
+  open an incident; two good ones end it. `{"app": "crm"}` lists one app's
+  incidents and `{}` every app's, newest first; `"open_only": true` keeps
+  only the ones still open (the address is not answering now). Each says
+  when it started and, once it is over, when it ended (`ended_at`), why
+  (`cause`: `not_found`, `server_error`, `client_error`, `timeout`, `tls`,
+  `dns`, `refused`, or `no_deploy` when nothing is deployed for the app), a
+  sentence saying what was seen (`detail`), the last HTTP status and how many
+  checks failed:
+
+  ```json
+  {"incidents": [{"id": 7, "app": {"name": "crm", "url": "https://crm.example.com"},
+    "started_at": "2026-12-13T09:02:00Z", "ended_at": "2026-12-13T09:09:00Z",
+    "cause": "not_found", "detail": "The address answered 404: the app is not serving it.",
+    "last_status": 404, "checks_failed": 7}]}
+  ```
+
+  A private app's sign-in page counts as answering. Apps that sleep, are
+  stopped or are being set up are not checked, and a check never wakes an
+  app. The checks only look: they never restart or change an app. Ended
+  incidents are kept 90 days.
 - **Who can reach an app** (`apps.allow_from`): with only a name
   (`{"name": "crm"}`) it says whether anyone can reach the app or only some
   networks, and lists them; any key with `apps:read` may ask. To change it,

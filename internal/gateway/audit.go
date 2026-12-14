@@ -395,7 +395,12 @@ func (g *Gateway) Prune(ctx context.Context, retainDays int) (int64, error) {
 		// the audit log's).
 		g.sleepLog().Error(terr.Error(), "kind", "traffic")
 	}
-	return n, errors.Join(err, rollErr)
+	// The same sweep drops ended incidents past their keep (probe.go).
+	incErr := g.pruneIncidents(now)
+	if incErr != nil {
+		incErr = fmt.Errorf("old incidents could not be pruned: %w", incErr)
+	}
+	return n, errors.Join(err, rollErr, incErr)
 }
 
 // withMember fills in the member and OAuth client of a row made for the

@@ -288,7 +288,7 @@ func TestAppsToolsFollowScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := toolNames(list); !strings.Contains(got, "apps.get,apps.list") || strings.Contains(got, "apps.install") {
+	if got := toolNames(list); !strings.Contains(got, "apps.get,apps.incidents,apps.list") || strings.Contains(got, "apps.install") {
 		t.Fatalf("read sees %q", got)
 	}
 	if text, isErr := callText(t, read, "apps.install", map[string]any{"recipe": "uptime-kuma", "name": "status"}); !isErr || !strings.Contains(text, "no grant") {
