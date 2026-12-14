@@ -234,6 +234,11 @@ func (s *Server) backupRestore(w http.ResponseWriter, r *http.Request, in *Insta
 			"A restore puts an app back as it was in a backup and overwrites what it holds now, so only an admin of your team can start one. Nothing was changed.", "not an admin")
 		return
 	}
+	if !s.recentlyConfirmed(r) {
+		s.audit(st.account.ID, "backup_restore_refused", "stack "+in.InstallID+" item "+shorten(item)+" snapshot "+shorten(snap)+": not confirmed recently")
+		http.Redirect(w, r, stepUpHrefFor("/installs/"+in.ID+"/backups", stepUpRestore), http.StatusSeeOther)
+		return
+	}
 	if !backupItemRe.MatchString(item) {
 		refused(http.StatusBadRequest, "That is not something to restore", "Go back to the Backups page and use its Restore button. Nothing was changed.", "bad item")
 		return
@@ -275,7 +280,7 @@ func (s *Server) backupRestore(w http.ResponseWriter, r *http.Request, in *Insta
 			"The workspace does not list that backup for this app any more (it may have been dropped as too old). Go back to the Backups page and pick one again. Nothing was changed.", "snapshot not listed")
 		return
 	}
-	s.queueBackup(w, r, in, gateway.InstallInput{Kind: "backup", Action: "restore", Set: map[string]string{"item": item, "snapshot": snap}, RequestedBy: st.account.Email},
+	s.queueBackup(w, r, in, gateway.InstallInput{Kind: "backup", Action: backupRestoreAction, Set: map[string]string{"item": item, "snapshot": snap}, RequestedBy: st.account.Email},
 		"backup_restore_queued", "stack "+in.InstallID+" item "+item+" snapshot "+snap)
 }
 
@@ -322,9 +327,14 @@ func (s *Server) queueBackup(w http.ResponseWriter, r *http.Request, in *Install
 		s.message(w, http.StatusBadGateway, "This workspace is setting up", s.keyUnreadableText(r, in))
 		return
 	}
-	// A backup or a restore is no change to what runs: it is not held,
-	// so it goes without acting (acting.go).
-	ctx, cancel := context.WithTimeout(client.WithoutActing(r.Context()), gatewayTimeout)
+	// A backup is the console's own work. A restore (admins only, after
+	// Confirm it's you) is not a change kind either, but it overwrites
+	// what an app holds: it goes as the admin, from the session.
+	actx := s.asConsole(r.Context(), *in)
+	if req.Action == backupRestoreAction {
+		actx = client.WithActing(client.WithoutActing(r.Context()), s.actingFor(r, in))
+	}
+	ctx, cancel := context.WithTimeout(actx, gatewayTimeout)
 	defer cancel()
 	q, err := c.QueueInstall(ctx, req)
 	if err != nil {
@@ -358,3 +368,6 @@ func (st *Store) BackupKeyFingerprint(installRow string) (string, bool, error) {
 	}
 	return fp, err == nil, err
 }
+
+// backupRestoreAction is a backup request's action that restores.
+const backupRestoreAction = "restore"

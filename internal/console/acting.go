@@ -7,15 +7,22 @@ package console
 // take it (env, secrets, upgrade, remove, install, template install, and
 // the app's access), and the gateway holds the call as a change when the
 // team's rules say so. Acting is built only from the session (account
-// id, email, team role), never from what the request sends.
+// id, email, team role), never from what the request sends. Work the
+// console does for a person outside a request (a bought domain's deploy,
+// a template run's steps) goes as that person, with their role read from
+// their membership then (memberActing).
 //
-// An older gateway refuses a body it does not know on some routes, so
-// acting is sent only to a server whose check-in says it runs
-// minActingGatewayVersion or later; an unknown version gets none.
+// Which servers get it (actingRelease): one whose check-in says it runs
+// minActingGatewayVersion or later gets it; an older one gets none, as
+// before (some of its routes refuse a field they do not know). One whose
+// release is not known gets it only when it asks: the call goes without,
+// and a 428 acting_required answer is sent again with it (the client,
+// Acting.OnRequest).
 //
-// Calls the console makes for itself inside a person's request (undoing
-// a half-made app, backups) use client.WithoutActing. Sweeps and pushes
-// never run under withInstall, so they send none.
+// The console's own work on those routes (a backup, taking back an app
+// that never went live, access that ended, a member removed, test runs)
+// says so: {"operator":true} (asConsole), to every server but an older
+// one.
 
 import (
 	"context"
@@ -36,19 +43,100 @@ import (
 // acting, exactly as before.
 const minActingGatewayVersion = "v9.0.0"
 
-// actingFor is the Acting for the signed-in member's calls to in, nil
-// when in's gateway is older than minActingGatewayVersion or its version
-// is not known, and for a site admin viewing someone's account.
+// actingMigration: a bought domain's pointed_by is the account that chose
+// its app last (domainSetApp), NULL until one does: its app's deploy goes
+// as theirs (pointedBy), else as the buyer's.
+const actingMigration = `
+ALTER TABLE bought_domains ADD COLUMN pointed_by INTEGER;
+`
+
+// actingRelease is whether a server's gateway takes acting.
+type actingRelease int
+
+const (
+	releaseOld     actingRelease = iota // older than minActingGatewayVersion: no acting
+	releaseUnknown                      // not known: acting only when asked (428)
+	releaseActing                       // minActingGatewayVersion or later
+)
+
+// actingReleaseOf is whether in's gateway takes acting, from the latest
+// check-in of its server; uncheckedGatewayVersion stands in for a server
+// that has not checked in.
+func (s *Server) actingReleaseOf(in Install) actingRelease {
+	_, version, _, err := s.store.gatewayCheckin(in)
+	if err != nil {
+		return releaseUnknown
+	}
+	if version == "" {
+		version = s.uncheckedGatewayVersion
+	}
+	switch {
+	case version == "":
+		return releaseUnknown
+	case versionAtLeast(version, minActingGatewayVersion):
+		return releaseActing
+	}
+	return releaseOld
+}
+
+// personActing is the Acting for who's calls to in: nil for an older
+// gateway, sent only on request when in's release is not known.
+func (s *Server) personActing(in Install, who gateway.ChangeActing) *client.Acting {
+	switch s.actingReleaseOf(in) {
+	case releaseActing:
+		return &client.Acting{Who: who}
+	case releaseUnknown:
+		return &client.Acting{Who: who, OnRequest: true}
+	}
+	return nil
+}
+
+// actingFor is the Acting for the signed-in member's calls to in: nil for
+// a site admin viewing someone's account, and as personActing.
 func (s *Server) actingFor(r *http.Request, in *Install) *client.Acting {
 	st := stateOf(r)
 	if st.account == nil || st.member == nil || st.viewAs != nil {
 		return nil
 	}
-	_, version, _, err := s.store.gatewayCheckin(*in)
-	if err != nil || !versionAtLeast(version, minActingGatewayVersion) {
-		return nil
+	return s.personActing(*in, gateway.ChangeActing{Member: subjectOf(st.account.ID), Email: st.account.Email, Role: string(st.member.Role)})
+}
+
+// memberActing is the Acting for work the console does outside a request
+// for account accountID of team teamID (a bought domain's deploy, a
+// template run's steps), with their role as it is now. ok is false when
+// they are no longer a member of the team, or their access has ended:
+// the work must not go on as anyone else.
+func (s *Server) memberActing(in Install, teamID, accountID int64) (a *client.Acting, ok bool) {
+	m, err := s.store.TeamMember(teamID, accountID)
+	if err != nil || m.Expired(s.now()) {
+		return nil, false
 	}
-	return &client.Acting{Who: gateway.ChangeActing{Member: subjectOf(st.account.ID), Email: st.account.Email, Role: string(st.member.Role)}}
+	acc, err := s.store.AccountByID(accountID)
+	if err != nil {
+		return nil, false
+	}
+	return s.personActing(in, gateway.ChangeActing{Member: subjectOf(accountID), Email: acc.Email, Role: string(m.Role)}), true
+}
+
+// asConsole is ctx for the console's own calls to in: {"operator":true}
+// to a gateway that takes acting or whose release is not known, none to
+// an older one. Any person's Acting on ctx is dropped.
+func (s *Server) asConsole(ctx context.Context, in Install) context.Context {
+	return s.asConsoleAt(ctx, in, "")
+}
+
+// asConsoleAt is asConsole for a caller that has just read the release
+// in's gateway runs (live, from GET /api/install): that release decides,
+// not the last check-in. "" is not known: as asConsole.
+func (s *Server) asConsoleAt(ctx context.Context, in Install, live string) context.Context {
+	old := s.actingReleaseOf(in) == releaseOld
+	if live != "" {
+		old = !versionAtLeast(live, minActingGatewayVersion)
+	}
+	if old {
+		return client.WithoutActing(ctx)
+	}
+	return client.WithActing(ctx, client.OperatorActing())
 }
 
 // withActing is r with the Acting for in on its context, or r as it is.

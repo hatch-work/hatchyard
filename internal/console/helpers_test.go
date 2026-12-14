@@ -98,9 +98,13 @@ func newEnvWith(t *testing.T, adminEmail string, tweak func(*Config)) *testEnv {
 	// 127.0.0.1 connects at once, so this is far more than it needs.
 	srv.gatewayDialTimeout = 500 * time.Millisecond
 	// The fake gateways never check in: they run the release with the
-	// private network, unless a test says otherwise (networkAt, or setting
-	// this). At the c1-acting merge, the later of the two minimums.
+	// private network and acting (the later of minNetworkGatewayVersion and
+	// minActingGatewayVersion), unless a test says otherwise (gatewayAt,
+	// networkAt, or setting this).
 	srv.uncheckedGatewayVersion = minNetworkGatewayVersion
+	if !versionAtLeast(minNetworkGatewayVersion, minActingGatewayVersion) {
+		srv.uncheckedGatewayVersion = minActingGatewayVersion
+	}
 	// A reset mail still being sent must finish before the store closes.
 	t.Cleanup(srv.resets.wait)
 	return &testEnv{t: t, srv: srv, store: st, clock: clock, log: log, h: srv.Handler()}

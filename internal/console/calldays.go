@@ -157,7 +157,8 @@ func (s *Server) syncCallDays(ctx context.Context, in *Install) {
 		return
 	}
 
-	sendCtx, cancelSend := context.WithTimeout(ctx, s.healthTimeout)
+	// A push of the team's settings: the console's own work.
+	sendCtx, cancelSend := context.WithTimeout(s.asConsoleAt(ctx, *in, info.Version), s.healthTimeout)
 	defer cancelSend()
 	q, err := c.QueuePolicySettings(sendCtx, want, callDaysRequestedBy)
 	code := client.StatusCode(err)

@@ -283,7 +283,8 @@ func (s *Server) teamHeld(ctx context.Context, in *Install) bool {
 func (s *Server) sendUpgrade(ctx context.Context, in *Install, l upgradeLook, pin string) {
 	try := s.upgrades.get(in.ID)
 	now := s.now()
-	sendCtx, cancelSend := context.WithTimeout(ctx, s.healthTimeout)
+	// The console's own upgrade of the server's Hatchyard.
+	sendCtx, cancelSend := context.WithTimeout(s.asConsoleAt(ctx, *in, l.from), s.healthTimeout)
 	defer cancelSend()
 	_, err := l.c.QueueUpgrade(sendCtx, pin, upgradeRequestedBy)
 	code := client.StatusCode(err)

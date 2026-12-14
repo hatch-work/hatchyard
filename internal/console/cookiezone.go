@@ -196,7 +196,8 @@ func (s *Server) syncCookieZone(ctx context.Context, in *Install, zone string) {
 		}
 	}
 
-	sendCtx, cancelSend := context.WithTimeout(ctx, s.healthTimeout)
+	// A push of the console's own setting: its own work.
+	sendCtx, cancelSend := context.WithTimeout(s.asConsoleAt(ctx, *in, info.Version), s.healthTimeout)
 	defer cancelSend()
 	_, err = c.QueueCookieZone(sendCtx, zone, cookieZoneRequestedBy)
 	code := client.StatusCode(err)

@@ -514,8 +514,8 @@ func credRows(chosen map[string]string, by int64, at time.Time) []appCred {
 // request that ran out of time is still cleaned up. It says what is left.
 func (s *Server) undoCreate(r *http.Request, in *Install, c *client.Client, a gateway.App, bound []string) string {
 	// Taking back an app that never went live is the console's own
-	// undo, not a change to hold: it goes without acting.
-	ctx, cancel := context.WithTimeout(client.WithoutActing(context.WithoutCancel(r.Context())), undoTimeout)
+	// undo, not a change to hold.
+	ctx, cancel := context.WithTimeout(s.asConsole(context.WithoutCancel(r.Context()), *in), undoTimeout)
 	defer cancel()
 	m := member(r)
 	ref := appRef(in.InstallID, a.ID)

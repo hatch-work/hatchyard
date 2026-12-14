@@ -341,12 +341,12 @@ func TestBoughtDomainOtherTeamNotFound(t *testing.T) {
 	}
 	rawInstall(t, st, "inst2", acctA, teamA, now)
 	rawInstall(t, st, "instB", acctB, teamB, now)
-	if err := st.SetBoughtTarget(teamB, "example.com", "inst2", "api"); !errors.Is(err, ErrNotFound) {
+	if err := st.SetBoughtTarget(teamB, "example.com", "inst2", "api", 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("other team's target: %v, want ErrNotFound", err)
 	}
 	// Never at another team's install, nor half a target.
 	for _, tgt := range [][2]string{{"instB", "api"}, {"nope", "api"}, {"inst2", ""}, {"", "api"}} {
-		if err := st.SetBoughtTarget(teamA, "example.com", tgt[0], tgt[1]); !errors.Is(err, ErrNotFound) {
+		if err := st.SetBoughtTarget(teamA, "example.com", tgt[0], tgt[1], 0); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("target %v: %v, want ErrNotFound", tgt, err)
 		}
 	}
@@ -382,14 +382,14 @@ func TestBoughtDomainOtherTeamNotFound(t *testing.T) {
 	if un, _ := st.UnpointedBought(10); len(un) != 0 {
 		t.Fatalf("unpointed after pointing %+v", un)
 	}
-	if err := st.SetBoughtTarget(teamA, "example.com", "inst2", "api"); err != nil {
+	if err := st.SetBoughtTarget(teamA, "example.com", "inst2", "api", 0); err != nil {
 		t.Fatal(err)
 	}
 	if un, _ := st.UnpointedBought(10); len(un) != 1 || un[0].StackID != "inst2" || un[0].AppID != "api" {
 		t.Fatalf("unpointed after a new target %+v", un)
 	}
 	// No app: nothing to point.
-	if err := st.SetBoughtTarget(teamA, "example.com", "", ""); err != nil {
+	if err := st.SetBoughtTarget(teamA, "example.com", "", "", 0); err != nil {
 		t.Fatal(err)
 	}
 	if un, _ := st.UnpointedBought(10); len(un) != 0 {

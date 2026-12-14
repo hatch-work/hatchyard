@@ -452,8 +452,11 @@ func (s *Server) renderEnv(w http.ResponseWriter, r *http.Request, in *Install, 
 		} else {
 			card = s.envCardOf(envs[i], a, canEdit, envPrefillOf(r.URL.Query(), comps, comp))
 			card.Component = comp
-			// Add it back commits to the deploy file: not a contributor's.
-			card.State.Wire = card.State.Wire && canDeploy
+			// Add it back commits to the deploy file: team admins only
+			// for now (appEnvWire).
+			card.State.Wire = card.State.Wire && canDeploy && s.canAdmin(r)
+			// Restart now is admins' and developers' (CanRestart).
+			card.State.Restart = card.State.Restart && canDeploy
 			if canEdit && kept != nil && kept.Component == comp {
 				s.keepRows(&card, envs[i], a, *kept)
 			}
@@ -783,8 +786,15 @@ func envPatchOf(rows []envPosted, cur gateway.AppEnv) (gateway.EnvPatch, string)
 // appEnvWire is POST /installs/{id}/apps/{app}/env/wire: Add it back,
 // the line in the component's deploy file that loads its settings.
 func (s *Server) appEnvWire(w http.ResponseWriter, r *http.Request, in *Install) {
-	// A commit to the deploy file, which the change queue does not hold:
-	// admins and developers only.
+	// A commit to the deploy file, which the gateway takes without
+	// acting, so it would go live as the operator's, outside approval:
+	// team admins only.
+	// TODO(change queue 1b round 2): the gateway takes acting on
+	// POST /api/apps/{id}/env/wire; send it, and let developers again.
+	if !s.canAdmin(r) {
+		s.message(w, http.StatusForbidden, "Only team admins can do this for now", envWireAdminText)
+		return
+	}
 	c, a, comp, ok := s.loadEnvChange(w, r, in, false)
 	if !ok {
 		return
@@ -834,10 +844,12 @@ const envContributorWaitText = "A contributor's change to an app's environment w
 
 // contributorMayChangeEnv reports whether r's member is a contributor
 // whose environment change goes to the gateway as theirs (acting), so it
-// waits for approval there. On an older gateway a contributor's save
-// would go through as the operator's: refused.
+// waits for approval there. On an older gateway, or one whose release is
+// not known, a contributor's save could go through as the operator's:
+// refused.
 func (s *Server) contributorMayChangeEnv(r *http.Request) bool {
-	return isContributor(s, r) && client.ActingFrom(r.Context()) != nil
+	a := client.ActingFrom(r.Context())
+	return isContributor(s, r) && a != nil && !a.OnRequest
 }
 
 // isContributor reports whether r's member is a contributor whose access
@@ -846,3 +858,6 @@ func isContributor(s *Server, r *http.Request) bool {
 	m := stateOf(r).member
 	return m != nil && !m.Expired(s.now()) && m.Role == RoleContributor
 }
+
+// envWireAdminText refuses Add it back to anyone but a team admin.
+const envWireAdminText = "Adding the line back changes the app's deploy file, and for now only a team admin can make that change. Ask an admin of your team to add it back. Nothing was changed."

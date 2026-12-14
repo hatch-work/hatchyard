@@ -336,6 +336,10 @@ type Server struct {
 	// Only tests set it, for their httptest gateways; there is no flag or
 	// environment variable for it.
 	allowLoopbackHTTP bool
+	// uncheckedGatewayVersion is the release taken for a server that has
+	// not checked in (acting.go): "" (not known) outside tests, which set
+	// it for their fake gateways, which never check in.
+	uncheckedGatewayVersion string
 	// gatewayDialTimeout, when set, bounds each connection attempt to a
 	// gateway instead of gatewayTimeout, so an address where nothing
 	// answers fails in moments. Only tests set it; there is no flag or

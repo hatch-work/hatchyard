@@ -271,6 +271,9 @@ func TestEnvSaveGatewayRefusesOrIsDown(t *testing.T) {
 // it back or Restart now is refused and reaches nothing.
 func TestEnvContributorReadsOnly(t *testing.T) {
 	f := newAppTeam(t)
+	// On a gateway from before acting; on a newer one a contributor's
+	// change waits for approval (TestActingEnvRoles).
+	gatewayAt(t, f, "v0.3.22")
 	id, path := envApp(t, f)
 	page := f.con.do("GET", path, nil).Body.String()
 	assertCustomerPage(t, "contributor", page, "SITE_TITLE", "STRIPE_SECRET_KEY", "Developers and admins of the team can change these.")

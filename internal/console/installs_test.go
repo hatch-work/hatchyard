@@ -1079,6 +1079,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		g.serveActing(mux, w, r)
 	}))
 	t.Cleanup(g.srv.Close)
+	g.guardActing(t)
 	return g
 }
 

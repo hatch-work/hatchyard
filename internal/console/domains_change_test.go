@@ -7,10 +7,17 @@ import (
 	"testing"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
 // domainChangeFor is a change to the domain team's one app, as an admin
 // of the team, with no page request.
+// domainActing is a context carrying acting for f's admin, as the domain
+// pages and the bought-domain sweep give applyDomainChange.
+func domainActing(f *appTeam) context.Context {
+	return client.WithActing(context.Background(), &client.Acting{Who: gateway.ChangeActing{Member: subjectOf(f.adminID), Role: string(RoleAdmin)}})
+}
+
 func domainChangeFor(t *testing.T, f *appTeam) domainChange {
 	t.Helper()
 	in, err := f.e.store.Install(f.team(t), f.adminIn)
@@ -38,7 +45,8 @@ func domainChangeRows(t *testing.T, f *appTeam, action string) int {
 
 func TestApplyDomainChangeWithoutRequest(t *testing.T) {
 	f, _, appID := newDomainTeam(t)
-	ctx := context.Background()
+	// Its callers put who the change is for on ctx (acting.go).
+	ctx := domainActing(f)
 	queued := len(f.g.queued)
 
 	ch := domainChangeFor(t, f)
@@ -106,7 +114,7 @@ func TestApplyDomainChangeSaveErrorChangesNothing(t *testing.T) {
 	// The gateway has no such app, so it refuses the hosts.
 	ch.App = gateway.App{ID: "0123456789abcdef0123456789abcdef", Name: "gone", Recipe: ch.App.Recipe}
 	ch.Hosts, ch.Host, ch.Change = []string{"shop.example.com"}, "shop.example.com", "add"
-	_, ok, err := f.e.srv.applyDomainChange(context.Background(), ch)
+	_, ok, err := f.e.srv.applyDomainChange(domainActing(f), ch)
 	var step *domainStepError
 	if !errors.As(err, &step) || step.Step != "save" || ok {
 		t.Fatalf("queued %v, %v", ok, err)

@@ -248,7 +248,7 @@ func TestRegistrarNeverWritesWorkspaceZoneOrCAA(t *testing.T) {
 	_, team := p.adminTeam()
 	name := "shop." + ws
 	p.bought(team, name)
-	if err := p.store.SetBoughtTarget(team, name, p.installID, shopSiteApp); err != nil {
+	if err := p.store.SetBoughtTarget(team, name, p.installID, shopSiteApp, 0); err != nil {
 		t.Fatal(err)
 	}
 	before := len(p.reg.Requests())
@@ -689,7 +689,7 @@ func TestSweepClearsDomainOfAppRemovedElsewhere(t *testing.T) {
 	// A second pointed domain on the same workspace, at blog.
 	_, team := p.adminTeam()
 	p.bought(team, "acme.net")
-	if err := p.store.SetBoughtTarget(team, "acme.net", p.installID, blogApp); err != nil {
+	if err := p.store.SetBoughtTarget(team, "acme.net", p.installID, blogApp, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.store.MarkBoughtPointed("acme.net", p.installID, blogApp, p.clock.Now()); err != nil {

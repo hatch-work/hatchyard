@@ -39,10 +39,13 @@ type boughtDomain struct {
 	Name                                              string
 	TeamID                                            int64
 	OrderID, StackID, AppID, PointError, MailIdentity string
-	PointedAt                                         *time.Time
-	ExpiresAt                                         time.Time
-	AutoRenew                                         bool
-	CreatedAt                                         time.Time
+	// PointedBy is the account that chose its app last; 0 when none has
+	// since it was bought (pointedBy).
+	PointedBy int64
+	PointedAt *time.Time
+	ExpiresAt time.Time
+	AutoRenew bool
+	CreatedAt time.Time
 }
 
 // Domain order kinds and states, the CHECK values of domain_orders.
@@ -293,7 +296,7 @@ func (s *Store) RecordBoughtDomain(o domainOrder, expires time.Time, at time.Tim
 }
 
 const boughtCols = `name, team_id, order_id, COALESCE(stack_id, ''), COALESCE(app_id, ''), COALESCE(point_error, ''),
-	mail_identity, pointed_at, expires_at, auto_renew, created_at`
+	mail_identity, pointed_at, expires_at, auto_renew, created_at, COALESCE(pointed_by, 0)`
 
 func scanBought(row interface{ Scan(...any) error }) (boughtDomain, error) {
 	var d boughtDomain
@@ -301,7 +304,7 @@ func scanBought(row interface{ Scan(...any) error }) (boughtDomain, error) {
 	var expires, created string
 	var renew int
 	err := row.Scan(&d.Name, &d.TeamID, &d.OrderID, &d.StackID, &d.AppID, &d.PointError, &d.MailIdentity,
-		&pointed, &expires, &renew, &created)
+		&pointed, &expires, &renew, &created, &d.PointedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return boughtDomain{}, ErrNotFound
 	}
@@ -368,14 +371,20 @@ func (s *Store) DomainOrdersIn(state string, limit int) ([]domainOrder, error) {
 // and nothing changes, for another team's name, for an install that is
 // not the team's, or for an install without an app (or an app without an
 // install): a domain never points at another team's app.
-func (s *Store) SetBoughtTarget(teamID int64, name, stackID, appID string) error {
+func (s *Store) SetBoughtTarget(teamID int64, name, stackID, appID string, by int64) error {
 	if (stackID == "") != (appID == "") {
 		return ErrNotFound
 	}
 	return mustChange(s.db.Exec(`UPDATE bought_domains SET stack_id = NULLIF(?, ''), app_id = NULLIF(?, ''),
-		pointed_at = NULL, point_error = NULL WHERE name = ? AND team_id = ?
+		pointed_at = NULL, point_error = NULL, pointed_by = COALESCE(NULLIF(?, 0), pointed_by) WHERE name = ? AND team_id = ?
 		AND (? = '' OR EXISTS (SELECT 1 FROM installs WHERE id = ? AND team_id = ?))`,
-		stackID, appID, name, teamID, stackID, stackID, teamID))
+		stackID, appID, by, name, teamID, stackID, stackID, teamID))
+}
+
+// SetBoughtPointer makes account by the one the bought domain name's app
+// deploy goes as, and clears why it was not pointed.
+func (s *Store) SetBoughtPointer(teamID int64, name string, by int64) error {
+	return mustChange(s.db.Exec(`UPDATE bought_domains SET pointed_by = ?, point_error = NULL WHERE name = ? AND team_id = ?`, by, name, teamID))
 }
 
 // ClearBoughtTargets makes the team's bought domains that point at app

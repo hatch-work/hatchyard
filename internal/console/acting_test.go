@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,15 +16,15 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
-// gatewayAt records a check-in of f's server saying it runs version.
+// gatewayAt records a check-in of f's server saying it runs version; the
+// fake is an older gateway (no guard) when version is older than
+// minActingGatewayVersion.
 func gatewayAt(t *testing.T, f *appTeam, version string) {
 	t.Helper()
 	if err := f.e.store.recordCheckin(installOf(t, f).ID, version, f.e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if versionAtLeast(version, minActingGatewayVersion) {
-		f.g.requireActing(t)
-	}
+	f.g.setActing(!versionAtLeast(version, minActingGatewayVersion), false)
 }
 
 // actingOn is the acting of the write calls f's fake saw to path (a
@@ -86,36 +87,56 @@ func TestActingSentAsTheSignedInPerson(t *testing.T) {
 	}
 }
 
-// acting goes only to a gateway at minActingGatewayVersion or later: an
-// older one, or one whose version is not known, gets none, as before.
+// acting goes to a gateway at minActingGatewayVersion or later; never to
+// an older one, not even the console's own {"operator":true}; and to one
+// whose release is not known only when it asks (428 acting_required),
+// once.
 func TestActingFollowsTheGatewayVersion(t *testing.T) {
 	for _, tc := range []struct {
-		version string
-		want    bool
-	}{{"", false}, {"v0.3.22", false}, {minActingGatewayVersion, true}} {
+		name     string
+		version  string // "" not known
+		requires bool   // the fake answers 428 without acting
+		want     []bool // acting on each env and install call, in order
+	}{
+		{"older", "v0.3.22", false, []bool{false, false}},
+		{"minimum", minActingGatewayVersion, false, []bool{true, true}},
+		{"unknown, older gateway", "", false, []bool{false, false}},
+		{"unknown, gateway asks", "", true, []bool{false, true, false, true}},
+	} {
 		f := newAppTeam(t)
 		if tc.version != "" {
 			gatewayAt(t, f, tc.version)
+		} else {
+			f.e.srv.uncheckedGatewayVersion = ""
+			f.g.setActing(!tc.requires, tc.requires)
 		}
 		id, path := envApp(t, f)
 		if res := envPost(f.admin, path, url.Values{"value.0": {"Shop"}}); res.code != http.StatusSeeOther {
-			t.Fatalf("%q: %d", tc.version, res.code)
+			t.Fatalf("%s: %d %s", tc.name, res.code, res.body)
 		}
-		code, _ := installApp(f.admin, f.adminIn, url.Values{"recipe": {"uptime-kuma"}, "name": {"kuma"}, "size": {"small"}})
+		code, appID := installApp(f.admin, f.adminIn, url.Values{"recipe": {"uptime-kuma"}, "name": {"kuma"}, "size": {"small"}})
 		if code != http.StatusSeeOther {
-			t.Fatalf("%q install: %d", tc.version, code)
+			t.Fatalf("%s install: %d %s", tc.name, code, appID)
 		}
-		matched := 0
+		var got []bool
 		for _, c := range f.g.actingSeen() {
 			if c.Path == "/api/apps/"+id+"/env" || c.Path == "/api/installs" {
-				matched++
-				if (c.Acting != nil) != tc.want {
-					t.Errorf("version %q: %s %s acting %+v", tc.version, c.Method, c.Path, c.Acting)
-				}
+				got = append(got, c.Acting != nil)
 			}
 		}
-		if matched != 2 {
-			t.Errorf("version %q: %d calls", tc.version, matched)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: acting on each call %v, want %v", tc.name, got, tc.want)
+		}
+		// The console's own work: {"operator":true}, except to an older
+		// gateway.
+		n := len(f.g.actingSeen())
+		path = "/installs/" + f.adminIn + "/backups"
+		if rec := f.admin.do("POST", path+"/now", url.Values{"csrf": {f.admin.csrf(path)}, "item": {"app:" + appID}}); rec.Code >= 400 {
+			t.Fatalf("%s backup: %d %s", tc.name, rec.Code, rec.Body.String())
+		}
+		own := actingOn(f, n, "POST", "/api/installs")
+		if wantOwn := tc.version != "v0.3.22"; len(own) != 1 || (own[0] != nil) != wantOwn || (wantOwn && !own[0].Operator) {
+			t.Errorf("%s: backup acting %+v", tc.name, own)
 		}
 	}
 }
@@ -199,8 +220,8 @@ func TestActingHeldSecret(t *testing.T) {
 }
 
 // Upgrade and removal requests, and a building block from the
-// marketplace, carry acting; a backup, which changes nothing that runs,
-// does not.
+// marketplace, carry acting for the person; a backup, the console's own
+// work, carries {"operator":true}.
 func TestActingOnRequests(t *testing.T) {
 	f := newAppTeam(t)
 	gatewayAt(t, f, minActingGatewayVersion)
@@ -226,14 +247,11 @@ func TestActingOnRequests(t *testing.T) {
 	}
 	n = len(f.g.actingSeen())
 	tok = f.admin.csrf(path)
-	// A backup is the console's own (backups.go): the guard lets it by.
-	f.g.asOwn(func() {
-		if rec := f.admin.do("POST", "/installs/"+f.adminIn+"/backups/now", url.Values{"csrf": {tok}, "item": {"app:" + appID}}); rec.Code >= 400 {
-			t.Fatalf("backup: %d %s", rec.Code, rec.Body.String())
-		}
-	})
+	if rec := f.admin.do("POST", "/installs/"+f.adminIn+"/backups/now", url.Values{"csrf": {tok}, "item": {"app:" + appID}}); rec.Code >= 400 {
+		t.Fatalf("backup: %d %s", rec.Code, rec.Body.String())
+	}
 	got = actingOn(f, n, "POST", "/api/installs")
-	if len(got) != 1 || got[0] != nil {
+	if len(got) != 1 || got[0] == nil || !got[0].Operator || got[0].Member != "" {
 		t.Fatalf("backup acting %+v", got)
 	}
 }
@@ -247,15 +265,25 @@ func TestActingEnvRoles(t *testing.T) {
 	f := newAppTeam(t)
 	id, path := envApp(t, f)
 	// An older gateway: the contributor is refused, nothing is sent.
+	gatewayAt(t, f, "v0.3.22")
 	res := envPost(f.con, path, url.Values{"value.0": {"Shop"}})
 	if res.code != http.StatusForbidden || !strings.Contains(html.UnescapeString(res.body), envContributorWaitText) || len(f.g.envPatches()) != 0 {
 		t.Fatalf("contributor on an older gateway: %d %d", res.code, len(f.g.envPatches()))
 	}
 	gatewayAt(t, f, minActingGatewayVersion)
 	page := f.con.do("GET", path, nil).Body.String()
-	if !strings.Contains(page, `class="form env-form"`) || strings.Contains(page, "/env/wire") {
-		t.Error("the contributor's page has no save form, or offers Add it back")
+	if !strings.Contains(page, `class="form env-form"`) || strings.Contains(page, "/env/wire") || strings.Contains(page, "Restart now") {
+		t.Error("the contributor's page has no save form, or offers Add it back or Restart now")
 	}
+	// A gateway whose release is not known: refused, as on an older one.
+	f.e.srv.uncheckedGatewayVersion = ""
+	if _, err := f.e.store.db.Exec(`UPDATE installs SET checkin_version = '', last_checkin_at = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if res := envPost(f.con, path, url.Values{"value.0": {"Shop"}}); res.code != http.StatusForbidden {
+		t.Fatalf("contributor on an unknown gateway: %d", res.code)
+	}
+	gatewayAt(t, f, minActingGatewayVersion)
 	base := 3
 	for _, tc := range []struct {
 		b    *browser
@@ -342,8 +370,8 @@ func TestActingOnRoles(t *testing.T) {
 }
 
 // The guard itself: on a gateway that takes acting, a call to an acting
-// route without it fails the test; the console's own (asOwn) and other
-// routes do not.
+// route without it fails the test; other routes, and an older gateway's
+// calls, do not.
 func TestActingGuard(t *testing.T) {
 	for _, tc := range []struct {
 		method, path string
@@ -365,7 +393,7 @@ func TestActingGuard(t *testing.T) {
 	if !ft.failed {
 		t.Fatal("a call without acting passed the guard")
 	}
-	g.act.seen = []fakeActingCall{{Method: "POST", Path: "/api/installs", Own: true}, {Method: "POST", Path: "/api/apps/a1/restart"}}
+	g.act.seen = []fakeActingCall{{Method: "POST", Path: "/api/installs", Acting: &gateway.ChangeActing{Operator: true}}, {Method: "POST", Path: "/api/apps/a1/restart"}}
 	ft = &guardT{}
 	g.checkActing(ft)
 	if ft.failed {

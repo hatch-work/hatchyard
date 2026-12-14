@@ -188,11 +188,12 @@ func (s *Server) dropFromTeamApps(ctx context.Context, d memberDrop) (appsOK, vp
 			s.log.WarnContext(ctx, "a person who left the team could not have their VPN devices revoked on a server yet; the sweep tries again", "install", in.ID)
 			vpnOK = false
 		}
-		// A server without a front door lets no one in by these lists.
+		// A server without a front door lets no one in by these lists. A
+		// member removed loses access at once: the console's own call.
 		if _, ready, err := s.store.doorReadyFor(in.ID); err != nil {
 			s.log.ErrorContext(ctx, "a server's front door could not be read", "err", err)
 			appsOK = false
-		} else if ready && !s.dropFromServer(ctx, c, d.AccountID) {
+		} else if ready && !s.dropFromServer(s.asConsole(ctx, *in), c, d.AccountID) {
 			s.log.WarnContext(ctx, "a person who left the team could not be taken off a server's apps yet; the sweep tries again", "install", in.ID)
 			appsOK = false
 		}

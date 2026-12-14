@@ -57,9 +57,11 @@ func TestEnvHistoryAndUse(t *testing.T) {
 	}
 }
 
-// A contributor sees the history but cannot use a version.
+// A contributor sees the history but cannot use a version, on a gateway
+// from before acting (TestActingEnvRoles has a newer one).
 func TestEnvUseRefusesContributor(t *testing.T) {
 	f := newAppTeam(t)
+	gatewayAt(t, f, "v0.3.22")
 	id, path := envApp(t, f)
 	f.g.setEnvVersions(id, "web", []gateway.EnvVersion{{Version: 3}, {Version: 2}})
 	page := f.con.do("GET", path, nil).Body.String()
@@ -100,7 +102,8 @@ func TestEnvNamesPrefill(t *testing.T) {
 	if strings.Count(page, `value="PUBLIC_URL"`) != 1 {
 		t.Error("a name asked twice is two rows")
 	}
-	// A contributor gets no rows to fill.
+	// A contributor gets no rows to fill on a gateway from before acting.
+	gatewayAt(t, f, "v0.3.22")
 	if con := f.con.do("GET", path+"?names=OPENAI_API_KEY", nil).Body.String(); strings.Contains(con, "OPENAI_API_KEY") {
 		t.Error("a contributor's page has the names")
 	}

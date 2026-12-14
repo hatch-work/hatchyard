@@ -160,6 +160,8 @@ func gatewaySays(err error) string { return shorten(errText(err)) }
 
 // testApp installs one recipe, checks it and removes it.
 func (s *Server) testApp(ctx context.Context, gw testRunGateway, ip netip.Addr, runID string, rec *recipes.Recipe, required map[string]bool, deadline time.Time) TestRunApp {
+	// The site admins' test runs are the console's own work.
+	ctx = client.WithActing(ctx, client.OperatorActing())
 	st := s.testRuns
 	start := s.now()
 	res := TestRunApp{RunID: runID, Recipe: rec.Name, Version: fmt.Sprintf("%s (revision %d)", rec.Version, rec.Revision), StartedAt: start}
@@ -322,6 +324,7 @@ func stateWords(state string) string {
 // removeTestApp removes an app with its data and forgets it. It returns ""
 // when it is gone, or a sentence for the result when it is not.
 func (s *Server) removeTestApp(ctx context.Context, gw testRunGateway, id string) string {
+	ctx = client.WithActing(ctx, client.OperatorActing())
 	cctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	_, err := gw.QueueInstall(cctx, gateway.InstallInput{Kind: "recipe", Action: "remove", App: id, Purge: true, RequestedBy: testRunBy})
 	cancel()

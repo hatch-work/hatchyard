@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
@@ -23,15 +24,24 @@ type fakeActing struct {
 	// hold, when set, makes every write call that carries acting answer
 	// with these change fields (done:false); a 204 becomes a 202.
 	hold map[string]any
-	// own, while set, marks write calls as the console's own: the
-	// guard (requireActing) lets them go without acting.
-	own bool
+	// old makes the fake a gateway from before acting: the guard
+	// (checkActing) is off. gatewayAt sets it for an older release.
+	old bool
+	// requires makes the fake a gateway that requires acting: a call to
+	// an acting route without it answers 428 acting_required.
+	requires bool
 }
 
 type fakeActingCall struct {
 	Method, Path string
 	Acting       *gateway.ChangeActing
-	Own          bool
+	// Refused is a call the fake answered 428 acting_required (requires).
+	Refused bool
+	// Runner1b is a call of the template runner's own steps in
+	// templates_run.go (the template's deploy, and forgetting its app),
+	// which change queue 1b makes send acting: the guard lets them by
+	// until then.
+	Runner1b bool
 }
 
 // serveActing records the call's acting, then serves it with next; a held
@@ -42,6 +52,7 @@ func (g *fakeGateway) serveActing(next http.Handler, w http.ResponseWriter, r *h
 		return
 	}
 	var who *gateway.ChangeActing
+	var runner1b bool
 	if h := r.Header.Get(client.ActingHeader); h != "" {
 		who = &gateway.ChangeActing{}
 		json.Unmarshal([]byte(h), who)
@@ -51,10 +62,12 @@ func (g *fakeGateway) serveActing(next http.Handler, w http.ResponseWriter, r *h
 		r.Body = io.NopCloser(bytes.NewReader(b))
 		var body struct {
 			Acting *gateway.ChangeActing `json:"acting"`
+			Kind   string                `json:"kind"`
 		}
 		if json.Unmarshal(b, &body) == nil && body.Acting != nil {
 			who = body.Acting
 		}
+		runner1b = r.URL.Path == "/api/installs" && body.Kind == "template"
 		if who != nil && isActingRoute(r.Method, r.URL.Path) {
 			// The fake's own handlers for these routes decode strictly
 			// in places: they get the body without acting. The change
@@ -68,9 +81,21 @@ func (g *fakeGateway) serveActing(next http.Handler, w http.ResponseWriter, r *h
 		}
 	}
 	g.mu.Lock()
-	g.act.seen = append(g.act.seen, fakeActingCall{r.Method, r.URL.Path, who, g.act.own})
-	hold := g.act.hold
+	hold, requires := g.act.hold, g.act.requires
+	refuse := requires && who == nil && isActingRoute(r.Method, r.URL.Path)
+	if r.Method == http.MethodDelete {
+		// The template's own app is forgotten only by templates_run.go.
+		id := strings.TrimPrefix(r.URL.Path, "/api/apps/")
+		runner1b = slices.ContainsFunc(g.apps, func(a gateway.App) bool { return a.ID == id && a.Template != "" })
+	}
+	g.act.seen = append(g.act.seen, fakeActingCall{r.Method, r.URL.Path, who, refuse, runner1b})
 	g.mu.Unlock()
+	if refuse {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusPreconditionRequired)
+		io.WriteString(w, `{"error":"acting_required","message":"say for whom this call is made"}`)
+		return
+	}
 	if who == nil || hold == nil || !isActingRoute(r.Method, r.URL.Path) {
 		next.ServeHTTP(w, r)
 		return
@@ -143,34 +168,35 @@ func isActingRoute(method, path string) bool {
 	return false
 }
 
-// requireActing fails t, at its end, for every call to an acting route
-// that went without acting, unless it was marked the console's own
-// (asOwn). Tests whose gateway takes acting (gatewayAt) get it: no call
-// a person makes from a console page may reach those routes as the
-// operator's.
-func (g *fakeGateway) requireActing(t *testing.T) {
-	t.Cleanup(func() { g.checkActing(t) })
+// guardActing fails t, at its end, for every call to an acting route that
+// went without acting, unless the fake is an older gateway (old). Every
+// fake gateway has it (newFakeGateway): no call the console makes, for a
+// person or for itself, may reach those routes without saying for whom.
+func (g *fakeGateway) guardActing(t *testing.T) {
+	t.Cleanup(func() {
+		g.mu.Lock()
+		// A fake that says it runs an older release is an older gateway.
+		old := g.act.old || (g.info.Version != "" && !versionAtLeast(g.info.Version, minActingGatewayVersion))
+		g.mu.Unlock()
+		if !old {
+			g.checkActing(t)
+		}
+	})
 }
 
 // checkActing reports each call to an acting route that went without
-// acting and was not the console's own.
+// acting.
 func (g *fakeGateway) checkActing(t interface{ Errorf(string, ...any) }) {
 	for _, c := range g.actingSeen() {
-		if c.Acting == nil && !c.Own && isActingRoute(c.Method, c.Path) {
+		if c.Acting == nil && !c.Refused && !c.Runner1b && isActingRoute(c.Method, c.Path) {
 			t.Errorf("%s %s went without acting, on a gateway that takes it", c.Method, c.Path)
 		}
 	}
 }
 
-// asOwn runs fn with its calls marked as the console's own.
-func (g *fakeGateway) asOwn(fn func()) {
+// setActing sets the fake's old and requires (fakeActing).
+func (g *fakeGateway) setActing(old, requires bool) {
 	g.mu.Lock()
-	g.act.own = true
-	g.mu.Unlock()
-	defer func() {
-		g.mu.Lock()
-		g.act.own = false
-		g.mu.Unlock()
-	}()
-	fn()
+	defer g.mu.Unlock()
+	g.act.old, g.act.requires = old, requires
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/registrar"
 )
@@ -127,6 +128,18 @@ func (s *Server) pointBought(ctx context.Context, d boughtDomain) (err error) {
 	if ipBased || domain == "" {
 		return s.pointAtNoApp(ctx, d, "its workspace has no name of its own")
 	}
+	// The app's deploy goes as who chose it, with their role now; when
+	// they left the team, nothing is changed until an admin chooses its
+	// app again (domainWords: Needs your input).
+	accountID, email := s.pointedBy(d)
+	acting, member := s.memberActing(in, d.TeamID, accountID)
+	if !member {
+		if d.PointError != domainPointerLeftText {
+			return s.notePointError(d, errors.New(domainPointerLeftText))
+		}
+		return nil
+	}
+	ctx = client.WithActing(client.WithoutActing(ctx), acting)
 	c, ok := s.installClient(&in)
 	if !ok {
 		return s.notePointError(d, errors.New(keyUnreadable))
@@ -166,7 +179,6 @@ func (s *Server) pointBought(ctx context.Context, d boughtDomain) (err error) {
 	if err := s.store.SetDomainVerified(d.TeamID, d.Name, "host", s.now()); err != nil {
 		return err
 	}
-	accountID, email := s.pointedBy(d)
 	ch := domainChange{TeamID: d.TeamID, AccountID: accountID, Email: email, In: &in, C: c, App: a}
 	if !listed {
 		ch.Hosts, ch.Host, ch.Change = append(slices.Clone(a.ExtraHosts), d.Name), d.Name, "add"
@@ -307,7 +319,7 @@ func (s *Server) sweepGoneApps(ctx context.Context, now time.Time) error {
 
 // pointAtNoApp makes the bought domain d point at no app, because why.
 func (s *Server) pointAtNoApp(ctx context.Context, d boughtDomain, why string) error {
-	if err := s.store.SetBoughtTarget(d.TeamID, d.Name, "", ""); err != nil && !errors.Is(err, ErrNotFound) {
+	if err := s.store.SetBoughtTarget(d.TeamID, d.Name, "", "", 0); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
 	s.pointDone(ctx, d.Name)
@@ -332,8 +344,15 @@ func (s *Server) notePointError(d boughtDomain, err error) error {
 }
 
 // pointedBy is who a bought domain's app change is made for: the admin
-// who paid for it, while that account exists.
+// who chose its app last, else the one who paid for it, while that
+// account exists.
 func (s *Server) pointedBy(d boughtDomain) (int64, string) {
+	if d.PointedBy != 0 {
+		if a, err := s.store.AccountByID(d.PointedBy); err == nil {
+			return a.ID, a.Email
+		}
+		return d.PointedBy, "domains"
+	}
 	o, err := s.store.DomainOrder(d.OrderID)
 	if err != nil || o.AccountID == 0 {
 		return 0, "domains"
@@ -398,6 +417,10 @@ func domainSettingUpLine(name string) string {
 	return "We're registering " + name + " and pointing it at your app. This usually takes a few minutes."
 }
 
+// domainPointerLeftText is why a bought domain is not pointed: who chose
+// its app (or bought it) left the team. It is kept as its point error.
+const domainPointerLeftText = "The person who chose this domain's app is no longer on your team, so its app wasn't changed. Choose its app again to point it."
+
 func domainNoAppLine(name string) string {
 	return name + " isn't pointing at an app. Choose one."
 }
@@ -414,6 +437,8 @@ func domainWords(o *domainOrder, d *boughtDomain, issued bool) (status, line str
 	switch {
 	case d != nil && (d.StackID == "" || d.AppID == ""):
 		return shownLabel(shownNeedsInput), domainNoAppLine(d.Name)
+	case d != nil && d.PointedAt == nil && d.PointError == domainPointerLeftText:
+		return shownLabel(shownNeedsInput), domainPointerLeftText
 	case d != nil && (d.PointedAt == nil || !issued):
 		return shownLabel(shownSettingUp), domainSettingUpLine(d.Name)
 	case d != nil:
@@ -596,7 +621,21 @@ func (s *Server) domainSetApp(w http.ResponseWriter, r *http.Request) {
 		stack, appID = choice.StackID, choice.AppID
 	}
 	if stack == d.StackID && appID == d.AppID {
-		s.renderDomain(w, r, http.StatusOK, d, apps, "Nothing was changed.", "")
+		if choice == nil || d.PointedAt != nil || d.PointError != domainPointerLeftText {
+			s.renderDomain(w, r, http.StatusOK, d, apps, "Nothing was changed.", "")
+			return
+		}
+		// The same app again, after who chose it left the team: it is
+		// pointed as this admin now.
+		if err := s.store.SetBoughtPointer(d.TeamID, d.Name, st.account.ID); errors.Is(err, ErrNotFound) {
+			s.notFound(w)
+			return
+		} else if err != nil {
+			panic(err)
+		}
+		s.audit(st.account.ID, "domain_target", "domain "+d.Name+" stack "+stack+" app "+appID)
+		d.PointError, d.PointedBy = "", st.account.ID
+		s.pointChosen(w, r, d, apps, choice, "")
 		return
 	}
 	note, errMsg, status := s.releaseBought(ctx, r, d)
@@ -604,19 +643,27 @@ func (s *Server) domainSetApp(w http.ResponseWriter, r *http.Request) {
 		s.renderDomain(w, r, status, d, apps, "", errMsg)
 		return
 	}
-	if err := s.store.SetBoughtTarget(d.TeamID, d.Name, stack, appID); errors.Is(err, ErrNotFound) {
+	if err := s.store.SetBoughtTarget(d.TeamID, d.Name, stack, appID, st.account.ID); errors.Is(err, ErrNotFound) {
 		s.notFound(w)
 		return
 	} else if err != nil {
 		panic(err)
 	}
 	s.audit(st.account.ID, "domain_target", "domain "+d.Name+" stack "+stack+" app "+appID)
-	d.StackID, d.AppID, d.PointedAt, d.PointError = stack, appID, nil, ""
+	d.StackID, d.AppID, d.PointedAt, d.PointError, d.PointedBy = stack, appID, nil, "", st.account.ID
 	if choice == nil {
 		s.pointDone(ctx, d.Name)
 		s.renderDomain(w, r, http.StatusOK, d, apps, strings.TrimSpace(d.Name+" isn't pointing at an app now. "+note), "")
 		return
 	}
+	s.pointChosen(w, r, d, apps, choice, note)
+}
+
+// pointChosen points d at choice, its app now, within domainInlineBound,
+// and draws the domain page; the sweep goes on with what is left.
+func (s *Server) pointChosen(w http.ResponseWriter, r *http.Request, d boughtDomain, apps []appChoice, choice *appChoice, note string) {
+	ctx := r.Context()
+	stack, appID := choice.StackID, choice.AppID
 	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), domainInlineBound)
 	err := s.pointBought(pctx, d)
 	cancel()
@@ -663,7 +710,9 @@ func (s *Server) releaseBought(ctx context.Context, r *http.Request, d boughtDom
 	if !ok {
 		return "", keyUnreadable + " Nothing was changed.", http.StatusConflict
 	}
-	gctx, cancel := context.WithTimeout(ctx, 3*gatewayTimeout)
+	// The old app's deploy without the name is the admin's change.
+	actx := client.WithActing(client.WithoutActing(ctx), s.actingFor(r, &in))
+	gctx, cancel := context.WithTimeout(actx, 3*gatewayTimeout)
 	defer cancel()
 	apps, err := c.ListApps(gctx)
 	if err != nil {
