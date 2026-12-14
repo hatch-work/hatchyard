@@ -967,6 +967,7 @@ func (g *Gateway) changesTick(ctx context.Context) {
 		})
 	}
 	g.sweepHeld(ctx)
+	g.clearRemovals(ctx)
 	g.retrySyncs(ctx)
 	g.outsideTick(ctx)
 }

@@ -448,6 +448,10 @@ const (
 	// InstallHeld is the state of an install request that waits for its
 	// change: the installer never gets it until the change goes live.
 	InstallHeld = "held"
+	// InstallArgoClearLimit is how long a template removal waits for its
+	// install's ArgoCD applications to go before it fails, nothing of it
+	// carried out.
+	InstallArgoClearLimit = 30 * time.Minute
 	// ChangeRequesterUnknown is who pushed a commit no member of the team
 	// is known by.
 	ChangeRequesterUnknown = "someone the team's members list doesn't name"

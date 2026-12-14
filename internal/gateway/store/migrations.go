@@ -699,7 +699,9 @@ ALTER TABLE keys ADD COLUMN may_approve INTEGER NOT NULL DEFAULT 0;
 -- newer saved version waits. It is backfilled from written_version: what
 -- the Secret holds now. baseline_at is when the first start pinned what
 -- ran (changes_baseline.go); '' until it has. baseline_apps is that pinning
--- per ArgoCD application: pinned, skipped or failed, with why.
+-- per ArgoCD application: pinned, skipped or failed, with why. A template
+-- removal's request carries argo_clear = 1 until the gateway has removed
+-- the install's ArgoCD applications: no agent is handed it before.
 CREATE TABLE releases (
   app_id       TEXT NOT NULL,
   component    TEXT NOT NULL,
@@ -714,6 +716,7 @@ CREATE TABLE releases (
 );
 CREATE INDEX releases_sync_pending ON releases(sync_pending) WHERE sync_pending = 1;
 ALTER TABLE install_requests ADD COLUMN change_id INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE install_requests ADD COLUMN argo_clear INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX install_requests_change ON install_requests(change_id) WHERE change_id <> 0;
 ALTER TABLE app_env_state ADD COLUMN released_version INTEGER NOT NULL DEFAULT 0;
 UPDATE app_env_state SET released_version = written_version;

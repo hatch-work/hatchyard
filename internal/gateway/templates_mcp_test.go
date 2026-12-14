@@ -872,3 +872,49 @@ func TestRunToolReadsHTTPAnswers(t *testing.T) {
 		}
 	}
 }
+
+// apps.remove keeping the data forgets the install's ArgoCD applications
+// (no cascade: what they deployed, its volumes included, stays for the
+// box, which stops what ran and keeps the volumes) and never deletes them
+// with cascade.
+func TestTemplatesRemoveKeepingDataForgetsArgoApps(t *testing.T) {
+	h, f := templateHarness(t)
+	ctx := context.Background()
+	ai := appsSession(t, h, "templates:deploy", "apps:admin")
+	if text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme"}); isErr {
+		t.Fatalf("install: %s", text)
+	}
+	a, _ := h.g.AppByName(ctx, "acme")
+	h.g.TemplateTick(ctx)
+	h.agentRuns(t, "add", "running", map[string]any{"placed": true})
+	h.ticksUntil(t, a.ID, runDone)
+	f.mu.Lock()
+	var ours []string
+	for n, app := range f.argo {
+		if argoProject(app) == a.Namespace {
+			ours = append(ours, n)
+		}
+	}
+	f.mu.Unlock()
+	if len(ours) == 0 {
+		t.Fatal("the install made no ArgoCD application")
+	}
+	if text, isErr := callText(t, ai, "apps.remove", map[string]any{"name": "acme", "purge": false}); isErr {
+		t.Fatalf("remove: %s", text)
+	}
+	for range 3 {
+		h.g.TemplateTick(ctx)
+	}
+	f.mu.Lock()
+	deleted, forgot := strings.Join(f.deleted, ","), f.forgot
+	f.mu.Unlock()
+	if deleted != "" || len(forgot) != len(ours) {
+		t.Fatalf("cascade deletes %q, forgotten %v, the install's %v", deleted, forgot, ours)
+	}
+	// The removal the agent is handed keeps the data: it stops what ran
+	// and keeps the volumes (engine.Remove without purge).
+	r, ok, err := h.g.NextInstall(ctx, "agent", 20*time.Millisecond)
+	if err != nil || !ok || r.Action != "remove" || r.Purge {
+		t.Fatalf("the removal handed on: %+v %v %v", r, ok, err)
+	}
+}

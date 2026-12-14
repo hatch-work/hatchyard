@@ -131,12 +131,7 @@ func (r gatewayReleaser) Release(ctx context.Context, ch model.Change) error {
 		return g.releaseConsoleDeploy(ctx, ch, rel.Deploy)
 	}
 	if rel.InstallRequest != "" {
-		if req, err := g.store.InstallRequest(rel.InstallRequest); err == nil && req.Kind == "template" && req.Action == "remove" && req.State == model.InstallHeld {
-			if err := g.removeInstallArgoApps(ctx, req.App, req.Purge); err != nil {
-				return err
-			}
-		}
-		ok, busy, err := g.store.ReleaseHeldRequest(rel.InstallRequest, ch.Number, g.now())
+		_, busy, err := g.handOnHeld(ctx, rel.InstallRequest, ch.Number)
 		if err != nil {
 			return fmt.Errorf("the install request could not be handed on: %w", err)
 		}
@@ -144,9 +139,6 @@ func (r gatewayReleaser) Release(ctx context.Context, ch model.Change) error {
 			// The change stays going live, its request held, and is
 			// tried again each tick until ChangeLiveTimeout.
 			return errReleaseBusy
-		}
-		if ok {
-			g.wakeWaiters()
 		}
 	}
 	if rel.Secret != "" {
@@ -450,24 +442,86 @@ func (g *Gateway) expectedPushOf(p CodePush) (expectedPush, bool) {
 	return e, ok && g.now().Before(e.until)
 }
 
+// handOnHeld hands held request id on once its change is live: accepted
+// (pending, or busy behind another request for its app), and a template
+// removal then removes the install's ArgoCD applications (clearRemoval).
+// Nothing is removed before the request is accepted.
+func (g *Gateway) handOnHeld(ctx context.Context, id string, change int64) (ok, busy bool, err error) {
+	ok, busy, err = g.store.ReleaseHeldRequest(id, change, g.now())
+	if err != nil || !ok {
+		return ok, busy, err
+	}
+	if r, err := g.store.InstallRequest(id); err == nil {
+		g.clearRemoval(ctx, r)
+	}
+	g.wakeWaiters()
+	return true, false, nil
+}
+
+// clearRemovals moves on each accepted template removal still waiting for
+// its install's ArgoCD applications to go.
+func (g *Gateway) clearRemovals(ctx context.Context) {
+	list, err := g.store.ArgoClearing()
+	if err != nil {
+		g.changeLog().WarnContext(ctx, "changes: the removals waiting for ArgoCD could not be read", "err", err.Error())
+		return
+	}
+	for _, r := range list {
+		g.clearRemoval(ctx, r)
+	}
+}
+
+// clearRemoval removes accepted template removal r's ArgoCD applications
+// and, once none is left, hands it on to the agents, which then delete
+// the install's project and namespace (and, keeping the data, stop what
+// ran and keep its volumes). Not done within InstallArgoClearLimit, the
+// request fails and nothing of it is carried out.
+func (g *Gateway) clearRemoval(ctx context.Context, r InstallRequest) {
+	if r.Kind != "template" || r.Action != "remove" || r.State != "pending" {
+		return
+	}
+	left, err := g.removeInstallArgoApps(ctx, r.App, r.Purge)
+	if err == nil && left > 0 {
+		// A delete without cascade, or one ArgoCD finished at once, is
+		// gone on a second look.
+		left, err = g.removeInstallArgoApps(ctx, r.App, r.Purge)
+	}
+	if err == nil && left == 0 {
+		if ok, _ := g.store.ArgoCleared(r.ID, g.now()); ok {
+			g.wakeWaiters()
+		}
+		return
+	}
+	if g.now().Sub(r.UpdatedAt) < model.InstallArgoClearLimit {
+		return // the next tick looks again
+	}
+	why := "ArgoCD was still removing the install's applications after 30 minutes, so nothing else of the removal was done; ask for it again."
+	if err != nil {
+		why = "ArgoCD could not remove the install's applications within 30 minutes (" + strings.TrimSuffix(sentenceOf(err), ".") + "), so nothing else of the removal was done; ask for it again once ArgoCD answers."
+	}
+	_, _ = g.store.FailClearing(r.ID, why, g.now())
+}
+
 // removeInstallArgoApps removes template install app's ArgoCD
 // applications, the ones in its own project deploying to its own
-// namespace, before its removal is handed to the box (which deletes its
-// project and namespace). With purge, what they deployed goes with them
-// (cascade); keeping the data, they are only forgotten, and the box stops
-// what they ran and keeps the volumes. A server without ArgoCD has none.
-func (g *Gateway) removeInstallArgoApps(ctx context.Context, appID string, purge bool) error {
+// namespace, and answers how many of them are still there. With purge,
+// what they deployed goes with them (cascade); keeping the data, they are
+// only forgotten, and the box stops what they ran and keeps the volumes.
+// One ArgoCD is already deleting is not asked again. A server without
+// ArgoCD has none.
+func (g *Gateway) removeInstallArgoApps(ctx context.Context, appID string, purge bool) (int, error) {
 	if _, ok := g.Tool("argocd.app_list"); !ok {
-		return nil
+		return 0, nil
 	}
 	a, err := g.GetApp(ctx, appID)
 	if err != nil || a.Namespace == "" {
-		return nil // gone already: nothing of it runs
+		return 0, nil // gone already: nothing of it runs
 	}
 	out, err := g.runTool(ctx, model.ChangeGatewayClient, "argocd.app_list", map[string]any{})
 	if err != nil {
-		return fmt.Errorf("ArgoCD could not be read to remove %s's applications: %s", a.Name, sentenceOf(err))
+		return 0, fmt.Errorf("ArgoCD could not be read to remove %s's applications: %s", a.Name, sentenceOf(err))
 	}
+	left := 0
 	items, _ := out["items"].([]any)
 	for _, it := range items {
 		m, _ := it.(map[string]any)
@@ -476,12 +530,14 @@ func (g *Gateway) removeInstallArgoApps(ctx context.Context, appID string, purge
 		if name == "" {
 			continue
 		}
+		// The list leaves out the project: the application itself is
+		// read to tell whose it is.
 		cur, err := g.runTool(ctx, model.ChangeGatewayClient, "argocd.app_get", map[string]any{"name": name})
 		if isNotThere(err) {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("ArgoCD could not be read to remove %s's applications: %s", a.Name, sentenceOf(err))
+			return 0, fmt.Errorf("ArgoCD could not be read to remove %s's applications: %s", a.Name, sentenceOf(err))
 		}
 		spec, _ := cur["spec"].(map[string]any)
 		dest, _ := spec["destination"].(map[string]any)
@@ -490,11 +546,15 @@ func (g *Gateway) removeInstallArgoApps(ctx context.Context, appID string, purge
 		if project != a.Namespace || ns != a.Namespace {
 			continue
 		}
+		left++
+		if cm, _ := cur["metadata"].(map[string]any); cm["deletionTimestamp"] != nil {
+			continue // ArgoCD is deleting it
+		}
 		if _, err := g.runTool(ctx, model.ChangeGatewayClient, "argocd.app_delete", map[string]any{"name": name, "cascade": purge}); err != nil && !isNotThere(err) {
-			return fmt.Errorf("ArgoCD did not remove the application %s: %s", name, sentenceOf(err))
+			return 0, fmt.Errorf("ArgoCD did not remove the application %s: %s", name, sentenceOf(err))
 		}
 	}
-	return nil
+	return left, nil
 }
 
 // errReleaseOvertaken is a release that can no longer move what runs
@@ -855,9 +915,7 @@ func (g *Gateway) sweepHeld(ctx context.Context) {
 		case err != nil:
 			continue
 		case ch.State == model.ChangeLive:
-			if ok, _, _ := g.store.ReleaseHeldRequest(r.ID, ch.Number, g.now()); ok {
-				g.wakeWaiters()
-			}
+			_, _, _ = g.handOnHeld(ctx, r.ID, ch.Number)
 		case !ch.State.Open():
 			_, _ = g.store.EndHeldRequest(r.ID, fmt.Sprintf("Change #%d didn't go live: %s", ch.Number, ch.StateReason), g.now())
 		}

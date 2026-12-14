@@ -113,10 +113,16 @@ func (s *Store) InsertInstallRequest(r model.InstallRequest) error {
 		}
 		payload = string(b)
 	}
-	_, err := s.db.Exec(`INSERT INTO install_requests (id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, created_at, updated_at, kind, app_id, recipe, target, payload_json, trace_id, recipe_sha256, request_id, change_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	// A template removal waits for the gateway to remove the install's
+	// ArgoCD applications before an agent is handed it (ArgoClearing).
+	clear := 0
+	if kind == "template" && r.Action == "remove" {
+		clear = 1
+	}
+	_, err := s.db.Exec(`INSERT INTO install_requests (id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, created_at, updated_at, kind, app_id, recipe, target, payload_json, trace_id, recipe_sha256, request_id, change_id, argo_clear)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Nonce, r.Action, r.Bundle, string(sj), purge, r.RequestedBy, r.KeyName, r.State, fmtTime(r.CreatedAt), fmtTime(r.CreatedAt),
-		kind, r.App, r.Recipe, target, payload, r.TraceID, r.RecipeSHA256, r.RequestID, r.ChangeID)
+		kind, r.App, r.Recipe, target, payload, r.TraceID, r.RecipeSHA256, r.RequestID, r.ChangeID, clear)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: install_requests.target") {
 		return ErrOpenRequest
 	}
@@ -152,7 +158,7 @@ func (s *Store) NextInstallRequest(now, leaseUntil time.Time) (model.InstallRequ
 		return model.InstallRequest{}, nil, err
 	}
 	next, err := scanInstall(tx.QueryRow(`UPDATE install_requests SET state = 'running', lease_until_ns = ?, heartbeats = 0, updated_at = ?, started_at = ?, heartbeat_at = NULL
-		WHERE seq = (SELECT seq FROM install_requests WHERE state = 'pending' ORDER BY seq LIMIT 1)
+		WHERE seq = (SELECT seq FROM install_requests WHERE state = 'pending' AND argo_clear = 0 ORDER BY seq LIMIT 1)
 		RETURNING `+installColumns, leaseUntil.UnixNano(), fmtTime(now), fmtTime(now)))
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return model.InstallRequest{}, nil, err
@@ -337,6 +343,49 @@ func (s *Store) ReleaseHeldRequest(id string, change int64, at time.Time) (ok, b
 	}
 	n, _ := res.RowsAffected()
 	return n == 1, false, nil
+}
+
+// ArgoClearing are the accepted template removals (pending) whose
+// install's ArgoCD applications the gateway has not removed yet, oldest
+// first.
+func (s *Store) ArgoClearing() ([]model.InstallRequest, error) {
+	rows, err := s.db.Query(`SELECT ` + installColumns + ` FROM install_requests WHERE state = 'pending' AND argo_clear = 1 ORDER BY seq`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.InstallRequest
+	for rows.Next() {
+		r, err := scanInstall(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ArgoCleared hands pending request id on to the agents: its install's
+// ArgoCD applications are gone. ok is false when it is not waiting so.
+func (s *Store) ArgoCleared(id string, at time.Time) (ok bool, err error) {
+	res, err := s.db.Exec(`UPDATE install_requests SET argo_clear = 0, updated_at = ? WHERE id = ? AND state = 'pending' AND argo_clear = 1`, fmtTime(at), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// FailClearing ends a pending request still waiting for its ArgoCD
+// applications to go: failed, with why. Nothing of it was carried out.
+func (s *Store) FailClearing(id, why string, at time.Time) (ok bool, err error) {
+	res, err := s.db.Exec(`UPDATE install_requests SET state = 'failed', message = ?, updated_at = ?, finished_at = ? WHERE id = ? AND state = 'pending' AND argo_clear = 1`,
+		why, fmtTime(at), fmtTime(at), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
 }
 
 // SetHeldChange names the change held request id waits for.

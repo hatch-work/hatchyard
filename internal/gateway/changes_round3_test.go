@@ -197,26 +197,22 @@ func TestEnvChangeOvertakenEndsSuperseded(t *testing.T) {
 	}
 }
 
-// A template install's removal removes its ArgoCD applications (its own
-// project, deploying to its own namespace) before the box deletes its
-// project and namespace: with the data, what they deployed goes too
-// (cascade); keeping it, they are only forgotten (the box stops what ran
-// and keeps the volumes). Other applications are left alone. The
-// operator's removal, never held, does the same when it is queued.
-func TestTemplateRemovalRemovesItsArgoApps(t *testing.T) {
-	h, f := templateHarness(t)
-	ctx := t.Context()
+// argoRemovalFixture is a template install acme on the fake ArgoCD with its
+// own application, another install's, and one deploying into its
+// namespace from another project.
+func argoRemovalFixture(t *testing.T, h appsHarness, f *fakeForge, name string) (App, func(), func(deleted, forgot string)) {
+	t.Helper()
 	now := time.Now().UTC()
-	a := App{ID: randomHex(16), Name: "acme", Template: "website", Namespace: AppNamespace("acme"), State: "running", CreatedAt: now, UpdatedAt: now}
+	a := App{ID: randomHex(16), Name: name, Template: "website", Namespace: AppNamespace(name), State: "running", CreatedAt: now, UpdatedAt: now}
 	if err := h.g.store.InsertApp(a, "k"); err != nil {
 		t.Fatal(err)
 	}
 	reset := func() {
 		f.mu.Lock()
 		f.argo = map[string]map[string]any{
-			"acme-web": argoApp("acme-web", a.Namespace, a.Namespace, "https://gitea.d.example/yard/acme.git", "yard/acme"),
-			"other":    argoApp("other", "app-other", "app-other", "https://gitea.d.example/yard/other.git", "yard/other"),
-			"intruder": argoApp("intruder", "default", a.Namespace, "https://git.example.com/x.git", ""),
+			name + "-web": argoApp(name+"-web", a.Namespace, a.Namespace, "https://gitea.d.example/yard/"+name+".git", "yard/"+name),
+			"other":       argoApp("other", "app-other", "app-other", "https://gitea.d.example/yard/other.git", "yard/other"),
+			"intruder":    argoApp("intruder", "default", a.Namespace, "https://git.example.com/x.git", ""),
 		}
 		f.deleted, f.forgot = nil, nil
 		f.mu.Unlock()
@@ -230,18 +226,78 @@ func TestTemplateRemovalRemovesItsArgoApps(t *testing.T) {
 		}
 	}
 	reset()
-	if err := h.g.removeInstallArgoApps(ctx, a.ID, true); err != nil {
+	return a, reset, check
+}
+
+// A template install's removal removes its ArgoCD applications (its own
+// project, deploying to its own namespace) once the request is accepted
+// and before an agent is handed it: with the data, what they deployed goes
+// too (cascade); keeping it, they are only forgotten (the box stops what
+// ran and keeps the volumes). Other applications are left alone. A
+// refused removal, or a held one that waits behind another request,
+// leaves them untouched.
+func TestTemplateRemovalRemovesItsArgoApps(t *testing.T) {
+	h, f := templateHarness(t)
+	ctx := asOperator(t.Context())
+	for _, purge := range []bool{true, false} {
+		name := "keep"
+		if purge {
+			name = "purge"
+		}
+		a, reset, check := argoRemovalFixture(t, h, f, name)
+		q, err := h.g.QueueInstall(ctx, "ops", InstallInput{Kind: "template", Action: "remove", App: a.ID, Purge: purge})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if purge {
+			check(name+"-web", "")
+		} else {
+			check("", name+"-web")
+		}
+		if l, _ := h.g.store.ArgoClearing(); len(l) != 0 {
+			t.Fatalf("still waiting for ArgoCD: %+v", l)
+		}
+		// A second removal is refused (one is open) and touches nothing.
+		reset()
+		if _, err := h.g.QueueInstall(ctx, "ops", InstallInput{Kind: "template", Action: "remove", App: a.ID, Purge: purge}); err == nil {
+			t.Fatal("a second removal was accepted")
+		}
+		check("", "")
+		// A held removal whose change went live waits behind the open one
+		// (busy) and touches nothing.
+		held := model.InstallRequest{ID: randomHex(16), Nonce: randomHex(8), Kind: "template", Action: "remove", App: a.ID, Purge: purge, State: model.InstallHeld, ChangeID: 77, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+		if err := h.g.store.InsertInstallRequest(held); err != nil {
+			t.Fatal(err)
+		}
+		if ok, busy, err := h.g.handOnHeld(ctx, held.ID, 77); ok || !busy || err != nil {
+			t.Fatalf("handed on beside an open request: %v %v %v", ok, busy, err)
+		}
+		check("", "")
+		_ = q
+	}
+}
+
+// When ArgoCD cannot be read, an accepted removal is not handed to an
+// agent: its project and namespace stay until the applications are gone,
+// and after InstallArgoClearLimit it fails with nothing of it done.
+func TestTemplateRemovalWaitsForArgoCD(t *testing.T) {
+	h, f := templateHarness(t)
+	ctx := asOperator(t.Context())
+	a, _, _ := argoRemovalFixture(t, h, f, "acme")
+	f.mu.Lock()
+	f.listFails = true
+	f.mu.Unlock()
+	q, err := h.g.QueueInstall(ctx, "ops", InstallInput{Kind: "template", Action: "remove", App: a.ID, Purge: true})
+	if err != nil {
 		t.Fatal(err)
 	}
-	check("acme-web", "")
-	reset()
-	if err := h.g.removeInstallArgoApps(ctx, a.ID, false); err != nil {
-		t.Fatal(err)
+	if _, _, err := h.g.store.NextInstallRequest(time.Now(), time.Now().Add(time.Minute)); err == nil {
+		t.Fatal("an agent was handed the removal before its ArgoCD applications went")
 	}
-	check("", "acme-web")
-	reset()
-	if _, err := h.g.QueueInstall(asOperator(ctx), "ops", InstallInput{Kind: "template", Action: "remove", App: a.ID}); err != nil {
-		t.Fatal(err)
+	r, _ := h.g.store.InstallRequest(q.ID)
+	r.UpdatedAt = r.UpdatedAt.Add(-model.InstallArgoClearLimit - time.Minute)
+	h.g.clearRemoval(ctx, r)
+	if r, _ := h.g.store.InstallRequest(q.ID); r.State != "failed" || !strings.Contains(r.Message, "ArgoCD could not remove") {
+		t.Fatalf("after the limit: %s %q", r.State, r.Message)
 	}
-	check("", "acme-web")
 }

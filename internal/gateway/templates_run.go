@@ -870,67 +870,16 @@ func (g *Gateway) stepAppLive(ctx context.Context, run *templateRun, sp *templat
 	}
 }
 
-// stepUndeployArgo deletes the install's ArgoCD applications with cascade
-// (ArgoCD deletes what they deployed first), then waits until none is
-// left. An application is the install's only when the plan names it and
-// ArgoCD's own record of it is what the plan's deploy step made: its
-// project, its destination, its repository and the repository it is
-// built from. A name the plan holds that ArgoCD gives to something else
-// (made before the install, or by another install that planned the same
-// name at the same time) is left alone: a cascade delete would take
-// down what another team member runs. The ref is "deleting" once the
-// deletes were asked.
-func (g *Gateway) stepUndeployArgo(ctx context.Context, run *templateRun, sp *templateStep) runResult {
-	if _, ok := g.Tool("argocd.app_list"); !ok {
-		return runResult{state: runDone, detail: "ArgoCD is not installed, so nothing deploys the install."}
-	}
+// stepUndeployArgo is done at once: the removal request (stepRemoveWork)
+// removes the install's ArgoCD applications once it is accepted, through
+// the one removal path every removal takes (clearRemoval): with purge
+// what they deployed goes with them; keeping the data they are only
+// forgotten, and the box stops what ran and keeps the volumes.
+func (g *Gateway) stepUndeployArgo(_ context.Context, run *templateRun, sp *templateStep) runResult {
 	if run.Plan == nil {
 		return runResult{state: runFailed, detail: "This install has no plan in the gateway, so which ArgoCD applications are its own is not known; a person removes it in the console."}
 	}
-	planned := map[string]*templates.DeployStep{}
-	for _, st := range run.Plan.Steps {
-		if st.Kind == templates.StepDeploy && st.Deploy != nil {
-			planned[st.Deploy.App] = st.Deploy
-		}
-	}
-	out, err := g.runTool(ctx, run.Key, "argocd.app_list", map[string]any{})
-	if err != nil {
-		return runResult{state: runRunning, ref: sp.Ref, detail: "ArgoCD could not be read just now; trying again."}
-	}
-	var ours []string
-	items, _ := out["items"].([]any)
-	for _, it := range items {
-		m, _ := it.(map[string]any)
-		meta, _ := m["metadata"].(map[string]any)
-		name, _ := meta["name"].(string)
-		d, ok := planned[name]
-		if !ok {
-			continue
-		}
-		// The list leaves out the project and the annotations: the
-		// application itself is read to tell whose it is.
-		cur, err := g.runTool(ctx, run.Key, "argocd.app_get", map[string]any{"name": name})
-		if isNotThere(err) {
-			continue // deleted since the list was read
-		}
-		if err != nil {
-			return runResult{state: runRunning, ref: sp.Ref, detail: "ArgoCD could not be read just now; trying again."}
-		}
-		if argoAppIs(cur, d) {
-			ours = append(ours, name)
-		}
-	}
-	if len(ours) == 0 {
-		return runResult{state: runDone, ref: sp.Ref, detail: "ArgoCD no longer deploys the install, and what it ran has stopped."}
-	}
-	if sp.Ref != "deleting" {
-		for _, n := range ours {
-			if _, err := g.runTool(ctx, run.Key, "argocd.app_delete", map[string]any{"name": n, "cascade": true}); err != nil {
-				return toolProblem("ArgoCD did not remove the application "+n, err)
-			}
-		}
-	}
-	return runResult{state: runRunning, ref: "deleting", detail: "ArgoCD is stopping what the install runs; waiting until it is gone."}
+	return runResult{state: runDone, ref: sp.Ref, detail: "Its ArgoCD applications are removed with the install, once the removal is accepted."}
 }
 
 // stepForgetRecord forgets the record of an install removed with its
