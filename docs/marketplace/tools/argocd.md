@@ -29,7 +29,6 @@ Worked out from the manifest, not taken from the publisher's word.
 - **Network**: internet-facing over HTTPS at `argocd.<your domain>`, behind its own sign-in.
 - **Your credentials**: none. It asks for no keys or passwords of yours.
 - **Secrets it makes**: keys from its setup job: `api-token`, `ci-token`. Kept in the gateway's secret store, never shown to your AI.
-- **Shares**: `ci-token`, with the platform tools that need it. Each belongs to its own limited account.
 - **Outside its space**: nothing.
 - **Needs**: [Gitea](gitea.md), [Argo Rollouts](rollouts.md), installed first.
 - **Backups**: it keeps nothing that needs a backup.
