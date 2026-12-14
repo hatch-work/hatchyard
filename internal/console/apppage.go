@@ -563,37 +563,45 @@ func (s *Server) appViewOf(r *http.Request, in *Install, a gateway.App, apps []g
 	} else if v.About == "" {
 		v.About = t.Kind
 	}
-	switch t.State {
-	case shownNeedsInput:
+	// live: it runs as far as the server knows, whether or not its
+	// address answers (the gateway state, not shownStateOf): Restart,
+	// Stop and Open stay offered, since restarting is often the fix.
+	live := t.State == shownRunning || t.NotAnswering
+	switch {
+	case t.NotAnswering:
+		if t.Open != "" {
+			v.OpenURL, v.OpenLabel = t.Open, "Open "+title
+		}
+	case t.State == shownNeedsInput:
 		v.OpenURL, v.OpenLabel = "#setup", "Finish setup"
-	case shownRemoved:
+	case t.State == shownRemoved:
 		// Nothing to open and nothing on its way: the Remove section
 		// says what is kept.
 		v.Tile.Line, v.Tile.Address = "Install it again to bring it back.", "None while it is removed"
 		v.Address = v.Tile.Address
-	case shownSettingUp:
+	case t.State == shownSettingUp:
 		v.OpenLabel, v.OpenWait = "Open "+title, true
-	case shownStopped:
+	case t.State == shownStopped:
 		// Nothing to open while it is stopped: Start is the head's button.
 	default:
 		if t.Open != "" {
 			v.OpenURL, v.OpenLabel = t.Open, "Open "+title
 		}
 	}
-	v.CanRestart = t.State == shownRunning
+	v.CanRestart = live
 	// The gateway cannot stop an app built from the customer's code.
-	v.CanStop = (t.State == shownRunning || t.State == shownSettingUp) && !builtFromCode(rec)
+	v.CanStop = (live || t.State == shownSettingUp) && !builtFromCode(rec)
 	v.CanStart = t.State == shownStopped
 	if a.DeployPending {
 		v.Pending = "Changes are saved and apply when " + t.Name + " starts."
 	}
 	v.ConfirmStop = v.CanStop && r.URL.Query().Get("confirm") == "stop"
-	if t.State == shownRunning && t.Open != "" && strings.Contains(t.Address, ".") && !strings.ContainsAny(t.Address, " ") {
+	if live && t.Open != "" && strings.Contains(t.Address, ".") && !strings.ContainsAny(t.Address, " ") {
 		v.Copy = t.Address
 	}
 	var others []string
 	for _, u := range appURLs(a) {
-		if pu, err := url.Parse(u); err == nil && pu.Host != "" && pu.Host != t.Address && t.State == shownRunning {
+		if pu, err := url.Parse(u); err == nil && pu.Host != "" && pu.Host != t.Address && live {
 			others = append(others, pu.Host)
 		}
 	}
@@ -622,17 +630,18 @@ func (s *Server) appViewOf(r *http.Request, in *Install, a gateway.App, apps []g
 			v.Suggest = s.suggestOf(in, apps, a)
 		}
 	}
-	switch t.State {
-	case shownSettingUp, shownNeedsInput:
+	switch {
+	case live:
+	case t.State == shownSettingUp, t.State == shownNeedsInput:
 		v.ToolsWait = "MCP clients can call these once " + t.Name + " is running."
-	case shownStopped:
+	case t.State == shownStopped:
 		v.ToolsWait = "MCP clients can call these again once " + t.Name + " is started."
 	}
 	v.ToolsRead = toolsKnown
 	switch {
 	case bundle != nil:
 		appToolsOf(v, *bundle, toolCalls, now)
-	case toolsKnown && t.State == shownRunning:
+	case toolsKnown && live:
 		v.ToolsNone = t.Name + " has no MCP tools yet."
 	}
 	if bst != nil {

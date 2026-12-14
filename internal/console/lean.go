@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // The app states a customer sees. A customer pays for an app that is up;
@@ -53,6 +54,36 @@ func shownState(s string) string {
 	return shownSettingUp
 }
 
+// shownStateOf is app a's state as a customer sees it: shownState of its
+// gateway state, except that an app that would show as running while the
+// uptime probe finds its address not answering (gateway.App.Health) needs
+// their input: it is up as far as the server knows, yet visitors get no
+// answer, which only they can fix. A health that is unknown (settling, or
+// an app the probe cannot reach) or absent (an older gateway) changes
+// nothing. Every page, count and map that has the app reads it through
+// this; shownState stays for where only a state is known.
+func shownStateOf(a gateway.App) string { return shownStateWith(a.State, a.Health) }
+
+// shownStateWith is shownStateOf for a state and health read apart, such
+// as an app in the overview's stored read.
+func shownStateWith(state string, h *gateway.AppHealth) string {
+	if runsNotAnswering(state, h) {
+		return shownNeedsInput
+	}
+	return shownState(state)
+}
+
+// runsNotAnswering reports whether an app in state with health h would
+// show as running, but the probe finds its address not answering.
+func runsNotAnswering(state string, h *gateway.AppHealth) bool {
+	return shownState(state) == shownRunning && h != nil && h.State == model.HealthDown
+}
+
+// appNotAnswering reports whether app a shows Needs your input only
+// because its address is not answering: it runs, as far as the server
+// knows, so Restart, Stop and Open stay offered.
+func appNotAnswering(a gateway.App) bool { return runsNotAnswering(a.State, a.Health) }
+
 // appAtRest says an app is not running its code now, by its choice or
 // while it sleeps: what it reads at start waits until it starts.
 func appAtRest(state string) bool { return state == "stopped" || state == "sleeping" }
@@ -82,6 +113,10 @@ func shownApps(apps []gateway.App) []gateway.App {
 // stateLabel is an app's state as the pages' labels show it: "Running",
 // "Setting up", "Needs your input", "Stopped" or "Removed".
 func stateLabel(state string) string { return shownLabel(shownState(state)) }
+
+// stateLabelOf is app a's label (stateLabel), health included
+// (shownStateOf).
+func stateLabelOf(a gateway.App) string { return shownLabel(shownStateOf(a)) }
 
 // shownLabel is the label of a shown state (shownRunning and the rest).
 func shownLabel(shown string) string {

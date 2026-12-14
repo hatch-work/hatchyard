@@ -47,6 +47,11 @@ type wsView struct {
 	HealthRows []healthRow
 	// Input is Needs your input.
 	Input []inputItem
+	// Uptime is the Health card: whether each app's address answers, and
+	// the recent incidents (apphealth.go); nil when the apps are not known.
+	Uptime *healthCard
+	// GoLive is How your sites go online (golive.go); nil hides it.
+	GoLive []goLiveStep
 	// Fresh is "Updated <n>s ago · refreshes every 5s" (fresh.go).
 	Fresh *freshLine
 	// MCP is MCP tool calls: the chart, the builds chart beside it on a
@@ -78,7 +83,12 @@ type appTile struct {
 	Mark string
 	// Todo and Why are what a needs-input app waits for, and why.
 	Todo, Why string
-	lastUsed  time.Time
+	// NotAnswering is an app that needs input only because its address is
+	// not answering (appNotAnswering): Line says why, Fix what a member
+	// who can deploy does about it, and it keeps its address and Open.
+	NotAnswering bool
+	Fix          string
+	lastUsed     time.Time
 }
 
 // healthRow is one state in App health.
@@ -92,7 +102,7 @@ type inputItem struct{ Todo, Why, Href, Button string }
 
 // appTileOf draws app a of workspace in.
 func (s *Server) appTileOf(in *Install, a gateway.App, now time.Time) appTile {
-	t := appTile{ID: a.ID, Name: shorten(a.Name), State: shownState(a.State), Word: stateLabel(a.State), lastUsed: a.LastRequest}
+	t := appTile{ID: a.ID, Name: shorten(a.Name), State: shownStateOf(a), Word: stateLabelOf(a), lastUsed: a.LastRequest, NotAnswering: appNotAnswering(a)}
 	if isInstallID(a.ID) {
 		t.Href = "/installs/" + in.ID + "/apps/" + a.ID
 	}
@@ -104,19 +114,17 @@ func (s *Server) appTileOf(in *Install, a gateway.App, now time.Time) appTile {
 		t.Kind, title = "Website", shorten(a.Template)
 	}
 	urls := appURLs(a)
-	switch t.State {
-	case shownRunning:
+	switch {
+	case t.NotAnswering:
+		t.Line, t.Fix = healthReason(a.Health, now), healthFix(a.Health)
+		t.Address = liveAddress(urls)
+	case t.State == shownRunning:
 		t.Line = "Working. Nothing to do."
 		if !a.LastRequest.IsZero() {
 			t.Line = "Last used " + agoText(now, a.LastRequest)
 		}
-		t.Address = "Address soon"
-		if len(urls) > 0 {
-			if u, err := url.Parse(urls[0]); err == nil && u.Host != "" {
-				t.Address = u.Host
-			}
-		}
-	case shownNeedsInput:
+		t.Address = liveAddress(urls)
+	case t.State == shownNeedsInput:
 		t.Line = "One step is waiting on you."
 		t.Address = "Private until its setup is done"
 		what := []rune(strings.TrimSuffix(firstLine(a.Message), "."))
@@ -128,7 +136,7 @@ func (s *Server) appTileOf(in *Install, a gateway.App, now time.Time) appTile {
 			t.Todo += ": " + string(what)
 		}
 		t.Why = title + " asks for this on its own setup page. It stays private, with no address, until you do."
-	case shownStopped:
+	case t.State == shownStopped:
 		// A member stopped it: nothing reaches it until it is started.
 		t.Line = "Stopped by your team. Its data is kept."
 		t.Address = "None while it is stopped"
@@ -136,15 +144,28 @@ func (s *Server) appTileOf(in *Install, a gateway.App, now time.Time) appTile {
 		t.Line = "Usually a few minutes. Nothing to do."
 		t.Address = "Address soon"
 	}
-	if t.State != shownNeedsInput {
+	// An app that runs can be opened, even while its address does not
+	// answer: that is how its member sees what visitors see.
+	if t.State == shownRunning || t.NotAnswering {
 		switch {
-		case len(urls) > 0 && t.State == shownRunning:
+		case len(urls) > 0:
 			t.Open = urls[0]
-		case appOpenable(a) && t.State == shownRunning && t.Href != "":
+		case appOpenable(a) && t.Href != "":
 			t.Open = appOpenPath(in.ID, a.ID)
 		}
 	}
 	return t
+}
+
+// liveAddress is the address a running app's tile shows: the host of its
+// first address, or "Address soon".
+func liveAddress(urls []string) string {
+	if len(urls) > 0 {
+		if u, err := url.Parse(urls[0]); err == nil && u.Host != "" {
+			return u.Host
+		}
+	}
+	return "Address soon"
 }
 
 // tileRank orders the states in Your apps: what waits on the customer
@@ -209,6 +230,19 @@ func (s *Server) inputItems(r *http.Request, in *Install, tiles []appTile, reach
 		if t.State != shownNeedsInput {
 			continue
 		}
+		if t.NotAnswering {
+			// Why, and what to do for a member who can; the app's page
+			// offers Restart.
+			it := inputItem{Todo: t.Name, Why: t.Line}
+			if s.canDeploy(r) && t.Fix != "" {
+				it.Why += " " + t.Fix + "."
+			}
+			if t.Href != "" && s.canDeploy(r) {
+				it.Href, it.Button = t.Href, healthButton
+			}
+			out = append(out, it)
+			continue
+		}
 		it := inputItem{Todo: t.Todo + " (" + t.Name + ")", Why: t.Why}
 		// An app with no page of its own (an id the console cannot link)
 		// gets no button, and a member who cannot finish it reads the
@@ -257,8 +291,9 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		keys             []gateway.Key
 		calls, recent    []gateway.Call
 		usage            mcpUsage
+		incidents        []gateway.Incident
 		errA, errK, errC error
-		errU, errR       error
+		errU, errR, errI error
 		wg               sync.WaitGroup
 	)
 	// The freshness version is worked out from the newest calls and this
@@ -283,6 +318,13 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 		defer cancel()
 		apps, errA = c.ListApps(ctx)
+	})
+	// The Health card's incidents, kept a minute like the page's other
+	// slower reads.
+	wg.Go(func() {
+		incidents, errI = cachedRead(s, r.Context(), in.ID, "incidents", func(ctx context.Context) ([]gateway.Incident, error) {
+			return c.Incidents(ctx, "", false)
+		})
 	})
 	// The chart's numbers are read per API key, so after the keys.
 	wg.Go(func() {
@@ -338,11 +380,14 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		sortTiles(tiles)
 		ws.AppTotal = len(tiles)
 		ws.Apps = tiles[:min(len(tiles), wsApps)]
-		byState := map[string]int{}
+		byShown := map[string]int{}
 		for _, a := range shown {
-			byState[a.State]++
+			byShown[shownStateOf(a)]++
 		}
-		segs := appHealth(byState)
+		segs := appHealthShown(byShown)
+		// A gateway from before the uptime probe has no incidents (404):
+		// the card leaves them out, as it does when they could not be read.
+		ws.Uptime = healthCardOf(tiles, shown, incidents, errI == nil, now)
 		ws.Health = donutRing(segs)
 		for _, h := range []struct {
 			state string
@@ -360,6 +405,11 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		recent, errR = calls, errC
 	}
 	ws.MCP = s.mcpSection(in, recent, errR, apps, usage, errU)
+	var sn *stackSnap
+	if c, err := s.store.OverviewCache(in.ID); err == nil {
+		sn = decodeSnap(c.Body)
+	}
+	ws.GoLive = s.goLiveOf(r, in, sn, ws.MCP.BuildsCode)
 	if workspaceEmpty(ws) {
 		ws.Start = s.startOf(r, in, ws, usage, errU == nil)
 	}

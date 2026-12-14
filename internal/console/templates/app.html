@@ -22,7 +22,7 @@ a member types into are outside them. */}}
     <div class="name">{{if $v.Tile.Mark}}<img class="mk" src="{{$v.Tile.Mark}}" alt="" width="28" height="28">{{else}}<span class="mk mk-letter" aria-hidden="true">{{initial .Name}}</span>{{end}}<h1>{{.Name}}</h1></div>
     {{with $v.About}}<p class="about">{{.}}</p>{{end}}
     <div class="stl"><span class="st st-{{stClass $v.Tile.State}}"><span class="dot" aria-hidden="true"></span>{{$v.Tile.Word}}</span><span class="hint">{{$v.Tile.Line}}</span></div>
-    {{if eq $v.Tile.State "needs-input"}}<div class="need"><b>{{$v.Tile.Todo}}.</b><p>{{$v.Tile.Why}}</p></div>{{end}}
+    {{if $v.Tile.NotAnswering}}{{if and $v.Tile.Fix $.CanDeploy}}<div class="need"><b>{{$v.Tile.Fix}}.</b></div>{{end}}{{else if eq $v.Tile.State "needs-input"}}<div class="need"><b>{{$v.Tile.Todo}}.</b><p>{{$v.Tile.Why}}</p></div>{{end}}
     {{if $v.OpenURL}}<div class="go"><a class="btn btn-arrow" href="{{$v.OpenURL}}"{{if ne $v.OpenURL "#setup"}} rel="noreferrer"{{end}}>{{$v.OpenLabel}}</a></div>{{else if $v.OpenWait}}<div class="go"><span class="btn" aria-disabled="true" title="Available when setup is done">{{$v.OpenLabel}}<span class="sr-only">, available when setup is done</span></span></div>{{end}}
     {{if $.CanDeploy}}{{$ap := printf "/installs/%s/apps/%s" $.Install.ID .ID}}{{if $v.ConfirmStop}}<div class="stopq" role="group" aria-labelledby="stop-q">
       <p id="stop-q">Visitors and MCP clients can't reach {{.Name}} until you start it. Its data is kept.</p>

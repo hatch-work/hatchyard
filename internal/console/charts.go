@@ -48,17 +48,28 @@ type donutSlice struct {
 // failure is ours to fix and shows as setting up. Apps being removed or
 // removed are left out.
 func appHealth(byState map[string]int) []donutSlice {
+	byShown := map[string]int{}
+	for state, n := range byState {
+		if !appGone(state) {
+			byShown[shownState(state)] += n
+		}
+	}
+	return appHealthShown(byShown)
+}
+
+// appHealthShown is appHealth from counts by shown state (shownStateOf),
+// so an app whose address is not answering counts as needing input.
+func appHealthShown(byShown map[string]int) []donutSlice {
 	out := []donutSlice{
 		{Label: "Running", Class: "seg-run", Icon: "ok"},
 		{Label: "Setting up", Class: "seg-setup", Icon: "wait"},
 		{Label: "Needs your input", Class: "seg-input", Icon: "setup"},
 	}
 	stopped := donutSlice{Label: "Stopped", Class: "seg-off", Icon: "stopped"}
-	for state, n := range byState {
-		if appGone(state) {
+	for shown, n := range byShown {
+		switch shown {
+		case shownRemoved:
 			continue
-		}
-		switch shownState(state) {
 		case shownRunning:
 			out[0].Count += n
 		case shownNeedsInput:

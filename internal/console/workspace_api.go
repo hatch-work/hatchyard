@@ -218,7 +218,7 @@ func (s *Server) allAppsStopped(ins []Install) (bool, error) {
 			if appGone(a.State) {
 				continue
 			}
-			if shownState(a.State) != shownStopped {
+			if a.shown() != shownStopped {
 				return false, nil
 			}
 			seen = true

@@ -259,7 +259,7 @@ func envStateOf(env gateway.AppEnv, a gateway.App, canEdit bool) envState {
 		st.Line = "Saved version " + strconv.Itoa(env.SavedVersion) + ". " + envWhenStarts
 	case env.RestartedVersion < env.SavedVersion:
 		st.Line = "Saved version " + strconv.Itoa(env.SavedVersion) + " · last restart used version " + strconv.Itoa(env.RestartedVersion)
-		st.Restart = canEdit && shownState(a.State) == shownRunning
+		st.Restart = canEdit && shownState(a.State) == shownRunning // the gateway state, as CanRestart
 	default:
 		st.Line = "Saved version " + strconv.Itoa(env.SavedVersion) + " · in use since the last restart"
 	}
@@ -422,6 +422,8 @@ func (s *Server) renderEnv(w http.ResponseWriter, r *http.Request, in *Install, 
 	ar := s.appRowOf(r, in, a)
 	canEdit := s.canDeploy(r) && ar.Ours
 	v := &envView{Action: "/installs/" + in.ID + "/apps/" + a.ID + "/env", AppHref: "/installs/" + in.ID + "/apps/" + a.ID,
+		// The gateway state, not shownStateOf: an app whose address is not
+		// answering still runs, and a restart is often what fixes it.
 		CanEdit: canEdit, CanRestart: canEdit && shownState(a.State) == shownRunning, Note: envNote,
 		Words: strings.Join(gateway.SecretKeyWords, " "), Prefixes: strings.Join(gateway.EnvReservedPrefixes, " "), NamePattern: gateway.EnvNamePattern, WireNote: envWireNote,
 		MaxVars: gateway.EnvMaxVars, MaxName: gateway.EnvMaxNameLen,

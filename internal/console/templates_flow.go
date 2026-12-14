@@ -41,6 +41,9 @@ type templateView struct {
 	Plan                     []string
 	Notes                    []string
 	Blocked                  string
+	// Addresses are the hosts the plan gives the form's name, and
+	// Patterns the same with the name as <name>: what another name gets.
+	Addresses, Patterns []string
 	// Blocks are the building blocks Deploy installs first, in plain
 	// words, and BlocksTime roughly how long that takes.
 	Blocks, BlocksTime string
@@ -365,6 +368,7 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 			v.Blocked = blocked
 			if p != nil {
 				v.Plan, v.Notes = planWords(p), p.Notes
+				v.Addresses, v.Patterns = planAddresses(p, planName)
 				v.Blocks, v.BlocksTime = blockNames(planBlocks(p)), blocksTime(planBlocks(p))
 			}
 		}
@@ -375,6 +379,26 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 		p.Blocked = p.Blocked || f.Blocked
 	}
 	s.render(w, status, "template_new", p)
+}
+
+// The add form's words about where the site goes, in one place.
+const (
+	addFormAddress = "Its address:"
+	addFormPattern = "With another name:"
+	addFormOnline  = "This builds it and puts it online. It takes a few minutes."
+)
+
+// planAddresses are plan p's public hosts for the name it was planned
+// with, and each as a pattern, the name written <name>, such as
+// <name>.example.com.
+func planAddresses(p *templates.Plan, name string) (hosts, patterns []string) {
+	hosts = p.PublicHosts()
+	for _, h := range hosts {
+		if rest, ok := strings.CutPrefix(h, name); ok && name != "" {
+			patterns = append(patterns, "<name>"+rest)
+		}
+	}
+	return hosts, patterns
 }
 
 // readTemplateInputs checks the posted inputs. It writes nothing.

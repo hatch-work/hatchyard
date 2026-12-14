@@ -203,6 +203,10 @@ type fakeGateway struct {
 	signIn map[string]*fakeSignIn
 	// env is the environment routes and team settings (appenv_fake_test.go).
 	env fakeEnvRoutes
+	// incidents is GET /api/incidents; noIncidents leaves the route out,
+	// like a gateway older than the uptime probe.
+	incidents   []gateway.Incident
+	noIncidents bool
 }
 
 // controlRefusal is how the fake refuses an app control: the status and,
@@ -700,6 +704,16 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		if hold {
 			<-r.Context().Done()
 		}
+	}))
+	mux.HandleFunc("GET /api/incidents", readable(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		out, old := append([]gateway.Incident{}, g.incidents...), g.noIncidents
+		g.mu.Unlock()
+		if old {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, out)
 	}))
 	mux.HandleFunc("GET /api/apps/{id}/traffic", authed(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()

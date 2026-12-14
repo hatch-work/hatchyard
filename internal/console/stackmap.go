@@ -259,8 +259,8 @@ func addressName(host string) string {
 }
 
 // appMapState is the state words for an app, the same as its own page
-// shows (stateLabel, through shownState): Running, Setting up or Needs your
-// input; never failed. An app a template will add is not deployed yet.
+// shows (stateLabelOf, through shownStateOf): Running, Setting up or Needs
+// your input, also when its address is not answering; never failed. An app a template will add is not deployed yet.
 func appMapState(a mapAppIn) (string, string) {
 	if a.App.State == "new" && !a.NeedsSetup {
 		return "not deployed yet", "neutral"
@@ -268,7 +268,7 @@ func appMapState(a mapAppIn) (string, string) {
 	if a.NeedsSetup {
 		return stateLabel("needs-setup"), "warn"
 	}
-	switch shownState(a.App.State) {
+	switch shownStateOf(a.App) {
 	case shownRunning:
 		return stateLabel("running"), "ok"
 	case shownNeedsInput:
@@ -589,7 +589,11 @@ func buildStackMap(in mapInput) *stackMap {
 			// sleeps (shownState): a database shared by the server's apps
 			// never shows down for one of them.
 			dn.State, dn.Tone = node.State, node.Tone
-			if node.State == stateLabel("needs-setup") {
+			switch {
+			case appNotAnswering(a.App):
+				// The app runs; only its address does not answer.
+				dn.State, dn.Tone = stateLabel("running"), "ok"
+			case node.State == stateLabel("needs-setup"):
 				dn.State, dn.Tone = "Waiting", "neutral"
 			}
 			dn.CredsNote = "Made for " + name + " when it installs: none to bind."

@@ -24,7 +24,7 @@ func TestStoppedState(t *testing.T) {
 	if got := stClass("stopped"); got != "off" {
 		t.Errorf("stClass(stopped) = %q", got)
 	}
-	if appNeedsAttention("stopped") || appUp("stopped") {
+	if (snapApp{State: "stopped"}).needsAttention() || appUp("stopped") {
 		t.Error("a stopped app needs attention or counts as up")
 	}
 }

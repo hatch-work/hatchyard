@@ -69,11 +69,12 @@ func (s *Server) freshEntryOf(id string) *freshEntry {
 }
 
 // freshHash is the version of what the customer sees: each shown app's id
-// and shown state, sorted, and the id of the newest MCP tool call.
+// and shown state (shownStateOf, so an address that stops answering
+// redraws the page), sorted, and the id of the newest MCP tool call.
 func freshHash(apps []gateway.App, calls []gateway.Call) string {
 	var lines []string
 	for _, a := range shownApps(apps) {
-		lines = append(lines, a.ID+":"+shownState(a.State))
+		lines = append(lines, a.ID+":"+shownStateOf(a))
 	}
 	slices.Sort(lines)
 	h := sha256.New()

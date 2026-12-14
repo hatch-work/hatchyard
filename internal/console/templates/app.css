@@ -562,6 +562,14 @@ table.apps tr:has(td):hover { background: none; }
 .charts.two .chart-tick { font-size: 12.5px; }
 .charts.two .chart-ann { font-size: 13px; }
 .chart-hit:hover { fill: var(--foreground); fill-opacity: 0.04; }
+/* How your sites go live: four steps in a row, each a quiet box. */
+.golive { list-style: none; margin: 0.75rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; counter-reset: golive; }
+.golive li { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 0.75rem 0.875rem; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.84375rem; counter-increment: golive; }
+.golive li::before { content: counter(golive); font-size: 0.75rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.golive b { font-weight: 600; }
+.golive small { color: var(--muted-foreground); font-size: 0.75rem; overflow-wrap: anywhere; }
+.golive .off { color: var(--muted-foreground); }
+@media (max-width: 720px) { .golive { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 .ws .h3 { font-size: 0.875rem; font-weight: 600; letter-spacing: -0.01em; margin: 1.875rem 0 0.5rem; }
 table.calls { width: 100%; border-collapse: collapse; border: 0; font-size: 0.78rem; }
 .calls th { height: auto; font-size: 0.75rem; font-weight: 500; color: var(--muted-foreground); text-align: left; padding: 0 0.625rem 0.4375rem; border-bottom: 1px solid var(--border); white-space: nowrap; background: none; text-transform: none; letter-spacing: 0; }

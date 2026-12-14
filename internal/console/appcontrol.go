@@ -120,6 +120,8 @@ func (s *Server) appControlDo(w http.ResponseWriter, r *http.Request, in *Instal
 		// Restart now on the Environment page comes back to it.
 		page = s.envHref(in, a)
 	}
+	// The gateway state, not shownStateOf, here and below: an app whose
+	// address is not answering still runs, and Restart is offered for it.
 	if ctl.action == "restart" && client.Reason(err) == reasonNotRunning && shownState(a.State) == shownRunning {
 		// Asleep: the customer sees it running, and its next visit starts
 		// it fresh, which is what a restart asks for.

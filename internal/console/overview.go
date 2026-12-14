@@ -312,11 +312,13 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 		// Apps belong to no repository: the ring counts them all, and only
 		// their attention rows keep to a repository filter.
 		for _, a := range sn.Apps {
-			appStates[a.State]++
+			if !appGone(a.State) {
+				appStates[a.shown()]++
+			}
 		}
 		if v.Repo == "" {
 			for _, a := range sn.Apps {
-				if !appNeedsAttention(a.State) {
+				if !a.needsAttention() {
 					continue
 				}
 				link := "/installs/" + sr.In.ID + "/apps"
@@ -324,8 +326,12 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 					link += "/" + a.ID
 				}
 				row := attentionRow{Tone: "warn", Text: a.Name + " on " + sr.In.Name + " needs your input to finish its setup."}
+				linkText := "Finish setup"
+				if a.notAnswering() {
+					row.Text, linkText = a.Name+" on "+sr.In.Name+": "+healthReason(a.Health, s.now()), healthButton
+				}
 				if !v.ReadOnly { // a contributor cannot finish it
-					row.Link, row.LinkText = link, "Finish setup"
+					row.Link, row.LinkText = link, linkText
 				}
 				v.Attention = append(v.Attention, row)
 			}
@@ -348,7 +354,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 	sort.SliceStable(activity, func(i, j int) bool { return activity[i].at.After(activity[j].at) })
 	sort.SliceStable(v.Attention, func(i, j int) bool { return v.Attention[i].Tone == "bad" && v.Attention[j].Tone != "bad" })
 	v.Recent = activity[:min(len(activity), overviewRecent)]
-	v.Health = donut(appHealth(appStates))
+	v.Health = donut(appHealthShown(appStates))
 	v.Builds = stackedBars(lastDays(daily, s.now()))
 	return v
 }
@@ -377,9 +383,13 @@ func deployNeedsAttention(d snapDeploy) bool {
 	return healthTone(d.Health) == "bad" || d.BlueGreen == "switch failed"
 }
 
-// appNeedsAttention reports whether an app asks the customer to act: only
-// when it needs their input. A failed app is ours to fix (shownState).
-func appNeedsAttention(state string) bool { return shownState(state) == shownNeedsInput }
+// needsAttention reports whether a stored read's app asks the customer to
+// act: only when it needs their input, its first-run setup or an address
+// that is not answering (shownStateWith). A failed app is ours to fix.
+func (a snapApp) needsAttention() bool { return a.shown() == shownNeedsInput }
+
+// notAnswering is appNotAnswering for a stored read's app.
+func (a snapApp) notAnswering() bool { return runsNotAnswering(a.State, a.Health) }
 
 // snapNeedsAttention reports whether a stack's read has anything for a
 // customer's Needs attention. Deploy health is for site admins only, so it
@@ -394,7 +404,7 @@ func snapNeedsAttention(sn *stackSnap) bool {
 		}
 	}
 	for _, a := range sn.Apps {
-		if appNeedsAttention(a.State) {
+		if a.needsAttention() {
 			return true
 		}
 	}
@@ -571,6 +581,14 @@ func appWords(state string) string {
 		return "Not known"
 	}
 	return stateLabel(state)
+}
+
+// words is appWords for a stored read's app, its health included.
+func (a snapApp) words() string {
+	if a.State == "" {
+		return appWords("")
+	}
+	return shownLabel(a.shown())
 }
 
 func callWords(status string) string {

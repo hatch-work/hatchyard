@@ -44,6 +44,8 @@ const (
 	aiCommitter = templates.GiteaAdmin
 	// overviewCalls is how many of a stack's newest AI calls are kept.
 	overviewCalls = 60
+	// overviewRepos is how many repositories one listing asks for.
+	overviewRepos = 50
 )
 
 // overviewTools are the platform tools the overview reads through MCP, with
@@ -151,7 +153,13 @@ type snapApp struct {
 	// the overview links to it through the console.
 	Open bool      `json:"open,omitempty"`
 	At   time.Time `json:"at,omitzero"`
+	// Health is whether its address answers, when the gateway says
+	// (shownStateWith). Reads stored before it have none.
+	Health *gateway.AppHealth `json:"health,omitempty"`
 }
+
+// shown is the app's state as a customer sees it, health included.
+func (a snapApp) shown() string { return shownStateWith(a.State, a.Health) }
 
 type snapCall struct {
 	At     time.Time `json:"at"`
@@ -238,7 +246,7 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 		return nil, err
 	}
 	for _, a := range shownApps(apps) {
-		app := snapApp{Name: shorten(a.Name), Recipe: shorten(s.recipeTitle(a.Recipe)), Version: shorten(a.RecipeVersion), State: shorten(a.State), At: a.UpdatedAt}
+		app := snapApp{Name: shorten(a.Name), Recipe: shorten(s.recipeTitle(a.Recipe)), Version: shorten(a.RecipeVersion), State: shorten(a.State), At: a.UpdatedAt, Health: snapHealth(a.Health)}
 		if isInstallID(a.ID) {
 			app.ID = a.ID
 		}
@@ -301,6 +309,15 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 		}
 	}
 	return snap, nil
+}
+
+// snapHealth is what the stored read keeps of an app's health: its state,
+// cause, status and when it was checked; nothing else.
+func snapHealth(h *gateway.AppHealth) *gateway.AppHealth {
+	if h == nil {
+		return nil
+	}
+	return &gateway.AppHealth{State: shorten(h.State), Cause: shorten(h.Cause), Status: h.Status, CheckedAt: h.CheckedAt}
 }
 
 // freshReader is the install's read-only key, made again when the gateway
@@ -477,19 +494,35 @@ func httpBody(text string) string {
 	return t
 }
 
-// readRepos lists the repositories of the yard organisation, newest first,
-// and the newest commit of the first few.
+// giteaRepo is a repository as Gitea lists it.
+type giteaRepo struct {
+	Name      string    `json:"name"`
+	FullName  string    `json:"full_name"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Owner     struct {
+		Login string `json:"login"`
+	} `json:"owner"`
+}
+
+// readRepos lists the team's repositories, newest first, and the newest
+// commit of the first few: those of the templates' organisation, and
+// every other one the Git hosting's account can see, such as one an AI
+// made under that account (gitea.create_current_user_repo). A Gitea that
+// cannot search keeps the organisation's.
 func readRepos(ctx context.Context, sess *mcp.ClientSession, snap *stackSnap) error {
-	var repos []struct {
-		Name      string    `json:"name"`
-		FullName  string    `json:"full_name"`
-		UpdatedAt time.Time `json:"updated_at"`
-		Owner     struct {
-			Login string `json:"login"`
-		} `json:"owner"`
-	}
-	if err := callTool(ctx, sess, "gitea.org_list_repos", map[string]any{"org": templates.DefaultOrg, "limit": 50}, &repos); err != nil {
+	var repos []giteaRepo
+	if err := callTool(ctx, sess, "gitea.org_list_repos", map[string]any{"org": templates.DefaultOrg, "limit": overviewRepos}, &repos); err != nil {
 		return err
+	}
+	var found struct {
+		Data []giteaRepo `json:"data"`
+	}
+	if callTool(ctx, sess, "gitea.repo_search", map[string]any{"limit": overviewRepos}, &found) == nil {
+		for _, r := range found.Data {
+			if !slices.ContainsFunc(repos, func(o giteaRepo) bool { return o.FullName == r.FullName }) {
+				repos = append(repos, r)
+			}
+		}
 	}
 	sort.SliceStable(repos, func(i, j int) bool { return repos[i].UpdatedAt.After(repos[j].UpdatedAt) })
 	for i, r := range repos {

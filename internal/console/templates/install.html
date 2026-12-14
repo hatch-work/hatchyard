@@ -24,11 +24,11 @@
         <td><div class="an">{{if .Mark}}<img class="mk" src="{{.Mark}}" alt="" width="20" height="20" loading="lazy">{{else}}<span class="mk mk-letter" aria-hidden="true">{{initial .Name}}</span>{{end}}<div>
           <b>{{if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</b>{{with .Kind}}<small>{{.}}</small>{{end}}
           <span class="addr2 muted">{{.Address}}</span>
-          {{with .Todo}}<span class="todo">{{.}}.</span>{{end}}
+          {{with .Todo}}<span class="todo">{{.}}.</span>{{end}}{{if and .Fix $.CanDeploy}}<span class="todo">{{.Fix}}.</span>{{end}}
         </div></div></td>
         <td><span class="st st-{{stClass .State}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span><span class="hint">{{.Line}}</span></td>
-        <td class="c-addr">{{if eq .State "running"}}{{if .Open}}<span class="mono addr">{{.Address}}</span>{{else}}<span class="muted addr">{{.Address}}</span>{{end}}{{else}}<span class="muted addr">{{.Address}}</span>{{end}}</td>
-        <td>{{if eq .State "needs-input"}}{{if and .Href $.CanDeploy}}<a class="btn btn-sm btn-arrow" href="{{.Href}}#setup">Finish setup</a>{{end}}{{else if .Open}}<a class="lnk" href="{{.Open}}" rel="noreferrer" aria-label="Open {{.Name}}">Open</a>{{else if eq .State "setting-up"}}<span class="lnk" aria-disabled="true" title="Available when setup is done">Open<span class="sr-only"> {{.Name}}, available when setup is done</span></span>{{end}}</td>
+        <td class="c-addr">{{if .Open}}<span class="mono addr">{{.Address}}</span>{{else}}<span class="muted addr">{{.Address}}</span>{{end}}</td>
+        <td>{{if and (eq .State "needs-input") (not .NotAnswering)}}{{if and .Href $.CanDeploy}}<a class="btn btn-sm btn-arrow" href="{{.Href}}#setup">Finish setup</a>{{end}}{{else if .Open}}<a class="lnk" href="{{.Open}}" rel="noreferrer" aria-label="Open {{.Name}}">Open</a>{{else if eq .State "setting-up"}}<span class="lnk" aria-disabled="true" title="Available when setup is done">Open<span class="sr-only"> {{.Name}}, available when setup is done</span></span>{{end}}</td>
       </tr>
       {{end}}</tbody>
     </table>
@@ -39,6 +39,38 @@
     </div>{{else}}<p class="calm">Not known right now.</p>{{end}}
     </div>
   </section>
+  {{with .Uptime}}{{if .Rows}}<section class="blk" aria-labelledby="h-uptime">
+    <div class="sh"><h2 id="h-uptime">Health</h2></div>
+    <div data-live id="ws-uptime">
+    <p class="sl">Whether each app's address answers visitors. It is checked every minute.</p>
+    <table class="calls" aria-labelledby="h-uptime">
+      <thead><tr><th scope="col">App</th><th scope="col">State</th><th scope="col">Response</th><th scope="col">Checked</th></tr></thead>
+      <tbody>
+      {{range .Rows}}<tr>
+        <td>{{if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td>
+        <td><span class="st st-{{stClass .State}}"><span class="dot" aria-hidden="true"></span>{{.Word}}</span></td>
+        <td>{{.MS}}</td>
+        <td class="t">{{.Checked}}</td>
+      </tr>
+      {{end}}</tbody>
+    </table>
+    {{if .IncidentsRead}}<h3 class="h3" id="h-incidents">Recent incidents</h3>
+    {{if .Incidents}}<table class="calls" aria-labelledby="h-incidents">
+      <thead><tr><th scope="col">App</th><th scope="col">What happened</th></tr></thead>
+      <tbody>
+      {{range .Incidents}}<tr><td>{{if .Href}}<a href="{{.Href}}">{{.App}}</a>{{else}}{{.App}}{{end}}</td><td>{{.Text}}</td></tr>
+      {{end}}</tbody>
+    </table>{{else}}<p class="calm quiet">No incidents in the last 7 days.</p>{{end}}{{end}}
+    </div>
+  </section>{{end}}{{end}}
+  {{with .GoLive}}<section class="blk" aria-labelledby="h-golive">
+    <div class="sh"><h2 id="h-golive">{{goLiveTitle}}</h2></div>
+    <p class="sl">{{goLiveLead}}</p>
+    <ol class="golive">{{range .}}<li>
+      <b>{{.Title}}</b>{{with .Product}}<small>{{.}}</small>{{end}}
+      {{if .Missing}}<span class="off">{{goLiveMissing}}</span>{{with .AddHref}}<a class="lnk" href="{{.}}">{{goLiveAdd}}</a>{{end}}{{else if .Href}}<a class="lnk" href="{{.Href}}">{{goLiveOpen}}<span class="sr-only"> {{.Title}}</span></a>{{end}}
+    </li>{{end}}</ol>
+  </section>{{end}}
   {{with .MCP}}<section class="blk" aria-labelledby="h-mcp">
     <div data-live id="mcp">
     <div class="charts{{if .BuildsCode}} two{{end}}">

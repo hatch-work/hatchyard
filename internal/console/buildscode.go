@@ -3,11 +3,17 @@ package console
 import "github.com/hatch-work/hatchyard/internal/recipes"
 
 // buildsCodeFrom says whether a workspace builds code, from what is already
-// stored: a code platform tool among the installed bundles, a setup that
+// stored: repositories in its last read, a code platform tool among the
+// installed bundles, a setup that
 // brings its own repository (a website or web app with its database), or an
 // app built from source.
 func buildsCodeFrom(sn *stackSnap, apps []stackApp, tis []templateInstall, recs map[string]*recipes.Recipe) bool {
 	if sn != nil {
+		// Repositories read from it: it builds code, even when its
+		// building blocks could not be read this time.
+		if len(sn.Repos) > 0 {
+			return true
+		}
 		for _, b := range sn.Bundles {
 			if b == "gitea" || b == "jenkins" || b == "argocd" {
 				return true

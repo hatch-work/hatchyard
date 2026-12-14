@@ -224,7 +224,7 @@ func (s *Server) workspaceChanges(r *http.Request, in *Install, apps []gateway.A
 		}
 		row := changeRow{MemberName: who, Member: avatars[a.AccountID], What: who + " " + verb + " " + shorten(name), When: agoText(now, a.At), at: a.At}
 		if known && verb != "removed" {
-			row.AppID, row.AppState, row.AppWord = id, shownState(app.State), stateLabel(app.State)
+			row.AppID, row.AppState, row.AppWord = id, shownStateOf(app), stateLabelOf(app)
 			if isInstallID(id) {
 				row.AppHref = "/installs/" + in.ID + "/apps/" + id
 			}

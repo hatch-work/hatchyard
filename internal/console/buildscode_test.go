@@ -22,6 +22,8 @@ func TestBuildsCodeFrom(t *testing.T) {
 		{"built app", nil, []stackApp{{Recipe: "site"}}, nil, true},
 		{"website setup", nil, nil, []templateInstall{{Template: "website", State: "done"}}, true},
 		{"removed setup", nil, nil, []templateInstall{{Template: "website", State: "removed"}}, false},
+		// Its building blocks were not read this time, but it has repositories.
+		{"repositories", &stackSnap{Repos: []snapRepo{{Name: "yard/site"}}}, nil, nil, true},
 	}
 	for _, c := range cases {
 		if got := buildsCodeFrom(c.sn, c.apps, c.tis, recs); got != c.want {

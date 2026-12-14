@@ -129,7 +129,7 @@ func (s *Server) searchFor(r *http.Request, q string) []searchGroup {
 			if a.ID != "" {
 				href += "/" + a.ID
 			}
-			apps.add(searchHit{Title: a.Name, Detail: detailOf(a.Recipe, appWords(a.State), row.Name), Href: href})
+			apps.add(searchHit{Title: a.Name, Detail: detailOf(a.Recipe, a.words(), row.Name), Href: href})
 		}
 		for _, rp := range sn.Repos {
 			if m.match(rp.Name) {
