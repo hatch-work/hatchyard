@@ -3,7 +3,7 @@
 <!-- Made from the shipped manifests by TestMarketplaceDocsUpToDate. Do not edit by hand:
      HATCHYARD_UPDATE_MARKETDOCS=1 go test ./internal/console -run TestMarketplaceDocsUpToDate -->
 
-Builds and checks the code in your Gitea: secrets, vulnerable packages and code findings on every push; container images built in the cluster and handed to ArgoCD when the policy allows.
+Builds and checks the code in your Gitea: secrets, vulnerable packages and code findings on every push; container images built in the cluster and handed to the change queue, which puts them live once approved.
 
 - Kind: Platform tool
 - Publisher: [Hatch Work](https://github.com/hatch-work/hatchyard/tree/main/bundles/jenkins)
@@ -33,8 +33,8 @@ Worked out from the manifest, not taken from the publisher's word.
 
 - **Network**: internet-facing over HTTPS at `jenkins.<your domain>`, behind its own sign-in.
 - **Your credentials**: none. It asks for no keys or passwords of yours.
-- **Secrets it makes**: `admin-password`, `scans-key (a gateway key that may only scans:report, registry:push)`; keys from its setup job: `admin-basic`. Kept in the gateway's secret store, never shown to your AI.
-- **Outside its space**: `app-pull-secrets`: the only rights it has outside its own space.
+- **Secrets it makes**: `admin-password`, `scans-key (a gateway key that may only scans:report, registry:push, changes:report)`; keys from its setup job: `admin-basic`. Kept in the gateway's secret store, never shown to your AI.
+- **Outside its space**: nothing.
 - **Needs**: [Gitea](gitea.md), [ArgoCD](argocd.md), [Registry](registry.md), installed first.
 - **Backups**: its data is in the workspace's encrypted backups.
 - **AI tools**: 6 tools, listed with their inputs under Tools your AI gets. A key only reaches the ones its rights open.

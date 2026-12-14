@@ -637,15 +637,15 @@ func TestApplyClusterAccessPrunesStale(t *testing.T) {
 	}
 }
 
-// The policy must allow exactly the Secret the build pipeline writes: the
+// The policy must allow exactly the Secret the build engine writes: the
 // two drifted apart once (gitea-registry against hatchyard-registry) and
 // every build stopped at its pull-secret step.
 func TestAppPullSecretIsWhatThePipelineWrites(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "bundles", "jenkins", "image", "build", "build.sh"))
+	b, err := os.ReadFile(filepath.Join("..", "engine", "build", "pullsecret.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `"metadata": {"name": "` + appPullSecret + `"`; !strings.Contains(string(b), want) {
-		t.Fatalf("build.sh does not write the Secret %s the policy allows", appPullSecret)
+	if want := `PullSecretName = "` + appPullSecret + `"`; !strings.Contains(string(b), want) {
+		t.Fatalf("the build engine does not write the Secret %s the policy allows", appPullSecret)
 	}
 }
