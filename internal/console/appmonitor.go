@@ -273,7 +273,8 @@ const (
 )
 
 // monthLine is "This month: 2.5 GB in, 999 B out (since Dec 1)"; with
-// no month held (nothing this month), "This month: 0 B in, 0 B out".
+// no month held though it was read (nothing this month), "This month:
+// 0 B in, 0 B out".
 func monthLine(m *gateway.AppTrafficMonth) string {
 	if m == nil {
 		return monthLabel + ": " + plainBytes(0) + " in, " + plainBytes(0) + " out"
@@ -333,7 +334,8 @@ func (s *Server) requestsBoxOf(base string, a gateway.App, t appTile, m monitorQ
 	if tr.BytesKnown {
 		b.Data = &dataLine{Figures: []dataFigure{{dataInLabel, plainBytes(tr.BytesIn)}, {dataOutLabel, plainBytes(tr.BytesOut)}}, Words: words}
 	}
-	if tr.Month != nil || tr.BytesKnown {
+	// A month that could not be read shows nothing, never a false 0.
+	if tr.Month != nil || (tr.BytesKnown && tr.MonthKnown) {
 		b.Month = monthLine(tr.Month)
 	}
 	peak, peakP50 := 0.0, 0.0

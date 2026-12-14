@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -511,5 +513,138 @@ func TestTrafficDaysFlushDoesNotHoldTheLock(t *testing.T) {
 	<-done
 	if p, _ := d.pendingFor("a1", "2026-12-01"); p.bytesIn != 15 {
 		t.Fatalf("after the failed write: %+v", p)
+	}
+}
+
+// A body over the limit is cut and marked capped (R1): it counts nothing,
+// and the warning comes once.
+func TestTraefikScrapeBodyLimit(t *testing.T) {
+	line := `traefik_service_requests_total{code="200",method="GET",protocol="http",service="app-chat-chat-8080@kubernetes"} 40` + "\n"
+	body := strings.Repeat(line, 20)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
+	t.Cleanup(srv.Close)
+	r, err := traefikScrape(srv.URL, nil, int64(len(body)))(context.Background())
+	if err != nil || r.Capped || r.Services[chatSvc].Requests != 800 {
+		t.Fatalf("at the limit: %+v %v", r, err)
+	}
+	r, err = traefikScrape(srv.URL, nil, int64(len(body))-1)(context.Background())
+	if err != nil || !r.Capped || !r.TooBig {
+		t.Fatalf("over the limit: %+v %v", r, err)
+	}
+	if model.TrafficMaxMetricsBytes < 16<<20 {
+		t.Fatalf("limit %d", model.TrafficMaxMetricsBytes)
+	}
+	var logs bytes.Buffer
+	g := &Gateway{}
+	g.sleep.opts.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	n := 0.0
+	read := g.CountingRequests(func(context.Context) (TraefikRead, error) {
+		r := bytesAt("svc", n, n, 0)
+		r.Capped, r.TooBig = true, true
+		return r, nil
+	})
+	for range 3 {
+		n += 10
+		if v, err := read(context.Background()); err != nil || v["svc"] != n {
+			t.Fatalf("sleep's counts %v %v", v, err)
+		}
+	}
+	if c := strings.Count(logs.String(), "larger than"); c != 1 || len(g.traffic.points) != 0 {
+		t.Fatalf("%d warnings, points %v: %s", c, g.traffic.points, logs.String())
+	}
+}
+
+// A retired process that started after the gateway began counting is
+// never purged, so it never counts twice (R2); the list is bounded.
+func TestTrafficRetiredKeptAndBounded(t *testing.T) {
+	g := &Gateway{}
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	fresh := t0.Add(30 * time.Second)
+	g.recordTraffic(t0, procAt(t0.Add(-time.Hour), "svc", 1, 1))
+	g.recordTraffic(t0.Add(time.Minute), procAt(fresh, "svc", 5, 50))
+	// Another process only, for 8 days of reads.
+	other := t0.Add(-2 * time.Hour)
+	for i := range trafficBaseReads + 2 {
+		g.recordTraffic(t0.Add(time.Duration(i+2)*time.Minute), procAt(other, "svc", 1, 1))
+	}
+	g.recordTraffic(t0.Add(8*24*time.Hour), procAt(other, "svc", 1, 1))
+	if moved := g.recordTraffic(t0.Add(8*24*time.Hour+time.Minute), procAt(fresh, "svc", 9, 90)); len(moved) != 0 {
+		t.Fatalf("a process back after 8 days counted %+v", moved)
+	}
+	// Bounded: the oldest go first.
+	s := &g.traffic
+	s.mu.Lock()
+	for i := range model.TrafficMaxRetired + 5 {
+		s.retire(fmt.Sprintf("p%d", i), t0.Add(-time.Hour), t0.Add(time.Duration(i)*time.Second))
+	}
+	_, oldest := s.retired["p0"]
+	_, newest := s.retired[fmt.Sprintf("p%d", model.TrafficMaxRetired+4)]
+	n := len(s.retired)
+	s.mu.Unlock()
+	if n != model.TrafficMaxRetired || oldest || !newest {
+		t.Fatalf("%d retired, oldest kept %v, newest kept %v", n, oldest, newest)
+	}
+}
+
+// A month that could not be read is not shown as 0 (R4): month_known is
+// false; a month read with nothing in it is known.
+func TestTrafficMonthKnown(t *testing.T) {
+	h := newSleepHarness(t)
+	tr, err := h.g.AppTrafficFor(context.Background(), h.id, "1h")
+	if err != nil || tr.Month != nil || !tr.MonthKnown {
+		t.Fatalf("nothing this month: %+v %v", tr, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	tr, err = h.g.AppTrafficFor(ctx, h.id, "1h")
+	if err != nil || tr.Month != nil || tr.MonthKnown {
+		t.Fatalf("a failed month read: %+v %v", tr, err)
+	}
+}
+
+// New services past the waiting limit are dropped with a warning, at
+// most every trafficWarnEvery (R6).
+func TestTrafficWaitingFullWarns(t *testing.T) {
+	var logs bytes.Buffer
+	g := &Gateway{}
+	g.sleep.opts.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	g.traffic.mu.Lock()
+	for i := range model.TrafficMaxServices {
+		g.traffic.addUnmapped(fmt.Sprintf("w%d", i), trafficPoint{t: t0, bytesIn: 1})
+	}
+	g.traffic.mu.Unlock()
+	g.recordTraffic(t0, bytesAt("new", 0, 0, 0))
+	for i := 1; i <= 3; i++ {
+		g.recordTraffic(t0.Add(time.Duration(i)*time.Minute), bytesAt("new", float64(i), float64(i), 0))
+	}
+	if c := strings.Count(logs.String(), "too many services"); c != 1 {
+		t.Fatalf("%d warnings: %s", c, logs.String())
+	}
+}
+
+// What waits is kept per day (R3): minutes before midnight UTC stay on
+// their day though they are mapped after it.
+func TestTrafficWaitingKeepsItsDay(t *testing.T) {
+	h := newSleepHarness(t)
+	h.clock.now = time.Date(2026, 12, 31, 23, 57, 0, 0, time.UTC)
+	n := 0.0
+	h.countWith(func(context.Context) (TraefikRead, error) { return bytesAt(chatSvc, n, 10*n, 0), nil })
+	h.g.SleepTick(context.Background())
+	h.cluster.mu.Lock()
+	h.cluster.servicesErr = errors.New("the cluster did not answer")
+	h.cluster.mu.Unlock()
+	n = 1
+	h.tick() // 23:58
+	n = 3
+	h.tick() // 23:59
+	h.cluster.mu.Lock()
+	h.cluster.servicesErr = nil
+	h.cluster.mu.Unlock()
+	n = 6
+	h.tick() // 00:00
+	both, second := h.month(t, h.id, "2026-12-31"), h.month(t, h.id, "2027-01-01")
+	if both.BytesIn != 60 || second.BytesIn != 30 {
+		t.Fatalf("both days %+v, the second %+v", both, second)
 	}
 }

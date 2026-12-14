@@ -640,13 +640,23 @@ func TestAppDataInOut(t *testing.T) {
 	}
 	// None yet: 0 B, and a month of nothing.
 	f.g.mu.Lock()
-	tr.BytesIn, tr.BytesOut, tr.Month = 0, 0, nil
+	tr.BytesIn, tr.BytesOut, tr.Month, tr.MonthKnown = 0, 0, nil, true
 	f.g.traffic[crm+" 1h"] = tr
 	f.g.mu.Unlock()
 	f.e.clock.Advance(readTTL)
 	req := flat(visibleText(between(f.con.do("GET", crmPath(f.conIn), nil).Body.String(), `id="requests"`, `</section>`)))
 	if !strings.Contains(req, "Data in 0 B · Data out 0 B") || !strings.Contains(req, "This month: 0 B in, 0 B out") || strings.Contains(req, "since") {
 		t.Errorf("no bytes yet: %s", req)
+	}
+	// The month could not be read: no month line, never a false 0.
+	f.g.mu.Lock()
+	tr.MonthKnown = false
+	f.g.traffic[crm+" 1h"] = tr
+	f.g.mu.Unlock()
+	f.e.clock.Advance(readTTL)
+	req = flat(visibleText(between(f.con.do("GET", crmPath(f.conIn), nil).Body.String(), `id="requests"`, `</section>`)))
+	if !strings.Contains(req, "Data in 0 B") || strings.Contains(req, "This month") {
+		t.Errorf("a month not read: %s", req)
 	}
 	// An older gateway: no bytes fields, no lines.
 	f.g.mu.Lock()

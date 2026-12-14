@@ -71,6 +71,8 @@ const trafficBaseReads = 60
 // trafficBase is one Traefik process's counters at its last read.
 type trafficBase struct {
 	m TraefikMetrics
+	// started is when the process started (zero when not exported).
+	started time.Time
 	// read is the number of the good read that last saw it.
 	read int64
 	// gap says a read failed since: what grew is counted in the days, not
@@ -89,10 +91,13 @@ type trafficState struct {
 	// did before processes were told apart.
 	bases map[string]*trafficBase
 	// reads counts the good reads; retired are the processes forgotten
-	// (trafficBaseReads), by when, so one that comes back is a baseline
-	// only and never counted twice.
+	// (trafficBaseReads), so one that comes back is a baseline only and
+	// never counted twice. At most model.TrafficMaxRetired, the oldest
+	// dropped first; one that started after heldFrom is otherwise kept
+	// for the gateway's life (it alone would be counted whole again),
+	// others go after a week (a return would be a baseline anyway).
 	reads   int64
-	retired map[string]time.Time
+	retired map[string]retiredProcess
 	// heldFrom is when the traffic kept begins: the first baseline.
 	heldFrom time.Time
 	points   map[string][]trafficPoint
@@ -100,15 +105,23 @@ type trafficState struct {
 	// the hour's start, for 7 days: at most 168 points a service.
 	hours map[string][]trafficPoint
 	// unmapped is what each service served that is not yet added to its
-	// app's day (traffic_days.go): the sleeper's tick maps it.
-	unmapped map[string]trafficPoint
+	// app's day (traffic_days.go), by service and UTC day: the sleeper's
+	// tick maps it. fullWarnedAt is the last warning of new services
+	// dropped because model.TrafficMaxServices already wait.
+	unmapped     map[string]map[string]trafficPoint
+	fullWarnedAt time.Time
 	// cluster names an app's Traefik services: the sleeper's (SetSleep).
 	cluster SleepCluster
 	// bytesKnown says the last read had Traefik's byte counters.
 	bytesKnown bool
-	// capWarned: the warning of a capped read was logged since the start.
-	capWarned bool
+	// capWarned, tooBigWarned: the warning of a read with too many
+	// services, or too long a body, was logged since the start.
+	capWarned, tooBigWarned bool
 }
+
+// retiredProcess is a forgotten Traefik process: when it started, and
+// when it was forgotten.
+type retiredProcess struct{ started, at time.Time }
 
 // counterDelta is how much a counter grew; a counter that went down was
 // reset (Traefik restarted), so all of it is new.
@@ -135,7 +148,7 @@ func (g *Gateway) recordTraffic(now time.Time, r TraefikRead) map[string]traffic
 		s.points = map[string][]trafficPoint{}
 	}
 	if s.bases == nil {
-		s.bases, s.retired = map[string]*trafficBase{}, map[string]time.Time{}
+		s.bases, s.retired = map[string]*trafficBase{}, map[string]retiredProcess{}
 	}
 	s.bytesKnown = false
 	for _, cur := range r.Services {
@@ -151,7 +164,7 @@ func (g *Gateway) recordTraffic(now time.Time, r TraefikRead) map[string]traffic
 	}
 	base := s.bases[r.Process]
 	_, retired := s.retired[r.Process]
-	s.bases[r.Process] = &trafficBase{m: r.Services, read: s.reads}
+	s.bases[r.Process] = &trafficBase{m: r.Services, started: r.Started, read: s.reads}
 	s.forgetBases(now)
 	if base == nil && (first || r.Process == "" || retired || !r.Started.After(s.heldFrom)) {
 		return nil // a baseline
@@ -162,6 +175,7 @@ func (g *Gateway) recordTraffic(now time.Time, r TraefikRead) map[string]traffic
 		prevOf, gap = base.m, base.gap
 	}
 	moved := map[string]trafficPoint{}
+	dropped := 0
 	for svc, cur := range r.Services {
 		prev := prevOf[svc]
 		if prev == nil {
@@ -194,7 +208,9 @@ func (g *Gateway) recordTraffic(now time.Time, r TraefikRead) map[string]traffic
 			}
 		}
 		moved[svc] = p
-		s.addUnmapped(svc, p)
+		if !s.addUnmapped(svc, p) {
+			dropped++
+		}
 		if gap {
 			continue // the days count it; no one minute of the chart does
 		}
@@ -204,44 +220,75 @@ func (g *Gateway) recordTraffic(now time.Time, r TraefikRead) map[string]traffic
 	// Forget minutes older than a day, and hours older than 7 days.
 	forget(s.points, now.Add(-trafficKeep))
 	forget(s.hours, now.Add(-trafficHourKeep-time.Hour))
+	if dropped > 0 && (s.fullWarnedAt.IsZero() || now.Sub(s.fullWarnedAt) >= trafficWarnEvery) {
+		s.fullWarnedAt = now
+		g.sleepLog().Warn(fmt.Sprintf("traffic: too many services wait to be matched to their apps (%d), so the traffic of %d new ones is not kept", model.TrafficMaxServices, dropped), "kind", "traffic")
+	}
 	return moved
 }
 
 // forgetBases forgets the processes no read has reached for
-// trafficBaseReads good reads, and the retired ones older than a week.
+// trafficBaseReads good reads, and the retired ones older than a week
+// that started before the gateway began counting (retiredProcess).
 func (s *trafficState) forgetBases(now time.Time) {
 	for k, b := range s.bases {
 		if s.reads-b.read > trafficBaseReads {
 			delete(s.bases, k)
-			s.retired[k] = now
+			s.retire(k, b.started, now)
 		}
 	}
-	for k, at := range s.retired {
-		if now.Sub(at) > trafficHourKeep {
+	for k, rp := range s.retired {
+		if now.Sub(rp.at) > trafficHourKeep && !rp.started.After(s.heldFrom) {
 			delete(s.retired, k)
 		}
 	}
 }
 
+// retire remembers a forgotten process, dropping the oldest past
+// model.TrafficMaxRetired.
+func (s *trafficState) retire(k string, started, at time.Time) {
+	if s.retired == nil {
+		s.retired = map[string]retiredProcess{}
+	}
+	s.retired[k] = retiredProcess{started: started, at: at}
+	for len(s.retired) > model.TrafficMaxRetired {
+		oldest := ""
+		for k, rp := range s.retired {
+			if o, ok := s.retired[oldest]; !ok || rp.at.Before(o.at) {
+				oldest = k
+			}
+		}
+		delete(s.retired, oldest)
+	}
+}
+
 // addUnmapped adds a service's point to what waits to be mapped to its
-// app. At most model.TrafficMaxServices services wait.
-func (s *trafficState) addUnmapped(svc string, p trafficPoint) {
+// app, on the point's UTC day. At most model.TrafficMaxServices services
+// wait: a new one past them is dropped (false).
+func (s *trafficState) addUnmapped(svc string, p trafficPoint) bool {
 	if s.unmapped == nil {
-		s.unmapped = map[string]trafficPoint{}
+		s.unmapped = map[string]map[string]trafficPoint{}
 	}
-	u, ok := s.unmapped[svc]
-	if !ok && len(s.unmapped) >= model.TrafficMaxServices {
-		return
+	days, ok := s.unmapped[svc]
+	if !ok {
+		if len(s.unmapped) >= model.TrafficMaxServices {
+			return false
+		}
+		days = map[string]trafficPoint{}
+		s.unmapped[svc] = days
 	}
+	day := trafficDay(p.t)
+	u := days[day]
 	u.t = p.t
 	u.requests += p.requests
 	u.bytesIn += p.bytesIn
 	u.bytesOut += p.bytesOut
-	s.unmapped[svc] = u
+	days[day] = u
+	return true
 }
 
 // takeUnmapped hands over what waits to be mapped.
-func (s *trafficState) takeUnmapped() map[string]trafficPoint {
+func (s *trafficState) takeUnmapped() map[string]map[string]trafficPoint {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u := s.unmapped
@@ -250,11 +297,13 @@ func (s *trafficState) takeUnmapped() map[string]trafficPoint {
 }
 
 // putBackUnmapped puts back what could not be mapped yet.
-func (s *trafficState) putBackUnmapped(u map[string]trafficPoint) {
+func (s *trafficState) putBackUnmapped(u map[string]map[string]trafficPoint) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for svc, p := range u {
-		s.addUnmapped(svc, p)
+	for svc, days := range u {
+		for _, p := range days {
+			s.addUnmapped(svc, p)
+		}
 	}
 }
 
@@ -317,11 +366,17 @@ func (g *Gateway) CountingRequests(read MetricsReader) RequestCounter {
 		}
 		if m.Capped {
 			g.traffic.mu.Lock()
-			warn := !g.traffic.capWarned
-			g.traffic.capWarned = true
+			flag := &g.traffic.capWarned
+			msg := fmt.Sprintf("traffic: Traefik's metrics hold more than %d services, so no traffic is counted while they do; sleep still works", model.TrafficMaxServices)
+			if m.TooBig {
+				flag = &g.traffic.tooBigWarned
+				msg = fmt.Sprintf("traffic: Traefik's metrics are larger than %d bytes, so no traffic is counted while they are; sleep still works", model.TrafficMaxMetricsBytes)
+			}
+			warn := !*flag
+			*flag = true
 			g.traffic.mu.Unlock()
 			if warn {
-				g.sleepLog().Warn(fmt.Sprintf("traffic: Traefik's metrics hold more than %d services, so no traffic is counted while they do; sleep still works", model.TrafficMaxServices), "kind", "traffic")
+				g.sleepLog().Warn(msg, "kind", "traffic")
 			}
 		}
 		g.recordTraffic(g.now(), m)
@@ -493,8 +548,14 @@ func (g *Gateway) AppTrafficFor(ctx context.Context, id, window string) (AppTraf
 	}
 	now := g.now()
 	out := g.trafficFor(services, w.window, w.step, now)
-	// The month cannot be read: the page still shows the window.
-	out.Month, _ = g.trafficMonth(ctx, a.ID, now)
+	// A month that cannot be read leaves the window shown.
+	month, err := g.trafficMonth(ctx, a.ID, now)
+	if err != nil {
+		// No month rather than a false 0: MonthKnown stays false.
+		g.sleepLog().Warn("traffic: the month's traffic could not be read: "+err.Error(), "kind", "traffic", "app", a.ID)
+	} else {
+		out.Month, out.MonthKnown = month, true
+	}
 	return out, nil
 }
 

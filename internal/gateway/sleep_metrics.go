@@ -57,9 +57,6 @@ var traefikFamilies = map[string]bool{
 	traefikBytesInFamily: true, traefikBytesOutFamily: true,
 }
 
-// maxMetricsBody bounds one read of Traefik's metrics.
-const maxMetricsBody = 16 << 20
-
 // notVisits are the methods that never count as a visit.
 var notVisits = map[string]bool{"HEAD": true, "OPTIONS": true}
 
@@ -93,8 +90,10 @@ type TraefikRead struct {
 	Process string
 	Started time.Time
 	// Capped says the read held more than model.TrafficMaxServices
-	// services: those past it were left out.
-	Capped bool
+	// services, those past it left out, or (TooBig) that the body was
+	// longer than model.TrafficMaxMetricsBytes and was cut: either way it
+	// counts no traffic, and serves sleep only.
+	Capped, TooBig bool
 }
 
 // processKey names a process by its start time in seconds.
@@ -284,6 +283,24 @@ type MetricsReader func(ctx context.Context) (TraefikRead, error)
 // TraefikScrape is a MetricsReader over Traefik's metrics at url
 // (http://traefik-metrics.kube-system.svc:9100/metrics on the box).
 func TraefikScrape(url string, client *http.Client) MetricsReader {
+	return traefikScrape(url, client, model.TrafficMaxMetricsBytes)
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// traefikScrape is TraefikScrape with a limit on the body: a body longer
+// than limit is cut there and the read marked capped and too big.
+func traefikScrape(url string, client *http.Client, limit int64) MetricsReader {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
@@ -301,7 +318,15 @@ func TraefikScrape(url string, client *http.Client) MetricsReader {
 		if resp.StatusCode != http.StatusOK {
 			return TraefikRead{}, fmt.Errorf("Traefik's metrics answered %d", resp.StatusCode)
 		}
-		return ParseTraefikMetrics(io.LimitReader(resp.Body, maxMetricsBody))
+		body := &countingReader{r: io.LimitReader(resp.Body, limit+1)}
+		read, err := ParseTraefikMetrics(body)
+		if err != nil {
+			return TraefikRead{}, err
+		}
+		if body.n > limit {
+			read.Capped, read.TooBig = true, true
+		}
+		return read, nil
 	}
 }
 

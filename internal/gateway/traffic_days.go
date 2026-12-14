@@ -27,9 +27,16 @@ package gateway
 //     start time exported, what a reset of the counters hides.
 //   - What a Traefik process served while no read reached it for an hour of
 //     reads (trafficBaseReads): its baseline is then forgotten.
-//   - Every read past model.TrafficMaxServices services counts nothing
-//     until the services are fewer; the baselines stay, so the next whole
-//     read counts the growth since.
+//   - Every read past model.TrafficMaxServices services, or with a body
+//     longer than model.TrafficMaxMetricsBytes, counts nothing until it is
+//     back under; the baselines stay, so the next whole read counts the
+//     growth since.
+//   - New services past model.TrafficMaxServices already waiting to be
+//     matched to apps (a warning says so, at most every trafficWarnEvery).
+//
+// Not lost, but on another day: what grew while reads failed, or while a
+// process was not reached, is filed under the UTC day of the read that
+// counts it (what waits to be matched keeps its own day).
 
 import (
 	"context"
@@ -194,7 +201,7 @@ func (g *Gateway) keepTrafficDays(ctx context.Context, apps []App, known map[str
 // mapTraffic adds each service's traffic in u to its app's day, and
 // returns what must wait: the services of apps whose services could not
 // be read. The rest maps to no app and is dropped.
-func (g *Gateway) mapTraffic(ctx context.Context, apps []App, known map[string][]string, u map[string]trafficPoint) map[string]trafficPoint {
+func (g *Gateway) mapTraffic(ctx context.Context, apps []App, known map[string][]string, u map[string]map[string]trafficPoint) map[string]map[string]trafficPoint {
 	g.traffic.mu.Lock()
 	cluster := g.traffic.cluster
 	g.traffic.mu.Unlock()
@@ -216,17 +223,19 @@ func (g *Gateway) mapTraffic(ctx context.Context, apps []App, known map[string][
 			}
 		}
 		for _, svc := range svcs {
-			if p, ok := u[svc]; ok {
-				g.trafficDays.add(a.ID, p.t, p)
+			if days, ok := u[svc]; ok {
+				for _, p := range days {
+					g.trafficDays.add(a.ID, p.t, p)
+				}
 				delete(u, svc)
 			}
 		}
 	}
-	wait := map[string]trafficPoint{}
-	for svc, p := range u {
+	wait := map[string]map[string]trafficPoint{}
+	for svc, days := range u {
 		for _, prefix := range failed {
 			if strings.HasPrefix(svc, prefix) {
-				wait[svc] = p
+				wait[svc] = days
 				break
 			}
 		}
@@ -250,7 +259,7 @@ func (d *trafficDays) warnNow(now time.Time) bool {
 }
 
 // namesAny says a service in u starts with prefix.
-func namesAny(u map[string]trafficPoint, prefix string) bool {
+func namesAny(u map[string]map[string]trafficPoint, prefix string) bool {
 	for svc := range u {
 		if strings.HasPrefix(svc, prefix) {
 			return true

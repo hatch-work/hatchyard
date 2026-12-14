@@ -82,6 +82,9 @@ type AppTraffic struct {
 	// Month is the month to date, from the gateway's store; nil when it
 	// holds nothing for this month.
 	Month *AppTrafficMonth `json:"month,omitempty"`
+	// MonthKnown says the month was read: with Month nil, nothing was
+	// served this month. False when the read failed (or an older gateway).
+	MonthKnown bool `json:"month_known"`
 	// Series is one point a minute for a 1h window, one every 15 minutes
 	// for 24h, one an hour for 7d, oldest first, from Since on. T is the
 	// start of its step.
@@ -120,4 +123,13 @@ const (
 	TrafficMaxPendingDays = 10000
 	// TrafficKeepDays is how many days each app's daily traffic is kept.
 	TrafficKeepDays = 400
+	// TrafficMaxMetricsBytes bounds one read of Traefik's metrics. The
+	// body is parsed as it streams, so memory follows the services held
+	// (TrafficMaxServices), not the body; a body past it is cut and the
+	// read counts no traffic, like a capped one.
+	TrafficMaxMetricsBytes = 64 << 20
+	// TrafficMaxRetired is the most forgotten Traefik processes the
+	// gateway remembers, so one that comes back is never counted twice;
+	// past it the oldest go.
+	TrafficMaxRetired = 1000
 )

@@ -413,6 +413,15 @@ func (g *Gateway) SleepTick(ctx context.Context) {
 		return
 	}
 	counts, cerr := s.opts.Requests(ctx)
+	// The apps' daily traffic is mapped and written after s.mu is
+	// released (deferred first, so it runs last): its store write and
+	// cluster reads do not hold up sleep and wakes.
+	var keepDays func()
+	defer func() {
+		if keepDays != nil {
+			keepDays()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	apps, err := g.ListApps(ctx)
@@ -475,7 +484,7 @@ func (g *Gateway) SleepTick(ctx context.Context) {
 			}
 		}
 	}
-	g.keepTrafficDays(ctx, apps, known)
+	keepDays = func() { g.keepTrafficDays(ctx, apps, known) }
 	first := !s.baseline
 	s.baseline = true
 	if first {
