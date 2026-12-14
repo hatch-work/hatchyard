@@ -1598,7 +1598,7 @@ Needs the right `builds:build`. 3 tools. The template's own key does not hold th
 
 #### `builds.start`
 
-Build a commit of a repository on the Gitea by hand: build the image, push it, scan it, and hand it to the repository's ArgoCD application (named &lt;org&gt;-&lt;repo&gt;, with dots and underscores written --d- and --u-, created with source\_repo) when the policy allows. A build started by hand always deploys. Returns the build's id for builds.wait.
+Build a commit of a repository on the Gitea by hand: build the image, push it and scan it. It goes live through the commit's change (opened as you, or the one already open for the commit), which puts it on the repository's ArgoCD application (named &lt;org&gt;-&lt;repo&gt;, with dots and underscores written --d- and --u-). Changes wait for approval by an admin or an approver, unless you act as an admin; approved changes go live in the team's change windows, never during a freeze. Returns the build's id for builds.wait and the change's number.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -1746,7 +1746,7 @@ Needs the right `argocd:deploy`. 7 tools. The template's own key holds this righ
 
 #### `argocd.app_create`
 
-Create an application that deploys a Git repository's manifests (plain YAML or kustomize) into a namespace, in a project whose destinations already allow that namespace (never the default project), with automatic sync on and pruning off.
+Create an application that runs one commit of a Git repository's manifests (plain YAML or kustomize), with its images by digest, in a namespace of a project whose destinations already allow it (never the default project), with automatic sync on and pruning off. Only the change queue creates applications: an AI's call is refused. Ask for a change instead (changes.request); it goes live once approved.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -1755,7 +1755,9 @@ Create an application that deploys a Git repository's manifests (plain YAML or k
 | `path` | string | required | The folder inside the repository, for example deploy |
 | `project` | string | required | The ArgoCD project that limits what the application may deploy. It must exist already, may not be the default project, and its destinations must already cover the namespace |
 | `repo_url` | string | required | The https Git URL of the repository with the manifests |
-| `revision` | string | optional | Branch or tag, default main |
+| `revision` | string | required | The full 40-character commit to run; never a branch |
+| `change` | integer | optional | The change that puts it live |
+| `images` | array of string | optional | The images it runs, each name@sha256:digest |
 | `source_repo` | string | optional | The Gitea repository whose pushes the build pipeline (the build queue, or Jenkins where installed) deploys to this application, as org/repo. The pipeline only updates an application marked with exactly its own repository and named &lt;org&gt;-&lt;repo&gt; (&lt;org&gt;-&lt;repo&gt;-&lt;component&gt; for a component), dots and underscores written as dashes. Leave it out for an application the pipeline must never touch. |
 
 Example call:
@@ -1772,6 +1774,8 @@ Example call:
       "project": "<project>",
       "repo_url": "<repo_url>",
       "revision": "<revision>",
+      "change": 1,
+      "images": ["<images>"],
       "source_repo": "<source_repo>"
     }
   }
@@ -1826,7 +1830,7 @@ Example call:
 
 #### `argocd.app_rollback`
 
-Redeploy an earlier deployment by its id from app\_history; this switches auto-sync off for the application, which the result says. For an application with a blue/green Rollout this is the switch back: the old version starts beside the live one and takes traffic once it is ready (within the Rollout's scale-down delay, 30 seconds for Hatchyard's own, it is still running and takes traffic at once).
+Only the change queue rolls back: an AI's call is refused; ask for a rollback change instead (changes.request, kind rollback). Redeploy an earlier deployment by its id from app\_history; this switches auto-sync off for the application, which the result says. For an application with a blue/green Rollout this is the switch back: the old version starts beside the live one and takes traffic once it is ready (within the Rollout's scale-down delay, 30 seconds for Hatchyard's own, it is still running and takes traffic at once).
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -2083,7 +2087,7 @@ Needs the right `apps:deploy`. 5 tools. The template's own key does not hold thi
 
 #### `apps.install`
 
-Install an app from a recipe, or install again an app that was removed. Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.
+Install an app from a recipe, or install again an app that was removed. Changes wait for approval by an admin or an approver, unless you act as an admin; approved changes go live in the team's change windows, never during a freeze. Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -2113,7 +2117,7 @@ Example call:
 
 #### `apps.set_secret`
 
-Set one secret setting of an app, such as admin\_password: the value is stored sealed and never shown or logged. An app that is installed is deployed again to take it.
+Set one secret setting of an app, such as admin\_password: the value is stored sealed and never shown or logged. An app that is installed is deployed again to take it. Changes wait for approval by an admin or an approver, unless you act as an admin; approved changes go live in the team's change windows, never during a freeze.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -2209,7 +2213,7 @@ Needs the right `apps:admin`. 1 tool. The template's own key does not hold this 
 
 #### `apps.remove`
 
-Remove an app, or a template install made with templates.install (the ArgoCD applications it made go first; its Git repository stays; one made in the console is removed there). With purge its data is deleted at once; without, its data is kept until it is removed again with purge.
+Remove an app, or a template install made with templates.install (the ArgoCD applications it made go first; its Git repository stays; one made in the console is removed there). With purge its data is deleted at once; without, its data is kept until it is removed again with purge. A removal waits for approval, unless you act as an admin, then goes live at once, outside the change windows but never during a freeze.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
