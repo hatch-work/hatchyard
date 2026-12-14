@@ -414,12 +414,12 @@ func TestWaitHealthy(t *testing.T) {
 	ctx := context.Background()
 	f, c := newFake(t)
 	f.addContainer("hy-a", managed(app), "running")
-	f.healthSeq["hy-a"] = []string{"starting", "starting", "healthy"}
+	f.setHealth("hy-a", "starting", "starting", "healthy")
 	if err := c.WaitHealthy(ctx, "hy-a", 5*time.Second, time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 
-	f.healthSeq["hy-a"] = []string{"starting", "unhealthy"}
+	f.setHealth("hy-a", "starting", "unhealthy")
 	err := c.WaitHealthy(ctx, "hy-a", 5*time.Second, time.Millisecond)
 	if !errors.Is(err, ErrUnhealthy) || !strings.Contains(err.Error(), "connection refused") {
 		t.Fatalf("unhealthy: %v", err)
@@ -431,7 +431,7 @@ func TestWaitHealthy(t *testing.T) {
 	}
 
 	f.addContainer("hy-c", managed(app), "running")
-	f.healthSeq["hy-c"] = []string{"starting"}
+	f.setHealth("hy-c", "starting")
 	if err := c.WaitHealthy(ctx, "hy-c", 30*time.Millisecond, 5*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("never healthy: %v", err)
 	}

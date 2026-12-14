@@ -81,8 +81,16 @@ func (f *fakeDaemon) called(prefix string) int {
 	return n
 }
 
-// addContainer puts a container on the fake daemon.
+// addContainer puts a container on the fake daemon. Tests call the add
+// and set helpers while a request from an earlier step may still be in
+// serve, so they take f.mu; serve, which holds it, uses the put forms.
 func (f *fakeDaemon) addContainer(name string, labels map[string]string, status string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.putContainer(name, labels, status)
+}
+
+func (f *fakeDaemon) putContainer(name string, labels map[string]string, status string) {
 	ct := &Container{ID: name, Name: "/" + name}
 	ct.Config.Labels = labels
 	ct.State.Status = status
@@ -90,11 +98,30 @@ func (f *fakeDaemon) addContainer(name string, labels map[string]string, status 
 	f.containers[name] = ct
 }
 
+// setHealth sets the health states a container reads as, in order.
+func (f *fakeDaemon) setHealth(name string, seq ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.healthSeq[name] = seq
+}
+
 func (f *fakeDaemon) addNetwork(name string, labels map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.putNetwork(name, labels)
+}
+
+func (f *fakeDaemon) putNetwork(name string, labels map[string]string) {
 	f.networks[name] = &Network{ID: name, Name: name, Driver: "bridge", Labels: labels}
 }
 
 func (f *fakeDaemon) addVolume(name string, labels map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.putVolume(name, labels)
+}
+
+func (f *fakeDaemon) putVolume(name string, labels map[string]string) {
 	f.volumes[name] = &Volume{Name: name, Driver: "local", Labels: labels}
 }
 
@@ -160,7 +187,7 @@ func (f *fakeDaemon) serve(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("name")
 		spec.Name = name
 		f.created = append(f.created, spec)
-		f.addContainer(name, spec.Labels, "created")
+		f.putContainer(name, spec.Labels, "created")
 		f.writeJSON(w, map[string]any{"Id": name, "Warnings": []string{}})
 	case p == "/containers/json":
 		var out []ContainerSummary
@@ -259,7 +286,7 @@ func (f *fakeDaemon) serve(w http.ResponseWriter, r *http.Request) {
 			Labels map[string]string
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		f.addNetwork(body.Name, body.Labels)
+		f.putNetwork(body.Name, body.Labels)
 		w.WriteHeader(http.StatusCreated)
 		f.writeJSON(w, map[string]string{"Id": body.Name})
 	case p == "/networks":
@@ -291,7 +318,7 @@ func (f *fakeDaemon) serve(w http.ResponseWriter, r *http.Request) {
 			f.writeJSON(w, v)
 			return
 		}
-		f.addVolume(body.Name, body.Labels)
+		f.putVolume(body.Name, body.Labels)
 		w.WriteHeader(http.StatusCreated)
 		f.writeJSON(w, f.volumes[body.Name])
 	case p == "/volumes":
