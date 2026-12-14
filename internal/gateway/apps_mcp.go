@@ -444,6 +444,9 @@ type appView struct {
 	// Build is a template install's newest build, in apps.get only
 	// (appBuild): apps.list would read the builds once per app.
 	Build *model.AppBuild `json:"build,omitempty"`
+	// Health is whether the app's public address answers (probe.go), the
+	// same object the console reads.
+	Health *AppHealth `json:"health,omitempty"`
 }
 
 // gone reports whether a is removed with nothing of it kept: removed with
@@ -479,7 +482,7 @@ func (g *Gateway) viewOf(a App) appView {
 		size = ""
 	}
 	v := appView{Name: a.Name, Recipe: a.Recipe, Version: a.RecipeVersion, Size: size, Config: a.Config,
-		State: a.State, Message: a.Message, URLs: a.URLs(), Credentials: needs}
+		State: a.State, Message: a.Message, URLs: a.URLs(), Credentials: needs, Health: a.Health}
 	if a.Template != "" {
 		v.Template, v.Progress = a.Template, g.progressOf(a.ID)
 	}

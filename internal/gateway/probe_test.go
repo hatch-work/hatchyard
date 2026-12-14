@@ -696,3 +696,23 @@ func TestProbesAreNotTheAppsTraffic(t *testing.T) {
 		t.Fatalf("the days hold %d requests, want the customer's 3", n)
 	}
 }
+
+// The MCP view of an app (apps.list, apps.get) carries the same health
+// object the console reads, so an AI sees what a person sees.
+func TestMCPAppViewCarriesHealth(t *testing.T) {
+	srv := newStatusServer(t, http.StatusOK)
+	h := newProbeHarness(t, srv.URL)
+	h.runningApp(t, "status")
+	h.round(t)
+	a, err := h.g.AppByName(context.Background(), "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(h.g.viewOf(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"health":{"state":`) {
+		t.Fatalf("no health in the MCP view: %s", raw)
+	}
+}

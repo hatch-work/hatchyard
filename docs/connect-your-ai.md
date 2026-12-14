@@ -215,7 +215,11 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
   (`cause`: `not_found`, `server_error`, `client_error`, `timeout`, `tls`,
   `dns`, `refused`, or `no_deploy` when nothing is deployed for the app), a
   sentence saying what was seen (`detail`), the last HTTP status and how many
-  checks failed:
+  checks failed. `apps.list` and `apps.get` carry the app's current
+  `health`, the same object the console reads: `state` is `up`,
+  `not_answering` or `unknown`, with `checked_at`, `status`, `ms`, `since`,
+  `cause` when not answering, and `unknown_until` while a new or changed app
+  settles:
 
   ```json
   {"incidents": [{"id": 7, "app": {"name": "crm", "url": "https://crm.example.com"},
