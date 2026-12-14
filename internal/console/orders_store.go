@@ -96,7 +96,9 @@ type Order struct {
 	TagAbsentChecks int
 	// VolumeID, VolumeName and VolumeGB are the server's data disk at
 	// DigitalOcean (datadisk.go), "" and 0 when none was recorded.
-	// VolumeState is volumeWithServer, volumeKept or volumeMoved, and
+	// VolumeState is volumeWithServer, volumeKept, volumeMoved or
+	// volumeArchived (then VolumeID is "" and VolumeName and VolumeGB are
+	// what Start makes again from SnapshotID), and
 	// VolumeDetachedAt when it was kept, nil before.
 	VolumeID         string
 	VolumeName       string
@@ -119,6 +121,13 @@ type Order struct {
 	// ParkDeletePending is true once a checked report said the park is
 	// safe and until the server is removed; the sweep keeps trying.
 	ParkDeletePending bool
+	// SnapshotID is the snapshot that holds the data disk of a stopped
+	// server whose disk is archived (VolumeState volumeArchived,
+	// disksnapshot.go), "" otherwise; SnapshotUsedGB is the data it holds,
+	// and DiskArchivedAt when the disk was deleted, nil before.
+	SnapshotID     string
+	SnapshotUsedGB float64
+	DiskArchivedAt *time.Time
 }
 
 // How a paid order's last try at creating its droplet ended.
@@ -140,7 +149,7 @@ const orderColumns = `id, COALESCE(team_id, 0), account_id, name, state, step, r
 	region, size, image, COALESCE(install_row, ''), created_at, updated_at, COALESCE(failed_at, ''), COALESCE(deleted_at, ''), slug, suspended_at, suspend_reason,
 	COALESCE(paid_ref, ''), create_attempts, last_create_outcome, tag_absent_checks, volume_id, volume_name, volume_gb, volume_state,
 	COALESCE(volume_detached_at, ''), park_request_id, COALESCE(park_requested_at, ''), COALESCE(park_reported_at, ''), COALESCE(stopped_at, ''),
-	stopped_version, restarting, park_delete_pending`
+	stopped_version, restarting, park_delete_pending, snapshot_id, snapshot_used_gb, COALESCE(disk_archived_at, '')`
 
 // optTS is a stored time that may be empty: nil when it is.
 func optTS(s string) *time.Time {
@@ -153,12 +162,13 @@ func optTS(s string) *time.Time {
 
 func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	var o Order
-	var expires, created, updated, failed, deleted, detached, parkRequested, parkReported, stopped string
+	var expires, created, updated, failed, deleted, detached, parkRequested, parkReported, stopped, archived string
 	var suspended sql.NullInt64
 	dest := []any{&o.ID, &o.TeamID, &o.AccountID, &o.Name, &o.State, &o.Step, &o.Reason, &o.TokenHash, &expires, &o.DropletID,
 		&o.Region, &o.Size, &o.Image, &o.InstallRow, &created, &updated, &failed, &deleted, &o.Slug, &suspended, &o.SuspendReason,
 		&o.PaidRef, &o.CreateAttempts, &o.LastCreateOutcome, &o.TagAbsentChecks, &o.VolumeID, &o.VolumeName, &o.VolumeGB, &o.VolumeState,
-		&detached, &o.ParkRequestID, &parkRequested, &parkReported, &stopped, &o.StoppedVersion, &o.Restarting, &o.ParkDeletePending}
+		&detached, &o.ParkRequestID, &parkRequested, &parkReported, &stopped, &o.StoppedVersion, &o.Restarting, &o.ParkDeletePending,
+		&o.SnapshotID, &o.SnapshotUsedGB, &archived}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Order{}, ErrNotFound
@@ -174,6 +184,7 @@ func scanOrder(row rowScanner, extra ...any) (Order, error) {
 	}
 	o.VolumeDetachedAt = optTS(detached)
 	o.ParkRequestedAt, o.ParkReportedAt, o.StoppedAt = optTS(parkRequested), optTS(parkReported), optTS(stopped)
+	o.DiskArchivedAt = optTS(archived)
 	if suspended.Valid {
 		at := time.Unix(suspended.Int64, 0).UTC()
 		o.SuspendedAt = &at

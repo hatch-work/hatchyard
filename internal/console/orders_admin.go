@@ -96,6 +96,13 @@ func (s *Server) SweepOrders(ctx context.Context) {
 	} else {
 		failed("the orders could not be read again for their data disks", "err", err)
 	}
+	// Read again, so a stop just finished gets its snapshot asked for: a
+	// stopped server's disk moves one step a sweep (disksnapshot.go).
+	if all, err := s.store.AllOrders(); err == nil {
+		s.sweepDiskArchive(ctx, all)
+	} else {
+		failed("the orders could not be read again for their disk snapshots", "err", err)
+	}
 
 	lctx, cancel := context.WithTimeout(ctx, doTimeout)
 	droplets, err := s.provision.DO.OrderDroplets(lctx)
@@ -220,6 +227,9 @@ func (s *Server) renderAdminServers(w http.ResponseWriter, r *http.Request, stat
 		panic(err)
 	}
 	p.NetRows = s.netRows(installs)
+	if p.Storage, err = s.storageView(all); err != nil {
+		panic(err)
+	}
 	s.render(w, status, "admin_servers", p)
 }
 

@@ -249,6 +249,11 @@ func (s *Store) RestartedOrder(accountID int64, id, tokenHash string, r restored
 	if err := oneRow(tx.Exec(`UPDATE installs SET pin_ip = ?, sealed_key = ? WHERE id = ?`, r.PinIP, r.SealedKey, row)); err != nil {
 		return err
 	}
+	// The server runs again from its disk: the snapshots of its stop are
+	// spare copies from now (disksnapshot.go).
+	if err := markSnapshotsSpare(tx, id, at); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

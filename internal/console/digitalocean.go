@@ -99,9 +99,10 @@ type DOClient interface {
 	// DigitalOcean's monitoring. A token without monitoring scope gets
 	// 401 or 403 (diskAccessOf reads it as no access).
 	DropletBandwidth(ctx context.Context, dropletID int64, direction string, start, end time.Time) (float64, error)
-	// There is no call to detach or delete a volume: the console never
-	// deletes a data disk, and DigitalOcean detaches a volume when it
-	// destroys its droplet.
+	// There is no call here to detach or delete a volume: DigitalOcean
+	// detaches a volume when it destroys its droplet, and the one call
+	// that deletes a data disk is diskArchiveDO's, for a stopped server's
+	// disk whose snapshot is finished (disksnapshot.go).
 }
 
 // orderTag returns the droplet's order tag, if it has one.

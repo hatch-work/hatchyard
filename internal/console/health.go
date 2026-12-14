@@ -214,6 +214,9 @@ var problemLabels = map[string]string{
 	problemStopUnconfirmed: "Park not confirmed: a server asked to stop sent no report",
 	problemStopFailed:      "Server stop did not finish",
 	problemStartFailed:     "Server start did not finish",
+	// Stopped servers' disks kept as snapshots (disksnapshot.go).
+	problemDiskArchive:      "Stopped server's data disk not archived yet",
+	problemSnapshotNoAccess: "Stopped servers keep whole data disks: the DigitalOcean token cannot make snapshots",
 }
 
 // problemLabel is a problem kind in plain words; a kind newer than this

@@ -42,8 +42,8 @@ type fakeDO struct {
 	started chan struct{}
 	release chan struct{}
 	// volumes are the block storage volumes by id, and createdVolumes every
-	// CreateVolume request. The fake has no way to delete a volume, as the
-	// console never asks for one.
+	// CreateVolume request. Only a stopped server's disk whose snapshot is
+	// finished is ever deleted (DeleteArchivedVolume, disksnapshot.go).
 	// createVolumeErr fails CreateVolume; lostVolumeAnswer makes it create
 	// the volume, then return this error.
 	volumes          map[string]*Volume
@@ -60,10 +60,30 @@ type fakeDO struct {
 	bandwidth      map[string]float64
 	bandwidthErr   error
 	bandwidthCalls int
+	// snapshots are the volume snapshots by id (disksnapshot.go) and
+	// createdSnapshots the id of each one made. A new snapshot is finished
+	// at once unless snapshotsPending is set; then it stays unfinished
+	// (size 0) until finishSnapshots. snapshotErr fails every snapshot
+	// call; lostSnapshotAnswer makes a create make the snapshot, then
+	// return this error. restores are the volumes asked for from a
+	// snapshot; restoreErr fails one, and lostRestoreAnswer makes it, then
+	// returns this error. deletedVolumes and deletedSnapshots are the ids
+	// deleted.
+	snapshots          map[string]*VolumeSnapshot
+	createdSnapshots   []string
+	snapshotsPending   bool
+	snapshotErr        error
+	lostSnapshotAnswer error
+	nextSnapshot       int
+	restores           []VolumeRequest
+	restoreErr         error
+	lostRestoreAnswer  error
+	deletedVolumes     []string
+	deletedSnapshots   []string
 }
 
 func newFakeDO() *fakeDO {
-	return &fakeDO{next: 1000, ip: "203.0.113.10", droplets: map[int64]*Droplet{}, volumes: map[string]*Volume{}}
+	return &fakeDO{next: 1000, ip: "203.0.113.10", droplets: map[int64]*Droplet{}, volumes: map[string]*Volume{}, snapshots: map[string]*VolumeSnapshot{}}
 }
 
 func (f *fakeDO) CreateDroplet(_ context.Context, r DropletRequest) (int64, error) {

@@ -142,6 +142,10 @@ type orderRow struct {
 	// Stopping offers site admins the ways out of a stop that is stuck:
 	// Mark as running and Finish the stop.
 	Stopping bool
+	// Disk and Snapshot are, for site admins, a stopped server's data
+	// disk: kept, or archived with the snapshot that holds it
+	// (disksnapshot.go); "" otherwise.
+	Disk, Snapshot string
 }
 
 func orderRowOf(o Order) orderRow {
@@ -149,6 +153,7 @@ func orderRowOf(o Order) orderRow {
 		Waiting: o.waiting() || o.State == orderDeleting, Deleted: o.State == orderDeleted || o.State == orderDeleting,
 		Region: o.Region, Size: o.Size, DropletID: o.DropletID, Suspended: o.SuspendedAt != nil, Named: o.Slug != "", SuspendReason: o.SuspendReason,
 		Stopping: o.State == orderStopping}
+	r.Disk, r.Snapshot = diskWords(o)
 	switch o.State {
 	case orderCreating:
 		r.Status = "Creating the server at DigitalOcean"

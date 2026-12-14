@@ -1047,6 +1047,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("GET /api/ops/testruns", s.apiOpsTestRuns)
 	handle("GET /api/ops/testruns/{id}", s.apiOpsTestRun)
 	handle("GET /admin/servers", s.requireAdmin(s.adminServersPage))
+	handle("GET /admin/servers/storage.csv", s.requireAdmin(s.adminStorageCSV))
 	handle("GET /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDeletePage))
 	handle("POST /admin/servers/{id}/delete", s.withAdminOrder(s.adminOrderDelete))
 	handle("POST /admin/servers/{id}/suspend", s.withSiteAdminOrder(s.adminOrderSuspend))
@@ -1600,7 +1601,9 @@ type page struct {
 	Orphans     []orphanRow
 	// NetRows are each server's network checks (netwatch.go), on the
 	// admin Servers page.
-	NetRows    []netRow
+	NetRows []netRow
+	// Storage is Servers and storage on /admin/servers (storage_admin.go).
+	Storage    *storageView
 	FormAction string
 	Back       string
 	// ToWorkspaces points a message page at All workspaces, not the start page.

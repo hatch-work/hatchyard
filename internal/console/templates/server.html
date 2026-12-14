@@ -7,6 +7,7 @@
     {{if .Team}}<dt>Team</dt><dd>{{.Team}}</dd>{{end}}
     <dt>Ordered</dt><dd>{{.Created}}</dd>
     <dt>Size</dt><dd>{{.Size}} in {{.Region}}</dd>
+    {{if .Disk}}<dt>Data disk</dt><dd>{{.Disk}}{{if .Snapshot}}, snapshot <span class="mono">{{.Snapshot}}</span>{{end}}</dd>{{end}}
   </dl>
   {{if and .Install .Elsewhere .Team}}<p class="hint">It is in the workspaces of team {{.Team}}.</p>{{end}}
   {{if .Reason}}<p class="error">{{.Reason}}</p>{{end}}

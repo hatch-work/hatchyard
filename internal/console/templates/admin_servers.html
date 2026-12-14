@@ -1,3 +1,7 @@
+{{define "storage-row"}}<tr><td><strong>{{.Server}}</strong><br><small class="hint">{{.Team}}{{if .Plan}} · {{.Plan}}{{end}}</small></td>
+      <td><span class="pill pill-{{.Tone}}">{{.State}}</span><br><small class="hint">since {{.Since}}</small></td>
+      <td>{{.Disk}}</td><td>{{.Taken}}</td><td>{{.SafetyOn}}</td><td>{{.Payment}}</td><td class="num">{{.Cost}}</td><td>{{.Deletion}}</td></tr>{{end}}
+{{define "storage-head"}}<thead><tr><th scope="col">Server</th><th scope="col">State</th><th scope="col">Disk</th><th scope="col">Snapshot taken</th><th scope="col">Safety copy removed on</th><th scope="col">Payment</th><th scope="col" class="num">Our storage cost a month</th><th scope="col">Data deletion</th></tr></thead>{{end}}
 {{define "net-cell"}}<span class="pill pill-{{.Tone}}" title="{{.Detail}}">{{.Word}}</span>{{if .Value}} {{.Value}}{{end}}<br><small class="hint">{{.Detail}}{{if .When}} {{.When}}.{{end}}</small>{{end}}
 {{define "content"}}{{if .OrderingOff}}<p class="callout callout-warn">Ordering servers is not set up on this console.</p>{{end}}
 <section class="card" aria-labelledby="h-fleet">
@@ -14,6 +18,21 @@
     </tr>{{end}}</tbody>
   </table></div>{{else}}<p class="hint">No servers yet.</p>{{end}}{{end}}
 </section>
+{{with .Storage}}<section class="card" aria-labelledby="h-storage">
+  <div class="card-head"><div><h2 id="h-storage">Servers and storage</h2><p class="card-sub">Every ordered server, stopped first. A stopped server's data disk is kept for {{.DiskDays}} days, then kept as a snapshot; a snapshot is kept {{.SpareDays}} days after its server runs again. Costs are DigitalOcean's list prices: {{.DiskPrice}} a GB for a disk, {{.SnapshotPrice}} a GB used for a snapshot.</p></div><a class="btn btn-secondary" href="/admin/servers/storage.csv">Download CSV</a></div>
+  {{if .Rows}}<div class="table-wrap"><table>
+    {{template "storage-head"}}
+    <tbody>{{range .Rows}}{{template "storage-row" .}}{{end}}</tbody>
+    <tfoot><tr><th scope="row">Total</th><td colspan="5">{{.Running}} running, {{.Stopped}} stopped</td><td class="num"><strong>{{.Cost}}</strong></td><td></td></tr></tfoot>
+  </table></div>{{else}}<p class="hint">No servers yet.</p>{{end}}
+  {{if .Removed}}<details class="tech">
+    <summary>Removed ({{len .Removed}})</summary>
+    <div class="table-wrap"><table>
+      {{template "storage-head"}}
+      <tbody>{{range .Removed}}{{template "storage-row" .}}{{end}}</tbody>
+    </table></div>
+  </details>{{end}}
+</section>{{end}}
 <section class="card">
   <h2>Orders</h2>
   {{if .Orders}}<div class="table-wrap"><table>

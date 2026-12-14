@@ -33,6 +33,9 @@ const (
 	volumeWithServer = ""      // with the order's server, or there is none
 	volumeKept       = "kept"  // the server is gone; the disk is kept, detached
 	volumeMoved      = "moved" // a later order of the team took the disk
+	// volumeArchived is a stopped server's disk kept as a snapshot and
+	// deleted (disksnapshot.go); Start makes it again.
+	volumeArchived = "archived"
 )
 
 // problemDiskKept is a data disk kept with no server. It is for the

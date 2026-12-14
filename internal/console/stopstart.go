@@ -796,10 +796,12 @@ func (s *Server) startRefusal(o *Order) string {
 		return "the order is not stopped"
 	case o.Slug == "":
 		return "the order has no workspace address"
-	case o.VolumeID == "" || o.VolumeName == "" || o.VolumeState != volumeKept:
+	case o.VolumeName == "" || !(o.VolumeState == volumeKept && o.VolumeID != "" || o.VolumeState == volumeArchived && o.SnapshotID != ""):
 		return "the order has no kept data disk"
 	case s.provision == nil:
 		return "ordering is off"
+	case o.VolumeState == volumeArchived && !s.canRestoreDisk():
+		return "the order's disk is kept as a snapshot, and this console's DigitalOcean client can't make disks from snapshots"
 	case s.workspaceDomain() == "":
 		return "workspace names are off"
 	case !versionAtLeast(pin, stopStartSince):
@@ -913,6 +915,13 @@ func (s *Server) restartServer(ctx context.Context, o *Order, fallback string) e
 	email := fallback
 	if acct, err := s.store.AccountByID(o.AccountID); err == nil {
 		email = acct.Email
+	}
+	// A disk kept as a snapshot is made again first (disksnapshot.go); then
+	// the start goes on as for a kept disk.
+	if o.VolumeState == volumeArchived {
+		if err := s.restoreDisk(ctx, o); err != nil {
+			return fail("the data disk could not be made again from its snapshot: "+shorten(obs.HidePII(err.Error())), err)
+		}
 	}
 	// The kept disk must still be there, the same one, and free.
 	v, ok, err := s.volumeByName(ctx, o.VolumeName, o.Region)
