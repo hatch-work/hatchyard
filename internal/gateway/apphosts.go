@@ -9,7 +9,12 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/recipes"
@@ -52,24 +57,68 @@ func (g *Gateway) ingressHosts(ctx context.Context) []string {
 	return hosts
 }
 
-// recordedHosts are the hosts the app records hold or will serve: each
-// app's hosts now, its domains of its own, and the hosts its recipe and
-// kept prefixes give it once it runs (an app not yet deployed has no hosts
-// now). A removed app's record keeps its address for a new install, so it
-// counts too.
-func (g *Gateway) recordedHosts(apps []App) []string {
-	var out []string
+// hostTakenText is the refusal for an address another app has.
+const hostTakenText = "The address %s is already used by %s; choose another name."
+
+// hostOwners maps each host the app records hold, will serve or have
+// claimed to the app's name: each app's hosts now, its domains of its own,
+// the hosts its recipe and kept prefixes give it once it runs, and the
+// hosts a template install claimed when it was recorded (an app not yet
+// deployed has no hosts now). A removed app's record keeps its address for
+// a new install, so it counts too.
+func (g *Gateway) hostOwners(apps []App) (map[string]string, error) {
+	out, err := g.store.HostClaims()
+	if err != nil {
+		return nil, fmt.Errorf("the claimed hosts could not be read: %w", err)
+	}
 	for _, o := range apps {
-		out = append(out, o.Hosts...)
-		out = append(out, o.ExtraHosts...)
-		if o.Template != "" || g.opts.Domain == "" {
-			continue
+		hosts := append(slices.Clone(o.Hosts), o.ExtraHosts...)
+		if r, ok := g.recipes[o.Recipe]; ok && o.Template == "" && g.opts.Domain != "" {
+			hosts = append(hosts, recipes.PlannedHosts(r, o.Name, g.opts.Domain, o.Prefixes)...)
 		}
-		if r, ok := g.recipes[o.Recipe]; ok {
-			out = append(out, recipes.PlannedHosts(r, o.Name, g.opts.Domain, o.Prefixes)...)
+		for _, h := range hosts {
+			out[h] = o.Name
 		}
 	}
-	return out
+	return out, nil
+}
+
+// recordedHosts are the hosts of hostOwners.
+func (g *Gateway) recordedHosts(apps []App) ([]string, error) {
+	owners, err := g.hostOwners(apps)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(owners)), nil
+}
+
+// claimHosts checks the hosts a template install wants (AppInput.Hosts)
+// and returns them in lower case: host names under the server's domain,
+// none twice and none another app in apps holds. The store's unique claim
+// is the last word (InsertAppClaiming); this check names the app first.
+func (g *Gateway) claimHosts(hosts []string, apps []App) ([]string, error) {
+	if len(hosts) > maxAppHosts {
+		return nil, refuse(http.StatusBadRequest, "at most %d hosts", maxAppHosts)
+	}
+	owners, err := g.hostOwners(apps)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		h = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+		if !hostRe.MatchString(h) || len(h) > 253 || (g.opts.Domain != "" && !strings.HasSuffix(h, "."+g.opts.Domain)) {
+			return nil, refuse(http.StatusBadRequest, "%q is not a host name under this server's domain", h)
+		}
+		if slices.Contains(out, h) {
+			return nil, refuse(http.StatusBadRequest, "%s is asked for twice", h)
+		}
+		if o, ok := owners[h]; ok {
+			return nil, refuse(http.StatusConflict, hostTakenText, h, o)
+		}
+		out = append(out, h)
+	}
+	return out, nil
 }
 
 // choosePrefixes picks the host prefixes of a new app named name of r:
@@ -80,7 +129,11 @@ func (g *Gateway) choosePrefixes(r *recipes.Recipe, name string, want map[string
 	if g.opts.Domain == "" {
 		return nil, nil
 	}
-	taken := append(g.recordedHosts(apps), ingress...)
+	taken, err := g.recordedHosts(apps)
+	if err != nil {
+		return nil, err
+	}
+	taken = append(taken, ingress...)
 	p, err := recipes.ChoosePrefixes(r, name, g.opts.Domain, want, taken)
 	if err != nil {
 		return nil, err

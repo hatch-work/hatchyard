@@ -779,8 +779,8 @@ func (p *parser) checkComponents(t *Template) {
 				switch {
 				case !nameRe.MatchString(h):
 					at(RuleExpose, "expose.host must be a host label: lower-case letters, digits and dashes", "expose", "host")
-				case h != "www" && recipes.IsReservedHost(h):
-					at(RuleHost, fmt.Sprintf("%s is a host Hatchyard keeps for itself; www and the install's name are the hosts a template may take", h), "expose", "host")
+				case recipes.IsReservedHost(h):
+					at(RuleHost, fmt.Sprintf("%s is a host Hatchyard keeps for itself; leave expose.host out to use the install's name", h), "expose", "host")
 				}
 			}
 			if hosts[h] {

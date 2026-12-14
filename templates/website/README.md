@@ -11,7 +11,8 @@ What you get:
 - a build and scan in Jenkins for every change;
 - blue/green releases with ArgoCD and Argo Rollouts: the new version starts
   next to the old one and takes over only when it answers;
-- `https://www.<your domain>` with a certificate from Let's Encrypt.
+- `https://<install name>.<your domain>` with a certificate from Let's Encrypt
+  (for `www` or a domain of your own, add it on the Domains page).
 
 Hatchyard adds a `deploy/` folder to the repository at install (a Rollout
 and its Services). It is yours to edit afterwards.

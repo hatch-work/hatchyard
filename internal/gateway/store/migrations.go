@@ -541,4 +541,15 @@ CREATE TABLE team_settings (
   updated_at    TEXT NOT NULL
 );
 `,
+	`
+-- Public hosts an app has claimed before it serves them: a template
+-- install's planned hosts, claimed with its record. host is unique, so of
+-- two installs planned at once that want one host, only the first is
+-- recorded. The claim goes with the app's record.
+CREATE TABLE app_host_claims (
+  host   TEXT PRIMARY KEY,
+  app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE
+);
+CREATE INDEX app_host_claims_app ON app_host_claims(app_id);
+`,
 }

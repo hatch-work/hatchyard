@@ -790,6 +790,11 @@ type AppInput struct {
 	CreatedBy string            `json:"created_by,omitempty"`
 	// ExtraHosts are domains of the app's own; see App.ExtraHosts.
 	ExtraHosts []string `json:"extra_hosts,omitempty"`
+	// Hosts are a template install's public hosts, as its plan has them
+	// (templates.Plan.Hosts). The gateway claims them with the app's record
+	// and refuses the install when another app has one. A recipe app's
+	// hosts are chosen by the gateway, so it gives none.
+	Hosts []string `json:"hosts,omitempty"`
 	// Prefixes are the host prefixes asked for, by port name, such as the
 	// ones a template plan showed. They are a wish: the gateway takes one
 	// only when its host is free, and picks a free one otherwise.

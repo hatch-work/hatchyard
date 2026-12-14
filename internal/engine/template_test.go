@@ -146,8 +146,8 @@ func TestTemplateInstallOnTheBox(t *testing.T) {
 func TestTemplateInstallRefusals(t *testing.T) {
 	// A host another app serves.
 	h, _, req := templateHarness(t, "website", "acme")
-	h.c.hosts = []cluster.IngressHost{{Namespace: "app-blog", Name: "blog", Host: "www.example.com"}}
-	if _, err := h.e.RunTemplate(context.Background(), req, templatesfs.FS); err == nil || !strings.Contains(err.Error(), "www.example.com") {
+	h.c.hosts = []cluster.IngressHost{{Namespace: "app-blog", Name: "blog", Host: "acme.example.com"}}
+	if _, err := h.e.RunTemplate(context.Background(), req, templatesfs.FS); err == nil || !strings.Contains(err.Error(), "acme.example.com") {
 		t.Fatalf("a taken host: %v", err)
 	}
 	if len(h.c.applies) != 0 || h.c.nsLabels != nil {

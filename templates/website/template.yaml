@@ -1,7 +1,7 @@
 template: 1
 name: website
 version: "1.0.0"          # the template's own version
-revision: 1
+revision: 2
 title: Website with a build
 summary: A website with its own Git repository, a build and security scan on every change, and blue/green releases to a public address with HTTPS.
 headline: Your own website, live on HTTPS
@@ -30,7 +30,7 @@ components:
     build: { from: source, dockerfile: Dockerfile, context: . }
     note: your site, live on HTTPS
     size: small
-    expose: { host: www, port: 8080 }
+    expose: { port: 8080 }  # <install name>.<your domain>
     health: { path: / }
     run:
       user: 65532           # the nginx image's own user

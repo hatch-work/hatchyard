@@ -607,7 +607,7 @@ components:
   - name: web
     build: { from: source, dockerfile: Dockerfile, context: . }
     size: small
-    expose: { host: www, port: 8080 }
+    expose: { port: 8080 }
     health: { path: / }
 update:
   watch: github-releases

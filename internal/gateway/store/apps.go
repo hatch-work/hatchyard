@@ -94,8 +94,69 @@ func scanApp(row interface{ Scan(...any) error }) (model.App, string, error) {
 	return a, hashKey, nil
 }
 
+// HostTakenError is a host another app has claimed already.
+type HostTakenError struct {
+	Host string
+	// App is the name of the app that holds the claim.
+	App string
+}
+
+func (e *HostTakenError) Error() string {
+	return fmt.Sprintf("the host %s is claimed by app %s", e.Host, e.App)
+}
+
 // InsertApp stores a new app. A name or namespace in use is ErrAppTaken.
 func (s *Store) InsertApp(a model.App, hashKey string) error {
+	return s.InsertAppClaiming(a, hashKey, nil)
+}
+
+// InsertAppClaiming stores a new app and claims hosts for it, in one
+// transaction: a host another app has claimed is a *HostTakenError and
+// nothing is stored. A name or namespace in use is ErrAppTaken. The claims
+// go when the app's record does.
+func (s *Store) InsertAppClaiming(a model.App, hashKey string, hosts []string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := insertApp(tx, a, hashKey); err != nil {
+		return err
+	}
+	for _, h := range hosts {
+		if _, err := tx.Exec(`INSERT INTO app_host_claims (host, app_id) VALUES (?, ?)`, h, a.ID); err != nil {
+			if !strings.Contains(err.Error(), "UNIQUE constraint failed: app_host_claims.") {
+				return err
+			}
+			taken := &HostTakenError{Host: h}
+			if err := tx.QueryRow(`SELECT a.name FROM app_host_claims c JOIN apps a ON a.id = c.app_id WHERE c.host = ?`, h).Scan(&taken.App); err != nil {
+				return fmt.Errorf("the host %s is claimed, by an app that could not be read: %w", h, err)
+			}
+			return taken
+		}
+	}
+	return tx.Commit()
+}
+
+// HostClaims maps each claimed host to the name of the app that holds it.
+func (s *Store) HostClaims() (map[string]string, error) {
+	rows, err := s.db.Query(`SELECT c.host, a.name FROM app_host_claims c JOIN apps a ON a.id = c.app_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var h, name string
+		if err := rows.Scan(&h, &name); err != nil {
+			return nil, err
+		}
+		out[h] = name
+	}
+	return out, rows.Err()
+}
+
+func insertApp(tx *sql.Tx, a model.App, hashKey string) error {
 	cfg := a.Config
 	if cfg == nil {
 		cfg = map[string]string{}
@@ -127,7 +188,7 @@ func (s *Store) InsertApp(a model.App, hashKey string) error {
 	}
 	pj, _ := json.Marshal(prefixes)
 	up := upgradeOf(a)
-	_, err := s.db.Exec(`INSERT INTO apps (`+appColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := tx.Exec(`INSERT INTO apps (`+appColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Name, a.Recipe, a.RecipeVersion, a.RecipeRevision, a.RecipeSHA256, a.Namespace, a.Size, string(cj),
 		a.State, a.Message, string(hj), hashKey, a.CreatedBy, fmtTime(a.CreatedAt), fmtTime(a.UpdatedAt), boolInt(a.Placed), boolInt(a.DataKept), string(ej), a.Template,
 		up.Version, up.Revision, up.SHA256, string(wj), string(dj), a.SleepOverride, optTime(a.LastRequest), asleepJSON(a.Asleep), string(pj), stoppedJSON(a.Stopped), allowJSON(a), accessJSON(a))

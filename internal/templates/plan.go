@@ -2,6 +2,7 @@ package templates
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -143,6 +144,12 @@ type Plan struct {
 	Notes []string
 	// Done is what the person sees when the plan has run.
 	Done string
+}
+
+// PublicHosts are the plan's hosts (Hosts), sorted: what the install
+// claims when its app is recorded (gateway AppInput.Hosts).
+func (p *Plan) PublicHosts() []string {
+	return slices.Sorted(maps.Values(p.Hosts))
 }
 
 // Step is one thing the install does.
@@ -425,8 +432,9 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 		argoApps[c.Name] = a
 	}
 
-	// Hosts: the template's label, or the install's name when that is
-	// taken; then every host goes through the engine's collision check.
+	// Hosts: the install's name, or the label a component fixes (a second
+	// exposed component needs one) while it is free; then every host goes
+	// through the engine's collision check.
 	var resolved recipes.Resolved
 	extra := map[string][]string{}
 	for _, c := range built {
@@ -445,7 +453,7 @@ func (t *Template) Plan(in PlanInput) (*Plan, error) {
 			p.Notes = append(p.Notes, fmt.Sprintf("%s is served already, so %s gets %s.%s.", host, c.Name, in.Name, in.Domain))
 			label, host = in.Name, in.Name+"."+in.Domain
 		}
-		if label != c.Expose.Host && recipes.IsReservedHost(label) {
+		if recipes.IsReservedHost(label) {
 			return nil, fmt.Errorf("%s is a host Hatchyard keeps for itself; choose another install name", label)
 		}
 		p.Hosts[c.Name] = host

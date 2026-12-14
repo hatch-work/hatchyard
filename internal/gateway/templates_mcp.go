@@ -229,7 +229,7 @@ func (g *Gateway) startTemplateInstall(ctx context.Context, ask installAsk) (ins
 	if err != nil {
 		return installStarted{}, err
 	}
-	a, err := g.createTemplateApp(ctx, keyName, AppInput{Name: name, Template: t.Name, CreatedBy: ask.createdBy})
+	a, err := g.createTemplateApp(ctx, keyName, AppInput{Name: name, Template: t.Name, CreatedBy: ask.createdBy, Hosts: p.PublicHosts()})
 	if err != nil {
 		return installStarted{}, g.toolCapacity(ctx, keyName, name, err)
 	}
@@ -442,7 +442,10 @@ func (g *Gateway) planTemplate(ctx context.Context, keyName string, t *templates
 	for _, a := range apps {
 		pin.Taken.Apps = append(pin.Taken.Apps, a.Name)
 	}
-	pin.Taken.Hosts = append(g.recordedHosts(apps), g.ingressHosts(ctx)...)
+	if pin.Taken.Hosts, err = g.recordedHosts(apps); err != nil {
+		return nil, err
+	}
+	pin.Taken.Hosts = append(pin.Taken.Hosts, g.ingressHosts(ctx)...)
 	if pin.Taken.Repos, pin.Taken.ArgoApps, err = g.takenByTools(ctx, keyName); err != nil {
 		return nil, err
 	}

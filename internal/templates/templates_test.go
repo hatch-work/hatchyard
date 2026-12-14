@@ -108,6 +108,7 @@ func TestRules(t *testing.T) {
 		{"secret-sounding input", "title: { default: \"My shop\" }", "api_token: { default: \"x\" }", templates.RuleInput, 8},
 		{"recipe and build", "    recipe: postgres\n", "    recipe: postgres\n    build: { from: source }\n", templates.RuleComponent, 11},
 		{"reserved host", "expose: { port: 3000 }", "expose: { port: 3000, host: gitea }", templates.RuleHost, 16},
+		{"www is reserved too", "expose: { port: 3000 }", "expose: { port: 3000, host: www }", templates.RuleHost, 16},
 		{"low port", "expose: { port: 3000 }", "expose: { port: 80 }", templates.RuleExpose, 16},
 		{"root user", "expose: { port: 3000 }", "expose: { port: 3000 }\n    run: { user: 0 }", templates.RuleComponent, 17},
 		{"wiring target", "web.env.TITLE", "api.env.TITLE", templates.RuleWiring, 20},
@@ -218,7 +219,7 @@ func TestWebsitePlan(t *testing.T) {
 	if p.Steps[1].Blocked == "" || p.Steps[0].Blocked != "" || p.Steps[2].Blocked != "" {
 		t.Error("rollouts is not in the catalog, so its step (and only its) must say it is blocked")
 	}
-	if p.Hosts["web"] != "www.acme.example" {
+	if p.Hosts["web"] != "acme.acme.example" {
 		t.Errorf("host %q", p.Hosts["web"])
 	}
 	repo := p.Steps[4].Repo
@@ -274,8 +275,8 @@ func TestWebsitePlan(t *testing.T) {
 		t.Errorf("rollout does not load web-vars as optional:\n%s", rf)
 	}
 	hs := p.Steps[6].Hosts
-	if hs == nil || hs.Service != "acme" || hs.Namespace != "app-acme" || len(hs.Hosts) != 1 || hs.Hosts[0] != "www.acme.example" ||
-		!strings.Contains(hs.Ingresses, "host: www.acme.example") || !strings.Contains(hs.Ingresses, "kind: Ingress") {
+	if hs == nil || hs.Service != "acme" || hs.Namespace != "app-acme" || len(hs.Hosts) != 1 || hs.Hosts[0] != "acme.acme.example" ||
+		!strings.Contains(hs.Ingresses, "host: acme.acme.example") || !strings.Contains(hs.Ingresses, "kind: Ingress") {
 		t.Errorf("hosts step %+v", hs)
 	}
 	d := p.Steps[5].Deploy
@@ -285,7 +286,7 @@ func TestWebsitePlan(t *testing.T) {
 	if b := p.Steps[7].Build; b.Repo != "yard/site" || b.App != "yard-site" {
 		t.Errorf("build %+v", b)
 	}
-	if !strings.HasPrefix(p.Done, "Your website with a build is live at https://www.acme.example.") || !strings.Contains(p.Done, "homepage") {
+	if !strings.HasPrefix(p.Done, "Your website with a build is live at https://acme.acme.example.") || !strings.Contains(p.Done, "homepage") {
 		t.Errorf("done %q", p.Done)
 	}
 }
@@ -412,14 +413,14 @@ func TestPlanRefusesReservedAndTakenNames(t *testing.T) {
 	}
 }
 
-func TestSecondWebsiteInstallTakesNeitherSiteNorWww(t *testing.T) {
+func TestSecondWebsiteInstallTakesItsOwnNames(t *testing.T) {
 	tp := shipped(t)["website"]
 	p, err := tp.Plan(templates.PlanInput{Name: "blog", Domain: "acme.example", Catalog: catalog(t),
 		Taken: templates.Taken{Apps: []string{"acme"}, Repos: []string{"site"}, Hosts: []string{"www.acme.example", "acme.acme.example"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Hosts["web"] != "blog.acme.example" || len(p.Notes) != 2 {
+	if p.Hosts["web"] != "blog.acme.example" || len(p.Notes) != 1 {
 		t.Fatalf("hosts %v notes %v", p.Hosts, p.Notes)
 	}
 	for _, s := range p.Steps {
@@ -430,6 +431,36 @@ func TestSecondWebsiteInstallTakesNeitherSiteNorWww(t *testing.T) {
 	if _, err := tp.Plan(templates.PlanInput{Name: "blog", Domain: "acme.example", Catalog: catalog(t),
 		Taken: templates.Taken{Repos: []string{"site", "blog"}}}); err == nil {
 		t.Error("a taken fallback repository was accepted")
+	}
+}
+
+// A built component's public host is the install's name. A template may
+// fix another label (expose.host); that belongs to the first install only,
+// and a later one falls back to its own name.
+func TestPlanHostIsTheInstallName(t *testing.T) {
+	for _, c := range []struct {
+		name, expose string
+		taken        []string
+		want         string
+		notes        int
+	}{
+		{"default", "expose: { port: 3000 }", nil, "acme.acme.example", 0},
+		{"fixed label", "expose: { port: 3000, host: store }", nil, "store.acme.example", 0},
+		{"fixed label taken", "expose: { port: 3000, host: store }", []string{"store.acme.example"}, "acme.acme.example", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tp, vs := parse(t, strings.Replace(base, "expose: { port: 3000 }", c.expose, 1))
+			if vs != nil {
+				t.Fatal(vs)
+			}
+			p, err := tp.Plan(templates.PlanInput{Name: "acme", Domain: "acme.example", Catalog: catalog(t), Taken: templates.Taken{Hosts: c.taken}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Hosts["web"] != c.want || len(p.Notes) != c.notes {
+				t.Errorf("hosts %v notes %v", p.Hosts, p.Notes)
+			}
+		})
 	}
 }
 

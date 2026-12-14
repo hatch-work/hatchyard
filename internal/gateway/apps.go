@@ -161,6 +161,9 @@ func (g *Gateway) CreateApp(ctx context.Context, keyName string, in AppInput) (A
 	if in.Template != "" {
 		return g.createTemplateApp(ctx, keyName, in)
 	}
+	if len(in.Hosts) > 0 {
+		return App{}, refuse(http.StatusBadRequest, "an app's hosts are chosen by the gateway; only a template install gives its own")
+	}
 	if err := CheckAppName(in.Name); err != nil {
 		return App{}, refuse(http.StatusBadRequest, "%s", err.Error())
 	}

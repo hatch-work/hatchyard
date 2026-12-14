@@ -484,7 +484,7 @@ func (s *Server) templateCreate(w http.ResponseWriter, r *http.Request, in *Inst
 
 	// Then write: the install on the stack, the team's record, the values,
 	// the steps.
-	a, err := c.CreateApp(ctx, gateway.AppInput{Name: name, Template: t.Name, CreatedBy: "console:" + normalizeEmail(st.account.Email)})
+	a, err := c.CreateApp(ctx, gateway.AppInput{Name: name, Template: t.Name, CreatedBy: "console:" + normalizeEmail(st.account.Email), Hosts: plan.PublicHosts()})
 	if err != nil {
 		status, msg := s.appGatewayProblem(r, in, err)
 		again(status, msg+" Nothing was installed.")

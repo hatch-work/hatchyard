@@ -56,7 +56,10 @@ func (g *Gateway) template(name string) (*templates.Template, error) {
 	return t, nil
 }
 
-// createTemplateApp records a template install in state new.
+// createTemplateApp records a template install in state new and claims
+// its planned hosts (in.Hosts) with it, under the lock every app create
+// takes: of two installs planned at once that want one host, the second
+// is refused.
 func (g *Gateway) createTemplateApp(ctx context.Context, keyName string, in AppInput) (App, error) {
 	if in.Recipe != "" || in.Size != "" || len(in.Config) > 0 || len(in.ExtraHosts) > 0 {
 		return App{}, refuse(http.StatusBadRequest, "a template install names its template only; its recipe parts, sizes and settings come from the template")
@@ -80,15 +83,22 @@ func (g *Gateway) createTemplateApp(ctx context.Context, keyName string, in AppI
 	if len(existing) >= g.maxApps() {
 		return App{}, g.appLimitRefusal()
 	}
+	hosts, err := g.claimHosts(in.Hosts, existing)
+	if err != nil {
+		return App{}, err
+	}
 	at := g.now().UTC()
 	a := App{
 		ID: randomHex(16), Name: in.Name, Template: t.Name, Namespace: AppNamespace(in.Name), Config: map[string]string{}, State: "new",
 		Hosts: []string{}, CreatedBy: scrubText(in.CreatedBy, maxRequestedBy), CreatedAt: at, UpdatedAt: at, Credentials: []string{},
 		ExtraHosts: []string{},
 	}
-	if err := g.store.InsertApp(a, randomHex(24)); err != nil {
+	if err := g.store.InsertAppClaiming(a, randomHex(24), hosts); err != nil {
 		if errors.Is(err, store.ErrAppTaken) {
 			return App{}, refuse(http.StatusConflict, "an app named %s already exists", in.Name)
+		}
+		if taken := (*store.HostTakenError)(nil); errors.As(err, &taken) {
+			return App{}, refuse(http.StatusConflict, hostTakenText, taken.Host, taken.App)
 		}
 		return App{}, fmt.Errorf("the app could not be stored: %w", err)
 	}
