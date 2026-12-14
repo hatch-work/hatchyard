@@ -383,6 +383,8 @@ func TestActingRoutesByRole(t *testing.T) {
 		{"patch", "PATCH", func(_ envHarness, id string) string { return "/api/apps/" + id }, map[string]any{"sleep": "never"}, "wiki"},
 		{"secret", "PUT", func(_ envHarness, id string) string { return "/api/apps/" + id + "/secrets/settings.admin_password" }, map[string]any{"value": "a-wiki-password"}, "wiki"},
 		{"env", "PATCH", func(_ envHarness, id string) string { return "/api/apps/" + id + "/env" }, map[string]any{"base_version": 0, "set": map[string]any{"A": map[string]any{"value": "1"}}}, "acme"},
+		{"secret-delete", "DELETE", func(_ envHarness, id string) string { return "/api/apps/" + id + "/secrets/settings.admin_password" }, nil, "wiki"},
+		{"hosts", "PUT", func(_ envHarness, id string) string { return "/api/apps/" + id + "/extra-hosts" }, map[string]any{"extra_hosts": []string{"wiki.acme.org"}}, "wiki"},
 	}
 	members := map[string]map[string]any{
 		model.RoleAdmin:       admin1,

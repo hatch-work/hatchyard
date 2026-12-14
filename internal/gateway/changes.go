@@ -87,6 +87,11 @@ type changeState struct {
 	// model.ChangeJoinWindow has passed.
 	joinMu    sync.Mutex
 	joinSince map[int64]time.Time
+	// expect is, per repository and ref, who asked for the commit the
+	// gateway is about to push there itself (expectPush): its webhook
+	// opens the change as them.
+	expectMu sync.Mutex
+	expect   map[string]expectedPush
 }
 
 // init readies the queue, releasing through g (changes_release.go).
@@ -99,6 +104,7 @@ func (c *changeState) init(g *Gateway) {
 	c.outside = map[string]string{}
 	c.replay = map[string]http.HandlerFunc{}
 	c.joinSince = map[int64]time.Time{}
+	c.expect = map[string]expectedPush{}
 }
 
 // SetReleaser sets what puts changes live. Call it before serving.
@@ -1176,6 +1182,14 @@ func (g *Gateway) release(ctx context.Context, ch model.Change) {
 		cur, err := tx.Get(ch.Number)
 		if err != nil || cur.State != model.ChangeGoingLive {
 			return err // it timed out meanwhile
+		}
+		var over errReleaseOvertaken
+		if errors.As(rerr, &over) {
+			cur.State, cur.EndedAt, cur.StateReason = model.ChangeSuperseded, now, over.why
+			if err := tx.Update(cur, model.ChangeGoingLive); err != nil {
+				return err
+			}
+			return tx.Event(model.ChangeEvent{Change: cur.Number, At: now, What: model.ChangeEventSuperseded, Detail: over.why})
 		}
 		if rerr != nil {
 			return fail(tx, cur, now, "It didn't go live: "+strings.TrimSuffix(sentenceOf(rerr), ".")+".")

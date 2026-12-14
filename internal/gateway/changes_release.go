@@ -154,8 +154,14 @@ func (r gatewayReleaser) Release(ctx context.Context, ch model.Change) error {
 		}
 	}
 	if rel.EnvVersion > 0 {
-		if _, err := g.store.SetEnvReleased(ch.AppID, rel.EnvComponent, rel.EnvVersion); err != nil {
+		ok, err := g.store.SetEnvReleased(ch.AppID, rel.EnvComponent, rel.EnvVersion)
+		if err != nil {
 			return fmt.Errorf("the settings could not be put live: %w", err)
+		}
+		if !ok {
+			// A newer version went live meanwhile (or this one is gone):
+			// putting it live now would go backwards.
+			return errReleaseOvertaken{fmt.Sprintf("Version %d of the settings can no longer go live: a newer version went live first.", rel.EnvVersion)}
 		}
 		g.env.signal(&g.env.work)
 	}
@@ -392,6 +398,59 @@ func (g *Gateway) callerHeld(ctx context.Context) bool {
 	return !a.Operator
 }
 
+// expectedPush is who asked for a commit the gateway pushes itself.
+type expectedPush struct {
+	actor  model.ChangeActor
+	client string
+	until  time.Time
+}
+
+// expectPushWindow is how long an expected push waits for its webhook.
+const expectPushWindow = 2 * time.Minute
+
+// expectPush says, before the gateway pushes to repo's ref itself (with
+// its own Gitea account), that the push is ctx's caller's: its webhook
+// opens the commit's change as them, never as an unknown pusher. done
+// forgets it.
+func (g *Gateway) expectPush(ctx context.Context, repo, ref string) (done func()) {
+	pol, err := g.ChangePolicy()
+	if err != nil {
+		return func() {}
+	}
+	name := repo
+	if a, ok := g.appForRepo(ctx, repo); ok {
+		name = a.Name
+	}
+	actor, client := g.changeCaller(ctx, name, pol)
+	key := strings.ToLower(repo) + "@" + ref
+	g.chg.expectMu.Lock()
+	g.chg.expect[key] = expectedPush{actor: actor, client: client, until: g.now().Add(expectPushWindow)}
+	g.chg.expectMu.Unlock()
+	return func() {
+		g.chg.expectMu.Lock()
+		delete(g.chg.expect, key)
+		g.chg.expectMu.Unlock()
+	}
+}
+
+// expectedPushOf is who asked for push p, when it is one the gateway made
+// itself (its own Gitea account) and said it would (expectPush).
+func (g *Gateway) expectedPushOf(p CodePush) (expectedPush, bool) {
+	if !p.Push || !strings.EqualFold(strings.TrimSpace(p.PusherLogin), templates.GiteaAdmin) {
+		return expectedPush{}, false
+	}
+	g.chg.expectMu.Lock()
+	defer g.chg.expectMu.Unlock()
+	e, ok := g.chg.expect[strings.ToLower(p.Repo)+"@"+p.Ref]
+	return e, ok && g.now().Before(e.until)
+}
+
+// errReleaseOvertaken is a release that can no longer move what runs
+// forward: the change ends superseded, with why, rather than live.
+type errReleaseOvertaken struct{ why string }
+
+func (e errReleaseOvertaken) Error() string { return e.why }
+
 // pusherAccount is the member account whose Gitea account pushed p, by
 // the account's external login: the console sign-in source's (the
 // hatchyard source, learnt as giteaAccountOf does) subject, the member's
@@ -580,7 +639,8 @@ func (g *Gateway) OpenCodeChange(ctx context.Context, p CodePush) (model.Change,
 		appID, appName = a.ID, a.Name
 	}
 	pusher := ""
-	if p.Push {
+	exp, expected := g.expectedPushOf(p)
+	if p.Push && !expected {
 		pusher = g.pusherAccount(ctx, p)
 	}
 	g.chg.mu.Lock()
@@ -590,7 +650,11 @@ func (g *Gateway) OpenCodeChange(ctx context.Context, p CodePush) (model.Change,
 		return model.Change{}, err
 	}
 	actor, client := g.changeCaller(ctx, appName, pol)
-	if p.Push {
+	switch {
+	case p.Push && expected:
+		// The gateway's own push, made for a person: theirs.
+		actor, client = exp.actor, exp.client
+	case p.Push:
 		actor, client = pusherActor(p, pol, pusher), model.ChangePushClient
 	}
 	open, err := g.store.ListChanges(store.ChangeFilter{AppID: appID, Open: true})

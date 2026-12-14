@@ -116,16 +116,16 @@ func insertSteps(tx *sql.Tx, id string, steps []templateStep, at time.Time) erro
 }
 
 // ReplaceTemplateSteps moves the install from state from to state with a
-// new list of steps (removal runs its own), as one compare-and-set: when
-// the install is no longer in from, nothing changes and the answer is
-// errTemplateMoved.
-func (s *Store) ReplaceTemplateSteps(id, from, state string, steps []templateStep, at time.Time) error {
+// new list of steps (removal runs its own), acting for account from then
+// on, as one compare-and-set: when the install is no longer in from,
+// nothing changes and the answer is errTemplateMoved.
+func (s *Store) ReplaceTemplateSteps(id, from, state string, steps []templateStep, account int64, at time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE template_installs SET state = ?, reason = '', started_at = ?, updated_at = ? WHERE id = ? AND state = ?`, state, ts(at), ts(at), id, from)
+	res, err := tx.Exec(`UPDATE template_installs SET state = ?, reason = '', account_id = ?, started_at = ?, updated_at = ? WHERE id = ? AND state = ?`, state, account, ts(at), ts(at), id, from)
 	if err != nil {
 		return err
 	}
@@ -142,15 +142,16 @@ func (s *Store) ReplaceTemplateSteps(id, from, state string, steps []templateSte
 }
 
 // RetryTemplate moves a failed install to state (running or removing),
-// setting each step in refs back to waiting with that ref, as one
-// compare-and-set on the failed state. The run's deadlines start again.
-func (s *Store) RetryTemplate(id, state string, refs map[int]string, at time.Time) error {
+// setting each step in refs back to waiting with that ref and acting for
+// account from then on, as one compare-and-set on the failed state. The
+// run's deadlines start again.
+func (s *Store) RetryTemplate(id, state string, refs map[int]string, account int64, at time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE template_installs SET state = ?, reason = '', started_at = ?, updated_at = ? WHERE id = ? AND state = 'failed'`, state, ts(at), ts(at), id)
+	res, err := tx.Exec(`UPDATE template_installs SET state = ?, reason = '', account_id = ?, started_at = ?, updated_at = ? WHERE id = ? AND state = 'failed'`, state, account, ts(at), ts(at), id)
 	if err != nil {
 		return err
 	}
@@ -252,12 +253,6 @@ func (s *Store) SetTemplateState(id, from, state, reason string, at time.Time) e
 		return errTemplateMoved
 	}
 	return nil
-}
-
-// SetTemplateAccount makes account the person template run id acts for.
-func (s *Store) SetTemplateAccount(id string, account int64) error {
-	_, err := s.db.Exec(`UPDATE template_installs SET account_id = ? WHERE id = ?`, account, id)
-	return err
 }
 
 // SetTemplateKey keeps (or, with nil, drops) the install's sealed key,

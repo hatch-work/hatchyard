@@ -17,12 +17,18 @@ var actingRoutes = map[string][]*regexp.Regexp{
 		regexp.MustCompile(`^` + regexp.QuoteMeta(gateway.TemplatesInstallPath) + `$`),
 		regexp.MustCompile(`^` + regexp.QuoteMeta(gateway.TemplatesInstallFilesPath) + `$`),
 	},
-	"DELETE": {regexp.MustCompile(`^/api/apps/[^/]+$`)},
+	"DELETE": {
+		regexp.MustCompile(`^/api/apps/[^/]+$`),
+		regexp.MustCompile(`^/api/apps/[^/]+/secrets/[^/]+$`),
+	},
 	"PATCH": {
 		regexp.MustCompile(`^/api/apps/[^/]+$`),
 		regexp.MustCompile(`^/api/apps/[^/]+/env$`),
 	},
-	"PUT": {regexp.MustCompile(`^/api/apps/[^/]+/secrets/[^/]+$`)},
+	"PUT": {
+		regexp.MustCompile(`^/api/apps/[^/]+/secrets/[^/]+$`),
+		regexp.MustCompile(`^/api/apps/[^/]+/extra-hosts$`),
+	},
 }
 
 // actingRoute reports whether method and path are a route that takes

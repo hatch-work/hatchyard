@@ -171,7 +171,8 @@ func (g *Gateway) consoleLinked() bool {
 // form of its own: a person acting without free rein gets the whole call
 // held as a change (202, with the change's answer), and the release makes
 // the call as them. Anyone with free rein, and the operator, go on at
-// once. kind says the change's kind and summary for app a.
+// once. kind says the change's kind and summary for app a; an empty kind
+// is a call that needs no change (made at once).
 func (g *Gateway) heldRoute(route string, h http.HandlerFunc, kind func(r *http.Request, body []byte, a App) (model.ChangeKind, string)) http.HandlerFunc {
 	g.chg.replay[route] = h
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -206,6 +207,11 @@ func (g *Gateway) heldRoute(route string, h http.HandlerFunc, kind func(r *http.
 			return
 		}
 		k, summary := kind(r.WithContext(ctx), body, a)
+		if k == "" {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			h(w, r)
+			return
+		}
 		rp := &model.ChangeReplay{Route: route, ID: a.ID, Name: r.PathValue("name")}
 		if len(bytes.TrimSpace(body)) > 0 {
 			rp.Body = json.RawMessage(body)
@@ -451,6 +457,25 @@ func accessWords(access, scope string) string {
 		return "listed people only"
 	}
 	return "team only"
+}
+
+// hostsHold is the change a person's PUT /api/apps/{id}/extra-hosts is
+// held as: a settings change, the next deploy applying it.
+func hostsHold(_ *http.Request, body []byte, a App) (model.ChangeKind, string) {
+	var in AppHostsInput
+	_ = json.Unmarshal(body, &in)
+	list := func(hosts []string) string { return cmp.Or(strings.Join(hosts, ", "), "none") }
+	return model.ChangeKindSettings, "Change " + a.Name + "'s own domains: " + list(a.ExtraHosts) + " → " + list(in.ExtraHosts) + "."
+}
+
+// secretDeleteHold is the change a person's DELETE
+// /api/apps/{id}/secrets/{name} is held as: the value stays until it is
+// live. An app never placed has nothing running to protect: made at once.
+func secretDeleteHold(r *http.Request, _ []byte, a App) (model.ChangeKind, string) {
+	if neverPlaced(a) {
+		return "", ""
+	}
+	return model.ChangeKindSettings, "Remove " + settingName(r.PathValue("name")) + " from " + a.Name + "'s settings."
 }
 
 // deleteHold is the change a person's DELETE /api/apps/{id} is held as.

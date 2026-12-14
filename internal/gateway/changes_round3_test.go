@@ -7,7 +7,37 @@ import (
 	"testing"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
+	"github.com/hatch-work/hatchyard/internal/templates"
 )
+
+// The gateway's own push for a person (the env wire's commit) is said
+// before it is made: its webhook opens the change as that person, never
+// as an unknown pusher. Another account's push, or one after the
+// expectation is forgotten, is not theirs.
+func TestOwnPushOpensItsChangeAsTheCaller(t *testing.T) {
+	h := newChangesHarness(t)
+	ctx := t.Context()
+	dev := model.ChangeActor{Member: "3", Email: "dev@example.com", Role: model.RoleDeveloper}
+	done := h.g.expectPush(withCaller(ctx, dev, model.ChangeConsoleClient), "yard/site", "refs/heads/main")
+	push := func(login, commit string) model.Change {
+		t.Helper()
+		ch, err := h.g.OpenCodeChange(ctx, CodePush{Repo: "yard/site", Commit: commit, Ref: "refs/heads/main", PusherLogin: login, Push: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ch
+	}
+	if c := push("mallory", strings.Repeat("1", 40)); c.RequestedBy.Member != "" {
+		t.Fatalf("another account's push: %+v", c.RequestedBy)
+	}
+	if c := push(templates.GiteaAdmin, strings.Repeat("2", 40)); c.RequestedBy.Member != "3" || c.ClientID != model.ChangeConsoleClient || !c.ApprovalNeeded {
+		t.Fatalf("the gateway's push: %+v %s", c.RequestedBy, c.ClientID)
+	}
+	done()
+	if c := push(templates.GiteaAdmin, strings.Repeat("3", 40)); c.RequestedBy.Member != "" {
+		t.Fatalf("after it was forgotten: %+v", c.RequestedBy)
+	}
+}
 
 // A person's held PATCH names the app and says what changes, in words.
 // A lockdown is judged again when it goes live: when the app changed
@@ -62,5 +92,36 @@ func TestHeldPatchSaysWhatAndRechecksALockdown(t *testing.T) {
 	}
 	if a, _ := h.g.GetApp(t.Context(), id); len(a.AllowFrom) != 1 || a.AllowFrom[0].CIDR != "198.51.100.0/24" {
 		t.Fatalf("the lockdown applied: %+v", a.AllowFrom)
+	}
+}
+
+// A held settings version that a newer one overtook (the operator saved
+// and released one meanwhile) can no longer go live: approved, its change
+// ends superseded with a plain reason, not live, and the newer version
+// stays what runs.
+func TestEnvChangeOvertakenEndsSuperseded(t *testing.T) {
+	h := newEnvHarness(t)
+	h.g.SetReleaser(gatewayReleaser{g: h.g})
+	dev := heldSession(t, h.appsHarness, "env:write")
+	if text, isErr := callText(t, dev, EnvSetTool, map[string]any{"app": "acme", "base_version": 0, "set": map[string]any{"HELD_VAR": map[string]any{"value": "held"}}}); isErr ||
+		!strings.Contains(text, `"done":false`) {
+		t.Fatalf("env.set: %s", text)
+	}
+	list, err := h.g.ListChanges(t.Context(), ChangeQuery{})
+	if err != nil || len(list.Changes) != 1 {
+		t.Fatalf("changes %+v %v", list.Changes, err)
+	}
+	held := list.Changes[0].Number
+	if _, err := h.c.PatchAppEnv(t.Context(), h.id, "", model.EnvPatch{BaseVersion: 1, Set: map[string]model.EnvChange{"OWN_VAR": {Value: strp("own")}}}); err != nil {
+		t.Fatal(err)
+	}
+	approveAsOperator(t, h.g, held)
+	tickChanges(t, h.g)
+	c := changeNow(t, h.g, held)
+	if c.State != model.ChangeSuperseded || !strings.Contains(c.StateReason, "can no longer go live") {
+		t.Fatalf("the overtaken change: %s %q", c.State, c.StateReason)
+	}
+	if got := h.agentWrites(t, true); got["OWN_VAR"] != "own" || got["HELD_VAR"] != "" {
+		t.Fatalf("written: %v", got)
 	}
 }

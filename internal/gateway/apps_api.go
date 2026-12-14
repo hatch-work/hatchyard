@@ -16,7 +16,7 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps", g.apiListApps)
 	mux.HandleFunc("GET /api/apps/{id}", g.apiGetApp)
 	mux.HandleFunc("DELETE /api/apps/{id}", g.withActing(g.heldRoute("DELETE /api/apps/{id}", g.apiDeleteApp, deleteHold), nil))
-	mux.HandleFunc("PUT /api/apps/{id}/extra-hosts", g.apiSetAppExtraHosts)
+	mux.HandleFunc("PUT /api/apps/{id}/extra-hosts", g.withActing(g.heldRoute("PUT /api/apps/{id}/extra-hosts", g.apiSetAppExtraHosts, hostsHold), nil))
 	// The app's own log and its traffic, for its page (applogs.go,
 	// traffic.go). Logs are for operator keys only: they can hold customer
 	// data. Traffic may be read by observer keys too (observerAllowed).
@@ -45,7 +45,7 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	// (appaccounts.go). The person's click is the restart time.
 	mux.HandleFunc("POST /api/apps/{id}/personal-signin", g.apiPersonalSignin)
 	mux.HandleFunc("PUT /api/apps/{id}/secrets/{name}", g.withActing(g.apiPutAppCredential, nil))
-	mux.HandleFunc("DELETE /api/apps/{id}/secrets/{name}", g.apiDeleteAppCredential)
+	mux.HandleFunc("DELETE /api/apps/{id}/secrets/{name}", g.withActing(g.heldRoute("DELETE /api/apps/{id}/secrets/{name}", g.apiDeleteAppCredential, secretDeleteHold), nil))
 	mux.HandleFunc("POST /api/apps/{id}/login/reveal", g.apiRevealAppLogin)
 	// A private link to a manual app's own setup page (setup.go).
 	mux.HandleFunc("POST /api/apps/{id}/setup-session", g.apiCreateSetupSession)
