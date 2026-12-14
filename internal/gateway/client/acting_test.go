@@ -1,0 +1,108 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+)
+
+// seen is one request the test server got.
+type seen struct {
+	method, path, header string
+	body                 map[string]any
+}
+
+func actingServer(t *testing.T, answer string) (*Client, func() []seen) {
+	t.Helper()
+	var (
+		mu  sync.Mutex
+		got []seen
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		json.Unmarshal(b, &body)
+		mu.Lock()
+		got = append(got, seen{r.Method, r.URL.Path, r.Header.Get(ActingHeader), body})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if answer == "" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		io.WriteString(w, answer)
+	}))
+	t.Cleanup(srv.Close)
+	return New(srv.URL, "k"), func() []seen {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]seen(nil), got...)
+	}
+}
+
+// With an Acting on the context, the routes that take it send it (in the
+// body, or the header without one) and read the change fields back;
+// without one, and on other routes, nothing is sent.
+func TestActing(t *testing.T) {
+	c, got := actingServer(t, `{"change":7,"state":"waiting_approval","state_words":"waiting for approval","done":false,"value":"x"}`)
+	a := &Acting{Who: gateway.ChangeActing{Member: "12", Email: "dev@example.test", Role: "developer"}}
+	ctx := WithActing(context.Background(), a)
+	if err := c.PutAppCredential(ctx, "app1", "db.password", []byte("s3cret")); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Held.Waiting() || a.Held.Change != 7 || a.Held.StateWords != "waiting for approval" {
+		t.Fatalf("held %+v", a.Held)
+	}
+	if err := c.DeleteApp(ctx, "app1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.PatchAppEnv(ctx, "app1", "web", gateway.EnvPatch{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RestartApp(ctx, "app1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PutAppCredential(context.Background(), "app1", "db.password", []byte("s3cret")); err != nil {
+		t.Fatal(err)
+	}
+	s := got()
+	if len(s) != 5 {
+		t.Fatalf("%d requests", len(s))
+	}
+	acting, _ := s[0].body["acting"].(map[string]any)
+	if acting["member"] != "12" || acting["role"] != "developer" || s[0].body["value"] != "s3cret" || s[0].header != "" {
+		t.Errorf("secret put %+v", s[0])
+	}
+	if s[1].method != "DELETE" || !strings.Contains(s[1].header, `"member":"12"`) {
+		t.Errorf("delete %+v", s[1])
+	}
+	if s[2].body["acting"] == nil {
+		t.Errorf("env patch %+v", s[2])
+	}
+	for i, q := range s[3:] {
+		if q.body["acting"] != nil || q.header != "" {
+			t.Errorf("request %d sent acting: %+v", i+3, q)
+		}
+	}
+}
+
+// An answer with no change fields (an older gateway, or nothing held)
+// leaves Held empty: not waiting.
+func TestActingNotHeld(t *testing.T) {
+	c, _ := actingServer(t, "")
+	a := &Acting{Who: gateway.ChangeActing{Member: "12", Role: "admin"}}
+	if err := c.PutAppCredential(WithActing(context.Background(), a), "app1", "x.y", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if a.Held.Waiting() {
+		t.Fatalf("held %+v", a.Held)
+	}
+}

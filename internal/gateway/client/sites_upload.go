@@ -43,7 +43,7 @@ var errUploadEnded = errors.New("the upload's request has ended")
 // does, in the gateway's runner.
 func (c *Client) StartTemplateInstall(ctx context.Context, in gateway.TemplateInstallStart) (gateway.TemplateInstallStarted, error) {
 	var out gateway.TemplateInstallStarted
-	_, err := c.doWith(ctx, c.uploadHTTP(ctx), http.MethodPost, gateway.TemplatesInstallPath, in, &out)
+	_, err := c.doActing(ctx, c.uploadHTTP(ctx), http.MethodPost, gateway.TemplatesInstallPath, in, &out)
 	return out, err
 }
 
@@ -78,7 +78,15 @@ func (c *Client) StartTemplateInstallFiles(ctx context.Context, in gateway.Templ
 		fields = append(fields, [2]string{upload.PartInputPrefix + k, in.Inputs[k]})
 	}
 	q := url.Values{gateway.QueryTemplate: {in.Template}, gateway.QueryName: {in.Name}}
-	ignored, err := c.sendUpload(ctx, gateway.TemplatesInstallFilesPath+"?"+q.Encode(), fields, next, &out)
+	var dest any = &out
+	if a := actingIn(ctx); a != nil {
+		var err error
+		if ctx, err = withActingHeader(ctx, a); err != nil {
+			return out, err
+		}
+		dest = &heldInto{out: &out, held: &a.Held}
+	}
+	ignored, err := c.sendUpload(ctx, gateway.TemplatesInstallFilesPath+"?"+q.Encode(), fields, next, dest)
 	if out.Upload != nil {
 		out.Upload.Skipped = withIgnored(out.Upload.Skipped, ignored)
 	}

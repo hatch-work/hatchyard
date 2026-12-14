@@ -36,7 +36,7 @@ func (c *Client) AppEnv(ctx context.Context, app, component string) (gateway.App
 // since is refused as stale (StaleHave).
 func (c *Client) PatchAppEnv(ctx context.Context, app, component string, p gateway.EnvPatch) (gateway.AppEnv, error) {
 	var out gateway.AppEnv
-	err := c.do(ctx, http.MethodPatch, envPath(app, component, ""), p, &out)
+	err := c.act(ctx, http.MethodPatch, envPath(app, component, ""), p, &out)
 	return out, err
 }
 
@@ -57,7 +57,7 @@ func (c *Client) UseAppEnvVersion(ctx context.Context, app, component string, ve
 		RequestedBy string `json:"requested_by,omitempty"`
 	}{version, requestedBy}
 	var out gateway.AppEnv
-	err := c.do(ctx, http.MethodPost, envPath(app, component, "/use"), in, &out)
+	err := c.act(ctx, http.MethodPost, envPath(app, component, "/use"), in, &out)
 	return out, err
 }
 

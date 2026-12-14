@@ -178,6 +178,9 @@ func (c *Client) send(ctx context.Context, h *http.Client, method, path string, 
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	if v, ok := ctx.Value(actingHeaderKey{}).(string); ok {
+		req.Header.Set(ActingHeader, v)
+	}
 	if c.key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.key)
 	}
@@ -435,7 +438,7 @@ func (c *Client) InstallID(ctx context.Context) (string, error) {
 // second open request for the same bundle is ErrConflict.
 func (c *Client) QueueInstall(ctx context.Context, in gateway.InstallInput) (gateway.InstallRequest, error) {
 	var out gateway.InstallRequest
-	err := c.do(ctx, "POST", "/api/installs", in, &out)
+	err := c.act(ctx, "POST", "/api/installs", in, &out)
 	return out, err
 }
 

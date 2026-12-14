@@ -72,7 +72,7 @@ func (c *Client) SetAppMemberAccess(ctx context.Context, id string, access, scop
 		in.Members = &empty
 	}
 	var out gateway.AppPatched
-	err := c.do(ctx, "PATCH", "/api/apps/"+url.PathEscape(id), in, &out)
+	err := c.act(ctx, "PATCH", "/api/apps/"+url.PathEscape(id), in, &out)
 	return out, err
 }
 
@@ -97,6 +97,6 @@ func (c *Client) editAppMembers(ctx context.Context, id, field string, ids []int
 		ids = []int64{}
 	}
 	var out gateway.AppPatched
-	err := c.do(ctx, "PATCH", "/api/apps/"+url.PathEscape(id), map[string][]int64{field: ids}, &out)
+	err := c.act(ctx, "PATCH", "/api/apps/"+url.PathEscape(id), map[string][]int64{field: ids}, &out)
 	return out, err
 }

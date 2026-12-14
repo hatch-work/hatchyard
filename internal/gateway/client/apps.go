@@ -39,7 +39,7 @@ func (c *Client) App(ctx context.Context, id string) (gateway.App, error) {
 
 // DeleteApp forgets an app that is new or removed, with its values.
 func (c *Client) DeleteApp(ctx context.Context, id string) error {
-	return c.do(ctx, "DELETE", "/api/apps/"+url.PathEscape(id), nil, nil)
+	return c.act(ctx, "DELETE", "/api/apps/"+url.PathEscape(id), nil, nil)
 }
 
 // SetAppExtraHosts replaces an app's domains of its own; the next deploy
@@ -83,7 +83,7 @@ func (c *Client) StartApp(ctx context.Context, id string) error {
 // sleeps: a time such as "30m" or "2h", "never", or "" to go back to its
 // recipe's value.
 func (c *Client) SetAppSleep(ctx context.Context, id, sleep string) error {
-	return c.do(ctx, "PATCH", "/api/apps/"+url.PathEscape(id), struct {
+	return c.act(ctx, "PATCH", "/api/apps/"+url.PathEscape(id), struct {
 		Sleep string `json:"sleep"`
 	}{sleep}, nil)
 }
@@ -95,14 +95,14 @@ func (c *Client) SetAppSleep(ctx context.Context, id, sleep string) error {
 // revision once the agent reports the upgrade done.
 func (c *Client) UpgradeApp(ctx context.Context, id string, in gateway.AppUpgradeInput) (gateway.AppUpgrade, error) {
 	var out gateway.AppUpgrade
-	err := c.do(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/upgrade", in, &out)
+	err := c.act(ctx, "POST", "/api/apps/"+url.PathEscape(id)+"/upgrade", in, &out)
 	return out, err
 }
 
 // PutAppCredential stores one credential field ("<need>.<field>") for an
 // app. The gateway never gives it back to an operator key.
 func (c *Client) PutAppCredential(ctx context.Context, id, name string, value []byte) error {
-	return c.do(ctx, "PUT", "/api/apps/"+url.PathEscape(id)+"/secrets/"+url.PathEscape(name), map[string]string{"value": string(value)}, nil)
+	return c.act(ctx, "PUT", "/api/apps/"+url.PathEscape(id)+"/secrets/"+url.PathEscape(name), map[string]string{"value": string(value)}, nil)
 }
 
 // DeleteAppCredential removes one credential field of an app.
@@ -175,7 +175,7 @@ func (c *Client) SetAppAllow(ctx context.Context, id, mode string, from []gatewa
 		from = []gateway.AllowEntry{}
 	}
 	var out gateway.AppPatched
-	err := c.do(ctx, "PATCH", "/api/apps/"+url.PathEscape(id), struct {
+	err := c.act(ctx, "PATCH", "/api/apps/"+url.PathEscape(id), struct {
 		Mode string               `json:"allow_mode"`
 		From []gateway.AllowEntry `json:"allow_from"`
 	}{mode, from}, &out)

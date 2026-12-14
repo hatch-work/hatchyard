@@ -60,7 +60,7 @@ type signInInput struct {
 // (RefusalText). The answer's App.Roles are the roles after it.
 func (c *Client) SetAppRoles(ctx context.Context, id string, roles map[string]string) (gateway.AppPatched, error) {
 	var out gateway.AppPatched
-	err := c.do(ctx, http.MethodPatch, "/api/apps/"+url.PathEscape(id), rolesInput{nonNil(roles)}, &out)
+	err := c.act(ctx, http.MethodPatch, "/api/apps/"+url.PathEscape(id), rolesInput{nonNil(roles)}, &out)
 	return out, err
 }
 
