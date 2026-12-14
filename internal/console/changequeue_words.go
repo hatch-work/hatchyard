@@ -84,6 +84,10 @@ const (
 	// changeMayApproveLabel is an AI key's switch to approve others'
 	// changes.
 	changeMayApproveLabel = "May approve others' changes"
+	// changeOwnerUnknown is an AI key nobody is known to act for.
+	changeOwnerUnknown = "Owner unknown — set who acts for this key"
+	// changeOwnerGone is an AI key whose owner left the team.
+	changeOwnerGone = "Its owner left the team, so it asks for approval"
 	// changeZoneText refuses a time zone the console doesn't know.
 	changeZoneText = "Choose a time zone such as Europe/Amsterdam or America/New_York."
 )

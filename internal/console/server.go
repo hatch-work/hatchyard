@@ -492,6 +492,9 @@ type Server struct {
 	// policyUnoffered are the servers that take no change policy yet
 	// (changequeue_policy.go).
 	policyUnoffered teamSettingsUnoffered
+	// ownerUnknown are the keys logged once as having no known owner
+	// (changequeue_keys.go), by "<install row> <key name>".
+	ownerUnknown teamSettingsUnoffered
 	// checkins is the servers' check-ins and console links (checkin.go).
 	checkins checkinState
 	// sshCA is the console's SSH certificate key and its limits

@@ -56,7 +56,7 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
   <h2>Keys in this workspace</h2>
   {{if .Keys}}<div class="table-wrap"><table>
     <tr><th>Name</th><th>May do</th>{{if .TeamAdmin}}<th>Changes</th>{{end}}<th>Created</th><th>Last used</th><th></th></tr>
-    {{range .Keys}}<tr><td><strong>{{.Name}}</strong>{{if .Overview}}<span class="sub">Read-only, for the team overview. Revoked, it is made again.</span>{{end}}</td><td>{{.Grants}}</td>{{if $.TeamAdmin}}<td data-key-changes="{{.Name}}">{{with .Changes}}{{.ModeWords}}<span class="sub">{{.AppsWords}} · Approved by: {{.ApproversWords}}{{if .MayApprove}} · {{.MayApproveLabel}}{{end}}{{with .Owner}} · Made by {{.}}{{end}}</span>
+    {{range .Keys}}<tr><td><strong>{{.Name}}</strong>{{if .Overview}}<span class="sub">Read-only, for the team overview. Revoked, it is made again.</span>{{end}}</td><td>{{.Grants}}</td>{{if $.TeamAdmin}}<td data-key-changes="{{.Name}}">{{with .Changes}}{{.ModeWords}}<span class="sub">{{.AppsWords}} · Approved by: {{.ApproversWords}}{{if .MayApprove}} · {{.MayApproveLabel}}{{end}}{{if .OwnerNote}}</span><span class="pill pill-warn pill-plain">{{.Owner}}</span>{{else}} · Acts for {{.Owner}}</span>{{end}}
       <details><summary>Change</summary>
         {{if .StepUp}}<p class="callout callout-warn">{{.StepUp}} <a href="{{.StepUpHref}}">Sign in again</a></p>{{end}}
         <form method="post" action="{{.Action}}" class="form">
@@ -68,6 +68,10 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
             <div class="checks">{{range .Apps}}<label class="check"><input type="checkbox" name="app" value="{{.Value}}"{{if .On}} checked{{end}}> {{.Label}}</label>{{end}}</div>
             <p class="help">None ticked: every app. On the others it asks for approval.</p>
           </fieldset>{{end}}
+          <div class="field"><label for="owner-{{.KeyName}}">Acts for</label>
+            <select id="owner-{{.KeyName}}" name="owner">{{if .OwnerNote}}<option value="">Choose a member</option>{{end}}{{range .Owners}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+            <p class="help">Its changes count as this member's: an admin's need no approval, anyone else's ask.</p>
+          </div>
           <fieldset><legend>Approved by</legend>
             {{range .Sets}}<label class="check"><input type="radio" name="change_approver_set" value="{{.Value}}"{{if .On}} checked{{end}}> {{.Label}}</label>
             {{end}}</fieldset>

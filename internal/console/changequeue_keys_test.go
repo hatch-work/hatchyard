@@ -34,23 +34,77 @@ func TestKeyOwnerOnCreate(t *testing.T) {
 }
 
 // The sweep fills in the owner of an older key from the console's audit,
-// once; a key nobody here made, and a platform key, are left alone.
+// once: also a key made by a member who has since left, and a key whose
+// row is older than 500 others. A key nobody here made, and a platform
+// key, are left without one; the first is logged once and the Keys page
+// asks an admin to set who acts for it.
 func TestKeyOwnerBackfill(t *testing.T) {
 	f := newAppTeam(t)
 	f.g.mu.Lock()
+	f.g.bundles = append(f.g.bundles, gateway.Bundle{Name: "jenkins"})
 	f.g.keys = append(f.g.keys, gateway.Key{Name: "old-laptop", Grants: []string{"gitea:read"}}, gateway.Key{Name: "box-made", Grants: []string{"gitea:read"}},
-		gateway.Key{Name: "owned", Grants: []string{"gitea:read"}, Owner: "77"})
+		gateway.Key{Name: "owned", Grants: []string{"gitea:read"}, Owner: "77"}, gateway.Key{Name: "left-laptop", Grants: []string{"gitea:read"}},
+		gateway.Key{Name: "jenkins-abc", Grants: []string{"gitea:read"}})
 	f.g.mu.Unlock()
 	f.e.srv.audit(f.adminID, "key_created", "install "+f.adminIn+" key old-laptop")
 	f.e.srv.audit(f.adminID, "key_created", "install "+f.adminIn+" key owned")
-	f.e.srv.syncChangePolicies(context.Background())
-	ps := f.g.keyPatches()
-	if len(ps) != 1 || ps[0].Name != "old-laptop" || *ps[0].Patch.Owner != subjectOf(f.adminID) {
-		t.Fatalf("patches %+v", ps)
+	// The developer made a key (when they were an admin), then 600 more
+	// keys were made, then they left the team.
+	f.e.srv.audit(f.devID, "key_created", "install "+f.adminIn+" key left-laptop")
+	for i := range 600 {
+		f.e.srv.audit(f.adminID, "key_created", "install "+f.adminIn+" key gone-"+itoa(int64(i)))
+	}
+	if _, err := f.e.store.RemoveMember(settingsTeam(t, f), f.devID, f.e.srv.now()); err != nil {
+		t.Fatal(err)
 	}
 	f.e.srv.syncChangePolicies(context.Background())
-	if n := len(f.g.keyPatches()); n != 1 {
+	got := map[string]string{}
+	for _, p := range f.g.keyPatches() {
+		got[p.Name] = *p.Patch.Owner
+	}
+	if len(got) != 2 || got["old-laptop"] != subjectOf(f.adminID) || got["left-laptop"] != subjectOf(f.devID) {
+		t.Fatalf("owners %v", got)
+	}
+	f.e.srv.syncChangePolicies(context.Background())
+	if n := len(f.g.keyPatches()); n != 2 {
 		t.Fatalf("again: %d patches", n)
+	}
+	if n := strings.Count(f.e.log.String(), "a key has no owner and the console did not make it"); n != 1 {
+		t.Fatalf("logged %d times", n)
+	}
+	page := html.UnescapeString(f.admin.do("GET", "/installs/"+f.adminIn+"/keys", nil).Body.String())
+	if cell := between(page, `data-key-changes="box-made"`, `</td>`); !strings.Contains(cell, changeOwnerUnknown) {
+		t.Errorf("box-made: %s", cell)
+	}
+	if cell := between(page, `data-key-changes="left-laptop"`, `</td>`); !strings.Contains(cell, changeOwnerGone) {
+		t.Errorf("left-laptop: %s", cell)
+	}
+}
+
+// An admin sets who acts for a key: only a member of the team.
+func TestKeyOwnerSet(t *testing.T) {
+	f := newAppTeam(t)
+	f.g.mu.Lock()
+	f.g.keys = append(f.g.keys, gateway.Key{Name: "box-made", Grants: []string{"gitea:read"}})
+	f.g.mu.Unlock()
+	base := url.Values{"change_mode": {model.ChangeModeAdmin}, "change_approver_set": {model.ChangeApproversAny}}
+	bad := url.Values{"owner": {"424242"}}
+	for k, v := range base {
+		bad[k] = v
+	}
+	if res := keyChangeForm(f.admin, f, "box-made", bad); res.code != http.StatusBadRequest {
+		t.Fatalf("stranger: %d", res.code)
+	}
+	good := url.Values{"owner": {subjectOf(f.devID)}}
+	for k, v := range base {
+		good[k] = v
+	}
+	if res := keyChangeForm(f.admin, f, "box-made", good); res.code != http.StatusOK {
+		t.Fatalf("set: %d", res.code)
+	}
+	ps := f.g.keyPatches()
+	if len(ps) != 1 || ps[0].Patch.Owner == nil || *ps[0].Patch.Owner != subjectOf(f.devID) {
+		t.Fatalf("patches %+v", ps)
 	}
 }
 
@@ -64,7 +118,7 @@ func TestKeyChangeMode(t *testing.T) {
 	f.g.mu.Unlock()
 	page := f.admin.do("GET", "/installs/"+f.adminIn+"/keys", nil).Body.String()
 	cell := between(page, `data-key-changes="claude-laptop"`, `</td>`)
-	for _, want := range []string{changeModeWords[model.ChangeModeAdmin], "All apps", changeApproverSetWords[model.ChangeApproversAny], "Made by " + personName("boss@example.test"),
+	for _, want := range []string{changeModeWords[model.ChangeModeAdmin], "All apps", changeApproverSetWords[model.ChangeApproversAny], "Acts for " + personName("boss@example.test"),
 		`name="change_mode" value="request"`, `name="app" value="crm"`, `name="may_approve"`} {
 		if !strings.Contains(html.UnescapeString(cell), want) {
 			t.Errorf("the key's cell lacks %q", want)

@@ -16,6 +16,7 @@ package console
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -30,8 +31,12 @@ import (
 type keyChangeRow struct {
 	// Words: its mode, its apps and who approves, as the table says them.
 	ModeWords, AppsWords, ApproversWords string
-	// Owner is who made the key, "" when not known.
-	Owner string
+	// Owner is who acts for the key, in words: a member's name, or
+	// changeOwnerUnknown or changeOwnerGone. OwnerNote marks the last two.
+	Owner     string
+	OwnerNote bool
+	// Owners are the members an admin may set as the key's owner.
+	Owners []keyChoice
 	// The form: its choices with the current ones marked.
 	Modes, Sets []keyChoice
 	Apps        []keyChoice
@@ -39,6 +44,7 @@ type keyChangeRow struct {
 	// MayApproveLabel names the switch (changequeue_words.go).
 	MayApproveLabel string
 	Action          string
+	KeyName         string
 	// StepUp and StepUpHref ask for a recent sign-in before saving.
 	StepUp, StepUpHref string
 }
@@ -61,12 +67,21 @@ func (s *Server) keyChangeRowOf(r *http.Request, in *Install, k gateway.Key, app
 		set = model.ChangeApproversAny
 	}
 	row := &keyChangeRow{ModeWords: changeModeWords[mode], ApproversWords: changeApproverSetWords[set], MayApprove: k.MayApprove, MayApproveLabel: changeMayApproveLabel,
-		Action: "/installs/" + in.ID + "/keys/" + k.Name + "/changes", AppsWords: "All apps"}
+		Action: "/installs/" + in.ID + "/keys/" + k.Name + "/changes", KeyName: k.Name, AppsWords: "All apps"}
 	if len(k.ChangeApps) > 0 {
 		row.AppsWords = shorten(strings.Join(k.ChangeApps, ", "))
 	}
-	if m, ok := members[k.Owner]; ok {
+	switch m, ok := members[k.Owner]; {
+	case k.Owner == "":
+		row.Owner, row.OwnerNote = changeOwnerUnknown, true
+	case ok:
 		row.Owner = personName(m.Email)
+	default:
+		row.Owner, row.OwnerNote = changeOwnerGone, true
+	}
+	for _, sub := range slices.Sorted(maps.Keys(members)) {
+		m := members[sub]
+		row.Owners = append(row.Owners, keyChoice{Value: sub, Label: m.Email + " (" + string(m.Role) + ")", On: sub == k.Owner})
 	}
 	for _, v := range []string{model.ChangeModeAdmin, model.ChangeModeRequest} {
 		row.Modes = append(row.Modes, keyChoice{Value: v, Label: changeModeWords[v], On: v == mode})
@@ -118,9 +133,72 @@ func (s *Server) setKeyOwner(ctx context.Context, c *client.Client, in *Install,
 	}
 }
 
+// keyMakersPage is how many key_created rows keyMakers reads at a time.
+const keyMakersPage = 500
+
+// keyMakers maps each key name made through the console for workspace in
+// (any of the team's rows for the same server) to the account that made
+// it, the newest maker of a name first. It reads every key_created row of
+// those workspaces, whoever made it: a member who left the team made it
+// all the same, and their key then asks for approval (they are not in the
+// policy). It pages through the audit, so no row is too old.
+func (s *Store) keyMakers(teamID int64, in *Install) (map[string]int64, error) {
+	rows := []string{in.ID}
+	ins, err := s.ListInstalls(teamID)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range ins {
+		if o.ID != in.ID && o.InstallID != "" && o.InstallID == in.InstallID {
+			rows = append(rows, o.ID)
+		}
+	}
+	out := map[string]int64{}
+	for _, row := range rows {
+		prefix := "install " + row + " key "
+		before := int64(1) << 62
+		for {
+			rs, err := s.db.Query(`SELECT id, account_id, detail FROM audit WHERE action = 'key_created' AND substr(detail, 1, ?) = ? AND id < ?
+				ORDER BY id DESC LIMIT ?`, len(prefix), prefix, before, keyMakersPage)
+			if err != nil {
+				return nil, err
+			}
+			n := 0
+			for rs.Next() {
+				var (
+					id, acct int64
+					detail   string
+				)
+				if err := rs.Scan(&id, &acct, &detail); err != nil {
+					rs.Close()
+					return nil, err
+				}
+				n, before = n+1, id
+				if name := detail[len(prefix):]; name != "" {
+					if _, seen := out[name]; !seen {
+						out[name] = acct
+					}
+				}
+			}
+			if err := rs.Close(); err != nil {
+				return nil, err
+			}
+			if err := rs.Err(); err != nil {
+				return nil, err
+			}
+			if n < keyMakersPage {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 // backfillKeyOwners gives every live client key of in that has no owner
-// the member who made it, from the console's key_created audit. A server
-// older than the change queue is left alone.
+// the account that made it, from the console's key_created audit. A key
+// with no such row (made on the server, or before the audit) keeps no
+// owner: it is logged once, and the Keys page asks an admin to set who
+// acts for it. A server older than the change queue is left alone.
 func (s *Server) backfillKeyOwners(ctx context.Context, in *Install) {
 	c, ok := s.installClient(in)
 	if !ok {
@@ -132,19 +210,34 @@ func (s *Server) backfillKeyOwners(ctx context.Context, in *Install) {
 	if err != nil {
 		return
 	}
-	var makers map[string]Membership
+	var (
+		makers  map[string]int64
+		bundles []gateway.Bundle
+	)
 	for _, k := range keys {
-		if k.Owner != "" || !aiKey(k) || !keyNamePattern.MatchString(k.Name) {
+		if k.Owner != "" || !aiKey(k) || k.IsOperator() || !keyNamePattern.MatchString(k.Name) {
 			continue
 		}
 		if makers == nil {
-			makers = s.keyMembers(in.TeamID, in)
+			if makers, err = s.store.keyMakers(in.TeamID, in); err != nil {
+				s.log.ErrorContext(ctx, "the key makers could not be read from the audit", "install", in.ID, "err", err)
+				return
+			}
+			if bundles, err = c.ListBundles(ctx); err != nil {
+				return
+			}
 		}
-		m, ok := makers[k.Name]
-		if !ok {
+		if platformKeyNote(k, bundles) != "" {
 			continue
 		}
-		owner := subjectOf(m.AccountID)
+		acct, ok := makers[k.Name]
+		if !ok {
+			if s.ownerUnknown.first(in.ID + " " + k.Name) {
+				s.log.InfoContext(ctx, "a key has no owner and the console did not make it; an admin sets who acts for it on the Keys page", "install", in.ID, "key", k.Name)
+			}
+			continue
+		}
+		owner := subjectOf(acct)
 		if _, err := c.SetKeyChange(ctx, k.Name, gateway.KeyChangePatch{Owner: &owner}); err != nil {
 			// 404: a server older than the change queue, or a key revoked
 			// just now; either way there is nothing to record.
@@ -227,10 +320,18 @@ func (s *Server) keyChangeSubmit(w http.ResponseWriter, r *http.Request, in *Ins
 	}
 	may := f.Get("may_approve") == "on"
 	p := gateway.KeyChangePatch{ChangeMode: &mode, ChangeApps: &chosen, ChangeApproverSet: &set, MayApprove: &may}
+	// owner, when chosen, is who acts for the key: a member of this team.
+	if owner := f.Get("owner"); owner != "" {
+		if _, ok := s.membersByAccount(in.TeamID)[owner]; !ok {
+			again(http.StatusBadRequest, "Choose who acts for the key from the team's members.")
+			return
+		}
+		p.Owner = &owner
+	}
 	if _, err := c.SetKeyChange(ctx, name, p); err != nil {
 		switch client.StatusCode(err) {
 		case http.StatusNotFound:
-			again(http.StatusConflict, "This workspace's Hatchyard is older than the change queue. Upgrade it in its settings first.")
+			again(http.StatusConflict, "The workspace doesn't know this key, or runs a Hatchyard older than the change queue. Reload the page; if the key is still listed, upgrade the workspace in its settings.")
 		case http.StatusBadRequest:
 			again(http.StatusBadRequest, "The workspace refused it: "+shorten(gatewayWords(err)))
 		default:
