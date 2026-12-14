@@ -64,6 +64,9 @@ func connectorConfig(ctx context.Context, getenv func(string) string, createKey 
 		if err := os.MkdirAll(dataDir, 0o700); err != nil {
 			return cfg, fmt.Errorf("the connector's data directory %s could not be made: %w", dataDir, err)
 		}
+		if err := connector.CheckWritable(dataDir); err != nil {
+			return cfg, err
+		}
 		key, err := tunnel.LoadKey(keyFile, true)
 		if err != nil {
 			return cfg, err

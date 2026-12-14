@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -151,5 +152,34 @@ func TestConnectorWithoutJoinOrState(t *testing.T) {
 	_, err := connectorConfig(context.Background(), envMap(map[string]string{"HATCHYARD_DATA": dir}), false, nil)
 	if err == nil || !strings.Contains(err.Error(), "make a new connector in Hatchyard") || !strings.Contains(err.Error(), "remove the old connector") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// A data folder that can't be written stops the connector before its code
+// is sent.
+func TestConnectorJoinNeedsAWritableDataFolder(t *testing.T) {
+	g := newJoinGateway(t)
+	// A file where the folder should be.
+	notDir := filepath.Join(t.TempDir(), "data")
+	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connectorConfig(context.Background(), envMap(joinEnv(notDir)), false, g.client()); err == nil {
+		t.Fatal("joined without a data folder")
+	}
+	if g.calls.Load() != 0 {
+		t.Fatal("the code was sent")
+	}
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("folder permissions don't stop this user here")
+	}
+	ro := t.TempDir()
+	if err := os.Chmod(ro, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(ro, 0o700) })
+	_, err := connectorConfig(context.Background(), envMap(joinEnv(ro)), false, g.client())
+	if err == nil || !strings.Contains(err.Error(), "didn't use its join code") || g.calls.Load() != 0 {
+		t.Fatalf("%v (%d calls)", err, g.calls.Load())
 	}
 }

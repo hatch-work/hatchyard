@@ -138,6 +138,21 @@ func SaveState(dir string, s State) error {
 	return nil
 }
 
+// CheckWritable makes and removes a file in dir, so a volume the
+// connector can't write to stops it before its join code is spent.
+func CheckWritable(dir string) error {
+	f, err := os.CreateTemp(dir, ".write-check-*")
+	if err != nil {
+		return fmt.Errorf("the connector can't write to its data folder %s (%v), so it didn't use its join code. Give the connector's user write access to that volume and start it again", dir, err)
+	}
+	name := f.Name()
+	f.Close()
+	if err := os.Remove(name); err != nil {
+		return fmt.Errorf("the connector can't tidy its data folder %s (%v), so it didn't use its join code. Give the connector's user write access to that volume and start it again", dir, err)
+	}
+	return nil
+}
+
 // JoinRequest is what the connector sends.
 type JoinRequest struct {
 	Code       string `json:"code"`
