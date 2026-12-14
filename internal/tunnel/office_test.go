@@ -66,11 +66,12 @@ func TestOfficeShares(t *testing.T) {
 		n, tries int
 		share    time.Duration
 	}{
-		{0, false, 3, 3, OfficeAttemptTimeout},               // no deadline: each gets the most
-		{60 * time.Second, true, 2, 2, OfficeAttemptTimeout}, // plenty: capped
-		{14 * time.Second, true, 2, 2, 7 * time.Second},      // shared
-		{20 * time.Second, true, 5, 3, 20 * time.Second / 3}, // too many: fewer, never under the floor
-		{3 * time.Second, true, 4, 1, 3 * time.Second},       // too little for even one: try the best
+		{0, false, 3, 3, OfficeAttemptTimeout},                 // no deadline: each gets the most
+		{60 * time.Second, true, 2, 2, OfficeAttemptTimeout},   // plenty: capped
+		{14 * time.Second, true, 2, 2, 7 * time.Second},        // shared
+		{12*time.Second - 1, true, 2, 1, OfficeAttemptTimeout}, // a moment under two floors: one try
+		{20 * time.Second, true, 5, 3, 20 * time.Second / 3},   // too many: fewer, never under the floor
+		{3 * time.Second, true, 4, 1, 3 * time.Second},         // too little for even one: try the best
 		{0, true, 0, 0, 0},
 	}
 	for _, c := range cases {

@@ -341,12 +341,19 @@ func TestOfficeFailsOverPastAHungConnector(t *testing.T) {
 	// Connector 4 is tried first, and it hangs: it never answers.
 	never := make(chan struct{})
 	t.Cleanup(func() { close(never) })
-	hang := func(ctx context.Context, _, _ string) (net.Conn, error) { <-never; return nil, context.Canceled }
+	var hung atomic.Int64
+	hang := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		hung.Add(1)
+		<-never
+		return nil, context.Canceled
+	}
 	c4, _ := r.addConnector(t, netip.MustParseAddr("100.96.1.4"), []string{sys}, hang)
 	waitFor(t, "connector 4", 10*time.Second, func() bool { _, hs := c4.Status(); return !hs.IsZero() })
 
-	// The budget covers two tries; the hung connector may not spend it all.
-	budget := 2 * (tunnel.OfficeDialTimeout + tunnel.OfficeAttemptMargin)
+	// The budget covers two tries with room to spare: exactly two floors
+	// would round down to one try as soon as the clock moves, since the
+	// time left is read after the context is made.
+	budget := 2*(tunnel.OfficeDialTimeout+tunnel.OfficeAttemptMargin) + tunnel.OfficeAttemptMargin
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	start := time.Now()
@@ -356,6 +363,9 @@ func TestOfficeFailsOverPastAHungConnector(t *testing.T) {
 	}
 	if got, err := talk(t, c); err != nil || got != "echo: hello" {
 		t.Fatalf("%q %v", got, err)
+	}
+	if hung.Load() == 0 {
+		t.Fatal("the hung connector was never tried, so the test proved nothing")
 	}
 	if took := time.Since(start); took > budget {
 		t.Fatalf("took %v", took)
