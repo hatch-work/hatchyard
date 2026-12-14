@@ -213,7 +213,11 @@ func (s *Server) navFor(name string, p *page) navInfo {
 			short := s.shortIDs(p.Account.TeamID, ins)
 			n.StackShort = short[current]
 			for _, in := range ins {
-				n.Switch = append(n.Switch, switchLink{Name: in.Name, Short: short[in.ID], Href: "/installs/" + in.ID + sectionSubs[n.Section], Current: in.ID == current})
+				sub := sectionSubs[n.Section]
+				if n.Section == "network" && !s.store.networkOn(in.ID) {
+					sub = "" // its network is off: its overview, not a page saying so
+				}
+				n.Switch = append(n.Switch, switchLink{Name: in.Name, Short: short[in.ID], Href: "/installs/" + in.ID + sub, Current: in.ID == current})
 			}
 		}
 	}

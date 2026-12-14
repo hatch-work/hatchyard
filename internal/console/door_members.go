@@ -8,11 +8,15 @@ package console
 // server makes to its list as saved (client.RemoveAppMembers), and drops
 // the row once every server with a front door took it. A server that does
 // not answer keeps the row, tried again after 1 minute, then twice as
-// long each time up to 6 hours; after 7 days the sweep gives up with a
-// warning (the server's door still refuses anyone not on the team, so a
-// leftover entry opens nothing until they are invited back). So an invite
-// back starts with no app opened by an old list, and their grants for a
-// time are recorded ended.
+// long each time up to 6 hours; after 7 days the sweep gives up on the
+// apps' lists with a warning (the server's door still refuses anyone not
+// on the team, so a leftover entry opens nothing until they are invited
+// back). So an invite back starts with no app opened by an old list, and
+// their grants for a time are recorded ended. The VPN half never gives
+// up: a VPN device lets its holder in by itself, so the row stays while
+// any server of the team still has to revoke it. Every read of a server's
+// network revokes leftovers too (revokeLeavers), so a server that was away
+// for longer is caught when it is back.
 
 import (
 	"context"
@@ -121,8 +125,9 @@ func (s *Server) dropLeftMembers(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !s.dropFromTeamApps(ctx, d) {
-			if !d.SeenAt.IsZero() && s.now().Sub(d.SeenAt) >= memberDropGiveUp {
+		appsOK, vpnOK := s.dropFromTeamApps(ctx, d)
+		if !appsOK || !vpnOK {
+			if vpnOK && !d.SeenAt.IsZero() && s.now().Sub(d.SeenAt) >= memberDropGiveUp {
 				s.log.WarnContext(ctx, "a person who left a team could not be taken off its apps for 7 days; giving up (the servers' doors still refuse them)",
 					"team", d.TeamID, "account", d.AccountID)
 			} else {
@@ -139,38 +144,45 @@ func (s *Server) dropLeftMembers(ctx context.Context) {
 }
 
 // dropFromTeamApps takes d's person off every app of the team's servers
-// that lists them; false when a server did not answer or refused.
-func (s *Server) dropFromTeamApps(ctx context.Context, d memberDrop) bool {
+// that lists them (appsOK) and revokes their VPN devices on every server
+// (vpnOK); each is false when a server did not answer or refused. The two
+// are independent: one failing never skips the other.
+func (s *Server) dropFromTeamApps(ctx context.Context, d memberDrop) (appsOK, vpnOK bool) {
 	ins, err := s.store.ListInstalls(d.TeamID)
 	if err != nil {
 		s.log.ErrorContext(ctx, "a team's servers could not be read", "err", err)
-		return false
+		return false, false
 	}
-	ok := true
+	// Invited back: their devices since are theirs to keep.
+	back := false
+	if m, err := s.store.MembershipOf(d.AccountID); err == nil && m.TeamID == d.TeamID && !m.Expired(s.now()) {
+		back = true
+	}
+	appsOK, vpnOK = true, true
 	for i := range ins {
 		in := &ins[i]
 		c, opened := s.installClient(in)
+		if !opened {
+			s.log.WarnContext(ctx, "a server's key could not be opened to take a person who left the team off it; the sweep tries again", "install", in.ID)
+			appsOK, vpnOK = false, false
+			continue
+		}
 		// Their VPN devices on every server, front door or not (network.go):
 		// a private network turned off keeps its devices.
-		if !opened || !s.revokeMemberVPNs(ctx, c, d.AccountID) {
+		if !back && !s.revokeMemberVPNs(ctx, c, d.AccountID) {
 			s.log.WarnContext(ctx, "a person who left the team could not have their VPN devices revoked on a server yet; the sweep tries again", "install", in.ID)
-			ok = false
-			continue
+			vpnOK = false
 		}
 		// A server without a front door lets no one in by these lists.
 		if _, ready, err := s.store.doorReadyFor(in.ID); err != nil {
 			s.log.ErrorContext(ctx, "a server's front door could not be read", "err", err)
-			ok = false
-			continue
-		} else if !ready {
-			continue
-		}
-		if !s.dropFromServer(ctx, c, d.AccountID) {
+			appsOK = false
+		} else if ready && !s.dropFromServer(ctx, c, d.AccountID) {
 			s.log.WarnContext(ctx, "a person who left the team could not be taken off a server's apps yet; the sweep tries again", "install", in.ID)
-			ok = false
+			appsOK = false
 		}
 	}
-	return ok
+	return appsOK, vpnOK
 }
 
 // dropFromServer takes account off every app of c that lists it.

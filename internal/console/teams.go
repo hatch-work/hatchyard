@@ -133,6 +133,12 @@ func (s *Server) renderTeam(w http.ResponseWriter, r *http.Request, status int, 
 // renderTeamWith is renderTeam with the Changes section as changes, when
 // set: what an admin sent, drawn again with its refusal.
 func (s *Server) renderTeamWith(w http.ResponseWriter, r *http.Request, status int, errMsg, notice, link string, changes *teamChangesView) {
+	s.renderTeamPage(w, r, status, errMsg, notice, link, changes, nil)
+}
+
+// renderTeamPage is renderTeamWith with the Private network card asking to
+// confirm turning a server's network off, when offConfirm is set.
+func (s *Server) renderTeamPage(w http.ResponseWriter, r *http.Request, status int, errMsg, notice, link string, changes *teamChangesView, offConfirm *netOffConfirm) {
 	st := stateOf(r)
 	me := st.member
 	members, err := s.store.TeamMembers(me.TeamID)
@@ -165,7 +171,9 @@ func (s *Server) renderTeamWith(w http.ResponseWriter, r *http.Request, status i
 		if p.TeamSettings, err = s.teamSettingRows(me.TeamID); err != nil {
 			panic(err)
 		}
-		p.TeamNet = s.teamNetworkOf(r, me.TeamID)
+		if p.TeamNet = s.teamNetworkOf(r, me.TeamID); p.TeamNet != nil {
+			p.TeamNet.Confirm = offConfirm
+		}
 		if p.TeamChanges = changes; changes == nil {
 			if p.TeamChanges, err = s.teamChangesOf(r, me.TeamID); err != nil {
 				panic(err)

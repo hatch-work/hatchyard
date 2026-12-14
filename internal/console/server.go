@@ -491,6 +491,8 @@ type Server struct {
 	settingsUnoffered teamSettingsUnoffered
 	// netReads are each server's last private network read (network.go).
 	netReads netReads
+	// netOnces are the Private network create forms' used one-time values.
+	netOnces netOnce
 	// policyUnoffered are the servers that take no change policy yet
 	// (changequeue_policy.go).
 	policyUnoffered teamSettingsUnoffered

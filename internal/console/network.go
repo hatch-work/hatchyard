@@ -34,6 +34,7 @@ package console
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -87,6 +88,22 @@ const (
 	netUnreachText   = "The workspace could not be reached right now. Nothing was changed. Try again in a minute."
 	netNameMax       = 60
 	netDownloadName  = "hatchyard-vpn.conf"
+	netDefaultDevice = "My laptop"
+	netReadFailText  = "The workspace could not be reached right now. Try again in a minute."
+	netRowFailText   = "Could not be reached right now. Try again in a minute."
+	netListStaleText = "The list below could not be refreshed just now; reload the page in a minute to see it."
+	// The setup card alone names the app people install (owner, 12-14).
+	netAppPhone = "On a phone: scan this with the WireGuard app."
+	netAppFile  = "On a computer: download the file, then open it in the WireGuard app."
+	netAppFree  = "The WireGuard app is free, for phones and for computers."
+	// netDockerDesktop is the join card's line for Docker Desktop, with the
+	// connector's address setting (design §10 "Names and joining").
+	netDockerDesktop = "On Docker Desktop for Mac or Windows, put -p 443:443 -p 80:80 in place of --network host, and add -e HATCHYARD_LAN_ADDR= with the machine's address in your office. Ports 443 and 80 must be free on that machine."
+	netOnceUsedVPN   = "This VPN setup was already made. Revoke it below if you did not keep it."
+	netOnceUsedJoin  = "This connector was already added. Remove it below if you did not keep its join code."
+	netOnceStale     = "The form is out of date. Reload the page and try again. Nothing was changed."
+	netOffConfirmPre = "Turning it off leaves these apps reachable by nobody until it is on again: "
+	netOffConfirmAny = "Apps set to Only through your network become reachable by nobody until it is on again. Their list could not be read just now."
 	// reachPrivateValue is the Who can reach it form's value for the
 	// choice (client.AllowTunnel is the gateway's).
 	reachPrivateValue = "private"
@@ -124,14 +141,23 @@ func (s *Store) vpnOf(id string, account int64) (has, connected bool) {
 	return true, c == 1
 }
 
-// noteNetwork records n, read from install row id at at: whether it is
-// on, and whose VPN devices it has.
-func (s *Store) noteNetwork(id string, n client.Network, at time.Time) error {
+// noteNetwork records n, read at at, for install rows ids (every row of
+// one server): whether it is on, and whose VPN devices it has.
+func (s *Store) noteNetwork(ids []string, n client.Network, at time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	for _, id := range ids {
+		if err := noteNetworkIn(tx, id, n, at); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func noteNetworkIn(tx *sql.Tx, id string, n client.Network, at time.Time) error {
 	if _, err := tx.Exec(`INSERT INTO install_network (install_id, enabled, read_at) VALUES (?, ?, ?)
 		ON CONFLICT (install_id) DO UPDATE SET enabled = excluded.enabled, read_at = excluded.read_at`, id, boolInt(n.Enabled), ts(at)); err != nil {
 		return err
@@ -154,15 +180,24 @@ func (s *Store) noteNetwork(id string, n client.Network, at time.Time) error {
 			}
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // noteNetworkOn records only that the network is on or off for install
-// row id: what the console just set.
-func (s *Store) noteNetworkOn(id string, on bool, at time.Time) error {
-	_, err := s.db.Exec(`INSERT INTO install_network (install_id, enabled, read_at) VALUES (?, ?, ?)
-		ON CONFLICT (install_id) DO UPDATE SET enabled = excluded.enabled, read_at = excluded.read_at`, id, boolInt(on), ts(at))
-	return err
+// rows ids (every row of one server): what the console just set.
+func (s *Store) noteNetworkOn(ids []string, on bool, at time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		if _, err := tx.Exec(`INSERT INTO install_network (install_id, enabled, read_at) VALUES (?, ?, ?)
+			ON CONFLICT (install_id) DO UPDATE SET enabled = excluded.enabled, read_at = excluded.read_at`, id, boolInt(on), ts(at)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // --- reading a server's network ---
@@ -221,17 +256,98 @@ func (s *Server) readNetwork(ctx context.Context, in *Install, cached bool) (cli
 	defer cancel()
 	n, err := c.Network(ctx) // acting: member (a read: observers may too)
 	if err == nil {
-		if err := s.store.noteNetwork(in.ID, n, now); err != nil {
-			s.log.ErrorContext(ctx, "a server's private network state could not be recorded", "install", in.ID, "err", err)
-		}
-	} else if client.StatusCode(err) == http.StatusNotFound {
+		n = s.revokeLeavers(ctx, in, c, n)
+	}
+	switch {
+	case err == nil:
+		s.noteStack(ctx, in, func(ids []string) error { return s.store.noteNetwork(ids, n, now) })
+	case client.StatusCode(err) == http.StatusNotFound:
 		// A gateway without the routes has no network: off.
-		if err := s.store.noteNetwork(in.ID, client.Network{}, now); err != nil {
-			s.log.ErrorContext(ctx, "a server's private network state could not be recorded", "install", in.ID, "err", err)
-		}
+		s.noteStack(ctx, in, func(ids []string) error { return s.store.noteNetwork(ids, client.Network{}, now) })
 	}
 	s.netReads.put(in.ID, netRead{at: now, n: n, err: err})
 	return n, err
+}
+
+// noteStack records what put writes for every install row of in's team
+// that is the same server as in (stackIdentity, as dedupeStacks): two
+// members who each added the server see the same state.
+func (s *Server) noteStack(ctx context.Context, in *Install, put func(ids []string) error) {
+	ids := []string{in.ID}
+	if ins, err := s.store.ListInstalls(in.TeamID); err == nil {
+		me := s.stackIdentity(*in)
+		for _, o := range ins {
+			if o.ID != in.ID && s.stackIdentity(o) == me {
+				ids = append(ids, o.ID)
+			}
+		}
+	}
+	if err := put(ids); err != nil {
+		s.log.ErrorContext(ctx, "a server's private network state could not be recorded", "install", in.ID, "err", err)
+	}
+	for _, id := range ids[1:] {
+		s.netReads.drop(id)
+	}
+}
+
+// revokeLeavers revokes, as the console's own call, the VPN devices on
+// in of anyone no longer on its team (removed, or their access ended),
+// and returns n without those it revoked. The member drop sweep may have
+// given up on a server that was away; any read of it catches them.
+func (s *Server) revokeLeavers(ctx context.Context, in *Install, c *client.Client, n client.Network) client.Network {
+	if len(n.People) == 0 {
+		return n
+	}
+	ms, err := s.store.TeamMembers(in.TeamID)
+	if err != nil || len(ms) == 0 {
+		// Unknown, or a team with nobody: never revoke on a guess.
+		if err != nil {
+			s.log.ErrorContext(ctx, "the team's members could not be read to check its VPN devices", "err", err)
+		}
+		return n
+	}
+	current := map[string]bool{}
+	for _, m := range ms {
+		if !m.Expired(s.now()) {
+			current[subjectOf(m.AccountID)] = true
+		}
+	}
+	gone := map[string]bool{}
+	for _, d := range n.People {
+		if !current[d.Member] {
+			gone[d.Member] = true
+		}
+	}
+	for member := range gone {
+		if member == "" {
+			continue // the gateway names no owner: nothing to ask it
+		}
+		if err := c.RemoveMemberVPNs(ctx, member); err != nil && client.StatusCode(err) != http.StatusNotFound { // acting: operator
+			s.log.WarnContext(ctx, "the VPN devices of someone no longer on the team could not be revoked yet; the next read tries again", "install", in.ID, "err", err)
+			delete(gone, member)
+			continue
+		}
+		s.log.InfoContext(ctx, "revoked the VPN devices of someone no longer on the team", "install", in.ID, "member", member)
+	}
+	n.People = slices.DeleteFunc(slices.Clone(n.People), func(d client.Device) bool { return d.Member != "" && gone[d.Member] })
+	return n
+}
+
+// reconcileNetworks reads every server's network, which records its state
+// and revokes the VPN devices of people no longer on its team: the issuer
+// sweep's pass, so a server that was away is caught when it is back.
+func (s *Server) reconcileNetworks(ctx context.Context) {
+	ins, err := s.store.allInstalls()
+	if err != nil {
+		s.log.ErrorContext(ctx, "the servers could not be listed to check their private networks", "err", err)
+		return
+	}
+	for i := range ins {
+		if ctx.Err() != nil {
+			return
+		}
+		s.readNetwork(ctx, &ins[i], false)
+	}
 }
 
 // --- routes ---
@@ -271,8 +387,12 @@ type networkView struct {
 	Join  *netJoinShown
 	Setup *netSetupShown
 	// Words the page draws, from the constants above.
-	JoinLife, VPNName string
-	NameMax           int
+	JoinLife, VPNName                         string
+	DockerDesktop, AppPhone, AppFile, AppFree string
+	NameMax                                   int
+	// Once is the create forms' one-time value: a POST sent again with it
+	// makes nothing (netOnce).
+	Once string
 }
 
 // netDeviceRow is one connector or VPN device.
@@ -293,6 +413,65 @@ type netDeviceRow struct {
 // netTargetRow is one office system an app may reach.
 type netTargetRow struct {
 	Connector, ConnectorName, Target, Name string
+}
+
+// netShownOnce is what the answer to a create shows once, and the list as
+// the handler read it before the create (Prior), drawn if a re-read fails.
+type netShownOnce struct {
+	Join  *netJoinShown
+	Setup *netSetupShown
+	Prior client.Network
+}
+
+// netOnce remembers the create forms' one-time values for netOnceLife, so
+// a form sent twice (a reload, a double click) makes one device.
+type netOnce struct {
+	mu   sync.Mutex
+	seen map[string]time.Time
+}
+
+// netOnceLife is how long a used one-time value is remembered.
+const netOnceLife = 10 * time.Minute
+
+// take marks v used at now; false when it already was.
+func (o *netOnce) take(v string, now time.Time) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.seen == nil {
+		o.seen = map[string]time.Time{}
+	}
+	for k, at := range o.seen {
+		if now.Sub(at) >= netOnceLife {
+			delete(o.seen, k)
+		}
+	}
+	if _, used := o.seen[v]; used {
+		return false
+	}
+	o.seen[v] = now
+	return true
+}
+
+// give forgets v: its create failed, so the form may be sent again.
+func (o *netOnce) give(v string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.seen, v)
+}
+
+// takeOnce checks the form's one-time value and marks it used, or answers
+// why not: a missing one (a page from before this) or one already used.
+func (s *Server) takeOnce(w http.ResponseWriter, r *http.Request, in *Install, used string) (string, bool) {
+	v := r.PostForm.Get("once")
+	if len(v) < 32 || len(v) > 64 || strings.ContainsFunc(v, func(c rune) bool { return c <= ' ' || c > '~' }) {
+		s.renderNetwork(w, r, in, http.StatusBadRequest, netOnceStale, "", nil)
+		return "", false
+	}
+	if !s.netOnces.take(v, s.now()) {
+		s.renderNetwork(w, r, in, http.StatusConflict, used, "", nil)
+		return "", false
+	}
+	return v, true
 }
 
 // netJoinShown is a new connector's join, shown once.
@@ -318,8 +497,17 @@ func (s *Server) networkPage(w http.ResponseWriter, r *http.Request, in *Install
 
 // renderNetwork draws the page from a fresh read; shown carries a join or
 // a setup to show once.
-func (s *Server) renderNetwork(w http.ResponseWriter, r *http.Request, in *Install, status int, errMsg, notice string, shown *networkView) {
+func (s *Server) renderNetwork(w http.ResponseWriter, r *http.Request, in *Install, status int, errMsg, notice string, shown *netShownOnce) {
 	n, err := s.readNetwork(r.Context(), in, false)
+	if shown != nil && (err != nil || !n.Enabled) {
+		// The one moment a join or a setup can be shown: a failed or odd
+		// re-read never loses it. Draw the list as the handler read it.
+		n, err = shown.Prior, nil
+		n.Enabled = true
+		if notice == "" {
+			notice = netListStaleText
+		}
+	}
 	if err != nil {
 		s.networkReadProblem(w, err)
 		return
@@ -333,6 +521,11 @@ func (s *Server) renderNetwork(w http.ResponseWriter, r *http.Request, in *Insta
 	if shown != nil {
 		v.Join, v.Setup = shown.Join, shown.Setup
 	}
+	once, err := randomToken()
+	if err != nil {
+		panic(err)
+	}
+	v.Once = once
 	row := rowOf(*in)
 	s.render(w, status, "network", page{Title: netTitle, Account: st.account, CSRF: st.session.CSRF, Install: &row,
 		Net: v, Error: errMsg, Notice: notice, TeamAdmin: s.canAdmin(r)})
@@ -346,7 +539,7 @@ func (s *Server) networkReadProblem(w http.ResponseWriter, err error) {
 	case client.StatusCode(err) == http.StatusNotFound:
 		s.message(w, http.StatusNotFound, netTitle+" is not available", netOldText)
 	default:
-		s.message(w, http.StatusBadGateway, "The workspace could not be reached", "The workspace could not be reached right now. Try again in a minute.")
+		s.message(w, http.StatusBadGateway, "The workspace could not be reached", netReadFailText)
 	}
 }
 
@@ -357,7 +550,8 @@ func (s *Server) networkViewOf(r *http.Request, in *Install, n client.Network) *
 	me := subjectOf(st.account.ID)
 	now := s.now()
 	v := &networkView{Base: "/installs/" + in.ID + "/network", Admin: admin, Overlap: strings.TrimSpace(n.RangeOverlapWarning),
-		JoinLife: netJoinLife, NameMax: netNameMax, VPNName: "My laptop"}
+		JoinLife: netJoinLife, NameMax: netNameMax, VPNName: netDefaultDevice,
+		DockerDesktop: netDockerDesktop, AppPhone: netAppPhone, AppFile: netAppFile, AppFree: netAppFree}
 	q := r.URL.Query()
 	names := map[string]string{}
 	for _, d := range n.Connectors {
@@ -551,15 +745,19 @@ func (s *Server) networkSwitch(w http.ResponseWriter, r *http.Request, in *Insta
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
+	if !on && r.PostForm.Get("confirm") != "yes" {
+		if cf := s.netOffConfirmOf(ctx, in, c); cf != nil {
+			s.renderTeamPage(w, r, http.StatusOK, "", "", "", nil, cf)
+			return
+		}
+	}
 	if err := c.SetNetwork(ctx, on); err != nil { // acting: member
 		status, msg := netChangeProblem(err)
 		s.renderTeam(w, r, status, in.Name+": "+msg, "", "")
 		return
 	}
 	s.netReads.drop(in.ID)
-	if err := s.store.noteNetworkOn(in.ID, on, s.now()); err != nil {
-		panic(err)
-	}
+	s.noteStack(ctx, in, func(ids []string) error { return s.store.noteNetworkOn(ids, on, s.now()) })
 	s.audit(stateOf(r).account.ID, "network_switched", "stack "+in.InstallID+" "+onOff(on))
 	notice := netTitle + " is on for " + in.Name + ". Its tab is in the sidebar."
 	if !on {
@@ -576,7 +774,8 @@ func (s *Server) networkAddConnector(w http.ResponseWriter, r *http.Request, in 
 		s.netChangeRefused(w, "add a connector")
 		return
 	}
-	if _, ok := s.netEnabledFor(w, r, in); !ok {
+	prior, ok := s.netEnabledFor(w, r, in)
+	if !ok {
 		return
 	}
 	name, ok := deviceName(r.PostForm.Get("name"))
@@ -588,17 +787,23 @@ func (s *Server) networkAddConnector(w http.ResponseWriter, r *http.Request, in 
 	if !ok {
 		return
 	}
+	once, ok := s.takeOnce(w, r, in, netOnceUsedJoin)
+	if !ok {
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 	defer cancel()
 	j, err := c.AddConnector(ctx, name) // acting: member
 	if err != nil {
+		s.netOnces.give(once)
 		status, msg := netChangeProblem(err)
 		s.renderNetwork(w, r, in, status, msg, "", nil)
 		return
 	}
 	s.netReads.drop(in.ID)
 	s.audit(stateOf(r).account.ID, "network_connector_added", "stack "+in.InstallID+" connector "+j.ID)
-	s.renderNetwork(w, r, in, http.StatusCreated, "", "", &networkView{Join: &netJoinShown{Name: name, Code: j.JoinCode, DockerRun: j.DockerRun}})
+	prior.Connectors = append(slices.Clone(prior.Connectors), client.Device{ID: j.ID, Name: name, Kind: client.DeviceConnector})
+	s.renderNetwork(w, r, in, http.StatusCreated, "", "", &netShownOnce{Join: &netJoinShown{Name: name, Code: j.JoinCode, DockerRun: j.DockerRun}, Prior: prior})
 }
 
 // networkRemoveConnector is POST /installs/{id}/network/connectors/{dev}/remove,
@@ -637,15 +842,20 @@ func (s *Server) networkRemoveConnector(w http.ResponseWriter, r *http.Request, 
 // networkAddVPN is POST /installs/{id}/network/vpn: any member gets a VPN
 // setup for a device of their own, shown once.
 func (s *Server) networkAddVPN(w http.ResponseWriter, r *http.Request, in *Install) {
-	if _, ok := s.netEnabledFor(w, r, in); !ok {
+	prior, ok := s.netEnabledFor(w, r, in)
+	if !ok {
 		return
 	}
 	name, ok := deviceName(r.PostForm.Get("name"))
 	if !ok {
-		s.renderNetwork(w, r, in, http.StatusBadRequest, "Give the device a name of up to "+strconv.Itoa(netNameMax)+" characters, such as My laptop. Nothing was changed.", "", nil)
+		s.renderNetwork(w, r, in, http.StatusBadRequest, "Give the device a name of up to "+strconv.Itoa(netNameMax)+" characters, such as "+netDefaultDevice+". Nothing was changed.", "", nil)
 		return
 	}
 	c, ok := s.netClient(w, in)
+	if !ok {
+		return
+	}
+	once, ok := s.takeOnce(w, r, in, netOnceUsedVPN)
 	if !ok {
 		return
 	}
@@ -653,6 +863,7 @@ func (s *Server) networkAddVPN(w http.ResponseWriter, r *http.Request, in *Insta
 	defer cancel()
 	setup, err := c.AddVPN(ctx, name) // acting: member (the gateway takes the owner from acting)
 	if err != nil {
+		s.netOnces.give(once)
 		status, msg := netChangeProblem(err)
 		s.renderNetwork(w, r, in, status, msg, "", nil)
 		return
@@ -666,7 +877,8 @@ func (s *Server) networkAddVPN(w http.ResponseWriter, r *http.Request, in *Insta
 		return
 	}
 	s.audit(stateOf(r).account.ID, "network_vpn_created", "stack "+in.InstallID+" device "+setup.ID)
-	s.renderNetwork(w, r, in, http.StatusCreated, "", "", &networkView{Setup: shown})
+	prior.People = append(slices.Clone(prior.People), client.Device{ID: setup.ID, Name: name, Kind: client.DevicePerson, Member: subjectOf(stateOf(r).account.ID)})
+	s.renderNetwork(w, r, in, http.StatusCreated, "", "", &netShownOnce{Setup: shown, Prior: prior})
 }
 
 // vpnSetupShown is config as a QR code and a download, for name.
@@ -754,12 +966,44 @@ func (s *Server) networkNameOffice(w http.ResponseWriter, r *http.Request, in *I
 
 // --- Team settings: one switch per server ---
 
+// netOffConfirm is the Team card asking to confirm turning a server's
+// network off while some of its apps are reached only through it.
+type netOffConfirm struct {
+	ID, Name, Text string
+}
+
+// netOffConfirmOf is the confirmation turning in's network off needs, or
+// nil when no app is set to Only through your network. Apps that cannot
+// be listed are assumed to be, and the text says so.
+func (s *Server) netOffConfirmOf(ctx context.Context, in *Install, c *client.Client) *netOffConfirm {
+	apps, err := c.ListApps(ctx)
+	if err != nil {
+		if client.StatusCode(err) == http.StatusNotFound {
+			return nil // a server without apps
+		}
+		return &netOffConfirm{ID: in.ID, Name: in.Name, Text: netOffConfirmAny}
+	}
+	var names []string
+	for _, a := range apps {
+		if a.AllowMode == client.AllowTunnel && !appGone(a.State) {
+			names = append(names, a.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	slices.Sort(names)
+	return &netOffConfirm{ID: in.ID, Name: in.Name, Text: netOffConfirmPre + strings.Join(names, ", ") + "."}
+}
+
 // teamNetworkView is the Team page's Private network card, for team
 // admins: each of the team's servers with its switch.
 type teamNetworkView struct {
 	Rows []teamNetworkRow
 	// StepUp, when set, says a sign-in again is needed first.
 	StepUp, StepUpHref string
+	// Confirm asks to confirm turning one server's network off.
+	Confirm *netOffConfirm
 }
 
 // teamNetworkRow is one server on the card.
@@ -791,14 +1035,14 @@ func (s *Server) teamNetworkOf(r *http.Request, teamID int64) *teamNetworkView {
 		wg.Add(1)
 		go func(row *teamNetworkRow) {
 			defer wg.Done()
-			n, err := s.readNetwork(r.Context(), in, false)
+			n, err := s.readNetwork(r.Context(), in, true)
 			switch {
 			case err == nil:
 				row.Known, row.On = true, n.Enabled
 			case client.StatusCode(err) == http.StatusNotFound:
 				row.Note = netOldText
 			default:
-				row.Note = "Could not be reached right now. Try again in a minute."
+				row.Note = netRowFailText
 			}
 		}(&v.Rows[i])
 	}

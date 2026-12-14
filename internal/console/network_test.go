@@ -40,12 +40,25 @@ func netTeam(t *testing.T) *appTeam {
 func (f *appTeam) netPath() string { return "/installs/" + f.adminIn + "/network" }
 
 // netPost posts form to the network page's path+sub as b, with b's CSRF
-// token from page.
+// token from page, and a create form's one-time value from page when form
+// has none.
 func netPost(b *browser, page, sub string, form url.Values) (int, string) {
 	b.e.t.Helper()
 	form.Set("csrf", b.csrf(page))
+	if !form.Has("once") && (strings.HasSuffix(sub, "/connectors") || strings.HasSuffix(sub, "/vpn")) {
+		form.Set("once", onceOf(b.do("GET", page, nil).Body.String()))
+	}
 	rec := b.do("POST", sub, form)
 	return rec.Code, rec.Body.String()
+}
+
+// onceOf is the first create form's one-time value on page.
+func onceOf(page string) string {
+	m := regexp.MustCompile(`name="once" value="([^"]+)"`).FindStringSubmatch(page)
+	if m == nil {
+		return ""
+	}
+	return m[1]
 }
 
 // netFlat is text with each run of spaces as one.
@@ -517,10 +530,19 @@ func TestNetworkBadgeAndReachChoice(t *testing.T) {
 	if card := reachCard(t, f.admin.do("GET", path, nil).Body.String()); !strings.Contains(card, `value="`+reachPrivateValue+`" checked`) {
 		t.Errorf("not shown as chosen: %s", card)
 	}
-	// Off: neither shows for an app that is not private.
-	code, _ := netPost(f.admin, "/team", "/installs/"+f.adminIn+"/network/switch", url.Values{"enabled": {"off"}})
-	if code != http.StatusOK {
-		t.Fatal(code)
+	// Off: it asks first, naming the apps nobody can reach then, and
+	// changes nothing until confirmed.
+	code, body := netPost(f.admin, "/team", "/installs/"+f.adminIn+"/network/switch", url.Values{"enabled": {"off"}})
+	q := netFlat(html.UnescapeString(visibleText(between(body, `id="net-off-q"`, "</div></div>"))))
+	if code != http.StatusOK || !strings.Contains(q, netOffConfirmPre+"crm, wiki.") || !strings.Contains(body, `name="confirm" value="yes"`) {
+		t.Fatalf("off asks: %d %q", code, q)
+	}
+	if !f.g.netNow().Enabled || slices.Contains(changesOnly(f.g.netCalls()), `PUT /api/network {"enabled":false}`) {
+		t.Fatal("turned off before it was confirmed")
+	}
+	code, body = netPost(f.admin, "/team", "/installs/"+f.adminIn+"/network/switch", url.Values{"enabled": {"off"}, "confirm": {"yes"}})
+	if code != http.StatusOK || f.g.netNow().Enabled || !strings.Contains(body, "Private network is off for Boss box") {
+		t.Fatalf("confirmed off: %d %v", code, f.g.netNow().Enabled)
 	}
 	other, otherPath := controlApp(t, f, "uptime-kuma", "blog", "running")
 	f.g.changeApp(other, func(a *gateway.App) { a.AllowMode, a.AllowFrom = gateway.AllowAnyone, []gateway.AllowEntry{} })
@@ -587,6 +609,10 @@ func TestNetworkCustomerWords(t *testing.T) {
 		text := html.UnescapeString(visibleText(p))
 		// The docker run line is the server's own words, to paste.
 		text = strings.ReplaceAll(text, "docker run -d --network host -e HATCHYARD_JOIN="+fakeJoinCode+" ghcr.io/example/connector", "")
+		// The VPN setup card alone names the app to install (owner, 12-14).
+		for _, w := range []string{netAppPhone, netAppFile, netAppFree} {
+			text = strings.ReplaceAll(text, w, "")
+		}
 		if m := banned.FindAllString(text, -1); len(m) > 0 {
 			t.Errorf("page %d says %v", i, m)
 		}
@@ -662,5 +688,276 @@ func TestNetworkReachChoiceWithDoor(t *testing.T) {
 	}
 	if got := f.g.allowChanges(); !slices.Equal(got, []string{client.AllowTunnel + " ", gateway.AllowAnyone + " "}) {
 		t.Errorf("sent %v", got)
+	}
+}
+
+// A made device's one-time setup or join code is shown even when the
+// re-read after it fails or says off: the list is drawn as read before.
+func TestNetworkShownOnceSurvivesReread(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after func(n *fakeNetRoutes)
+	}{
+		{"the re-read fails", func(n *fakeNetRoutes) { n.readFail = http.StatusBadGateway }},
+		{"the re-read says off", func(n *fakeNetRoutes) { n.n.Enabled = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := netTeam(t)
+			turnOn(t, f)
+			f.g.mu.Lock()
+			f.g.net.onCreate = tc.after
+			f.g.mu.Unlock()
+			code, body := netPost(f.dev, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"Work phone"}})
+			if code != http.StatusCreated || !strings.Contains(body, `id="h-setup"`) || !strings.Contains(body, "data:application/octet-stream;base64,") {
+				t.Fatalf("setup: %d %s", code, netFlat(visibleText(body)))
+			}
+			text := netFlat(html.UnescapeString(visibleText(body)))
+			if !strings.Contains(text, "Work phone") || !strings.Contains(text, "Dev phone") || !strings.Contains(text, netListStaleText) {
+				t.Errorf("the list as read before, with the new device: %s", text)
+			}
+
+			f.g.mu.Lock()
+			f.g.net.readFail, f.g.net.n.Enabled = 0, true
+			f.g.mu.Unlock()
+			f.e.srv.netReads.drop(f.adminIn)
+			code, body = netPost(f.admin, f.netPath(), f.netPath()+"/connectors", url.Values{"name": {"Branch"}})
+			if code != http.StatusCreated || !strings.Contains(body, fakeJoinCode) || !strings.Contains(netFlat(visibleText(body)), "Branch") {
+				t.Fatalf("join: %d %s", code, netFlat(visibleText(body)))
+			}
+		})
+	}
+}
+
+// A create form's one-time value makes one device however often the form
+// is sent; one missing is refused; a failed create gives it back. The
+// answer is never kept by a cache, and the page's script takes the secret
+// off when the page is left.
+func TestNetworkCreateOnce(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	page := f.dev.do("GET", f.netPath(), nil).Body.String()
+	once := onceOf(page)
+	if len(once) < 32 || !strings.Contains(page, "data-submit-once") {
+		t.Fatalf("the form's one-time value %q", once)
+	}
+	if again := onceOf(f.dev.do("GET", f.netPath(), nil).Body.String()); again == once {
+		t.Error("the same one-time value twice")
+	}
+	f.e.srv.netReads.drop(f.adminIn)
+	people := func() int { return len(f.g.netNow().People) }
+	before := people()
+	form := url.Values{"name": {"Phone"}, "once": {once}}
+	rec := f.dev.do("POST", f.netPath()+"/vpn", url.Values{"csrf": {f.dev.csrf(f.netPath())}, "name": form["name"], "once": form["once"]})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("first: %d", rec.Code)
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Errorf("the setup answer's Cache-Control %q", cc)
+	}
+	if !strings.Contains(rec.Body.String(), `aria-labelledby="h-setup" data-once`) {
+		t.Error("the setup is not marked to be taken off the page")
+	}
+	code, body := netPost(f.dev, f.netPath(), f.netPath()+"/vpn", form)
+	if code != http.StatusConflict || !strings.Contains(html.UnescapeString(body), netOnceUsedVPN) || strings.Contains(body, "FAKE-PRIVATE-KEY") {
+		t.Errorf("sent again: %d", code)
+	}
+	if people() != before+1 {
+		t.Errorf("devices made: %d", people()-before)
+	}
+	code, _ = netPost(f.dev, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"Phone"}, "once": {""}})
+	if code != http.StatusBadRequest || people() != before+1 {
+		t.Errorf("no one-time value: %d", code)
+	}
+	// Refused by the server: the same form may be sent again.
+	once = onceOf(f.admin.do("GET", f.netPath(), nil).Body.String())
+	f.g.mu.Lock()
+	f.g.net.refuse = "Not now."
+	f.g.mu.Unlock()
+	if code, _ := netPost(f.admin, f.netPath(), f.netPath()+"/connectors", url.Values{"name": {"Branch"}, "once": {once}}); code != http.StatusForbidden {
+		t.Fatalf("refused: %d", code)
+	}
+	f.g.mu.Lock()
+	f.g.net.refuse = ""
+	f.g.mu.Unlock()
+	rec = f.admin.do("POST", f.netPath()+"/connectors", url.Values{"csrf": {f.admin.csrf(f.netPath())}, "name": {"Branch"}, "once": {once}})
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Header().Get("Cache-Control"), "no-store") {
+		t.Errorf("again after a refusal: %d %q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	if code, body := netPost(f.admin, f.netPath(), f.netPath()+"/connectors", url.Values{"name": {"Branch"}, "once": {once}}); code != http.StatusConflict || !strings.Contains(html.UnescapeString(body), netOnceUsedJoin) {
+		t.Errorf("join sent again: %d", code)
+	}
+	js, _ := scriptFS.ReadFile("static/console.js")
+	for _, want := range []string{`"pagehide"`, "[data-once]", "data-submit-once", ".disabled = true"} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("console.js lacks %s", want)
+		}
+	}
+}
+
+// leaverDevices removes the developer from the team behind the console's
+// back (no revoke on removal) and forgets the sweep's row, as if it gave
+// up: only a read of the network can catch their device now.
+func leaverDevices(t *testing.T, f *appTeam) {
+	t.Helper()
+	if _, err := f.e.store.RemoveMember(teamOf(t, f.e, f.adminID), f.devID, f.e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.e.store.db.Exec(`DELETE FROM door_member_drops`); err != nil {
+		t.Fatal(err)
+	}
+	f.e.srv.netReads.drop(f.adminIn)
+}
+
+// Every network read the console makes (the tab, the Team page, the
+// sweep) revokes the VPN devices of anyone no longer on the team.
+func TestNetworkReadRevokesLeavers(t *testing.T) {
+	var want string
+	for _, tc := range []struct {
+		name string
+		read func(f *appTeam) string
+	}{
+		{"the tab", func(f *appTeam) string { return f.admin.do("GET", f.netPath(), nil).Body.String() }},
+		{"the Team page", func(f *appTeam) string { return f.admin.do("GET", "/team", nil).Body.String() }},
+		{"the sweep", func(f *appTeam) string { f.e.srv.SweepIssuers(t.Context()); return "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := netTeam(t)
+			turnOn(t, f)
+			want = "DELETE /api/network/people?member=" + subjectOf(f.devID)
+			leaverDevices(t, f)
+			body := tc.read(f)
+			if !slices.Contains(f.g.netCalls(), want) {
+				t.Fatalf("not revoked: %v", changesOnly(f.g.netCalls()))
+			}
+			if slices.ContainsFunc(f.g.netNow().People, func(d client.Device) bool { return d.Member == subjectOf(f.devID) }) {
+				t.Error("their device is left")
+			}
+			if strings.Contains(body, "Dev phone") {
+				t.Error("the revoked device is still listed")
+			}
+			if !slices.ContainsFunc(f.g.netNow().People, func(d client.Device) bool { return d.Member == subjectOf(f.adminID) }) {
+				t.Error("a member's device was revoked")
+			}
+			if !strings.Contains(f.e.log.String(), "revoked the VPN devices of someone no longer on the team") {
+				t.Error("not logged")
+			}
+		})
+	}
+}
+
+// A server away for more than 7 days still has a leaver's VPN devices
+// revoked when it is back: the VPN half of the sweep never gives up.
+func TestNetworkLeaverRevokedAfterServerAway(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	if _, err := f.e.store.RemoveMember(teamOf(t, f.e, f.adminID), f.devID, f.e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.g.mu.Lock()
+	f.g.down = http.StatusBadGateway
+	f.g.mu.Unlock()
+	for i := 0; i < 40; i++ { // 10 days
+		f.e.srv.SweepIssuers(t.Context())
+		f.e.clock.Advance(6 * time.Hour)
+	}
+	if drops, _ := f.e.store.memberDrops(time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), 10); len(drops) != 1 {
+		t.Fatalf("gave up on the VPN half: %+v", drops)
+	}
+	f.g.mu.Lock()
+	f.g.down = 0
+	f.g.mu.Unlock()
+	f.e.clock.Advance(memberDropMaxWait)
+	f.e.srv.SweepIssuers(t.Context())
+	if slices.ContainsFunc(f.g.netNow().People, func(d client.Device) bool { return d.Member == subjectOf(f.devID) }) {
+		t.Fatal("their device lives on")
+	}
+	if drops, _ := f.e.store.memberDrops(time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), 10); len(drops) != 0 {
+		t.Fatalf("drops left %+v", drops)
+	}
+}
+
+// A refused VPN revoke does not keep a leaver on a server's app lists, and
+// a refused app list change does not skip the VPN revoke. Until the VPN
+// half is done the row stays, past 7 days.
+func TestMemberDropHalvesIndependent(t *testing.T) {
+	f := newAccessFix(t)
+	f.g.changeApp(f.appID, func(a *gateway.App) { a.Members = []int64{f.devID} })
+	f.g.setNet(client.Network{Enabled: true, People: []client.Device{{ID: "vpn-dev", Name: "Dev phone", Kind: client.DevicePerson, Member: subjectOf(f.devID)}}})
+	f.g.mu.Lock()
+	f.g.net.refuseMemberDrop = true
+	f.g.mu.Unlock()
+	if _, err := f.e.store.RemoveMember(f.team, f.devID, f.e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.e.srv.dropLeftMembers(t.Context())
+	if s := f.accessSets(); len(s) == 0 || s[len(s)-1] != "remove="+itoa(f.devID) {
+		t.Fatalf("still on the app's list: %v", s)
+	}
+	for i := 0; i < 40; i++ {
+		f.e.clock.Advance(6 * time.Hour)
+		f.e.srv.dropLeftMembers(t.Context())
+	}
+	if drops, _ := f.e.store.memberDrops(time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), 10); len(drops) != 1 {
+		t.Fatalf("gave up with the VPN revoke refused: %+v", drops)
+	}
+	// The other way: the app lists refuse, the VPN revoke still runs.
+	f.g.mu.Lock()
+	f.g.net.refuseMemberDrop = false
+	f.g.allowRefuse = "never"
+	f.g.mu.Unlock()
+	f.e.clock.Advance(memberDropMaxWait)
+	f.e.srv.dropLeftMembers(t.Context())
+	if slices.ContainsFunc(f.g.netNow().People, func(d client.Device) bool { return d.Member == subjectOf(f.devID) }) {
+		t.Fatal("a refused app list skipped the VPN revoke")
+	}
+}
+
+// Two members who each added the same server see the same network state,
+// whichever row it was read or switched through.
+func TestNetworkStateSharedBySameServerRows(t *testing.T) {
+	f := netTeam(t)
+	row2 := seedLegacyInstall(t, f.e, teamOf(t, f.e, f.adminID), f.devID, "Boss box again", f.g)
+	turnOn(t, f)
+	for _, id := range []string{f.adminIn, row2} {
+		if !f.e.store.networkOn(id) {
+			t.Errorf("row %s is not on", id)
+		}
+	}
+	body := f.dev.do("GET", "/installs/"+row2, nil).Body.String()
+	if !strings.Contains(body, `href="/installs/`+row2+`/network"`) || !strings.Contains(body, "data-vpn") {
+		t.Error("the developer's own row shows no network")
+	}
+	var me struct{ On bool }
+	json.Unmarshal(f.dev.do("GET", "/installs/"+row2+"/network/me", nil).Body.Bytes(), &me)
+	if !me.On {
+		t.Error("the indicator through the second row is off")
+	}
+	if has, _ := f.e.store.vpnOf(row2, f.devID); !has {
+		t.Error("the developer's device is not seen through their row")
+	}
+	code, _ := netPost(f.admin, "/team", "/installs/"+f.adminIn+"/network/switch", url.Values{"enabled": {"off"}, "confirm": {"yes"}})
+	if code != http.StatusOK {
+		t.Fatal(code)
+	}
+	for _, id := range []string{f.adminIn, row2} {
+		if f.e.store.networkOn(id) {
+			t.Errorf("row %s is still on", id)
+		}
+	}
+}
+
+// The workspace switcher on the network page opens another workspace's
+// overview where its network is off, never a page saying it is off.
+func TestNetworkSwitcherSkipsOff(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	g2 := newFakeGateway(t, gwKeyB, strings.Repeat("e", 32))
+	other := f.admin.mustAddInstall("Second box", g2.URL(), gwKeyB)
+	body := f.admin.do("GET", f.netPath(), nil).Body.String()
+	if !strings.Contains(body, `href="/installs/`+other+`"`) || strings.Contains(body, `href="/installs/`+other+`/network"`) {
+		t.Error("the switcher leads to the off network page")
+	}
+	if !strings.Contains(body, `href="/installs/`+f.adminIn+`/network"`) {
+		t.Error("the switcher left out this workspace's network page")
 	}
 }

@@ -306,6 +306,9 @@ func (s *Server) SweepIssuers(ctx context.Context) {
 		}
 		// People who left a team come off its private apps (door_members.go).
 		s.dropLeftMembers(ctx)
+		// Every server's private network is read: its state for the
+		// sidebar, and leftover VPN devices revoked (network.go).
+		s.reconcileNetworks(ctx)
 		// Every server gets its team's settings again (teamsettings.go),
 		// and its change policy (changequeue_policy.go).
 		s.syncTeamSettings(ctx)

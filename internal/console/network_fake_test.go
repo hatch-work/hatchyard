@@ -29,6 +29,12 @@ type fakeNetRoutes struct {
 	refuse string
 	// seq numbers new devices.
 	seq int
+	// readFail, when set, answers GET /api/network with this status.
+	readFail int
+	// onCreate, when set, runs after a connector or a VPN device is made.
+	onCreate func(n *fakeNetRoutes)
+	// refuseMemberDrop refuses DELETE /api/network/people?member= with 403.
+	refuseMemberDrop bool
 }
 
 // netCalls is a copy of the network calls the fake got.
@@ -91,7 +97,16 @@ func (g *fakeGateway) netRoutes(mux *http.ServeMux, authed func(http.HandlerFunc
 		json.Unmarshal(body, &in)
 		return in.Name
 	}
+	created := func() {
+		if g.net.onCreate != nil {
+			g.net.onCreate(&g.net)
+		}
+	}
 	route("GET /api/network", false, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		if g.net.readFail != 0 {
+			writeJSON(w, g.net.readFail, map[string]string{"error": "The network could not be read."})
+			return
+		}
 		n := g.net.n
 		if n.Connectors == nil {
 			n.Connectors = []client.Device{}
@@ -119,6 +134,7 @@ func (g *fakeGateway) netRoutes(mux *http.ServeMux, authed func(http.HandlerFunc
 		g.net.seq++
 		id := "conn" + strconv.Itoa(g.net.seq)
 		g.net.n.Connectors = append(g.net.n.Connectors, client.Device{ID: id, Name: name(body), Kind: client.DeviceConnector, CreatedAt: time.Now()})
+		created()
 		writeJSON(w, http.StatusCreated, client.ConnectorJoin{ID: id, JoinCode: fakeJoinCode, ExpiresAt: time.Now().Add(time.Hour),
 			DockerRun: "docker run -d --network host -e HATCHYARD_JOIN=" + fakeJoinCode + " ghcr.io/example/connector"})
 	})
@@ -141,6 +157,7 @@ func (g *fakeGateway) netRoutes(mux *http.ServeMux, authed func(http.HandlerFunc
 		g.net.seq++
 		id := "vpn" + strconv.Itoa(g.net.seq)
 		g.net.n.People = append(g.net.n.People, client.Device{ID: id, Name: name(body), Kind: client.DevicePerson, Member: g.net.who, CreatedAt: time.Now()})
+		created()
 		writeJSON(w, http.StatusCreated, client.VPNSetup{ID: id, Config: fakeVPNConfig})
 	})
 	route("DELETE /api/network/people/{id}", true, func(w http.ResponseWriter, r *http.Request, _ []byte) {
@@ -154,6 +171,10 @@ func (g *fakeGateway) netRoutes(mux *http.ServeMux, authed func(http.HandlerFunc
 	})
 	route("DELETE /api/network/people", true, func(w http.ResponseWriter, r *http.Request, _ []byte) {
 		member := r.URL.Query().Get("member")
+		if g.net.refuseMemberDrop {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Not allowed."})
+			return
+		}
 		if member == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Say whose devices."})
 			return

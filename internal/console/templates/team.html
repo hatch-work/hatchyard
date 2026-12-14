@@ -49,9 +49,11 @@
     {{end}}<button type="submit" class="secondary">Save team settings</button>
   </form>
 </section>
-{{with .TeamNet}}<section class="card" aria-labelledby="h-team-network">
+{{with .TeamNet}}<section class="card net" aria-labelledby="h-team-network">
   <div class="card-head"><div><h2 id="h-team-network">Private network</h2><p class="card-sub">Lets your offices, through a connector, and your people's devices, through a VPN, reach the apps you keep private. Off by default; while it is off, no device gets in, and turning it off removes none.</p></div></div>
   {{if .StepUp}}<p class="callout callout-warn">{{.StepUp}} <a href="{{.StepUpHref}}">Sign in again</a></p>{{end}}
+  {{with .Confirm}}<div class="stopq" role="group" aria-labelledby="net-off-q"><p id="net-off-q"><strong>Turn off the private network on {{.Name}}?</strong> {{.Text}}</p>
+    <div class="btns"><form method="post" action="/installs/{{.ID}}/network/switch"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="enabled" value="off"><input type="hidden" name="confirm" value="yes"><button type="submit" class="btn btn-danger btn-sm">Turn it off</button></form><a class="btn btn-secondary btn-sm" href="/team">Cancel</a></div></div>{{end}}
   <div class="table-wrap"><table>
     <tr><th>Workspace</th><th>Private network</th><th></th></tr>
     {{range .Rows}}<tr data-network="{{.ID}}"><td><strong>{{.Name}}</strong>{{with .Short}} <span class="short-id">{{.}}</span>{{end}}</td>

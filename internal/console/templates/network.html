@@ -1,8 +1,9 @@
 {{/* The Private network page (network.go): connectors, people's VPN devices and the office systems apps reach. A
-join code and a VPN setup are drawn only in the answer to the POST that made them, never again. */}}
+join code and a VPN setup are drawn only in the answer to the POST that made them, never again; data-once has console.js
+take them off the page when it is left, so Back cannot bring them up from the browser's memory. */}}
 {{define "content"}}{{$n := .Net}}<div class="net">
 <p class="lead">Your offices and your people's devices reach the apps you keep private on {{.Install.Name}} through it. A connector joins an office network; a VPN setup joins one person's laptop or phone.</p>
-{{with $n.Join}}<section class="card" aria-labelledby="h-join">
+{{with $n.Join}}<section class="card" aria-labelledby="h-join" data-once>
   <p class="callout callout-warn"><strong>Copy it now; it is not shown again.</strong> The join code works once and expires in {{$n.JoinLife}}.</p>
   <h2 id="h-join">Set up {{.Name}}</h2>
   <div class="code">
@@ -13,16 +14,17 @@ join code and a VPN setup are drawn only in the answer to the POST that made the
     <div class="code-label">Run this on a machine in your office that stays on <button type="button" class="btn btn-ghost btn-sm" data-copy="{{.DockerRun}}" aria-label="Copy the docker run line">Copy</button></div>
     <pre class="secret">{{.DockerRun}}</pre>
   </div>
-  <p class="hint">On Docker Desktop for Mac or Windows, put -p 443:443 -p 80:80 in place of --network host, and add -e HATCHYARD_LAN_ADDR= with the machine's address in your office. Ports 443 and 80 must be free on that machine.</p>
+  <p class="hint">{{$n.DockerDesktop}}</p>
 </section>
-{{end}}{{with $n.Setup}}<section class="card" aria-labelledby="h-setup">
+{{end}}{{with $n.Setup}}<section class="card" aria-labelledby="h-setup" data-once>
   <p class="callout callout-warn"><strong>Save it now; it is not shown again.</strong> It holds this device's key: keep it to yourself. Lost it? Revoke {{.Name}} below and get a new one.</p>
   <h2 id="h-setup">VPN setup for {{.Name}}</h2>
   <div class="vpn-setup">
-    <figure class="qr-box">{{.QR}}<figcaption>On a phone: scan this with your VPN app.</figcaption></figure>
+    <figure class="qr-box">{{.QR}}<figcaption>{{$n.AppPhone}}</figcaption></figure>
     <div>
-      <p>On a computer: download the file, then open it with your VPN app.</p>
+      <p>{{$n.AppFile}}</p>
       <p><a class="btn" href="{{.Download}}" download="{{.File}}">Download {{.File}}</a></p>
+      <p class="hint">{{$n.AppFree}}</p>
     </div>
   </div>
 </section>
@@ -40,8 +42,9 @@ join code and a VPN setup are drawn only in the answer to the POST that made the
       {{else}}<a class="btn btn-danger-ghost btn-sm" href="{{$n.Base}}?remove={{.ID}}">Remove</a>{{end}}</td>{{end}}</tr>
     {{end}}
   </table></div>{{else}}<div class="empty"><p>No connector yet.</p></div>{{end}}
-  {{if $n.Admin}}<form method="post" action="{{$n.Base}}/connectors" class="form" autocomplete="off">
+  {{if $n.Admin}}<form method="post" action="{{$n.Base}}/connectors" class="form" autocomplete="off" data-submit-once>
     <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="once" value="{{$n.Once}}">
     <div class="field">
       <label for="conn-name">Name</label>
       <input id="conn-name" name="name" type="text" maxlength="{{$n.NameMax}}" required placeholder="Head office">
@@ -61,8 +64,9 @@ join code and a VPN setup are drawn only in the answer to the POST that made the
       {{else}}<a class="btn btn-danger-ghost btn-sm" href="{{$n.Base}}?revoke={{.ID}}">Revoke</a>{{end}}{{end}}</td></tr>
     {{end}}
   </table></div>{{else}}<div class="empty"><p>{{if $n.Admin}}Nobody has a VPN setup yet.{{else}}You have no VPN setup yet.{{end}}</p></div>{{end}}
-  <form method="post" action="{{$n.Base}}/vpn" class="form" autocomplete="off">
+  <form method="post" action="{{$n.Base}}/vpn" class="form" autocomplete="off" data-submit-once>
     <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="once" value="{{$n.Once}}">
     <div class="field">
       <label for="vpn-name">This device's name</label>
       <input id="vpn-name" name="name" type="text" maxlength="{{$n.NameMax}}" required value="{{$n.VPNName}}">

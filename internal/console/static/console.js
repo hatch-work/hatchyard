@@ -40,6 +40,11 @@
 // ms, while the tab is shown, it asks its address for the viewer's own
 // VPN state and shows data-vpn-on or data-vpn-off with its dot, with no
 // page reload. With no device, or the network off, it hides.
+// [data-once] sections hold a secret shown once (a join code, a VPN setup):
+// they are taken off the page when it is left (pagehide), so Back cannot
+// bring them up again from the browser's memory. A [data-submit-once]
+// form's buttons are turned off once it is sent, so a double click sends
+// it once.
 (function () {
   "use strict";
 
@@ -863,5 +868,35 @@
     if (!document.hidden) {
       poll();
     }
+  });
+})();
+
+(function () {
+  "use strict";
+
+  window.addEventListener("pagehide", function () {
+    var once = document.querySelectorAll("[data-once]");
+    for (var i = 0; i < once.length; i++) {
+      once[i].parentNode.removeChild(once[i]);
+    }
+  });
+
+  document.addEventListener("submit", function (e) {
+    var f = e.target;
+    if (!f || !f.hasAttribute || !f.hasAttribute("data-submit-once")) {
+      return;
+    }
+    if (f.getAttribute("data-sent") === "1") {
+      e.preventDefault();
+      return;
+    }
+    f.setAttribute("data-sent", "1");
+    // After this event, so the button's own name and value are still sent.
+    setTimeout(function () {
+      var bs = f.querySelectorAll("button[type=submit], button:not([type])");
+      for (var i = 0; i < bs.length; i++) {
+        bs[i].disabled = true;
+      }
+    }, 0);
   });
 })();
