@@ -81,32 +81,36 @@ func TestBlockSecretWaitsForItsChange(t *testing.T) {
 	}
 }
 
-// The gateway's own push for a person (the env wire's commit) is said
-// before it is made: its webhook opens the change as that person, never
-// as an unknown pusher. Another account's push, or one after the
-// expectation is forgotten, is not theirs.
+// A push from the gateway's own Gitea account is credited to no one: its
+// change needs approval, even while an admin's env wire pushes the same
+// way. The wire opens its own commit's change as the admin (takeOver),
+// matched by the exact commit; another commit (a member's AI pushing then)
+// stays unknown and waits for approval.
 func TestOwnPushOpensItsChangeAsTheCaller(t *testing.T) {
 	h := newChangesHarness(t)
 	ctx := t.Context()
-	dev := model.ChangeActor{Member: "3", Email: "dev@example.com", Role: model.RoleDeveloper}
-	done := h.g.expectPush(withCaller(ctx, dev, model.ChangeConsoleClient), "yard/site", "refs/heads/main")
-	push := func(login, commit string) model.Change {
+	admin := model.ChangeActor{Member: "1", Email: "admin@example.com", Role: model.RoleAdmin}
+	push := func(commit string) model.Change {
 		t.Helper()
-		ch, err := h.g.OpenCodeChange(ctx, CodePush{Repo: "yard/site", Commit: commit, Ref: "refs/heads/main", PusherLogin: login, Push: true})
+		ch, err := h.g.OpenCodeChange(ctx, CodePush{Repo: "yard/site", Commit: commit, Ref: "refs/heads/main", PusherLogin: templates.GiteaAdmin, Push: true})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return ch
 	}
-	if c := push("mallory", strings.Repeat("1", 40)); c.RequestedBy.Member != "" {
-		t.Fatalf("another account's push: %+v", c.RequestedBy)
+	wire, other := strings.Repeat("2", 40), strings.Repeat("3", 40)
+	if c := push(wire); c.RequestedBy.Member != "" || !c.ApprovalNeeded {
+		t.Fatalf("the wire's webhook: %+v needs approval %v", c.RequestedBy, c.ApprovalNeeded)
 	}
-	if c := push(templates.GiteaAdmin, strings.Repeat("2", 40)); c.RequestedBy.Member != "3" || c.ClientID != model.ChangeConsoleClient || !c.ApprovalNeeded {
-		t.Fatalf("the gateway's push: %+v %s", c.RequestedBy, c.ClientID)
+	if c := push(other); c.RequestedBy.Member != "" || !c.ApprovalNeeded {
+		t.Fatalf("the AI's push during the wire: %+v needs approval %v", c.RequestedBy, c.ApprovalNeeded)
 	}
-	done()
-	if c := push(templates.GiteaAdmin, strings.Repeat("3", 40)); c.RequestedBy.Member != "" {
-		t.Fatalf("after it was forgotten: %+v", c.RequestedBy)
+	c, err := h.g.OpenCodeChange(withCaller(ctx, admin, model.ChangeConsoleClient), CodePush{Repo: "yard/site", Commit: wire, Ref: "refs/heads/main"})
+	if err != nil || c.RequestedBy.Member != "1" {
+		t.Fatalf("the wire's own open: %+v %v", c.RequestedBy, err)
+	}
+	if c := push(other); c.RequestedBy.Member != "" || !c.ApprovalNeeded {
+		t.Fatalf("the AI's push after: %+v", c.RequestedBy)
 	}
 }
 

@@ -87,11 +87,6 @@ type changeState struct {
 	// model.ChangeJoinWindow has passed.
 	joinMu    sync.Mutex
 	joinSince map[int64]time.Time
-	// expect is, per repository and ref, who asked for the commit the
-	// gateway is about to push there itself (expectPush): its webhook
-	// opens the change as them.
-	expectMu sync.Mutex
-	expect   map[string]expectedPush
 }
 
 // init readies the queue, releasing through g (changes_release.go).
@@ -104,7 +99,6 @@ func (c *changeState) init(g *Gateway) {
 	c.outside = map[string]string{}
 	c.replay = map[string]http.HandlerFunc{}
 	c.joinSince = map[int64]time.Time{}
-	c.expect = map[string]expectedPush{}
 }
 
 // SetReleaser sets what puts changes live. Call it before serving.

@@ -28,7 +28,6 @@ import (
 	"net/http"
 	"path"
 	"strings"
-	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -94,35 +93,24 @@ func (g *Gateway) wireEnv(ctx context.Context, who envChanger, t envTarget) (boo
 		if changed {
 			author := commitAuthor(who.by)
 			msg := fmt.Sprintf("Load %s's settings from %s\n\nAdded by Hatchyard at %s's request: the variables are in the Secret %s on the server, never in Git.", t.component, secret, who.by, secret)
-			// The commit's change is the caller's, not the push's (made
-			// with the gateway's own Gitea account): said before the push,
-			// so its webhook opens it as them; an admin's or the
-			// operator's goes by their rules, anyone else's waits.
-			done := func() {}
-			if g.chg.images != nil {
-				done = g.expectPush(ctx, tg.full(), "refs/heads/"+s.branch)
-			}
 			res, err := g.runTool(ctx, who.key, "gitea.repo_change_files", map[string]any{"owner": tg.org, "repo": tg.repo,
 				"body": map[string]any{"files": []map[string]any{{"operation": "update", "path": p, "sha": sha, "content": base64.StdEncoding.EncodeToString(out)}},
 					"branch": s.branch, "message": msg, "author": author, "committer": author}})
 			if err != nil {
-				done()
 				return false, fmt.Errorf("Gitea did not take the change to %s: %s", p, sentenceOf(err))
 			}
 			g.audit(ctx, who.key, envWireAudit, fmt.Sprintf(`{"app":%q,"name":%q,"component":%q,"repo":%q,"file":%q,"commit":%q,"by":%q}`,
 				t.app.ID, t.app.Name, t.component, tg.full(), p, commitOf(res, "sha"), who.by), StatusOK, "")
-			// The webhook may have opened it already (as the caller); this
-			// joins it, or opens it when the webhook is still to come. A
-			// webhook after that joins it in turn.
+			// The commit's change is the caller's, not the push's (made
+			// with the gateway's own Gitea account, which is credited to
+			// no one): opened here as them for the exact commit Gitea
+			// answered. A webhook that came first opened it for an unknown
+			// pusher; this takes it over (takeOver). An admin's or the
+			// operator's goes by their rules, anyone else's waits.
 			if c := commitOf(res, "sha"); g.chg.images != nil && fullCommitRe.MatchString(c) {
 				if _, err := g.OpenCodeChange(ctx, CodePush{Repo: tg.full(), Commit: c, Ref: "refs/heads/" + s.branch}); err != nil {
 					g.changeLog().WarnContext(ctx, "changes: the settings line's change could not be opened", "repo", tg.full(), "err", err.Error())
-					time.AfterFunc(expectPushWindow, done) // the webhook opens it
-				} else {
-					done()
 				}
-			} else {
-				done()
 			}
 		}
 		if err := g.store.SetEnvWired(t.app.ID, t.component, g.now()); err != nil {
