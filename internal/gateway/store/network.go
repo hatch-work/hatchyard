@@ -111,7 +111,7 @@ func scanPeer(row interface{ Scan(...any) error }) (TunnelPeer, error) {
 
 // TunnelPeers lists the devices in use (not revoked), oldest first.
 func (s *Store) TunnelPeers() ([]TunnelPeer, error) {
-	rows, err := s.db.Query(`SELECT ` + peerCols + ` FROM tunnel_peers WHERE revoked_at = 0 ORDER BY created_at, id`)
+	rows, err := s.db.Query(`SELECT ` + peerCols + ` FROM tunnel_peers WHERE revoked_at = 0 ORDER BY created_at, rowid`)
 	if err != nil {
 		return nil, err
 	}
@@ -267,7 +267,7 @@ func (s *Store) revokePeopleWhere(at time.Time, match func(TunnelPeer) bool) ([]
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT `+peerCols+` FROM tunnel_peers WHERE kind = ? AND revoked_at = 0 ORDER BY created_at, id`, PeerPerson)
+	rows, err := tx.Query(`SELECT `+peerCols+` FROM tunnel_peers WHERE kind = ? AND revoked_at = 0 ORDER BY created_at, rowid`, PeerPerson)
 	if err != nil {
 		return nil, err
 	}
