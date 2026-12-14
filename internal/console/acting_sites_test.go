@@ -15,7 +15,7 @@ import (
 // exact.
 var actingMethods = []string{"QueueInstall", "PatchAppEnv", "UseAppEnvVersion", "UpgradeApp", "DeleteApp", "PutAppCredential",
 	"SetAppAllow", "SetAppAccess", "SetAppMemberAccess", "AddAppMembers", "RemoveAppMembers", "SetAppRoles", "SetAppSleep",
-	"StartTemplateInstall", "StartTemplateInstallFiles",
+	"StartTemplateInstall", "StartTemplateInstallFiles", "WireAppEnv", "QueueInstallActing",
 	// Requests of other kinds through POST /api/installs.
 	"QueueCookieZone", "QueueHold", "QueueMaxSize", "QueuePark", "QueuePolicy", "QueuePolicySettings", "QueueRetainDays",
 	"QueueUpgrade", "QueueVisibleDays"}
@@ -48,14 +48,17 @@ var actingSites = map[string]string{
 	"sites_upload.go templateFromRepo": "person",
 	"sites_upload.go templateUpload":   "person",
 	"stopstart.go serverStop":          "person",
+	"appenv.go appEnvWire":             "person",
 	"upgrade_button.go installUpgrade": "person",
 	"backups.go queueBackup":           "person for a restore (an admin, after Confirm it's you); own for a backup",
 
-	"domains.go redeployFor":            "member: who chose the bought domain's app (pointBought), or the person on the domain pages",
-	"templates_blocks.go stepBlock":     "member: who runs the template install (templates_acting.go)",
-	"templates_stack.go stepApp":        "member: who runs the template install",
+	"domains.go redeployFor": "member: who chose the bought domain's app (pointBought), or the person on the domain pages",
+	// The template runner's steps act for the run's person
+	// (templates_acting.go withRunActing): their install requests through
+	// queueAsMember, their app forgets on the Acting it puts on ctx.
+	"templates_acting.go queueAsMember": "member: who runs the template install",
 	"templates_stack.go stepForgetApps": "member: who runs the template install",
-	"templates_stack.go stepUnapp":      "member: who runs the template install",
+	"templates_run.go stepForget":       "member: who runs the template install",
 
 	"apps_flow.go undoCreate":          "own: taking back an app that never went live",
 	"access_requests.go addToApp":      "own: an approved access request takes effect at once (the contract's known limit); the approving admin is audited",
@@ -66,11 +69,6 @@ var actingSites = map[string]string{
 	"calldays.go syncCallDays":         "own: the push of the team's call-record settings",
 	"cookiezone.go syncCookieZone":     "own: the push of the console's sign-in cookie zone",
 	"upgrade.go sendUpgrade":           "own: the console's upgrade of a server's Hatchyard",
-
-	// change queue 1b's: templates_run.go is not this work's to edit.
-	"templates_run.go stepCluster":   "1b: the template runner's cluster step",
-	"templates_run.go stepForget":    "1b: the template runner's forget step",
-	"templates_run.go stepUncluster": "1b: the template runner's uncluster step",
 }
 
 // Every call of an acting method is in actingSites: a new one fails here
@@ -173,7 +171,7 @@ func TestActingMethodsMatchTheClient(t *testing.T) {
 	}
 	var got []string
 	for fn := range sends {
-		if ast.IsExported(fn) && fn != "WithActing" && fn != "WithoutActing" && fn != "ActingFrom" && fn != "OperatorActing" && fn != "ActingRequired" {
+		if ast.IsExported(fn) && fn != "WithActing" && fn != "WithoutActing" && fn != "ActingFrom" && fn != "WithOperator" && fn != "ActingRoute" && fn != "ActingRequired" {
 			got = append(got, fn)
 		}
 	}

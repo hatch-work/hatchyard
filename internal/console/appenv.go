@@ -452,9 +452,9 @@ func (s *Server) renderEnv(w http.ResponseWriter, r *http.Request, in *Install, 
 		} else {
 			card = s.envCardOf(envs[i], a, canEdit, envPrefillOf(r.URL.Query(), comps, comp))
 			card.Component = comp
-			// Add it back commits to the deploy file: team admins only
-			// for now (appEnvWire).
-			card.State.Wire = card.State.Wire && canDeploy && s.canAdmin(r)
+			// Add it back commits to the deploy file: admins' and
+			// developers' (appEnvWire).
+			card.State.Wire = card.State.Wire && canDeploy
 			// Restart now is admins' and developers' (CanRestart).
 			card.State.Restart = card.State.Restart && canDeploy
 			if canEdit && kept != nil && kept.Component == comp {
@@ -646,7 +646,7 @@ func (s *Server) appEnvSave(w http.ResponseWriter, r *http.Request, in *Install)
 	if appAtRest(a.State) {
 		done = "saved-later"
 	}
-	http.Redirect(w, r, page+"?done="+done, http.StatusSeeOther)
+	http.Redirect(w, r, withWaiting(page+"?done="+done, saved), http.StatusSeeOther)
 }
 
 // envNames are the names a change touches, sorted.
@@ -786,15 +786,8 @@ func envPatchOf(rows []envPosted, cur gateway.AppEnv) (gateway.EnvPatch, string)
 // appEnvWire is POST /installs/{id}/apps/{app}/env/wire: Add it back,
 // the line in the component's deploy file that loads its settings.
 func (s *Server) appEnvWire(w http.ResponseWriter, r *http.Request, in *Install) {
-	// A commit to the deploy file, which the gateway takes without
-	// acting, so it would go live as the operator's, outside approval:
-	// team admins only.
-	// TODO(change queue 1b round 2): the gateway takes acting on
-	// POST /api/apps/{id}/env/wire; send it, and let developers again.
-	if !s.canAdmin(r) {
-		s.message(w, http.StatusForbidden, "Only team admins can do this for now", envWireAdminText)
-		return
-	}
+	// A commit to the deploy file: it goes as the member (acting, from
+	// withInstall), so it waits for approval as theirs.
 	c, a, comp, ok := s.loadEnvChange(w, r, in, false)
 	if !ok {
 		return
@@ -835,7 +828,7 @@ func (s *Server) appEnvUse(w http.ResponseWriter, r *http.Request, in *Install) 
 	}
 	s.audit(stateOf(r).account.ID, "app_env_used", "stack "+in.InstallID+" app "+a.ID+" component "+comp+
 		" version "+strconv.Itoa(version)+" saved as "+strconv.Itoa(saved.SavedVersion))
-	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"/env?done=used", http.StatusSeeOther)
+	http.Redirect(w, r, withWaiting("/installs/"+in.ID+"/apps/"+a.ID+"/env?done=used", saved), http.StatusSeeOther)
 }
 
 // envContributorWaitText refuses a contributor's environment change on a
@@ -858,6 +851,3 @@ func isContributor(s *Server, r *http.Request) bool {
 	m := stateOf(r).member
 	return m != nil && !m.Expired(s.now()) && m.Role == RoleContributor
 }
-
-// envWireAdminText refuses Add it back to anyone but a team admin.
-const envWireAdminText = "Adding the line back changes the app's deploy file, and for now only a team admin can make that change. Ask an admin of your team to add it back. Nothing was changed."

@@ -24,7 +24,8 @@ func gatewayAt(t *testing.T, f *appTeam, version string) {
 	if err := f.e.store.recordCheckin(installOf(t, f).ID, version, f.e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
-	f.g.setActing(!versionAtLeast(version, minActingGatewayVersion), false)
+	old := !versionAtLeast(version, minActingGatewayVersion)
+	f.g.setActing(old, !old)
 }
 
 // actingOn is the acting of the write calls f's fake saw to path (a
@@ -379,7 +380,7 @@ func TestActingGuard(t *testing.T) {
 	}{
 		{"POST", "/api/installs", true}, {"PATCH", "/api/apps/a1", true}, {"DELETE", "/api/apps/a1", true},
 		{"POST", "/api/apps/a1/upgrade", true}, {"PATCH", "/api/apps/a1/env", true}, {"POST", "/api/apps/a1/env/use", true},
-		{"PUT", "/api/apps/a1/secrets/K", true}, {"POST", "/api/templates/install", true}, {"POST", "/api/templates/install-files", true},
+		{"PUT", "/api/apps/a1/secrets/K", true}, {"POST", "/api/apps/a1/env/wire", true}, {"POST", "/api/templates/install", true}, {"POST", "/api/templates/install-files", true},
 		{"POST", "/api/apps/a1/restart", false}, {"PUT", "/api/admin/door-client", false}, {"GET", "/api/apps/a1", false},
 	} {
 		if got := isActingRoute(tc.method, tc.path); got != tc.want {

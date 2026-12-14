@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // fakeEnvRoutes is the fake gateway's environments (/api/apps/{id}/env) and
@@ -40,6 +41,9 @@ type fakeEnvRoutes struct {
 	envDown int
 	// refuseSave, when set, is the sentence a PATCH is refused with (400).
 	refuseSave string
+	// waiting, when set, is the change a save that went live at once
+	// does not include (AppEnv.Waiting), as the gateway answers.
+	waiting int64
 }
 
 // fakeEnvPatch is one PATCH the fake got.
@@ -189,7 +193,11 @@ func (g *fakeGateway) envRoutes(mux *http.ServeMux, authed func(http.HandlerFunc
 		e.SavedVersion++
 		e.WrittenVersion = e.SavedVersion
 		g.env.versions[k] = append([]gateway.EnvVersion{v}, g.env.versions[k]...)
-		writeJSON(w, http.StatusOK, e)
+		out := *e
+		if g.env.waiting > 0 {
+			out.Waiting = model.EnvWaitingWords(g.env.waiting)
+		}
+		writeJSON(w, http.StatusOK, out)
 	}))
 	mux.HandleFunc("GET /api/apps/{id}/env/versions", env(func(w http.ResponseWriter, r *http.Request, k string, _ *gateway.AppEnv) {
 		out := g.env.versions[k]

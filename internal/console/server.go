@@ -1824,7 +1824,7 @@ func (s *Server) render(w http.ResponseWriter, status int, name string, p page) 
 		p.ViewAs = lw.view
 	}
 	if lw, ok := w.(*logWriter); ok {
-		if p.Held = lw.heldNow(); p.Held != nil {
+		if p.Held = lw.heldNow(); p.Held != nil && !p.Held.KeepNotice {
 			p.Notice = ""
 		}
 	}

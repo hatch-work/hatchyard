@@ -398,6 +398,9 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 			Acting *gateway.ChangeActing `json:"acting"`
 		}
 		json.Unmarshal(raw, &who)
+		if who.Acting == nil {
+			who.Acting = actingOfCall(r)
+		}
 		g.mu.Lock()
 		g.queuedActing = append(g.queuedActing, who.Acting)
 		delay, kept := g.queueDelay, g.queueKept
@@ -1079,6 +1082,9 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		g.serveActing(mux, w, r)
 	}))
 	t.Cleanup(g.srv.Close)
+	// As every linked gateway does: a call to an acting route without
+	// acting is answered 428 acting_required, and fails the test.
+	g.act.requires = true
 	g.guardActing(t)
 	return g
 }

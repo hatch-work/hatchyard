@@ -136,7 +136,7 @@ func (s *Server) asConsoleAt(ctx context.Context, in Install, live string) conte
 	if old {
 		return client.WithoutActing(ctx)
 	}
-	return client.WithActing(ctx, client.OperatorActing())
+	return client.WithOperator(ctx)
 }
 
 // withActing is r with the Acting for in on its context, or r as it is.
@@ -148,6 +148,8 @@ func (s *Server) withActing(w http.ResponseWriter, r *http.Request, in *Install)
 	lw, _ := w.(*logWriter)
 	if lw != nil && r.Method == http.MethodGet && r.URL.Query().Has(heldParam) {
 		lw.held = s.heldLineAt(r, in)
+	} else if lw != nil && r.Method == http.MethodGet && r.URL.Query().Has(waitingParam) {
+		lw.held = s.waitingLineAt(r, in)
 	}
 	a := s.actingFor(r, in)
 	if a == nil {
@@ -166,6 +168,10 @@ const (
 	heldParam     = "held"
 	heldWhatParam = "what"
 	heldSecret    = "secret"
+	// waitingParam carries the change a save that went live at once does
+	// not include (an environment's AppEnv.Waiting) to the page it lands
+	// on.
+	waitingParam = "waiting"
 )
 
 // isSecretRoute reports whether path is a secret's route: its line says
@@ -183,6 +189,59 @@ func (s *Server) heldLineOf(in *Install, n int64, goesLive time.Time, secret boo
 		l.Text = changeSecretWaitsText
 	}
 	return l
+}
+
+// waitingLineAt is the line for ?waiting=<n>, after the page's own notice:
+// the gateway's words for an environment change that still waits, read
+// from in's gateway; nil when it is not in or no longer waits.
+func (s *Server) waitingLineAt(r *http.Request, in *Install) *heldLine {
+	n, err := strconv.ParseInt(r.URL.Query().Get(waitingParam), 10, 64)
+	if err != nil || n <= 0 {
+		return nil
+	}
+	c, ok := s.installClient(in)
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	cv, err := c.GetChange(ctx, n)
+	if err != nil || (cv.Change.State != model.ChangeWaitingApproval && cv.Change.State != model.ChangeScheduled) {
+		return nil
+	}
+	return &heldLine{Text: model.EnvWaitingWords(n), Href: "/installs/" + in.ID + "/changes/" + strconv.FormatInt(n, 10), KeepNotice: true}
+}
+
+// envWaitingChange is the change an environment answer's Waiting names
+// (model.EnvWaitingWords), or 0.
+func envWaitingChange(words string) int64 {
+	_, num, ok := strings.Cut(words, "#")
+	if !ok {
+		return 0
+	}
+	end := strings.IndexFunc(num, func(r rune) bool { return r < '0' || r > '9' })
+	if end <= 0 {
+		return 0
+	}
+	n, err := strconv.ParseInt(num[:end], 10, 64)
+	if err != nil || n <= 0 || model.EnvWaitingWords(n) != words {
+		return 0
+	}
+	return n
+}
+
+// withWaiting is page, a redirect's target, with ?waiting= for the change
+// env's answer says still waits; page as it is when none.
+func withWaiting(page string, env gateway.AppEnv) string {
+	n := envWaitingChange(env.Waiting)
+	if n == 0 {
+		return page
+	}
+	sep := "?"
+	if strings.Contains(page, "?") {
+		sep = "&"
+	}
+	return page + sep + waitingParam + "=" + strconv.FormatInt(n, 10)
 }
 
 // heldLineAt is the line for ?held=<n>, read from in's gateway: nil when
@@ -249,5 +308,9 @@ func (lw *logWriter) heldRedirect() {
 }
 
 // heldLine is a page's line about a held change: its words and the
-// change's page.
-type heldLine struct{ Text, Href string }
+// change's page. KeepNotice keeps the page's own notice above it (a save
+// that went live, while another change waits).
+type heldLine struct {
+	Text, Href string
+	KeepNotice bool
+}

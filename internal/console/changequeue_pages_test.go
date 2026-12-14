@@ -88,7 +88,8 @@ func TestChangeWordsCoverEverything(t *testing.T) {
 	}
 	for _, e := range []model.ChangeEventWhat{model.ChangeEventOpened, model.ChangeEventCandidates, model.ChangeEventReady, model.ChangeEventApproved,
 		model.ChangeEventAutoApproved, model.ChangeEventDeclined, model.ChangeEventCancelled, model.ChangeEventSuperseded, model.ChangeEventExpired,
-		model.ChangeEventApprovalLost, model.ChangeEventGoLiveNow, model.ChangeEventGoingLive, model.ChangeEventLive, model.ChangeEventFailed, model.ChangeEventRolledBack} {
+		model.ChangeEventApprovalLost, model.ChangeEventGoLiveNow, model.ChangeEventGoingLive, model.ChangeEventLive, model.ChangeEventFailed, model.ChangeEventRolledBack,
+		model.ChangeEventChangedOutside} {
 		if changeEventWords[e] == "" {
 			t.Errorf("event %s has no words", e)
 		}

@@ -63,12 +63,13 @@ func (c *Client) UseAppEnvVersion(ctx context.Context, app, component string, ve
 
 // WireAppEnv puts back the line in the component's deploy file that loads
 // its environment, with POST /api/apps/{id}/env/wire?component=
-// {requested_by}: a commit to the team's repository.
+// {requested_by}: a commit to the team's repository, as the person on ctx
+// (acting).
 func (c *Client) WireAppEnv(ctx context.Context, app, component, requestedBy string) error {
 	in := struct {
 		RequestedBy string `json:"requested_by,omitempty"`
 	}{requestedBy}
-	return c.do(ctx, http.MethodPost, envPath(app, component, "/wire"), in, nil)
+	return c.act(ctx, http.MethodPost, envPath(app, component, "/wire"), in, nil)
 }
 
 // PutTeamSettings sends the team's settings, whole, with PUT

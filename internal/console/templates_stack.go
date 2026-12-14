@@ -619,7 +619,13 @@ func (s *Server) stepUnapp(ctx context.Context, ops templateOps, sp templateStep
 // credentials and the team's record of it, then the stack's own. An app
 // whose data was kept keeps its record on the stack (it holds the data)
 // and in the console, so its page can delete the data sooner.
+//
+// It forgets them as the run's person (deleteAsMember); with none, it
+// forgets nothing.
 func (s *Server) stepForgetApps(ctx context.Context, ti *templateInstall, ops templateOps, steps []templateStep) stepResult {
+	if runActingOf(ctx) == nil {
+		return stepResult{state: "failed", detail: sentence(errNoRunMember.Error())}
+	}
 	var kept []string
 	purged := false
 	for _, x := range steps {
@@ -629,7 +635,7 @@ func (s *Server) stepForgetApps(ctx context.Context, ti *templateInstall, ops te
 		ref := parseStackRef(x.Ref)
 		purged = purged || ref.purge
 		keep := false
-		if err := ops.DeleteApp(ctx, ref.app); err != nil && client.StatusCode(err) != http.StatusNotFound {
+		if err := deleteAsMember(ctx, ops, ref.app); err != nil && client.StatusCode(err) != http.StatusNotFound {
 			if ref.purge || client.StatusCode(err) != http.StatusConflict {
 				return toolProblem("The workspace did not forget an app of the stack", err)
 			}

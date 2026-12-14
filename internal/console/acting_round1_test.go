@@ -8,18 +8,28 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
-// Add it back is a team admin's alone for now: a developer is told why.
-func TestActingEnvWireAdminOnly(t *testing.T) {
+// Add it back goes as the developer who asks (the gateway takes acting
+// on it, so it waits for approval as theirs); a contributor may not.
+func TestActingEnvWireGoesAsThePerson(t *testing.T) {
 	f := newAppTeam(t)
 	_, path := envApp(t, f)
-	for _, b := range []*browser{f.dev, f.con} {
-		rec := b.do("POST", path+"/wire", url.Values{"csrf": {b.csrf(path)}, "component": {"web"}})
-		if rec.Code != http.StatusForbidden || !strings.Contains(html.UnescapeString(rec.Body.String()), envWireAdminText) {
-			t.Fatalf("wire: %d %s", rec.Code, between(rec.Body.String(), "<main", "</main>"))
-		}
+	from := len(f.g.actingSeen())
+	rec := f.dev.do("POST", path+"/wire", url.Values{"csrf": {f.dev.csrf(path)}, "component": {"web"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("developer wire: %d %s", rec.Code, between(rec.Body.String(), "<main", "</main>"))
+	}
+	got := actingOn(f, from, "POST", "/api/apps/")
+	if len(got) != 1 || got[0] == nil || got[0].Role != string(RoleDeveloper) || got[0].Member != subjectOf(f.devID) {
+		t.Fatalf("wire went as %+v", got)
+	}
+	rec = f.con.do("POST", path+"/wire", url.Values{"csrf": {f.con.csrf(path)}, "component": {"web"}})
+	if rec.Code != http.StatusForbidden || len(actingOn(f, from, "POST", "/api/apps/")) != 1 {
+		t.Fatalf("contributor wire: %d", rec.Code)
 	}
 }
 
@@ -110,9 +120,98 @@ func TestActingConsoleAtLiveRelease(t *testing.T) {
 		if _, err := f.e.store.db.Exec(`UPDATE installs SET checkin_version = ?, last_checkin_at = ?`, tc.checkin, ts(f.e.clock.Now())); err != nil {
 			t.Fatal(err)
 		}
-		a := client.ActingFrom(f.e.srv.asConsoleAt(context.Background(), in, tc.live))
-		if got := a != nil && a.Who.Operator; got != tc.operator {
+		if got := client.OperatorFrom(f.e.srv.asConsoleAt(context.Background(), in, tc.live)); got != tc.operator {
 			t.Errorf("check-in %q, live %q: operator %v", tc.checkin, tc.live, got)
 		}
+	}
+}
+
+// Removing a template install forgets its apps as the person who removed
+// it: each DELETE carries them, so a gateway that needs acting takes it.
+func TestActingTemplateForgetGoesAsTheRunsPerson(t *testing.T) {
+	e, a, g, _, id := templateSetup(t)
+	loc := installGuests(t, e, a, id)
+	ctx := context.Background()
+	e.srv.AdvanceTemplates(ctx)
+	g.finishRequests("done", "")
+	for range 4 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	if rec := a.do("POST", loc+"/remove", url.Values{"csrf": {a.csrf(loc)}, "confirm": {"guests"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("remove: %d", rec.Code)
+	}
+	for range 2 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	g.finishRequests("done", "")
+	for range 2 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	var runner int64
+	if err := e.store.db.QueryRow(`SELECT account_id FROM template_installs`).Scan(&runner); err != nil {
+		t.Fatal(err)
+	}
+	deletes := 0
+	for _, c := range g.actingSeen() {
+		if c.Method != http.MethodDelete || !strings.HasPrefix(c.Path, "/api/apps/") {
+			continue
+		}
+		deletes++
+		if c.Acting == nil || c.Acting.Member != subjectOf(runner) || c.Acting.Operator {
+			t.Errorf("%s %s went as %+v, want member %d", c.Method, c.Path, c.Acting, runner)
+		}
+	}
+	if deletes == 0 {
+		t.Fatal("the removal forgot no app")
+	}
+}
+
+// Without the run's person (they left the team), the forget step forgets
+// nothing and says why.
+func TestActingTemplateForgetWithoutThePerson(t *testing.T) {
+	e := newEnv(t, "")
+	res := e.srv.stepForgetApps(context.Background(), &templateInstall{}, nil, []templateStep{{Kind: runUnapp, Ref: "x"}})
+	if res.state != "failed" || !strings.Contains(res.detail, "no longer a member of the team") {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// A save that went live at once while a change to the settings waits
+// says so after Saved, in the gateway's words, linked to that change;
+// once the change no longer waits, the line goes.
+func TestEnvSaveSaysAChangeWaits(t *testing.T) {
+	f := newAppTeam(t)
+	_, path := envApp(t, f)
+	f.g.addChange(model.Change{Number: 6, Kind: model.ChangeKindSettings, State: model.ChangeWaitingApproval, AppName: "shop", Summary: "x",
+		RequestedBy: model.ChangeActor{Member: subjectOf(f.devID)}, ApproverSet: model.ChangeApproversAny})
+	f.g.mu.Lock()
+	f.g.env.waiting = 6
+	f.g.mu.Unlock()
+	res := envPost(f.admin, path, url.Values{"value.0": {"Shop"}})
+	if res.code != http.StatusSeeOther || !strings.Contains(res.loc, "done=saved") || !strings.Contains(res.loc, "waiting=6") {
+		t.Fatalf("save: %d %q", res.code, res.loc)
+	}
+	page := f.admin.do("GET", res.loc, nil).Body.String()
+	assertHas(t, "waiting", html.UnescapeString(page), envSavedText)
+	assertHas(t, "waiting", html.UnescapeString(page), model.EnvWaitingWords(6))
+	assertHas(t, "waiting", page, `href="/installs/`+f.adminIn+`/changes/6"`)
+	// A number that is no change, or one that no longer waits: no line.
+	if page := f.admin.do("GET", path+"?done=saved&waiting=99", nil).Body.String(); strings.Contains(page, "#99") {
+		t.Error("a change that is not in is said to wait")
+	}
+}
+
+// A change whose app moved outside the queue says so in its history, in
+// the gateway's words, with what runs.
+func TestChangeChangedOutsideEvent(t *testing.T) {
+	f := newAppTeam(t)
+	f.g.addChange(model.Change{Number: 8, Kind: model.ChangeKindCode, State: model.ChangeLive, AppName: "shop", Summary: "x",
+		RequestedBy: model.ChangeActor{Member: subjectOf(f.devID)}, ApproverSet: model.ChangeApproversAny},
+		model.ChangeEvent{Change: 8, At: f.e.clock.Now(), What: model.ChangeEventChangedOutside, Detail: "ArgoCD application shop: changed outside the queue: it runs web=example.test/shop:2."})
+	page := html.UnescapeString(f.admin.do("GET", "/installs/"+f.adminIn+"/changes/8", nil).Body.String())
+	assertHas(t, "history", page, "Changed outside the queue")
+	assertHas(t, "history", page, "it runs web=example.test/shop:2")
+	if changeEventWords[model.ChangeEventChangedOutside] != sentenceCase(gateway.ChangedOutsideWords) {
+		t.Error("the event's words are not the gateway's")
 	}
 }

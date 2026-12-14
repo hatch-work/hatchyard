@@ -2,11 +2,19 @@ package client
 
 // Acting: the console calls a gateway with the operator key, and tells it
 // for whom with "acting" (change queue 1b), so the gateway treats the call
-// as that person's and may hold it as a change. The caller puts an Acting
-// on the call's context with WithActing; only the methods for the routes
-// that take it read it (doActing), so it never reaches any other call made
-// with the same context. A held call answers with the change's fields and
-// done:false; doActing keeps them in the Acting (Acting.Held).
+// as that person's and may hold it as a change. There is one way to say
+// it, by who the call is for:
+//
+//   - a person: an Acting on the call's context (WithActing). Only the
+//     methods for the routes that take it read it (doActing), in the JSON
+//     body or gateway.ActingHeader, so it never reaches any other call
+//     made with the same context. A held call answers with the change's
+//     fields and done:false; doActing keeps them in the Acting (Held).
+//     QueueInstallActing is QueueInstall with one.
+//   - the operator itself: {"operator":true} in gateway.ActingHeader on
+//     every route that takes acting (send, actingRoute), for every call of
+//     a client made with AsOperator (the box's command line), or for one
+//     call whose context WithOperator marks (the console's own work).
 
 import (
 	"context"
@@ -21,10 +29,6 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
-// ActingHeader carries acting on a route with no JSON body: DELETE
-// /api/apps/{id} and the multipart POST /api/templates/install-files.
-const ActingHeader = "X-Hatchyard-Acting"
-
 // Acting is who a call is made for, and, after the call, the change it
 // was held as.
 type Acting struct {
@@ -34,8 +38,8 @@ type Acting struct {
 	// is sent again, once, with it. For a gateway whose release is not
 	// known, which may be one from before acting, whose stricter routes
 	// refuse a field they do not know. A route that carries acting in
-	// ActingHeader sends it at once: a header an older gateway does not
-	// know is ignored.
+	// gateway.ActingHeader sends it at once: a header an older gateway
+	// does not know is ignored.
 	OnRequest bool
 	// mu guards held: calls made at once with one context may each
 	// answer with a change.
@@ -51,9 +55,29 @@ func (a *Acting) Held() Held {
 	return a.held
 }
 
-// OperatorActing is the Acting of the console's own work, such as a sweep
-// or a backup: {"operator":true}, sent at once.
-func OperatorActing() *Acting { return &Acting{Who: gateway.ChangeActing{Operator: true}} }
+type operatorKey struct{}
+
+// WithOperator is ctx for a call that is the operator's own, such as the
+// console's sweeps and backups: as a client made with AsOperator, its
+// calls on the routes that take acting say {"operator":true}. Any
+// person's Acting on ctx is dropped.
+func WithOperator(ctx context.Context) context.Context {
+	return context.WithValue(WithoutActing(ctx), operatorKey{}, true)
+}
+
+// operatorIn reports whether ctx is WithOperator's.
+func operatorIn(ctx context.Context) bool {
+	on, _ := ctx.Value(operatorKey{}).(bool)
+	return on
+}
+
+// OperatorFrom reports whether ctx is WithOperator's: its calls say they
+// are the operator's own.
+func OperatorFrom(ctx context.Context) bool { return operatorIn(ctx) }
+
+// ActingRoute reports whether method and path are a gateway route that
+// takes acting (actingRoutes).
+func ActingRoute(method, path string) bool { return actingRoute(method, path) }
 
 // actingRequiredWord is the error of the 428 a gateway that requires
 // acting answers a call on an acting route without it.
@@ -72,10 +96,10 @@ func ActingFrom(ctx context.Context) *Acting { return actingIn(ctx) }
 // send none (to a gateway from before acting), or the caller puts another
 // on it with WithActing.
 func WithoutActing(ctx context.Context) context.Context {
-	if actingIn(ctx) == nil {
+	if actingIn(ctx) == nil && !operatorIn(ctx) {
 		return ctx
 	}
-	return context.WithValue(ctx, actingKey{}, (*Acting)(nil))
+	return context.WithValue(context.WithValue(ctx, actingKey{}, (*Acting)(nil)), operatorKey{}, false)
 }
 
 // Held is the change fields of an answer: the change the call became,
@@ -129,8 +153,8 @@ func (h *heldInto) UnmarshalJSON(data []byte) error {
 			return err
 		}
 	}
-	var held Held
-	if json.Unmarshal(data, &held) == nil && held.Change > 0 {
+	held, ok := heldOf(data)
+	if ok {
 		held.Path = h.path
 		h.acting.mu.Lock()
 		h.acting.held = held
@@ -139,8 +163,27 @@ func (h *heldInto) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// heldOf reads an answer's change: its fields at the top (a held call,
+// an install request), or, in an environment's answer, the change object
+// it is saved for (model.ChangeAnswer), which waits until it is live.
+func heldOf(data []byte) (Held, bool) {
+	var flat Held
+	if json.Unmarshal(data, &flat) == nil && flat.Change > 0 {
+		return flat, true
+	}
+	var nested struct {
+		Change *model.ChangeAnswer `json:"change"`
+	}
+	if json.Unmarshal(data, &nested) != nil || nested.Change == nil || nested.Change.Change <= 0 {
+		return Held{}, false
+	}
+	c := nested.Change
+	done := c.State == model.ChangeLive
+	return Held{Change: c.Change, State: c.State, StateWords: c.Words, GoesLiveAt: c.GoesLiveAt, Done: &done}, true
+}
+
 // doActing is do for a route that takes acting: with an Acting on ctx, in
-// gets an "acting" field (or, with a nil in, the ActingHeader), and the
+// gets an "acting" field (or, with a nil in, gateway.ActingHeader), and the
 // answer's change fields go in the Acting (Held). An Acting sent
 // OnRequest goes in the body only after a 428 acting_required: the one
 // place that answer is handled.
@@ -171,7 +214,8 @@ func (c *Client) doActing(ctx context.Context, h *http.Client, method, path stri
 	return c.doWith(ctx, h, method, path, body, dest)
 }
 
-// withActingHeader is ctx with a's JSON for send to put in ActingHeader.
+// withActingHeader is ctx with a's JSON for send to put in
+// gateway.ActingHeader.
 func withActingHeader(ctx context.Context, a *Acting) (context.Context, error) {
 	b, err := json.Marshal(a.Who)
 	if err != nil {

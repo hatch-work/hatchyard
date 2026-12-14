@@ -44,7 +44,8 @@ type Option func(*Client)
 
 // AsOperator makes the client say, on every route that takes acting, that
 // the call is the box's operator's own ({"operator": true}), as the box's
-// command line does. The console never uses it: it acts for its members.
+// command line does. The console says it per call, for its own work only
+// (WithOperator): its other calls act for its members.
 func AsOperator() Option { return func(c *Client) { c.operator = true } }
 
 // WithHTTPClient replaces the HTTP client (tests, custom timeouts).
@@ -179,12 +180,12 @@ func (c *Client) send(ctx context.Context, h *http.Client, method, path string, 
 		req.Header.Set("Content-Type", contentType)
 	}
 	if v, ok := ctx.Value(actingHeaderKey{}).(string); ok {
-		req.Header.Set(ActingHeader, v)
+		req.Header.Set(gateway.ActingHeader, v)
 	}
 	if c.key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.key)
 	}
-	if c.operator && actingRoute(method, path) && req.Header.Get(gateway.ActingHeader) == "" {
+	if (c.operator || operatorIn(ctx)) && actingRoute(method, path) && req.Header.Get(gateway.ActingHeader) == "" {
 		req.Header.Set(gateway.ActingHeader, `{"operator":true}`)
 	}
 	setTrace(req)

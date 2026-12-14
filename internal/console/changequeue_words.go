@@ -7,6 +7,9 @@ package console
 // its words.
 
 import (
+	"strings"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
@@ -48,7 +51,7 @@ var changeEventWords = map[model.ChangeEventWhat]string{
 	model.ChangeEventLive:           "Live",
 	model.ChangeEventFailed:         "Didn't go live",
 	model.ChangeEventRolledBack:     "Rolled back",
-	model.ChangeEventChangedOutside: "Changed outside the queue",
+	model.ChangeEventChangedOutside: sentenceCase(gateway.ChangedOutsideWords),
 }
 
 // changeDecisionWords are each decision's button and what the page says
@@ -119,3 +122,12 @@ var changeWeekdays = []struct {
 	Day   int
 	Short string
 }{{1, "Mon"}, {2, "Tue"}, {3, "Wed"}, {4, "Thu"}, {5, "Fri"}, {6, "Sat"}, {0, "Sun"}}
+
+// sentenceCase is s with its first letter a capital, as a label: the
+// gateway's words where the console shows them on their own.
+func sentenceCase(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}

@@ -19,6 +19,9 @@ type seen struct {
 	body                 map[string]any
 }
 
+// envHeldAnswer is an environment saved for a change that waits.
+const envHeldAnswer = `{"app":"app1","saved_version":4,"released_version":3,"change":{"change":9,"state":"waiting_approval","state_words":"waiting for approval"}}`
+
 func actingServer(t *testing.T, answer string) (*Client, func() []seen) {
 	t.Helper()
 	var (
@@ -30,7 +33,7 @@ func actingServer(t *testing.T, answer string) (*Client, func() []seen) {
 		var body map[string]any
 		json.Unmarshal(b, &body)
 		mu.Lock()
-		got = append(got, seen{r.Method, r.URL.Path, r.Header.Get(ActingHeader), body})
+		got = append(got, seen{r.Method, r.URL.Path, r.Header.Get(gateway.ActingHeader), body})
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if answer == "" {
@@ -38,6 +41,12 @@ func actingServer(t *testing.T, answer string) (*Client, func() []seen) {
 			return
 		}
 		w.WriteHeader(http.StatusAccepted)
+		if strings.HasSuffix(r.URL.Path, "/env") || strings.Contains(r.URL.Path, "/env/") {
+			// An environment answer says its change as an object
+			// (AppEnv.Change).
+			io.WriteString(w, envHeldAnswer)
+			return
+		}
 		io.WriteString(w, answer)
 	}))
 	t.Cleanup(srv.Close)
@@ -64,8 +73,12 @@ func TestActing(t *testing.T) {
 	if err := c.DeleteApp(ctx, "app1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.PatchAppEnv(ctx, "app1", "web", gateway.EnvPatch{}); err != nil {
+	env, err := c.PatchAppEnv(ctx, "app1", "web", gateway.EnvPatch{})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if h := a.Held(); !h.Waiting() || h.Change != 9 || h.Path != "/api/apps/app1/env" || env.Change == nil || env.Change.Change != 9 {
+		t.Fatalf("env held %+v, answer %+v", h, env.Change)
 	}
 	if err := c.RestartApp(ctx, "app1"); err != nil {
 		t.Fatal(err)
@@ -122,16 +135,16 @@ func TestActingOnRequest(t *testing.T) {
 		var body map[string]any
 		json.Unmarshal(b, &body)
 		mu.Lock()
-		got = append(got, seen{r.Method, r.URL.Path, r.Header.Get(ActingHeader), body})
+		got = append(got, seen{r.Method, r.URL.Path, r.Header.Get(gateway.ActingHeader), body})
 		mu.Unlock()
 		_, has := body["acting"]
-		if require && !has && r.Header.Get(ActingHeader) == "" {
+		if require && !has && r.Header.Get(gateway.ActingHeader) == "" {
 			w.WriteHeader(http.StatusPreconditionRequired)
 			io.WriteString(w, `{"error":"acting_required","message":"say for whom"}`)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"change":3,"state":"waiting_approval","done":false}`)
+		io.WriteString(w, `{"saved_version":2,"change":{"change":3,"state":"waiting_approval"}}`)
 	}))
 	defer srv.Close()
 	c := New(srv.URL, "k")
@@ -176,8 +189,25 @@ func TestActingOnRequest(t *testing.T) {
 	if !ActingRequired(err) || len(got) != 1 {
 		t.Fatalf("no acting: %v, %d calls", err, len(got))
 	}
-	// The console's own work says so.
-	if op := OperatorActing(); op.Who != (gateway.ChangeActing{Operator: true}) || op.OnRequest {
-		t.Fatalf("operator %+v", op.Who)
+	// The console's own work says so, in the header, as AsOperator does;
+	// a person's Acting on the context is dropped, and a route that takes
+	// no acting gets none.
+	mu.Lock()
+	got = nil
+	mu.Unlock()
+	own := WithOperator(ctx)
+	if _, err := c.PatchAppEnv(own, "app1", "web", gateway.EnvPatch{}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0].header != `{"operator":true}` || got[0].body["acting"] != nil {
+		t.Fatalf("operator: %+v", got)
+	}
+	if ActingRoute("POST", "/api/apps/app1/restart") || !ActingRoute("PATCH", "/api/apps/app1/env?component=web") {
+		t.Fatal("acting routes")
+	}
+	if ActingFrom(own) != nil || operatorIn(WithoutActing(own)) {
+		t.Fatal("WithOperator kept the person, or WithoutActing kept the operator")
 	}
 }
