@@ -15,7 +15,8 @@ import (
 // exact.
 var actingMethods = []string{"QueueInstall", "PatchAppEnv", "UseAppEnvVersion", "UpgradeApp", "DeleteApp", "PutAppCredential",
 	"SetAppAllow", "SetAppAccess", "SetAppMemberAccess", "AddAppMembers", "RemoveAppMembers", "SetAppRoles", "SetAppSleep",
-	"StartTemplateInstall", "StartTemplateInstallFiles", "WireAppEnv", "QueueInstallActing",
+	"StartTemplateInstall", "StartTemplateInstallFiles", "WireAppEnv", "QueueInstallActing", "DeleteAppActing",
+	"SetAppExtraHosts", "DeleteAppCredential", "PutSecret", "DeleteSecret", "SetBundleRoles",
 	// Requests of other kinds through POST /api/installs.
 	"QueueCookieZone", "QueueHold", "QueueMaxSize", "QueuePark", "QueuePolicy", "QueuePolicySettings", "QueueRetainDays",
 	"QueueUpgrade", "QueueVisibleDays"}
@@ -47,27 +48,27 @@ var actingSites = map[string]string{
 	"market.go queueRequest":           "person",
 	"sites_upload.go templateFromRepo": "person",
 	"sites_upload.go templateUpload":   "person",
-	"stopstart.go serverStop":          "person",
 	"appenv.go appEnvWire":             "person",
-	"upgrade_button.go installUpgrade": "person",
+	"toolsignin.go toolRoles":          "person",
 	"backups.go queueBackup":           "person for a restore (an admin, after Confirm it's you); own for a backup",
 
 	"domains.go redeployFor": "member: who chose the bought domain's app (pointBought), or the person on the domain pages",
 	// The template runner's steps act for the run's person
-	// (templates_acting.go withRunActing): their install requests through
-	// queueAsMember, their app forgets on the Acting it puts on ctx.
-	"templates_acting.go queueAsMember": "member: who runs the template install",
-	"templates_stack.go stepForgetApps": "member: who runs the template install",
-	"templates_run.go stepForget":       "member: who runs the template install",
+	// (templates_acting.go): queueAsMember and deleteAsMember.
+	"templates_acting.go queueAsMember":  "member: who runs the template install",
+	"templates_acting.go deleteAsMember": "member: who runs the template install (stepForget, stepForgetApps)",
+	"access_requests.go addToApp":        "member: the approving admin, with their role now",
+	"domains.go applyDomainChange":       "member: as redeployFor (the person on the domain pages, the admin releasing a bought domain, or who chose its app in the sweep)",
 
 	"apps_flow.go undoCreate":          "own: taking back an app that never went live",
-	"access_requests.go addToApp":      "own: an approved access request takes effect at once (the contract's known limit); the approving admin is audited",
 	"access_requests.go removeFromApp": "own: access that ended, taken away at once",
 	"door_members.go dropFromServer":   "own: a member removed from the team loses access at once",
 	"testrun_apps.go removeTestApp":    "own: the site admins' test runs",
 	"testrun_apps.go testApp":          "own: the site admins' test runs",
 	"calldays.go syncCallDays":         "own: the push of the team's call-record settings",
 	"cookiezone.go syncCookieZone":     "own: the push of the console's sign-in cookie zone",
+	"stopstart.go serverStop":          "own: parking a server changes no released version; the admin is audited",
+	"upgrade_button.go installUpgrade": "own: the server's Hatchyard upgrade; the admin is audited",
 	"upgrade.go sendUpgrade":           "own: the console's upgrade of a server's Hatchyard",
 }
 

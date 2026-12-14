@@ -212,29 +212,11 @@ func (s *Server) waitingLineAt(r *http.Request, in *Install) *heldLine {
 	return &heldLine{Text: model.EnvWaitingWords(n), Href: "/installs/" + in.ID + "/changes/" + strconv.FormatInt(n, 10), KeepNotice: true}
 }
 
-// envWaitingChange is the change an environment answer's Waiting names
-// (model.EnvWaitingWords), or 0.
-func envWaitingChange(words string) int64 {
-	_, num, ok := strings.Cut(words, "#")
-	if !ok {
-		return 0
-	}
-	end := strings.IndexFunc(num, func(r rune) bool { return r < '0' || r > '9' })
-	if end <= 0 {
-		return 0
-	}
-	n, err := strconv.ParseInt(num[:end], 10, 64)
-	if err != nil || n <= 0 || model.EnvWaitingWords(n) != words {
-		return 0
-	}
-	return n
-}
-
 // withWaiting is page, a redirect's target, with ?waiting= for the change
 // env's answer says still waits; page as it is when none.
 func withWaiting(page string, env gateway.AppEnv) string {
-	n := envWaitingChange(env.Waiting)
-	if n == 0 {
+	n := env.WaitingChange
+	if n <= 0 {
 		return page
 	}
 	sep := "?"

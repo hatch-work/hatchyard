@@ -171,7 +171,7 @@ func TestActingTemplateForgetGoesAsTheRunsPerson(t *testing.T) {
 func TestActingTemplateForgetWithoutThePerson(t *testing.T) {
 	e := newEnv(t, "")
 	res := e.srv.stepForgetApps(context.Background(), &templateInstall{}, nil, []templateStep{{Kind: runUnapp, Ref: "x"}})
-	if res.state != "failed" || !strings.Contains(res.detail, "no longer a member of the team") {
+	if res.state != "failed" || res.detail != sentence(errNoRunMember.Error()) {
 		t.Fatalf("%+v", res)
 	}
 }
@@ -213,5 +213,20 @@ func TestChangeChangedOutsideEvent(t *testing.T) {
 	assertHas(t, "history", page, "it runs web=example.test/shop:2")
 	if changeEventWords[model.ChangeEventChangedOutside] != sentenceCase(gateway.ChangedOutsideWords) {
 		t.Error("the event's words are not the gateway's")
+	}
+}
+
+// An approved access request adds the asker as the approving admin.
+func TestActingAccessApprovalGoesAsTheAdmin(t *testing.T) {
+	f := newAccessFix(t)
+	f.ask(f.dev, "", "")
+	id := f.requests(reqOpen)[0].ID
+	from := len(f.g.actingSeen())
+	if r := f.decide(id, url.Values{"decision": {"approve"}, "for": {"7"}}); r.code != http.StatusOK {
+		t.Fatalf("approve: %d", r.code)
+	}
+	got := actingOn(f.appTeam, from, "PATCH", "/api/apps/"+f.appID)
+	if len(got) != 1 || got[0] == nil || got[0].Member != subjectOf(f.adminID) || got[0].Role != string(RoleAdmin) {
+		t.Fatalf("the add went as %+v", got)
 	}
 }

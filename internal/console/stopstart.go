@@ -509,7 +509,9 @@ func (s *Server) serverStop(w http.ResponseWriter, r *http.Request, in *Install)
 		again(http.StatusConflict, lineNoStopReach)
 		return
 	}
-	req, err := c.QueuePark(ctx, s.parkReportURL(), parkRequestedBy)
+	// Parking changes no released version: the console's own request
+	// (operator); the admin who asked is audited.
+	req, err := c.QueuePark(s.asConsoleAt(ctx, *in, version), s.parkReportURL(), parkRequestedBy)
 	switch {
 	case client.Reason(err) == gateway.ReasonNoDataDisk:
 		s.log.WarnContext(r.Context(), "stop: the server says it keeps its data on the root disk", "order_id", o.ID, "err", err)

@@ -78,7 +78,7 @@ func (c *Client) SetPersonalSignIn(ctx context.Context, id string, on bool) erro
 // does not have the route yet.
 func (c *Client) SetBundleRoles(ctx context.Context, name string, roles map[string]string) (BundleSignInView, error) {
 	var out BundleSignInView
-	err := c.do(ctx, http.MethodPatch, "/api/bundles/"+url.PathEscape(name), rolesInput{nonNil(roles)}, &out)
+	err := c.act(ctx, http.MethodPatch, "/api/bundles/"+url.PathEscape(name), rolesInput{nonNil(roles)}, &out)
 	return out, notYet(err)
 }
 

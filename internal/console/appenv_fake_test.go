@@ -195,7 +195,7 @@ func (g *fakeGateway) envRoutes(mux *http.ServeMux, authed func(http.HandlerFunc
 		g.env.versions[k] = append([]gateway.EnvVersion{v}, g.env.versions[k]...)
 		out := *e
 		if g.env.waiting > 0 {
-			out.Waiting = model.EnvWaitingWords(g.env.waiting)
+			out.Waiting, out.WaitingChange = model.EnvWaitingWords(g.env.waiting), g.env.waiting
 		}
 		writeJSON(w, http.StatusOK, out)
 	}))

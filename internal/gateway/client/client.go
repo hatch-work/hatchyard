@@ -337,7 +337,7 @@ func (c *Client) DeleteBundle(ctx context.Context, name string) error {
 
 // PutSecret stores a bundle secret in the gateway.
 func (c *Client) PutSecret(ctx context.Context, bundle, name string, value []byte) error {
-	return c.do(ctx, "PUT", "/api/secrets/"+url.PathEscape(bundle)+"/"+url.PathEscape(name), map[string]string{"value": string(value)}, nil)
+	return c.act(ctx, "PUT", "/api/secrets/"+url.PathEscape(bundle)+"/"+url.PathEscape(name), map[string]string{"value": string(value)}, nil)
 }
 
 // GetSecret reads a bundle secret; ErrNotFound when absent.
@@ -386,7 +386,7 @@ func (c *Client) BundleSigninSettings(ctx context.Context, bundle string) (gatew
 
 // DeleteSecret removes a bundle secret.
 func (c *Client) DeleteSecret(ctx context.Context, bundle, name string) error {
-	return c.do(ctx, "DELETE", "/api/secrets/"+url.PathEscape(bundle)+"/"+url.PathEscape(name), nil, nil)
+	return c.act(ctx, "DELETE", "/api/secrets/"+url.PathEscape(bundle)+"/"+url.PathEscape(name), nil, nil)
 }
 
 // Calls reads the audit log, newest first.

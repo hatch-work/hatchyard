@@ -149,7 +149,9 @@ func (s *Server) installUpgrade(w http.ResponseWriter, r *http.Request, in *Inst
 		again(http.StatusConflict, manualUpgradeText(info.Version)+" Nothing was changed.")
 		return
 	}
-	_, err = c.QueueUpgrade(ctx, pin, upgradeButtonBy)
+	// The server's own upgrade: the console's request (operator); the
+	// admin who asked is audited.
+	_, err = c.QueueUpgrade(s.asConsoleAt(ctx, *in, info.Version), pin, upgradeButtonBy)
 	switch {
 	case err == nil:
 	case errors.Is(err, client.ErrConflict):

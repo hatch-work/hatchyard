@@ -49,7 +49,7 @@ func (c *Client) SetAppExtraHosts(ctx context.Context, id string, hosts []string
 	if hosts == nil {
 		hosts = []string{}
 	}
-	err := c.do(ctx, "PUT", "/api/apps/"+url.PathEscape(id)+"/extra-hosts", gateway.AppHostsInput{ExtraHosts: hosts}, &out)
+	err := c.act(ctx, "PUT", "/api/apps/"+url.PathEscape(id)+"/extra-hosts", gateway.AppHostsInput{ExtraHosts: hosts}, &out)
 	return out, err
 }
 
@@ -107,7 +107,7 @@ func (c *Client) PutAppCredential(ctx context.Context, id, name string, value []
 
 // DeleteAppCredential removes one credential field of an app.
 func (c *Client) DeleteAppCredential(ctx context.Context, id, name string) error {
-	return c.do(ctx, "DELETE", "/api/apps/"+url.PathEscape(id)+"/secrets/"+url.PathEscape(name), nil, nil)
+	return c.act(ctx, "DELETE", "/api/apps/"+url.PathEscape(id)+"/secrets/"+url.PathEscape(name), nil, nil)
 }
 
 // AppSecrets reads every value kept for an app. Only the agent key may.

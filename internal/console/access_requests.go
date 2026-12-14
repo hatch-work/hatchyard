@@ -509,7 +509,7 @@ func (s *Server) approveAccess(w http.ResponseWriter, r *http.Request, req acces
 	} else if err != nil {
 		panic(err)
 	}
-	lasting, status, msg := s.addToApp(ctx, req)
+	lasting, status, msg := s.addToApp(ctx, req, admin)
 	if status != 0 {
 		s.renderDecide(w, r, status, req, msg, "")
 		return
@@ -560,7 +560,7 @@ func (s *Server) accessApp(ctx context.Context, req accessRequest) (*client.Clie
 // reports that they already had a place for good there, or need none
 // (everyone on the team may open it): an approval for a time must then
 // not end it. It answers a status and the page's words when it could not.
-func (s *Server) addToApp(ctx context.Context, req accessRequest) (lasting bool, status int, msg string) {
+func (s *Server) addToApp(ctx context.Context, req accessRequest, admin int64) (lasting bool, status int, msg string) {
 	c, a, in, err := s.accessApp(ctx, req)
 	if errors.Is(err, ErrNotFound) || client.StatusCode(err) == http.StatusNotFound || (err == nil && appGone(a.State)) {
 		return false, http.StatusConflict, "This app is no longer on the team's servers. Nothing was changed."
@@ -581,9 +581,12 @@ func (s *Server) addToApp(ctx context.Context, req accessRequest) (lasting bool,
 			return true, 0, ""
 		}
 	}
-	// Access takes effect at once, outside the change queue (its known
-	// limit): the console's own call; the approving admin is audited.
-	cctx, cancel := context.WithTimeout(s.asConsole(ctx, in), gatewayTimeout)
+	// The approving admin adds them (acting, with their role now).
+	who, ok := s.memberActing(in, req.TeamID, admin)
+	if !ok {
+		return false, http.StatusForbidden, "Only a team admin can approve this. Nothing was changed."
+	}
+	cctx, cancel := context.WithTimeout(client.WithActing(client.WithoutActing(ctx), who), gatewayTimeout)
 	defer cancel()
 	if _, err := c.AddAppMembers(cctx, a.ID, []int64{req.AccountID}); err != nil {
 		if client.StatusCode(err) == http.StatusBadRequest {
