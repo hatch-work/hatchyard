@@ -75,9 +75,9 @@ type Config struct {
 	// DNSUpstream is where the tunnel's resolver sends names that aren't
 	// private, as host:port. Empty means it answers only private names.
 	DNSUpstream string
-	// NoForwardDomains are never forwarded, nor any name under them. Nil
-	// means DefaultNoForwardDomain. List the cluster's domain if it isn't
-	// the default.
+	// NoForwardDomains are never forwarded, nor any name under them. They
+	// add to NoForwardBuiltIn, which always applies: list the cluster's
+	// domain here if it isn't cluster.local.
 	NoForwardDomains []string
 
 	// For tests: shorter limits, a clock and the resolv.conf path. Zero
@@ -133,6 +133,7 @@ type Server struct {
 	dnsWork    chan struct{}                          // UDP queries being answered
 	dnsConns   map[netip.Addr]int                     // open TCP connections per device, under dnsLim.mu
 	dnsBusy    map[netip.Addr]int                     // queries in flight per device, under dnsLim.mu
+	dnsBusyWS  map[string]int                         // queries in flight per workspace, under dnsLim.mu
 	refusedLog map[string]time.Time                   // office refusals logged, under mu
 	ostreams   map[PublicKey]map[*officeConn]struct{} // office streams per connector, under mu
 	wg         sync.WaitGroup
@@ -182,12 +183,13 @@ func New(cfg Config) (*Server, error) {
 	if cfg.UDPAddr == "" {
 		cfg.UDPAddr = ":" + strconv.Itoa(UDPPort)
 	}
-	if cfg.NoForwardDomains == nil {
-		cfg.NoForwardDomains = []string{DefaultNoForwardDomain}
+	noForward := append([]string(nil), NoForwardBuiltIn...)
+	for _, d := range cfg.NoForwardDomains {
+		if d = dnsName(d); d != "" {
+			noForward = append(noForward, d)
+		}
 	}
-	for i, d := range cfg.NoForwardDomains {
-		cfg.NoForwardDomains[i] = dnsName(d)
-	}
+	cfg.NoForwardDomains = noForward
 	if cfg.DNSUpstream == "" {
 		path := cfg.resolvConf
 		if path == "" {

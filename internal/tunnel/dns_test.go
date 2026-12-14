@@ -350,7 +350,8 @@ func TestDNSOverTCPIsCappedPerDevice(t *testing.T) {
 }
 
 func TestDNSNeverForwardsInternalNames(t *testing.T) {
-	s, _, up := dnsRig(t, Config{NoForwardDomains: []string{"cluster.local", "corp.example.test"}})
+	// A configured list adds to the built-in one: cluster.local still holds.
+	s, _, up := dnsRig(t, Config{NoForwardDomains: []string{"Corp.Example.net."}})
 	refused := []struct {
 		name string
 		typ  dnsmessage.Type
@@ -359,7 +360,7 @@ func TestDNSNeverForwardsInternalNames(t *testing.T) {
 		{"app.team-b.svc.cluster.local.", dnsmessage.TypeAAAA},
 		{"cluster.local.", dnsmessage.TypeSOA},
 		{"CLUSTER.LOCAL.", dnsmessage.TypeA},
-		{"db.corp.example.test.", dnsmessage.TypeA},
+		{"db.corp.example.net.", dnsmessage.TypeA},
 		{"intranet.", dnsmessage.TypeA},
 		{"10.0.43.10.in-addr.arpa.", dnsmessage.TypePTR},
 		{"43.10.in-addr.arpa.", dnsmessage.TypePTR},
@@ -380,6 +381,10 @@ func TestDNSNeverForwardsInternalNames(t *testing.T) {
 		{"www.example.org.", dnsmessage.TypePTR},
 		{"www.example.org.", dnsmessage.TypeNS},
 		{"www.example.org.", dnsmessage.Type(251)}, // IXFR
+		{"localhost.", dnsmessage.TypeA}, {"printer.local.", dnsmessage.TypeA},
+		{"db.internal.", dnsmessage.TypeA}, {"x.invalid.", dnsmessage.TypeA},
+		{"app.test.", dnsmessage.TypeA}, {"abc.onion.", dnsmessage.TypeA},
+		{"x.alt.", dnsmessage.TypeA}, {"router.home.arpa.", dnsmessage.TypeA},
 	}
 	for i, c := range refused {
 		resp := s.answerDNS(dnsQuery(t, uint16(100+i), c.name, c.typ), addrA, "udp")
@@ -399,7 +404,7 @@ func TestDNSNeverForwardsInternalNames(t *testing.T) {
 		{"example.org.", dnsmessage.TypeMX}, {"example.org.", dnsmessage.TypeTXT},
 		{"_sip._tcp.example.org.", dnsmessage.TypeSRV}, {"www.example.org.", dnsmessage.TypeHTTPS},
 		{"www.example.org.", dnsmessage.TypeSVCB}, {"example.org.", dnsmessage.Type(257)},
-		{"www.example.org.", dnsmessage.TypeCNAME}, {"notcluster.local.", dnsmessage.TypeA},
+		{"www.example.org.", dnsmessage.TypeCNAME}, {"notcorp.example.net.", dnsmessage.TypeA},
 		{"5.2.0.192.in-addr.arpa.", dnsmessage.TypePTR}, {"8.b.d.0.1.0.0.2.ip6.arpa.", dnsmessage.TypePTR},
 	}
 	for i, c := range allowed {
@@ -444,6 +449,61 @@ func TestDNSOneDeviceCantStarveAnother(t *testing.T) {
 	}
 	if up.count.Load() > MaxDNSForwardsPerDevice+1 {
 		t.Fatalf("A had %d forwards in flight", up.count.Load()-1)
+	}
+}
+
+func TestDNSEmptyListKeepsTheBuiltInOnes(t *testing.T) {
+	s, _, up := dnsRig(t, Config{NoForwardDomains: []string{}})
+	for _, n := range []string{"kubernetes.default.svc.cluster.local.", "localhost.", "x.home.arpa."} {
+		if got := parseAnswer(t, s.answerDNS(dnsQuery(t, 1, n, dnsmessage.TypeA), addrA, "udp")); got.rcode != dnsmessage.RCodeRefused {
+			t.Errorf("%s: %v", n, got.rcode)
+		}
+	}
+	if up.count.Load() != 0 {
+		t.Fatalf("forwarded: %v", up.names)
+	}
+}
+
+func TestDNSOneWorkspaceCantTakeAllWorkers(t *testing.T) {
+	// More workers than one workspace may hold, fewer than its devices
+	// could take with only the per-device cap.
+	s, _, up := dnsRig(t, Config{dnsWorkers: MaxDNSForwardsPerWorkspace + 4})
+	// team-a gets enough devices to exceed its cap.
+	devs := []*netstack.Net{}
+	need := MaxDNSForwardsPerWorkspace/MaxDNSForwardsPerDevice + 1
+	for i := 0; i < need; i++ {
+		k, _ := GenerateKey()
+		a := netip.AddrFrom4([4]byte{100, 96, 1, byte(10 + i)})
+		if err := s.SetDevice(Device{PublicKey: k.Public(), Addr: a, Workspace: "team-a", Kind: KindPerson}); err != nil {
+			t.Fatal(err)
+		}
+		devs = append(devs, testDevice(t, s, k, a))
+	}
+	kb, _ := GenerateKey()
+	if err := s.SetDevice(Device{PublicKey: kb.Public(), Addr: addrB, Workspace: "team-b", Kind: KindPerson}); err != nil {
+		t.Fatal(err)
+	}
+	devB := testDevice(t, s, kb, addrB)
+	for d, dev := range devs {
+		c, err := dev.DialUDPAddrPort(netip.AddrPort{}, netip.AddrPortFrom(ServerAddr, DNSPort))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		for i := 0; i < MaxDNSForwardsPerDevice; i++ {
+			_, _ = c.Write(dnsQuery(t, uint16(i), fmt.Sprintf("slow.d%d.n%d.example.org.", d, i), dnsmessage.TypeA))
+		}
+	}
+	waitUntil(t, "team-a's forwards to be in flight", 5*time.Second, func() bool {
+		return up.count.Load() >= MaxDNSForwardsPerWorkspace
+	})
+	time.Sleep(100 * time.Millisecond)
+	if n := up.count.Load(); n > MaxDNSForwardsPerWorkspace {
+		t.Fatalf("team-a had %d forwards in flight, cap %d", n, MaxDNSForwardsPerWorkspace)
+	}
+	got := parseAnswer(t, askUDP(t, devB, dnsQuery(t, 999, "www.example.org.", dnsmessage.TypeA), 2*time.Second))
+	if len(got.a) != 1 {
+		t.Fatalf("team-b starved: %+v", got)
 	}
 }
 

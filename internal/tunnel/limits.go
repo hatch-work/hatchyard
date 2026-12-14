@@ -141,10 +141,9 @@ const (
 	// before a shared worker; past it the device gets REFUSED at once, so
 	// one device can't hold the workers every other device needs.
 	MaxDNSForwardsPerDevice = 16
-
-	// DefaultNoForwardDomain is the cluster's own domain: never forwarded,
-	// whatever the upstream is.
-	DefaultNoForwardDomain = "cluster.local"
+	// MaxDNSForwardsPerWorkspace is the same for all of one workspace's
+	// devices together, so one workspace can't hold every shared worker.
+	MaxDNSForwardsPerWorkspace = 64
 
 	// ResolvConf is where the pod's own resolver is found when no DNS
 	// upstream is set.
@@ -154,3 +153,10 @@ const (
 	ReadHeaderTimeout = 10 * time.Second
 	HTTPIdleTimeout   = time.Minute
 )
+
+// NoForwardBuiltIn are never forwarded, whatever is configured: the
+// cluster's default domain and the special-use names (RFC 6761, 6762,
+// 7686, 8375, 9476 and the internal TLD) that mean nothing upstream.
+var NoForwardBuiltIn = []string{
+	"cluster.local", "localhost", "local", "internal", "invalid", "test", "onion", "alt", "home.arpa",
+}

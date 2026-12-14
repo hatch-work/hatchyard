@@ -105,6 +105,7 @@ func (s *Server) startDNS() error {
 	s.dnsLim.m = map[netip.Addr]*rate.Limiter{}
 	s.dnsConns = map[netip.Addr]int{}
 	s.dnsBusy = map[netip.Addr]int{}
+	s.dnsBusyWS = map[string]int{}
 	workers := s.cfg.dnsWorkers
 	if workers == 0 {
 		workers = DNSUDPWorkers
@@ -138,7 +139,8 @@ func (s *Server) startDNS() error {
 				continue
 			}
 			q := append([]byte(nil), buf[:n]...)
-			if !s.takeDNSSlot(src.Addr()) {
+			give, ok := s.takeDNSSlot(src.Addr())
+			if !ok {
 				if resp := refusedReply(q); resp != nil {
 					_, _ = udp.WriteTo(resp, from)
 				}
@@ -147,11 +149,11 @@ func (s *Server) startDNS() error {
 			select {
 			case s.dnsWork <- struct{}{}:
 			default:
-				s.giveDNSSlot(src.Addr())
+				give()
 				continue // busy: dropped, and the device asks again
 			}
 			go func() {
-				defer func() { <-s.dnsWork; s.giveDNSSlot(src.Addr()) }()
+				defer func() { <-s.dnsWork; give() }()
 				if resp := s.answerDNS(q, src.Addr(), "udp"); resp != nil {
 					_, _ = udp.WriteTo(resp, from)
 				}
@@ -175,24 +177,29 @@ func (s *Server) startDNS() error {
 	return nil
 }
 
-// takeDNSSlot counts one more query in flight for a device, unless it
-// already has MaxDNSForwardsPerDevice.
-func (s *Server) takeDNSSlot(a netip.Addr) bool {
+// takeDNSSlot counts one more query in flight for a device and its
+// workspace, unless the device has MaxDNSForwardsPerDevice or the
+// workspace MaxDNSForwardsPerWorkspace already. give returns the slot.
+func (s *Server) takeDNSSlot(a netip.Addr) (give func(), ok bool) {
+	d, _ := s.deviceAt(a) // before dnsLim.mu: deviceAt takes mu
+	ws := d.Workspace
 	s.dnsLim.mu.Lock()
 	defer s.dnsLim.mu.Unlock()
-	if s.dnsBusy[a] >= MaxDNSForwardsPerDevice {
-		return false
+	if s.dnsBusy[a] >= MaxDNSForwardsPerDevice || s.dnsBusyWS[ws] >= MaxDNSForwardsPerWorkspace {
+		return nil, false
 	}
 	s.dnsBusy[a]++
-	return true
-}
-
-func (s *Server) giveDNSSlot(a netip.Addr) {
-	s.dnsLim.mu.Lock()
-	defer s.dnsLim.mu.Unlock()
-	if s.dnsBusy[a]--; s.dnsBusy[a] <= 0 {
-		delete(s.dnsBusy, a)
-	}
+	s.dnsBusyWS[ws]++
+	return func() {
+		s.dnsLim.mu.Lock()
+		defer s.dnsLim.mu.Unlock()
+		if s.dnsBusy[a]--; s.dnsBusy[a] <= 0 {
+			delete(s.dnsBusy, a)
+		}
+		if s.dnsBusyWS[ws]--; s.dnsBusyWS[ws] <= 0 {
+			delete(s.dnsBusyWS, ws)
+		}
+	}, true
 }
 
 // refusedReply is REFUSED for query q, or nil when q isn't a query.
@@ -257,9 +264,9 @@ func (s *Server) serveDNSTCP(c net.Conn) {
 			return
 		}
 		var resp []byte
-		if s.takeDNSSlot(src.Addr()) {
+		if give, ok := s.takeDNSSlot(src.Addr()); ok {
 			resp = s.answerDNS(q, src.Addr(), "tcp")
-			s.giveDNSSlot(src.Addr())
+			give()
 		} else {
 			resp = refusedReply(q)
 		}
