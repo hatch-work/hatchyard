@@ -621,7 +621,7 @@ func TestNetworkCustomerWords(t *testing.T) {
 		// The docker run line is the server's own words, to paste.
 		text = strings.ReplaceAll(text, "docker run -d --network host -e HATCHYARD_JOIN="+fakeJoinCode+" ghcr.io/example/connector", "")
 		// The VPN setup card alone names the app to install (owner, 12-14).
-		for _, w := range []string{netAppPhone, netAppFile, netAppFree} {
+		for _, w := range []string{netAppPhone, netAppFile, netAppFree, netWays[2]} {
 			text = strings.ReplaceAll(text, w, "")
 		}
 		if m := banned.FindAllString(text, -1); len(m) > 0 {
@@ -1702,5 +1702,23 @@ func TestNetworkStatusNeverCheckedInAndReadError(t *testing.T) {
 	}
 	if got := f.e.srv.networkStatus(t.Context(), in); got != networkUnknown {
 		t.Errorf("a read error: %d, want unknown", got)
+	}
+}
+
+// Before Get my VPN setup the page says, in order, the three ways people
+// reach a private app: in the office, their own VPN, or the free app.
+func TestNetworkSetupWays(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	for _, b := range []*browser{f.admin, f.dev} {
+		text := html.UnescapeString(visibleText(b.do("GET", f.netPath(), nil).Body.String()))
+		at := 0
+		for _, w := range append(slices.Clone(netWays[:]), "Get my VPN setup") {
+			i := strings.Index(text[at:], w)
+			if i < 0 {
+				t.Fatalf("%q missing or out of order: %s", w, text)
+			}
+			at += i + len(w)
+		}
 	}
 }

@@ -64,7 +64,8 @@ take them off the page when it is left, so Back cannot bring them up from the br
       {{else}}<a class="btn btn-danger-ghost btn-sm" href="{{$n.Base}}?revoke={{.ID}}">Revoke</a>{{end}}{{end}}</td></tr>
     {{end}}
   </table></div>{{else}}<div class="empty"><p>{{if $n.Admin}}Nobody has a VPN setup yet.{{else}}You have no VPN setup yet.{{end}}</p></div>{{end}}
-  <form method="post" action="{{$n.Base}}/vpn" class="form" autocomplete="off" data-submit-once>
+  {{range $n.Ways}}<p class="hint">{{.}}</p>
+  {{end}}<form method="post" action="{{$n.Base}}/vpn" class="form" autocomplete="off" data-submit-once>
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="once" value="{{$n.OnceVPN}}">
     <div class="field">

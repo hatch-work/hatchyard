@@ -118,6 +118,15 @@ const (
 	netMoveOutRefusal = "Adding a network moves this app out of " + netReachChoice + ". Tick Move it to Only these networks to do that. Nothing was changed."
 )
 
+// netWays are the three ways people reach a private app, in order, said
+// before Get my VPN setup. Only the last names the app to install, as the
+// setup card does (owner, 12-14).
+var netWays = [3]string{
+	"In the office: nothing to install; the app's address opens through your connector.",
+	"You already have your own VPN into the office: connect to it, and it works the same way.",
+	"Neither: install the free WireGuard app and scan the code below.",
+}
+
 // netMoveOutText is the reach card's line on app name, reached only
 // through the network, above adding a network: that moves it and opens it
 // to those ranges.
@@ -616,7 +625,9 @@ type networkView struct {
 	// Words the page draws, from the constants above.
 	JoinLife, VPNName                         string
 	DockerDesktop, AppPhone, AppFile, AppFree string
-	NameMax                                   int
+	// Ways are netWays.
+	Ways    [3]string
+	NameMax int
 	// OnceConnector and OnceVPN are each create form's own one-time value:
 	// a POST sent again with it makes nothing (netOnce).
 	OnceConnector, OnceVPN string
@@ -825,7 +836,7 @@ func (s *Server) networkViewOf(r *http.Request, in *Install, n client.Network) *
 	now := s.now()
 	v := &networkView{Base: "/installs/" + in.ID + "/network", Admin: admin, Overlap: strings.TrimSpace(n.RangeOverlapWarning),
 		JoinLife: netJoinLife, NameMax: netNameMax, VPNName: netDefaultDevice,
-		DockerDesktop: netDockerDesktop, AppPhone: netAppPhone, AppFile: netAppFile, AppFree: netAppFree}
+		DockerDesktop: netDockerDesktop, AppPhone: netAppPhone, AppFile: netAppFile, AppFree: netAppFree, Ways: netWays}
 	q := r.URL.Query()
 	names := map[string]string{}
 	for _, d := range n.Connectors {
