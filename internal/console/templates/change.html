@@ -42,7 +42,7 @@
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <div class="field">
       <label for="chg-reason">Why you decline it</label>
-      <textarea id="chg-reason" name="reason" maxlength="500" rows="3" required{{if or (not .Decide) .StepUp}} disabled{{end}}>{{.Reason}}</textarea>
+      <textarea id="chg-reason" name="reason" maxlength="{{.MaxReason}}" rows="3" required{{if or (not .Decide) .StepUp}} disabled{{end}}>{{.Reason}}</textarea>
       <p class="help">The requester sees your reason.</p>
     </div>
     <button type="submit" class="secondary"{{if or (not .Decide) .StepUp}} disabled{{end}}>Decline</button>

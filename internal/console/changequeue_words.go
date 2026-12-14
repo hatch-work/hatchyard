@@ -46,7 +46,7 @@ var changeEventWords = map[model.ChangeEventWhat]string{
 	model.ChangeEventGoLiveNow:    "Go live now",
 	model.ChangeEventGoingLive:    "Going live",
 	model.ChangeEventLive:         "Live",
-	model.ChangeEventFailed:       "Failed",
+	model.ChangeEventFailed:       "Didn't go live",
 	model.ChangeEventRolledBack:   "Rolled back",
 }
 

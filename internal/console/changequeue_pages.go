@@ -32,10 +32,10 @@ import (
 type changeQueueView struct {
 	// Read is false when the workspace's queue could not be read.
 	Read bool
-	// The three lists; WaitingTitle is "Waiting for you" for someone who
-	// may approve, else "Waiting for approval".
+	// The three lists. Waiting holds every change still to be decided
+	// (and those still building); a row the viewer may decide is marked
+	// Yours.
 	Waiting, Scheduled, Recent []changeRowView
-	WaitingTitle               string
 	// Zone is the team's time zone the times are in; NextWindow when an
 	// approved change would go live now; FreezeNow the freeze in force.
 	Zone, NextWindow, FreezeNow string
@@ -51,6 +51,8 @@ type changeRowView struct {
 	State, StateTone, Because string
 	GoesLive, Opened          string
 	By                        changePerson
+	// Yours: the viewer may approve or decline it.
+	Yours bool
 }
 
 // changePerson is who asked for or decided a change.
@@ -82,8 +84,10 @@ type changeDetail struct {
 	GoLiveNow, Cancel  bool
 	// Action is where the decisions post to: Action + "/approve" and so on.
 	Action string
-	// Reason is a decline's reason, kept when the form comes back.
-	Reason string
+	// Reason is a decline's reason, kept when the form comes back;
+	// MaxReason its length (model.MaxChangeSummary).
+	Reason    string
+	MaxReason int
 }
 
 // changeEventRow is one line of a change's history.
@@ -219,7 +223,7 @@ func (t changeTeam) mayCancel(me *Membership, ch model.Change) bool {
 func (s *Server) changesPage(w http.ResponseWriter, r *http.Request, in *Install) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	v := &changeQueueView{WaitingTitle: "Waiting for approval"}
+	v := &changeQueueView{}
 	p := page{Title: "Changes", Account: st.account, CSRF: st.session.CSRF, Install: &row, ChangeQ: v}
 	team, err := s.changeTeamOf(in.TeamID)
 	if err != nil {
@@ -254,10 +258,8 @@ func (s *Server) changesPage(w http.ResponseWriter, r *http.Request, in *Install
 		rv := team.row(in.ID, ch)
 		switch ch.State {
 		case model.ChangeBuilding, model.ChangeWaitingApproval:
+			rv.Yours, _ = team.mayApprove(me, ch)
 			v.Waiting = append(v.Waiting, rv)
-			if ok, _ := team.mayApprove(me, ch); ok {
-				v.WaitingTitle = "Waiting for you"
-			}
 		default:
 			v.Scheduled = append(v.Scheduled, rv)
 		}
@@ -327,7 +329,7 @@ func (s *Server) changeDetailOf(r *http.Request, in *Install, team changeTeam, c
 	ch := cv.Change
 	me := stateOf(r).member
 	d := &changeDetail{changeRowView: team.row(in.ID, ch), Repo: shorten(ch.Repo), Commit: shorten(ch.Commit), Ref: shorten(ch.Ref),
-		Pages: ch.Pages, Checks: ch.Checks, Candidates: ch.Candidates, DecisionNote: shorten(ch.DecisionNote), Error: shorten(ch.Error), Reason: reason}
+		Pages: shortenList(ch.Pages, model.MaxChangePages), Checks: shortenList(ch.Checks, model.MaxChangeChecks), Candidates: shortenCandidates(ch.Candidates), DecisionNote: shorten(ch.DecisionNote), Error: shorten(ch.Error), Reason: reason, MaxReason: model.MaxChangeSummary}
 	d.Action = d.Href
 	if httpsLink(ch.PRURL) {
 		d.PRURL = ch.PRURL
@@ -429,6 +431,11 @@ func (s *Server) changeDecide(w http.ResponseWriter, r *http.Request, in *Instal
 			refused(http.StatusForbidden, "Only its requester, an approver or an admin cancels a change, and only before it goes live.")
 			return
 		}
+	default:
+		// A decision the console has no rule for is refused (deny by
+		// default), even when the gateway knows it.
+		s.changeNotFound(w)
+		return
 	}
 	if d != model.ChangeCancel && !s.recentlyConfirmed(r) {
 		refused(http.StatusForbidden, stepUpWords[stepUpChanges].Text)
@@ -446,6 +453,30 @@ func (s *Server) changeDecide(w http.ResponseWriter, r *http.Request, in *Instal
 	s.audit(st.account.ID, "change_decided", "install "+in.ID+" change "+strconv.FormatInt(n, 10)+" "+string(d))
 	s.renderChange(w, r, in, http.StatusOK, "", changeDecisionWords[d].Done, "")
 }
+
+// shortenList is gateway-supplied items, at most max of them, each cut
+// as shorten does.
+func shortenList(v []string, max int) []string {
+	out := make([]string, 0, min(len(v), max))
+	for _, s := range v[:min(len(v), max)] {
+		out = append(out, shorten(s))
+	}
+	return out
+}
+
+// shortenCandidates is a change's build candidates, bounded as
+// shortenList bounds items.
+func shortenCandidates(v []model.ChangeCandidate) []model.ChangeCandidate {
+	out := make([]model.ChangeCandidate, 0, min(len(v), maxShownCandidates))
+	for _, c := range v[:min(len(v), maxShownCandidates)] {
+		c.Component, c.Digest = shorten(c.Component), shorten(c.Digest)
+		out = append(out, c)
+	}
+	return out
+}
+
+// maxShownCandidates caps a change's build candidates on its page.
+const maxShownCandidates = 50
 
 // gatewayWords is a gateway's refusal in its own words, without the
 // client's prefix.

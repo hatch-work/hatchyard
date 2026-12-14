@@ -56,7 +56,7 @@
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <div class="field">
       <label for="chg-zone">Time zone</label>
-      <input id="chg-zone" name="time_zone" type="text" value="{{.Zone}}" maxlength="64" autocomplete="off" spellcheck="false" data-tz-default aria-describedby="chg-zone-help">
+      <input id="chg-zone" name="time_zone" type="text" value="{{.Zone}}" maxlength="{{.MaxZone}}" autocomplete="off" spellcheck="false" data-tz-default aria-describedby="chg-zone-help">
       <p class="help" id="chg-zone-help">Such as Europe/Amsterdam. Windows and freezes follow it.</p>
     </div>
     <fieldset>
@@ -68,8 +68,8 @@
       <legend>Windows</legend>
       <input type="hidden" name="windows" value="{{len .Windows}}">
       {{range .Windows}}{{$w := .}}<div class="compact-form" data-window="{{.Index}}">
-        <div class="field"><span class="help">{{if .New}}Add a window{{else}}Window {{.N}}{{end}}</span>
-          <div class="checks">{{range $.TeamChanges.Weekdays}}<label class="check"><input type="checkbox" name="w{{$w.Index}}-day" value="{{.Day}}"{{if index $w.Days .Day}} checked{{end}}> {{.Short}}</label>{{end}}</div>
+        <div class="field field-full"><span class="help">{{if .New}}Add a window{{else}}Window {{.N}}{{end}}</span>
+          <div class="checks checks-days">{{range $.TeamChanges.Weekdays}}<label class="check"><input type="checkbox" name="w{{$w.Index}}-day" value="{{.Day}}"{{if index $w.Days .Day}} checked{{end}}> {{.Short}}</label>{{end}}</div>
         </div>
         <div class="field"><label for="w{{.Index}}-start">From</label><input id="w{{.Index}}-start" name="w{{.Index}}-start" type="time" value="{{.Start}}"></div>
         <div class="field"><label for="w{{.Index}}-end">To</label><input id="w{{.Index}}-end" name="w{{.Index}}-end" type="time" value="{{.End}}">{{if not .New}}<label class="check"><input type="checkbox" name="w{{.Index}}-remove" value="on"> Remove</label>{{end}}</div>
@@ -83,7 +83,7 @@
         <input type="hidden" name="f{{.Index}}-id" value="{{.ID}}">
         <div class="field"><label for="f{{.Index}}-from">{{if .New}}Add a freeze: first day{{else}}First day{{end}}</label><input id="f{{.Index}}-from" name="f{{.Index}}-from" type="date" value="{{.From}}"></div>
         <div class="field"><label for="f{{.Index}}-to">Last day</label><input id="f{{.Index}}-to" name="f{{.Index}}-to" type="date" value="{{.To}}"></div>
-        <div class="field"><label for="f{{.Index}}-reason">Reason</label><input id="f{{.Index}}-reason" name="f{{.Index}}-reason" type="text" maxlength="200" value="{{.Reason}}">{{if not .New}}<label class="check"><input type="checkbox" name="f{{.Index}}-remove" value="on"> Remove</label>{{end}}</div>
+        <div class="field"><label for="f{{.Index}}-reason">Reason</label><input id="f{{.Index}}-reason" name="f{{.Index}}-reason" type="text" maxlength="{{$.TeamChanges.MaxReason}}" value="{{.Reason}}">{{if not .New}}<label class="check"><input type="checkbox" name="f{{.Index}}-remove" value="on"> Remove</label>{{end}}</div>
       </div>
       {{end}}<p class="help">Nothing goes live on these days, whole days in your time zone. Tighter access still goes live.</p>
     </fieldset>

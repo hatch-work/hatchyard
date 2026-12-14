@@ -387,31 +387,56 @@ func (s *Server) pushChangePolicy(ctx context.Context, in *Install) error {
 	}
 }
 
+// policyPush is how sending a team's change policy to its servers went.
+type policyPush int
+
+const (
+	policySent      policyPush = iota // every server has it
+	policyUnreached                   // some server could not be reached; the sweep tries again
+	policyRefused                     // some server refused it; trying again changes nothing
+)
+
 // pushChangePolicyAll sends every server of team teamID its change
-// policy. missed says some server did not get it now; the issuer sweep
-// sends it again.
-func (s *Server) pushChangePolicyAll(ctx context.Context, teamID int64) (missed bool) {
+// policy, and says how that went (the worst outcome of any server).
+func (s *Server) pushChangePolicyAll(ctx context.Context, teamID int64) policyPush {
 	ins, err := s.store.ListInstalls(teamID)
 	if err != nil {
 		s.log.ErrorContext(ctx, "the team's servers could not be listed to send its change policy", "err", err)
-		return true
+		return policyUnreached
 	}
+	worst := policySent
 	for i := range ins {
-		if !s.pushChangePolicyLogged(ctx, &ins[i]) {
-			missed = true
-		}
+		worst = max(worst, s.pushChangePolicyLogged(ctx, &ins[i]))
 	}
-	return missed
+	return worst
 }
 
-// pushChangePolicyLogged is pushChangePolicy with a failure logged; it
-// says the server got the policy.
-func (s *Server) pushChangePolicyLogged(ctx context.Context, in *Install) bool {
-	if err := s.pushChangePolicy(ctx, in); err != nil {
-		s.log.WarnContext(ctx, "a server could not be sent its team's change policy; the issuer sweep tries again", "install", in.ID, "err", err)
-		return false
+// pushChangePolicyLogged is pushChangePolicy with a failure logged: a
+// refusal (the server answered 4xx) at error level, since every sweep
+// will be refused the same way until someone acts.
+func (s *Server) pushChangePolicyLogged(ctx context.Context, in *Install) policyPush {
+	err := s.pushChangePolicy(ctx, in)
+	switch code := client.StatusCode(err); {
+	case err == nil:
+		return policySent
+	case code >= 400 && code < 500:
+		s.log.ErrorContext(ctx, "a server refused its team's change policy; it keeps the last one it took", "install", in.ID, "err", err)
+		return policyRefused
 	}
-	return true
+	s.log.WarnContext(ctx, "a server could not be sent its team's change policy; the issuer sweep tries again", "install", in.ID, "err", err)
+	return policyUnreached
+}
+
+// policyNotice is what an admin is told after a change that is sent to
+// the team's servers, given how sending went.
+func policyNotice(p policyPush) string {
+	switch p {
+	case policyRefused:
+		return " A server refused it and keeps its last rules. Upgrade that workspace in its settings; if it still refuses, contact support."
+	case policyUnreached:
+		return " A server that couldn't be reached right now gets it within " + plainMinutes(issuerSweepEvery.Minutes()) + "."
+	}
+	return ""
 }
 
 // syncChangePolicies sends every server its team's change policy: the
@@ -426,7 +451,7 @@ func (s *Server) syncChangePolicies(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if s.pushChangePolicyLogged(ctx, &ins[i]) {
+		if s.pushChangePolicyLogged(ctx, &ins[i]) == policySent {
 			s.backfillKeyOwners(ctx, &ins[i])
 		}
 	}

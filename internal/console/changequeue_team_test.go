@@ -234,3 +234,24 @@ func TestApproversAreDevelopersOnly(t *testing.T) {
 		t.Fatalf("after the round trip: %+v", m)
 	}
 }
+
+// A server that refuses the policy is told apart from one that can't be
+// reached: the admin hears it was refused and what to do, and the log
+// says so at error level.
+func TestTeamChangesServerRefuses(t *testing.T) {
+	f := newAppTeam(t)
+	f.g.mu.Lock()
+	f.g.chg.refusePolicy = "too many members"
+	f.g.mu.Unlock()
+	res := saveTeamChanges(f.admin, weekdayWindow())
+	if res.code != http.StatusOK {
+		t.Fatalf("save: %d", res.code)
+	}
+	body := html.UnescapeString(res.body)
+	if !strings.Contains(body, "A server refused it and keeps its last rules.") || strings.Contains(body, "couldn't be reached") {
+		t.Fatalf("notice: %s", between(body, "<main", "</main>"))
+	}
+	if !strings.Contains(f.e.log.String(), "a server refused its team's change policy") || !strings.Contains(f.e.log.String(), "level=ERROR") {
+		t.Fatalf("log: %s", f.e.log.String())
+	}
+}

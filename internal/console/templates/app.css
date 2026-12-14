@@ -802,6 +802,9 @@ legend { font-weight: 500; font-size: 0.875rem; padding: 0 0.375rem; }
 .avatar-option input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); flex: none; }
 .avatar-option .av { width: 1.75rem; height: 1.75rem; }
 .compact-form { display: grid; gap: 0.75rem; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); align-items: end; }
+/* A field that takes the form's whole row, such as a window's weekdays. */
+.compact-form > .field-full { grid-column: 1 / -1; }
+.checks.checks-days { grid-template-columns: repeat(auto-fill, minmax(4.5rem, max-content)); }
 
 /* ---------- tables ---------- */
 .table-wrap {

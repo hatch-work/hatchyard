@@ -21,6 +21,8 @@ type fakeChangeRoutes struct {
 	policy *model.ChangePolicy
 	puts   []model.ChangePolicy
 	none   bool
+	// refusePolicy, when set, refuses every PUT with 400 and it.
+	refusePolicy string
 	// changes are the queue, by number.
 	changes []model.Change
 	events  map[int64][]model.ChangeEvent
@@ -111,6 +113,10 @@ func (g *fakeGateway) changeRoutes(mux *http.ServeMux, authed func(http.HandlerF
 			refuse(w, http.StatusBadRequest, "bad body: "+err.Error())
 			return
 		}
+		if g.chg.refusePolicy != "" {
+			refuse(w, http.StatusBadRequest, g.chg.refusePolicy)
+			return
+		}
 		if err := gateway.CheckChangePolicy(in); err != nil {
 			refuse(w, http.StatusBadRequest, err.Error())
 			return
@@ -135,7 +141,7 @@ func (g *fakeGateway) changeRoutes(mux *http.ServeMux, authed func(http.HandlerF
 		all := r.URL.Query().Get("state") == model.ChangeListAll
 		out := gateway.ChangeList{Changes: []model.Change{}}
 		for i := len(g.chg.changes) - 1; i >= 0; i-- {
-			if ch := g.chg.changes[i]; all || ch.State.Open() {
+			if ch := g.chg.changes[i]; (all || ch.State.Open()) && (r.URL.Query().Get("app") == "" || r.URL.Query().Get("app") == ch.AppName) {
 				out.Changes = append(out.Changes, ch)
 			}
 		}

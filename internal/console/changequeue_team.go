@@ -39,6 +39,8 @@ type teamChangesView struct {
 	Weekdays           []weekdayChoice
 	MaxWindows         int
 	MaxFreezes         int
+	// MaxZone and MaxReason are the zone's and a freeze reason's lengths.
+	MaxZone, MaxReason int
 }
 
 // windowForm is one window's row; Days holds the ticked weekdays. Index
@@ -95,6 +97,7 @@ func (s *Server) finishTeamChanges(r *http.Request, v *teamChangesView) {
 		v.Weekdays = append(v.Weekdays, weekdayChoice{Day: d.Day, Short: d.Short})
 	}
 	v.MaxWindows, v.MaxFreezes = model.MaxChangeWindows, model.MaxChangeFreezes
+	v.MaxZone, v.MaxReason = maxZoneLen, model.MaxChangeItem
 	if len(v.Windows) < model.MaxChangeWindows {
 		v.Windows = append(v.Windows, windowForm{Index: len(v.Windows), Days: map[int]bool{}, New: true})
 	}
@@ -214,10 +217,14 @@ func clockTime(v string) bool {
 	return err == nil && t.Format("15:04") == v
 }
 
+// maxZoneLen is the longest time zone name a team may set; the longest
+// IANA name is far shorter.
+const maxZoneLen = 64
+
 // knownZone reports whether tz is an IANA time zone this console knows.
 // "Local" is the console's own zone, never a team's.
 func knownZone(tz string) bool {
-	if tz == "Local" || len(tz) > 64 {
+	if tz == "Local" || len(tz) > maxZoneLen {
 		return false
 	}
 	_, err := time.LoadLocation(tz)
@@ -253,9 +260,11 @@ func (s *Server) teamChangesSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	notice := "Nothing changed."
 	if changed {
-		notice = "Saved. Your team's servers use it from now on."
-		if s.pushChangePolicyAll(r.Context(), st.member.TeamID) {
-			notice = "Saved. A server that couldn't be reached right now gets it within " + plainMinutes(issuerSweepEvery.Minutes()) + "."
+		notice = "Saved."
+		if p := s.pushChangePolicyAll(r.Context(), st.member.TeamID); p == policySent {
+			notice += " Your team's servers use it from now on."
+		} else {
+			notice += policyNotice(p)
 		}
 	}
 	s.renderTeam(w, r, http.StatusOK, "", notice, "")
@@ -290,9 +299,7 @@ func (s *Server) setApprover(w http.ResponseWriter, r *http.Request, m *Membersh
 		if !on {
 			notice = m.Email + " no longer approves changes."
 		}
-		if s.pushChangePolicyAll(r.Context(), m.TeamID) {
-			notice += " A server that couldn't be reached right now hears within " + plainMinutes(issuerSweepEvery.Minutes()) + "."
-		}
+		notice += policyNotice(s.pushChangePolicyAll(r.Context(), m.TeamID))
 	}
 	s.renderTeam(w, r, http.StatusOK, "", notice, "")
 }

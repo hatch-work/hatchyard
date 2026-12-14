@@ -36,12 +36,13 @@ func queueTeam(t *testing.T) *appTeam {
 }
 
 // assertChangePage is assertCustomerPage for the change queue's pages,
-// which say "live" and "failed" in the gateway model's own state words
-// (model.ChangeStateWords): every other banned word still fails.
+// which say "live" ("Go live now", "going live"): it describes when a
+// change takes effect, not the service's health. Every other banned word,
+// "failed" included, still fails.
 func assertChangePage(t *testing.T, name, body string, must ...string) {
 	t.Helper()
 	for _, p := range customerPageProblems(body, must...) {
-		if l := strings.ToLower(p); strings.HasPrefix(l, `says "live"`) || strings.HasPrefix(l, `says "failed"`) {
+		if l := strings.ToLower(p); strings.HasPrefix(l, `says "live"`) {
 			continue
 		}
 		t.Errorf("%s: %s", name, p)
@@ -104,13 +105,14 @@ func TestChangeWordsCoverEverything(t *testing.T) {
 	}
 }
 
-// The Changes page lists what waits (for an admin, "Waiting for you"),
+// The Changes page lists what waits (a row the viewer may decide marked
+// "You can decide"),
 // what is scheduled and what ended, each in the model's own state words,
 // with who asked.
 func TestChangesPageLists(t *testing.T) {
 	f := queueTeam(t)
 	page := f.admin.do("GET", "/installs/"+f.adminIn+"/changes", nil).Body.String()
-	assertChangePage(t, "changes", page, "Waiting for you", "Scheduled", "Recent", "New pricing page", "Footer links", "Remove old",
+	assertChangePage(t, "changes", page, "Waiting for approval", "Scheduled", "Recent", "New pricing page", "Footer links", "Remove old",
 		model.ChangeWaitingApproval.Words(), model.ChangeScheduled.Words(), model.ChangeDeclined.Words(), personName("dev@example.test"),
 		"through an AI app", changeRiskWords[model.ChangeRiskDesign])
 	assertHas(t, "changes", page, `href="`+changePath(f, 1)+`"`, `aria-current="page">`)
@@ -121,9 +123,12 @@ func TestChangesPageLists(t *testing.T) {
 	if recent := between(page, `id="h-chg-recent"`, `</section>`); !strings.Contains(recent, `data-change="4"`) || strings.Contains(recent, `data-change="1"`) {
 		t.Error("the recent list is wrong")
 	}
-	// A developer who may not approve reads "Waiting for approval"; a
-	// contributor reads the page too.
-	if page := f.dev.do("GET", "/installs/"+f.adminIn+"/changes", nil).Body.String(); !strings.Contains(page, "Waiting for approval") || strings.Contains(page, "Waiting for you") {
+	// The admin may decide both waiting changes; a developer who may not
+	// approve sees no mark; a contributor reads the page too.
+	if n := strings.Count(waiting, "You can decide"); n != 2 {
+		t.Errorf("the admin's marks: %d", n)
+	}
+	if page := f.dev.do("GET", "/installs/"+f.adminIn+"/changes", nil).Body.String(); !strings.Contains(page, "Waiting for approval") || strings.Contains(page, "You can decide") {
 		t.Error("a developer who may not approve is asked")
 	}
 	if rec := f.con.do("GET", "/installs/"+f.adminIn+"/changes", nil); rec.Code != http.StatusOK {
@@ -288,5 +293,27 @@ func TestChangeNotFound(t *testing.T) {
 	}
 	if res := decide(f.admin, f, 1, "merge", nil); res.code != http.StatusNotFound {
 		t.Fatalf("unknown decision: %d", res.code)
+	}
+}
+
+// A change that didn't go live says so in plain words, and the gateway's
+// lists and text are bounded on its page.
+func TestChangePageWordsAndBounds(t *testing.T) {
+	f := queueTeam(t)
+	var pages []string
+	for i := range model.MaxChangePages + 10 {
+		pages = append(pages, "/pg-"+itoa(int64(i)))
+	}
+	long := strings.Repeat("x", 3*maxShownField)
+	f.g.addChange(model.Change{Number: 9, Kind: model.ChangeKindCode, State: model.ChangeScheduled, AppName: "crm", Summary: "Bounds",
+		RequestedBy: model.ChangeActor{Member: "424242"}, Pages: pages, Checks: []string{long}, ApproverSet: model.ChangeApproversAny},
+		model.ChangeEvent{Seq: 1, Change: 9, What: model.ChangeEventFailed, Detail: long})
+	page := f.admin.do("GET", changePath(f, 9), nil).Body.String()
+	assertChangePage(t, "change 9", page, "Didn't go live")
+	if n := strings.Count(page, "/pg-"); n != model.MaxChangePages {
+		t.Errorf("%d pages shown", n)
+	}
+	if strings.Contains(page, strings.Repeat("x", maxShownField+1)) {
+		t.Error("gateway text is shown unbounded")
 	}
 }
