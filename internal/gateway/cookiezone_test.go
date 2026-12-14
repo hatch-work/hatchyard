@@ -88,8 +88,8 @@ func TestInstallInfoCookieZoneAndVersion(t *testing.T) {
 	if info := read(); info.CookieZone != "" || info.Version != "dev" {
 		t.Fatalf("%+v", info)
 	}
-	h.g.opts.CookieZone, h.g.opts.Version = "example.com", "v0.3.12"
-	if info := read(); info.CookieZone != "example.com" || info.Version != "v0.3.12" {
+	h.g.opts.CookieZone, h.g.opts.Version, h.g.opts.Domain = "example.com", "v0.3.12", "apps.example.com"
+	if info := read(); info.CookieZone != "example.com" || info.Version != "v0.3.12" || info.Domain != "apps.example.com" {
 		t.Fatalf("%+v", info)
 	}
 	// Where the apps run: kubernetes unless the Docker edition says so.

@@ -636,6 +636,10 @@ type InstallInfo struct {
 	// Runtime is where the apps run: kubernetes or docker. A gateway from
 	// before the field sends none, which means kubernetes.
 	Runtime string `json:"runtime"`
+	// Domain is the server's own domain (HATCHYARD_DOMAIN): apps' hosts
+	// are planned and claimed under it. A gateway from before the field,
+	// or one in IP mode, sends none.
+	Domain string `json:"domain,omitempty"`
 }
 
 // Where apps run (Options.Runtime, InstallInfo.Runtime).
@@ -661,7 +665,7 @@ func (g *Gateway) version() string {
 }
 
 func (g *Gateway) apiInstallID(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, InstallInfo{ID: g.installID, MaxSize: g.MaxSize(), RetainDays: g.RetainDays(), VisibleDays: g.VisibleDays(), CookieZone: g.opts.CookieZone, Hold: g.Hold(), Version: g.version(), Runtime: g.runtime()})
+	writeJSON(w, http.StatusOK, InstallInfo{ID: g.installID, MaxSize: g.MaxSize(), RetainDays: g.RetainDays(), VisibleDays: g.VisibleDays(), CookieZone: g.opts.CookieZone, Hold: g.Hold(), Version: g.version(), Runtime: g.runtime(), Domain: g.opts.Domain})
 }
 
 func (g *Gateway) apiQueueInstall(w http.ResponseWriter, r *http.Request) {
