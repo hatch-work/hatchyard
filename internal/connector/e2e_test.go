@@ -211,6 +211,13 @@ func newRig(t *testing.T, o rigOpts) *rig {
 	go func() { defer close(done); _ = c.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 	r.srv, r.up, r.ws, r.conn, r.connKey, r.logs = srv, up, ws, c, connKey, logs
+	// A failed test shows what the connector and the server said, so a
+	// timing failure in CI can be read from its log.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("connector log:\n%s\nserver log:\n%s", logs, srvLogs)
+		}
+	})
 	r.endpoint, r.fallbackURL = endpoint, fallbackURL
 	return r
 }
@@ -294,9 +301,10 @@ func visit(t *testing.T, r *rig, name string) (string, error) {
 	return strings.TrimSpace(line), err
 }
 
+// waitFor polls ok until it holds, for within times slowdown.
 func waitFor(t *testing.T, what string, within time.Duration, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(within)
+	deadline := time.Now().Add(within * slowdown)
 	for time.Now().Before(deadline) {
 		if ok() {
 			return
@@ -598,7 +606,7 @@ func TestReconnectsAfterTheServerComesBack(t *testing.T) {
 			})
 			time.Sleep(3 * time.Second) // a few rounds of back-off with nothing answering
 			r.start(t, udp)
-			deadline := time.Now().Add(20 * time.Second)
+			deadline := time.Now().Add(20 * time.Second * slowdown)
 			for {
 				tr, _ := r.conn.Status()
 				peers, err := r.srv.Peers()
