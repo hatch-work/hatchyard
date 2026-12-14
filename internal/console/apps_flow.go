@@ -1039,13 +1039,19 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 	}
 	fields := rec.CredentialFields()
 	var failed bool
-	// Deleting the values is the owner's change too: it goes as theirs,
-	// and may wait for approval.
-	dels := s.actingFor(r, in)
-	dctx := client.WithActing(ctx, dels)
+	// Deleting the values is the owner's change too: each goes as theirs,
+	// and may wait for approval as its own change.
+	var held []client.Held
 	for _, n := range needs {
 		for _, f := range fields[n] {
-			if err := cl.DeleteAppCredential(dctx, appID, n+"."+f); err != nil && client.StatusCode(err) != http.StatusNotFound {
+			del := s.actingFor(r, in)
+			err := cl.DeleteAppCredential(client.WithActing(ctx, del), appID, n+"."+f)
+			if del != nil {
+				if h := del.Held(); h.Waiting() {
+					held = append(held, h)
+				}
+			}
+			if err != nil && client.StatusCode(err) != http.StatusNotFound {
 				log.Warn("a revoked credential's value could not be deleted from the workspace", "field", n+"."+f, "gateway_status", client.StatusCode(err), "err", errText(err))
 				failed = true
 			}
@@ -1055,14 +1061,16 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 		s.renderCredentials(w, r, http.StatusOK, notice+" The workspace did not delete every value; someone on the team should update the app's credentials.")
 		return
 	}
-	if dels != nil {
-		if h := dels.Held(); h.Waiting() {
-			// Not deleted yet: say it waits, with the change; nothing is
-			// redeployed until it goes live.
-			setHeldLine(w, s.heldLineFor(in, h, changeCredDeleteWaitsText))
-			s.renderCredentials(w, r, http.StatusOK, notice)
-			return
+	if len(held) > 0 {
+		// Not deleted yet: say it waits, with the first change (and how
+		// many more); nothing is redeployed until they go live.
+		text := changeCredDeleteWaitsText
+		if len(held) > 1 {
+			text += " " + andMoreChanges(held[0].Change, len(held)-1)
 		}
+		setHeldLine(w, s.heldLineFor(in, held[0], text))
+		s.renderCredentials(w, r, http.StatusOK, notice)
+		return
 	}
 	notice += " The workspace deleted its copy for " + a.Name + "."
 	// Only an app that is on the box is redeployed; a removed or never

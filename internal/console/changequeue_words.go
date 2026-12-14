@@ -7,6 +7,7 @@ package console
 // its words.
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
@@ -125,6 +126,16 @@ var changeWeekdays = []struct {
 	Day   int
 	Short string
 }{{1, "Mon"}, {2, "Tue"}, {3, "Wed"}, {4, "Thu"}, {5, "Fri"}, {6, "Sat"}, {0, "Sun"}}
+
+// andMoreChanges names change first and how many more a page's one link
+// stands for.
+func andMoreChanges(first int64, more int) string {
+	w := "changes wait"
+	if more == 1 {
+		w = "change waits"
+	}
+	return "The link is change #" + strconv.FormatInt(first, 10) + "; " + strconv.Itoa(more) + " more " + w + " with it."
+}
 
 // sentenceCase is s with its first letter a capital, as a label: the
 // gateway's words where the console shows them on their own.

@@ -11,6 +11,16 @@ import (
 
 // Requests to open a private app (migration 53, access_requests.go).
 
+// accessHeldMigration: held_change is the change an approval waits for
+// (the workspace held the addition for approval): the approval is
+// recorded, with its end, but waiting until that change goes live.
+// replaced_by is the approval that replaced a request, so a held one that
+// is cancelled gives the earlier approvals back.
+const accessHeldMigration = `
+ALTER TABLE access_requests ADD COLUMN held_change INTEGER;
+ALTER TABLE access_requests ADD COLUMN replaced_by TEXT;
+`
+
 // The states of a request.
 const (
 	reqOpen     = "open"
@@ -47,16 +57,23 @@ type accessRequest struct {
 	EndedAt   time.Time
 	MailedAt  time.Time
 	CreatedAt time.Time
+	// HeldChange is the change an approval waits for, 0 for none: the
+	// approval is "waiting" until it goes live (accessHeld).
+	HeldChange int64
 }
 
-const accessCols = `id, team_id, stack_id, app_id, app_name, account_id, reason, state, COALESCE(decided_by, 0), decided_at, note, ends_at, ended_at, mailed_at, created_at`
+// waiting reports whether a is an approval whose change has not gone
+// live yet.
+func (a accessRequest) waiting() bool { return a.HeldChange > 0 && a.State == reqApproved }
+
+const accessCols = `id, team_id, stack_id, app_id, app_name, account_id, reason, state, COALESCE(decided_by, 0), decided_at, note, ends_at, ended_at, mailed_at, created_at, COALESCE(held_change, 0)`
 
 func scanAccess(row rowScanner) (accessRequest, error) {
 	var a accessRequest
 	var decided, ends, ended, mailed sql.NullString
 	var created string
 	err := row.Scan(&a.ID, &a.TeamID, &a.StackID, &a.AppID, &a.AppName, &a.AccountID, &a.Reason, &a.State, &a.DecidedBy,
-		&decided, &a.Note, &ends, &ended, &mailed, &created)
+		&decided, &a.Note, &ends, &ended, &mailed, &created, &a.HeldChange)
 	if errors.Is(err, sql.ErrNoRows) {
 		return accessRequest{}, ErrNotFound
 	}
@@ -145,8 +162,8 @@ func (s *Store) decideAccess(teamID int64, id, state string, decidedBy int64, no
 		return accessRequest{}, errAccessDecided
 	}
 	if state == reqApproved {
-		if _, err := tx.Exec(`UPDATE access_requests SET state = ? WHERE team_id = ? AND stack_id = ? AND app_id = ? AND account_id = ? AND state = ?`,
-			reqReplaced, teamID, a.StackID, a.AppID, a.AccountID, reqApproved); err != nil {
+		if _, err := tx.Exec(`UPDATE access_requests SET state = ?, replaced_by = ? WHERE team_id = ? AND stack_id = ? AND app_id = ? AND account_id = ? AND state = ?`,
+			reqReplaced, id, teamID, a.StackID, a.AppID, a.AccountID, reqApproved); err != nil {
 			return accessRequest{}, err
 		}
 	}
@@ -159,6 +176,68 @@ func (s *Store) decideAccess(teamID int64, id, state string, decidedBy int64, no
 	}
 	a.State, a.DecidedBy, a.DecidedAt, a.Note, a.EndsAt = state, decidedBy, at, note, endsAt
 	return a, nil
+}
+
+// holdAccess marks approval id as waiting for change n.
+func (s *Store) holdAccess(id string, n int64) error {
+	return oneRow(s.db.Exec(`UPDATE access_requests SET held_change = ? WHERE id = ? AND state = ?`, n, id, reqApproved))
+}
+
+// heldAccess are the approvals, running or ended, still marked as
+// waiting for a change, at most limit.
+func (s *Store) heldAccess(limit int) ([]accessRequest, error) {
+	return s.accessList(`WHERE held_change IS NOT NULL AND state IN (?, ?) ORDER BY decided_at LIMIT ?`, reqApproved, reqEnded, limit)
+}
+
+// accessChangeLive records that approval id's change went live: it no
+// longer waits. False when it was not waiting.
+func (s *Store) accessChangeLive(id string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE access_requests SET held_change = NULL WHERE id = ? AND held_change IS NOT NULL`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// cancelHeldAccess undoes approval id, whose change will not go live:
+// the approvals it replaced are given back, and it is open again for a
+// team admin to decide, with no grant. When the person has another open
+// request for the app by now, it is closed as declined with note
+// instead. False when it was not waiting.
+func (s *Store) cancelHeldAccess(id, note string) (accessRequest, bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return accessRequest{}, false, err
+	}
+	defer tx.Rollback()
+	a, err := scanAccess(tx.QueryRow(`SELECT `+accessCols+` FROM access_requests WHERE id = ?`, id))
+	if err != nil {
+		return accessRequest{}, false, err
+	}
+	if a.HeldChange == 0 || (a.State != reqApproved && a.State != reqEnded) {
+		return a, false, nil
+	}
+	if _, err := tx.Exec(`UPDATE access_requests SET state = ?, replaced_by = NULL WHERE replaced_by = ? AND state = ?`, reqApproved, id, reqReplaced); err != nil {
+		return accessRequest{}, false, err
+	}
+	var open int
+	if err := tx.QueryRow(`SELECT count(*) FROM access_requests WHERE team_id = ? AND stack_id = ? AND app_id = ? AND account_id = ? AND state = ?`,
+		a.TeamID, a.StackID, a.AppID, a.AccountID, reqOpen).Scan(&open); err != nil {
+		return accessRequest{}, false, err
+	}
+	if open == 0 {
+		_, err = tx.Exec(`UPDATE access_requests SET state = ?, decided_by = NULL, decided_at = NULL, ends_at = NULL, ended_at = NULL, held_change = NULL WHERE id = ?`, reqOpen, id)
+		a.State, a.DecidedBy, a.DecidedAt, a.EndsAt, a.EndedAt = reqOpen, 0, time.Time{}, time.Time{}, time.Time{}
+	} else {
+		_, err = tx.Exec(`UPDATE access_requests SET state = ?, note = ?, ends_at = NULL, held_change = NULL WHERE id = ?`, reqDenied, note, id)
+		a.State, a.Note, a.EndsAt = reqDenied, note, time.Time{}
+	}
+	if err != nil {
+		return accessRequest{}, false, err
+	}
+	a.HeldChange = 0
+	return a, true, tx.Commit()
 }
 
 // dueAccessGrants are the approvals for a time that have ended by now,

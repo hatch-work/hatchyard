@@ -37,6 +37,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 const (
@@ -230,6 +231,10 @@ func (s *Server) accessViewFor(t accessTarget, rawInstall, reason string, sent b
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		panic(err)
 	}
+	if err == nil && last.waiting() {
+		v.Lines = []string{accessHeldAskerText(t.App.Name)}
+		return v
+	}
 	if err == nil && last.State == reqOpen {
 		v.Lines = []string{accessWaitingText}
 		if sent {
@@ -268,6 +273,11 @@ func (s *Server) accessRequestSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if t.App.Access != gateway.AccessMembers || mayOpen(t.App, t.Member) {
+		again(http.StatusOK, "", "")
+		return
+	}
+	if last, err := s.store.lastAccessRequest(t.Member.TeamID, t.Install.InstallID, t.App.ID, t.Member.AccountID); err == nil && last.waiting() {
+		// Approved, waiting for its change: nothing to ask.
 		again(http.StatusOK, "", "")
 		return
 	}
@@ -402,9 +412,14 @@ func accessLineOf(req accessRequest, names map[string]string) accessLine {
 	case reqOpen:
 		l.Outcome = "Waiting for a team admin."
 	case reqApproved, reqReplaced:
-		if req.EndsAt.IsZero() {
+		switch {
+		case req.waiting() && req.EndsAt.IsZero():
+			l.Outcome = "Approved for good by " + by + " on " + day(req.DecidedAt) + "; waiting for its change to go live."
+		case req.waiting():
+			l.Outcome = "Approved by " + by + " on " + day(req.DecidedAt) + ", until " + day(req.EndsAt) + "; waiting for its change to go live."
+		case req.EndsAt.IsZero():
 			l.Outcome = "Approved for good by " + by + " on " + day(req.DecidedAt) + "."
-		} else {
+		default:
 			l.Outcome = "Approved by " + by + " on " + day(req.DecidedAt) + ", until " + day(req.EndsAt) + "."
 		}
 	case reqEnded:
@@ -431,12 +446,20 @@ func (s *Server) renderDecide(w http.ResponseWriter, r *http.Request, status int
 	if err != nil {
 		panic(err)
 	}
+	if req.HeldChange > 0 {
+		req = s.settleAccess(r.Context(), req)
+		if req.waiting() {
+			if l := s.accessHeldLine(r.Context(), req); l != nil {
+				setHeldLine(w, l)
+			}
+		}
+	}
 	l := accessLineOf(req, names)
 	v := &accessPage{AppName: req.AppName, Req: &l}
 	if notice != "" {
 		v.Lines = []string{notice}
 	}
-	if req.State == reqOpen && !heldShown(w) {
+	if req.State == reqOpen {
 		v.Decide = &accessDecide{Action: "/access/requests/" + req.ID, NoteMax: accessNoteMax}
 	}
 	s.renderAccess(w, r, status, l.Who+" asks to open "+req.AppName, errMsg, v)
@@ -447,6 +470,13 @@ func (s *Server) renderDecide(w http.ResponseWriter, r *http.Request, status int
 func (s *Server) accessDecideSubmit(w http.ResponseWriter, r *http.Request) {
 	req, ok := s.accessOf(w, r)
 	if !ok {
+		return
+	}
+	if req.HeldChange > 0 {
+		req = s.settleAccess(r.Context(), req)
+	}
+	if req.waiting() {
+		s.renderDecide(w, r, http.StatusConflict, req, accessWaitingRefusal(req.HeldChange), "")
 		return
 	}
 	if req.State != reqOpen {
@@ -514,14 +544,6 @@ func (s *Server) approveAccess(w http.ResponseWriter, r *http.Request, req acces
 		s.renderDecide(w, r, status, req, msg, "")
 		return
 	}
-	if held != nil {
-		// Not approved yet: the request stays open until the change goes
-		// live, and the page says it waits, with the change.
-		s.audit(admin, "access_approval_held", "stack "+req.StackID+" app "+req.AppID+" account "+subjectOf(req.AccountID)+" "+held.Href)
-		setHeldLine(w, held)
-		s.renderDecide(w, r, http.StatusOK, req, "", "")
-		return
-	}
 	if lasting {
 		// Already on the list for good: a time would take that away.
 		ends = time.Time{}
@@ -534,12 +556,26 @@ func (s *Server) approveAccess(w http.ResponseWriter, r *http.Request, req acces
 	if err != nil {
 		panic(err)
 	}
-	s.accessNeedClosed(ctx, got, needApproved, admin, "")
-	s.mailAccessDecided(ctx, got)
 	how := "for good"
 	if !ends.IsZero() {
 		how = "until " + ts(ends)
 	}
+	if held > 0 {
+		// The workspace holds the addition for approval: the grant is
+		// recorded now, with its end, so the access sweep ends it on
+		// time whatever the change does; it waits for change held, and
+		// the item in Needs your input, the mail and "they can open it"
+		// wait for it to go live (settleAccess).
+		if err := s.store.holdAccess(got.ID, held); err != nil {
+			panic(err)
+		}
+		got.HeldChange = held
+		s.audit(admin, "access_approval_held", "stack "+got.StackID+" app "+got.AppID+" account "+subjectOf(got.AccountID)+" "+how+" change "+strconv.FormatInt(held, 10))
+		s.renderDecide(w, r, http.StatusOK, got, "", "")
+		return
+	}
+	s.accessNeedClosed(ctx, got, needApproved, admin, "")
+	s.mailAccessDecided(ctx, got)
 	s.audit(admin, "access_approved", "stack "+got.StackID+" app "+got.AppID+" account "+subjectOf(got.AccountID)+" "+how)
 	s.renderDecide(w, r, http.StatusOK, got, "", "Approved. They can open "+got.AppName+" now, and we emailed them.")
 }
@@ -568,17 +604,17 @@ func (s *Server) accessApp(ctx context.Context, req accessRequest) (*client.Clie
 // reports that they already had a place for good there, or need none
 // (everyone on the team may open it): an approval for a time must then
 // not end it. It answers a status and the page's words when it could not.
-func (s *Server) addToApp(ctx context.Context, req accessRequest, admin int64) (lasting bool, status int, msg string, held *heldLine) {
+func (s *Server) addToApp(ctx context.Context, req accessRequest, admin int64) (lasting bool, status int, msg string, held int64) {
 	c, a, in, err := s.accessApp(ctx, req)
 	if errors.Is(err, ErrNotFound) || client.StatusCode(err) == http.StatusNotFound || (err == nil && appGone(a.State)) {
-		return false, http.StatusConflict, "This app is no longer on the team's servers. Nothing was changed.", nil
+		return false, http.StatusConflict, "This app is no longer on the team's servers. Nothing was changed.", 0
 	}
 	if err != nil {
 		s.log.WarnContext(ctx, "an app's server could not be read to approve a request", "err", err)
-		return false, http.StatusBadGateway, accessCantReadText + " Nothing was changed.", nil
+		return false, http.StatusBadGateway, accessCantReadText + " Nothing was changed.", 0
 	}
 	if a.Access != gateway.AccessMembers || a.MemberScope != gateway.MemberScopeListed {
-		return true, 0, "", nil
+		return true, 0, "", 0
 	}
 	if slices.Contains(a.Members, req.AccountID) {
 		timed, err := s.store.hasRunningGrant(req.TeamID, req.StackID, req.AppID, req.AccountID)
@@ -586,34 +622,34 @@ func (s *Server) addToApp(ctx context.Context, req accessRequest, admin int64) (
 			panic(err)
 		}
 		if !timed {
-			return true, 0, "", nil
+			return true, 0, "", 0
 		}
 	}
 	// The approving admin adds them (acting, with their role now).
 	who, ok := s.memberActing(in, req.TeamID, admin)
 	if !ok {
-		return false, http.StatusForbidden, "Only a team admin can approve this. Nothing was changed.", nil
+		return false, http.StatusForbidden, "Only a team admin can approve this. Nothing was changed.", 0
 	}
 	cctx, cancel := context.WithTimeout(client.WithActing(client.WithoutActing(ctx), who), gatewayTimeout)
 	defer cancel()
 	if _, err := c.AddAppMembers(cctx, a.ID, []int64{req.AccountID}); err != nil {
 		if client.StatusCode(err) == http.StatusBadRequest {
 			if t := client.RefusalText(err); t != "" {
-				return false, http.StatusBadRequest, sentence(t) + " Nothing was changed.", nil
+				return false, http.StatusBadRequest, sentence(t) + " Nothing was changed.", 0
 			}
 		}
 		s.log.WarnContext(ctx, "an app's server did not take a new person", "err", err)
-		return false, http.StatusBadGateway, "The app's server did not take the change. Try again in a minute. Nothing was changed.", nil
+		return false, http.StatusBadGateway, "The app's server did not take the change. Try again in a minute. Nothing was changed.", 0
 	}
 	s.accessApps.drop(in.ID)
 	if who != nil {
 		if h := who.Held(); h.Waiting() {
 			// Held for the team's approval: they can open it once the
 			// change goes live.
-			return false, 0, "", s.heldLineFor(&in, h, accessHeldText(req.AppName))
+			return false, 0, "", h.Change
 		}
 	}
-	return false, 0, "", nil
+	return false, 0, "", 0
 }
 
 // appsCacheFor is how long the request page keeps a server's apps: a
@@ -786,7 +822,108 @@ func (s *Server) mailAccessAsked(ctx context.Context) {
 // the grants for a time that have ended.
 func (s *Server) SweepAccess(ctx context.Context) {
 	s.mailAccessAsked(ctx)
+	s.settleHeldAccess(ctx)
 	s.endAccessGrants(ctx)
+}
+
+// settleHeldAccess settles each approval still waiting for its change
+// (settleAccess).
+func (s *Server) settleHeldAccess(ctx context.Context) {
+	held, err := s.store.heldAccess(accessSweepBatch)
+	if err != nil {
+		s.log.ErrorContext(ctx, "the access sweep could not read the approvals that wait for a change", "err", err)
+		return
+	}
+	for _, req := range held {
+		if ctx.Err() != nil {
+			return
+		}
+		s.settleAccess(ctx, req)
+	}
+}
+
+// accessChangeOf reads change n on req's server; ok is false when it
+// could not be read (it counts as still waiting).
+func (s *Server) accessChangeOf(ctx context.Context, req accessRequest) (Install, model.Change, bool) {
+	in, err := s.store.teamInstallOfStack(req.TeamID, req.StackID)
+	if err != nil {
+		return Install{}, model.Change{}, false
+	}
+	c, ok := s.installClient(&in)
+	if !ok {
+		return in, model.Change{}, false
+	}
+	cctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+	defer cancel()
+	cv, err := c.GetChange(cctx, req.HeldChange)
+	if err != nil {
+		return in, model.Change{}, false
+	}
+	return in, cv.Change, true
+}
+
+// settleAccess settles approval req, which waits for its change, by
+// where that change stands now, and answers req as it is then:
+//   - still open (or not readable): it waits;
+//   - live: it no longer waits; when it is still running, the item in
+//     Needs your input closes and the asker is emailed; when its time
+//     ended while the change waited, the person is taken off again;
+//   - anything else (declined, didn't go live, cancelled, ...): the grant
+//     is cancelled and the request is open again for an admin.
+func (s *Server) settleAccess(ctx context.Context, req accessRequest) accessRequest {
+	if req.HeldChange == 0 {
+		return req
+	}
+	_, ch, ok := s.accessChangeOf(ctx, req)
+	if !ok || ch.State.Open() {
+		return req
+	}
+	if ch.State == model.ChangeLive {
+		if req.State == reqEnded {
+			if err := s.removeFromApp(ctx, req); err != nil {
+				s.log.WarnContext(ctx, "a person whose access ended while its change waited could not be taken off an app yet; the access sweep tries again", "err", err)
+				return req
+			}
+		}
+		done, err := s.store.accessChangeLive(req.ID)
+		if err != nil {
+			s.log.ErrorContext(ctx, "an approval's change going live could not be recorded", "err", err)
+			return req
+		}
+		req.HeldChange = 0
+		if done && req.State == reqApproved {
+			s.accessNeedClosed(ctx, req, needApproved, req.DecidedBy, "")
+			s.mailAccessDecided(ctx, req)
+			s.audit(0, "access_approval_live", "stack "+req.StackID+" app "+req.AppID+" account "+subjectOf(req.AccountID))
+		}
+		return req
+	}
+	got, done, err := s.store.cancelHeldAccess(req.ID, accessChangeEndedNote(ch.State))
+	if err != nil {
+		s.log.ErrorContext(ctx, "an approval whose change did not go live could not be cancelled", "err", err)
+		return req
+	}
+	if done {
+		s.audit(0, "access_approval_cancelled", "stack "+req.StackID+" app "+req.AppID+" account "+subjectOf(req.AccountID)+" change "+strconv.FormatInt(req.HeldChange, 10)+" "+string(ch.State))
+		if got.State == reqDenied {
+			s.accessNeedClosed(ctx, got, needDismissed, 0, got.Note)
+		}
+	}
+	return got
+}
+
+// accessHeldLine is the page's line for approval req, which waits for its
+// change: the words and the change's page, or when it goes live.
+func (s *Server) accessHeldLine(ctx context.Context, req accessRequest) *heldLine {
+	in, ch, ok := s.accessChangeOf(ctx, req)
+	if in.ID == "" {
+		return nil
+	}
+	h := client.Held{Change: req.HeldChange}
+	if ok && ch.State == model.ChangeScheduled {
+		h.GoesLiveAt = ch.GoesLiveAt
+	}
+	return s.heldLineFor(&in, h, accessHeldText(req.AppName))
 }
 
 // RunAccessSweep runs SweepAccess at start and every accessSweepEvery
@@ -860,4 +997,22 @@ func (s *Server) removeFromApp(ctx context.Context, g accessRequest) error {
 // accessHeldText says an approval waits for its change.
 func accessHeldText(app string) string {
 	return "Waiting for approval. They can open " + app + " once the change goes live."
+}
+
+// accessWaitingRefusal refuses a second decision on an approval that
+// waits for change n.
+func accessWaitingRefusal(n int64) string {
+	return "This request is approved and waits for change #" + strconv.FormatInt(n, 10) + " to go live, so it can't be decided again. If that change is declined, the request opens again. Nothing was changed."
+}
+
+// accessChangeEndedNote is why an approval was closed when its change
+// ended in state st without going live.
+func accessChangeEndedNote(st model.ChangeState) string {
+	return "The change that would have added them was " + st.Words() + ", so they were not added."
+}
+
+// accessHeldAskerText is the asker's line while their approval waits for
+// its change.
+func accessHeldAskerText(app string) string {
+	return "A team admin approved your request. It waits for the team's change to go live; then you can open " + app + "."
 }

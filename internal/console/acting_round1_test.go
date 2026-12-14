@@ -5,8 +5,10 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
@@ -260,22 +262,102 @@ func TestActingRevokeHeldSaysItWaits(t *testing.T) {
 	}
 }
 
-// An approval the workspace holds says it waits, with the change, keeps
-// the request open and mails no one.
-func TestActingAccessApprovalHeldSaysItWaits(t *testing.T) {
-	f := newAccessFix(t)
+// setChangeState moves the fake's change n to st.
+func (g *fakeGateway) setChangeState(n int64, st model.ChangeState) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i := range g.chg.changes {
+		if g.chg.changes[i].Number == n {
+			g.chg.changes[i].State = st
+		}
+	}
+}
+
+// heldApproval asks as the developer and approves for "for", with the
+// workspace holding the addition as change n: the request.
+func heldApproval(t *testing.T, f *accessFix, n int64, forDays string) (string, *controlResult) {
+	t.Helper()
 	f.ask(f.dev, "", "")
 	id := f.requests(reqOpen)[0].ID
-	f.g.holdCalls(8, "")
-	r := f.decide(id, url.Values{"decision": {"approve"}, "for": {"7"}})
+	f.g.addChange(model.Change{Number: n, Kind: model.ChangeKindSettings, State: model.ChangeWaitingApproval, AppName: "crm", Summary: "x",
+		RequestedBy: model.ChangeActor{Member: subjectOf(f.adminID)}, ApproverSet: model.ChangeApproversAny})
+	f.g.holdCalls(n, "")
+	r := f.decide(id, url.Values{"decision": {"approve"}, "for": {forDays}})
+	f.g.mu.Lock()
+	f.g.act.hold = nil
+	f.g.mu.Unlock()
+	return id, r
+}
+
+// A held 7-day approval is recorded at once with its end, waits (no
+// mail, no decide form, a second approve refused), then goes live (mail)
+// and the access sweep takes the person off when the 7 days end.
+func TestActingAccessHeldTimedApprovalEnds(t *testing.T) {
+	f := newAccessFix(t)
+	id, r := heldApproval(t, f, 8, "7")
 	body := html.UnescapeString(r.body)
-	if r.code != http.StatusOK || strings.Contains(body, "Approved.") || !strings.Contains(body, accessHeldText("crm")) || !strings.Contains(r.body, `/changes/8"`) {
+	if r.code != http.StatusOK || strings.Contains(body, "Approved. They can open") || !strings.Contains(body, accessHeldText("crm")) || !strings.Contains(r.body, `/changes/8"`) {
 		t.Fatalf("held approve: %d %s", r.code, between(r.body, "<main", "</main>"))
 	}
 	if strings.Contains(r.body, `name="decision"`) {
 		t.Error("the page offers to decide again while the change waits")
 	}
-	if len(f.requests(reqOpen)) != 1 || f.mails("access-decided:"+id) != 0 {
-		t.Fatal("a held approval decided the request or mailed the asker")
+	got := f.requests(reqApproved)
+	if len(got) != 1 || got[0].HeldChange != 8 || got[0].EndsAt.IsZero() || f.mails("access-decided:"+id) != 0 {
+		t.Fatalf("recorded %+v, mails %d", got, f.mails("access-decided:"+id))
+	}
+	// A second approve while it waits is refused, in plain words.
+	r = f.decide(id, url.Values{"decision": {"approve"}, "for": {"good"}})
+	if r.code != http.StatusConflict || !strings.Contains(html.UnescapeString(r.body), accessWaitingRefusal(8)) {
+		t.Fatalf("second approve: %d %s", r.code, between(r.body, "<main", "</main>"))
+	}
+	// Live: the sweep settles it and emails the asker.
+	f.g.setChangeState(8, model.ChangeLive)
+	f.e.srv.SweepAccess(t.Context())
+	if got := f.requests(reqApproved); len(got) != 1 || got[0].HeldChange != 0 || f.mails("access-decided:"+id) != 1 {
+		t.Fatalf("after live %+v, mails %d", got, f.mails("access-decided:"+id))
+	}
+	// The 7 days end: taken off.
+	f.e.clock.Advance(7*24*time.Hour + time.Minute)
+	f.e.srv.SweepAccess(t.Context())
+	if ended := f.requests(reqEnded); len(ended) != 1 || ended[0].ID != id {
+		t.Fatalf("not ended: %+v", f.requests(reqApproved))
+	}
+	if sets := f.accessSets(); !slices.Contains(sets, "remove="+itoa(f.devID)) {
+		t.Fatalf("not taken off: %v", sets)
+	}
+}
+
+// A held approval whose change is declined opens the request again, with
+// no grant, the next time its page is seen.
+func TestActingAccessHeldApprovalDeclinedReopens(t *testing.T) {
+	f := newAccessFix(t)
+	id, _ := heldApproval(t, f, 9, "7")
+	f.g.setChangeState(9, model.ChangeDeclined)
+	page := f.admin.do("GET", "/access/requests/"+id, nil).Body.String()
+	if !strings.Contains(page, `name="decision"`) || strings.Contains(html.UnescapeString(page), accessHeldText("crm")) {
+		t.Fatalf("not open again: %s", between(page, "<main", "</main>"))
+	}
+	open := f.requests(reqOpen)
+	if len(open) != 1 || open[0].ID != id || open[0].HeldChange != 0 || !open[0].EndsAt.IsZero() || len(f.requests(reqApproved)) != 0 {
+		t.Fatalf("open %+v approved %+v", open, f.requests(reqApproved))
+	}
+	if g, err := f.e.store.hasRunningGrant(f.team, open[0].StackID, open[0].AppID, f.devID); err != nil || g {
+		t.Fatalf("a grant is still recorded: %v %v", g, err)
+	}
+	// It can be approved again.
+	if r := f.decide(id, url.Values{"decision": {"approve"}, "for": {"7"}}); r.code != http.StatusOK || !strings.Contains(r.body, "Approved. They can open") {
+		t.Fatalf("approve again: %d", r.code)
+	}
+}
+
+// A held revoke that queued several changes says how many more wait with
+// the one linked.
+func TestAndMoreChanges(t *testing.T) {
+	if got := andMoreChanges(4, 1); got != "The link is change #4; 1 more change waits with it." {
+		t.Error(got)
+	}
+	if got := andMoreChanges(4, 2); !strings.Contains(got, "2 more changes") {
+		t.Error(got)
 	}
 }

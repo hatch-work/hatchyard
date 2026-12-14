@@ -245,12 +245,6 @@ func setHeldLine(w http.ResponseWriter, l *heldLine) {
 	}
 }
 
-// heldShown reports whether the page drawn next on w shows a held line.
-func heldShown(w http.ResponseWriter) bool {
-	lw, ok := w.(*logWriter)
-	return ok && lw.heldNow() != nil
-}
-
 // heldLineAt is the line for ?held=<n>, read from in's gateway: nil when
 // n is no number, the change is not in, or it no longer waits.
 func (s *Server) heldLineAt(r *http.Request, in *Install) *heldLine {

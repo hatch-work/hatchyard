@@ -1135,6 +1135,7 @@ CREATE TABLE ops_tokens (
 	changeQueueMigration,
 	networkMigration,
 	actingMigration,
+	accessHeldMigration,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also
