@@ -69,6 +69,9 @@ func testServer(t *testing.T, cfg Config) (*Server, *echoUpstream) {
 	up := newEchoUpstream(t)
 	k, _ := GenerateKey()
 	cfg.PrivateKey, cfg.UDPAddr, cfg.Upstream = k, "127.0.0.1:0", up.ln.Addr().String()
+	if cfg.DNSUpstream == "" {
+		cfg.DNSUpstream = "127.0.0.1:1" // never reached unless a test forwards
+	}
 	s, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -311,6 +314,48 @@ func TestRemovePeerEndsItsStreams(t *testing.T) {
 			return len(s.streams[addrA]) == 0
 		})
 	}
+}
+
+func TestMovingADeviceToAnotherWorkspaceEndsItsStreams(t *testing.T) {
+	s, _ := testServer(t, Config{})
+	k, _ := GenerateKey()
+	_ = s.SetDevice(Device{PublicKey: k.Public(), Addr: addrA, Workspace: "team-a", Kind: KindPerson})
+	dev := testDevice(t, s, k, addrA)
+	open := func() {
+		t.Helper()
+		c, err := dialServer(dev, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		if err := roundTrip(c); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, "the stream to be tracked", 2*time.Second, func() bool {
+			s.smu.Lock()
+			defer s.smu.Unlock()
+			return len(s.streams[addrA]) == 1
+		})
+	}
+	open()
+	// A new name, same workspace: the stream stays.
+	_ = s.SetDevice(Device{PublicKey: k.Public(), Addr: addrA, Workspace: "team-a", Kind: KindPerson, Name: "Ana's laptop"})
+	time.Sleep(100 * time.Millisecond)
+	s.smu.Lock()
+	kept := len(s.streams[addrA])
+	s.smu.Unlock()
+	if kept != 1 {
+		t.Fatal("a rename ended the device's stream")
+	}
+	// Another workspace: it ends.
+	if err := s.SetDevice(Device{PublicKey: k.Public(), Addr: addrA, Workspace: "team-b", Kind: KindPerson}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the moved device's streams to end", 2*time.Second, func() bool {
+		s.smu.Lock()
+		defer s.smu.Unlock()
+		return len(s.streams[addrA]) == 0
+	})
 }
 
 func dialFallback(t *testing.T, url string, header http.Header) (*websocket.Conn, int) {

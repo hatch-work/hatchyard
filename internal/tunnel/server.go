@@ -34,6 +34,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,7 +68,9 @@ type Config struct {
 	// private, as host:port. Empty means it answers only private names.
 	DNSUpstream string
 
-	// For tests: shorter limits and a clock. Zero means the constant.
+	// For tests: shorter limits, a clock and the resolv.conf path. Zero
+	// means the constant.
+	resolvConf   string
 	clock        func() time.Time
 	officeDial   time.Duration
 	officeCap    int
@@ -109,13 +112,16 @@ type Server struct {
 	office  map[officeKey]net.Listener
 	ostream map[string]int // workspace -> open office streams
 
-	https   net.Listener
-	http    *http.Server
-	dnsUDP  net.PacketConn
-	dnsTCP  net.Listener
-	dnsLim  dnsLimiters
-	wg      sync.WaitGroup
-	closing atomic.Bool
+	https      net.Listener
+	http       *http.Server
+	dnsUDP     net.PacketConn
+	dnsTCP     net.Listener
+	dnsLim     dnsLimiters
+	dnsWork    chan struct{}        // UDP queries being answered
+	dnsConns   map[netip.Addr]int   // open TCP connections per device, under dnsLim.mu
+	refusedLog map[string]time.Time // office refusals logged, under mu
+	wg         sync.WaitGroup
+	closing    atomic.Bool
 
 	smu      sync.Mutex
 	streams  map[netip.Addr]map[*stream]struct{}
@@ -161,6 +167,18 @@ func New(cfg Config) (*Server, error) {
 	if cfg.UDPAddr == "" {
 		cfg.UDPAddr = ":" + strconv.Itoa(UDPPort)
 	}
+	if cfg.DNSUpstream == "" {
+		path := cfg.resolvConf
+		if path == "" {
+			path = ResolvConf
+		}
+		b, _ := os.ReadFile(path)
+		if cfg.DNSUpstream = resolvConfUpstream(string(b)); cfg.DNSUpstream == "" {
+			return nil, fmt.Errorf("the tunnel's name resolver has nowhere to send names other than the workspace's own: "+
+				"%s names no resolver; set --dns-upstream (HATCHYARD_TUNNEL_DNS_UPSTREAM) to one, as host:port. "+
+				"Without it, people on the VPN could not reach any other website", path)
+		}
+	}
 	if cfg.streamIdle == 0 {
 		cfg.streamIdle = StreamIdle
 	}
@@ -176,16 +194,17 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("the tunnel's network could not start: %w", err)
 	}
 	s := &Server{
-		cfg:     cfg,
-		log:     log,
-		pub:     cfg.PrivateKey.Public(),
-		bind:    newServerBind(cfg.UDPAddr, cfg.PrivateKey.Public(), cfg.TrustedProxies),
-		tnet:    tnet,
-		devices: map[PublicKey]Device{},
-		names:   map[string]map[string]bool{},
-		office:  map[officeKey]net.Listener{},
-		ostream: map[string]int{},
-		streams: map[netip.Addr]map[*stream]struct{}{},
+		cfg:        cfg,
+		log:        log,
+		pub:        cfg.PrivateKey.Public(),
+		bind:       newServerBind(cfg.UDPAddr, cfg.PrivateKey.Public(), cfg.TrustedProxies),
+		tnet:       tnet,
+		devices:    map[PublicKey]Device{},
+		names:      map[string]map[string]bool{},
+		office:     map[officeKey]net.Listener{},
+		ostream:    map[string]int{},
+		refusedLog: map[string]time.Time{},
+		streams:    map[netip.Addr]map[*stream]struct{}{},
 	}
 	if cfg.handshakeDue != 0 {
 		s.bind.handshakeDeadline = cfg.handshakeDue
@@ -265,17 +284,25 @@ func (s *Server) SetDevice(d Device) error {
 		return fmt.Errorf("a device is a %s or a %s", KindConnector, KindPerson)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for k, o := range s.devices {
 		if o.Addr == d.Addr && k != d.PublicKey {
+			s.mu.Unlock()
 			return fmt.Errorf("%s already belongs to another device", d.Addr)
 		}
 	}
 	conf := "public_key=" + d.PublicKey.Hex() + "\nreplace_allowed_ips=true\nallowed_ip=" + netip.PrefixFrom(d.Addr, 32).String() + "\n"
 	if err := s.dev.IpcSet(conf); err != nil {
+		s.mu.Unlock()
 		return fmt.Errorf("the device could not be added: %w", err)
 	}
+	old, had := s.devices[d.PublicKey]
 	s.devices[d.PublicKey] = d
+	s.mu.Unlock()
+	// A device that moved keeps nothing of where it was: its streams from
+	// the old address or the old workspace end.
+	if had && (old.Addr != d.Addr || old.Workspace != d.Workspace) {
+		s.closeStreams(func(a netip.Addr) bool { return a == old.Addr })
+	}
 	return nil
 }
 

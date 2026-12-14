@@ -93,6 +93,7 @@ type rig struct {
 	conn    *Connector
 	connKey tunnel.PrivateKey
 	logs    *syncBuffer
+	srvLogs *syncBuffer
 }
 
 type syncBuffer struct {
@@ -144,12 +145,13 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		t.Fatal(err)
 	}
 	up := newUpstream(t)
+	srvLogs := &syncBuffer{}
 	srv, err := tunnel.New(tunnel.Config{PrivateKey: serverKey, UDPAddr: "127.0.0.1:0", Upstream: up.ln.Addr().String(),
-		SourceAllowed: o.sourceAllowed})
+		SourceAllowed: o.sourceAllowed, DNSUpstream: "127.0.0.1:1", Logger: slog.New(slog.NewTextHandler(srvLogs, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{serverKey: serverKey, upstreamAddr: up.ln.Addr().String()}
+	r := &rig{serverKey: serverKey, upstreamAddr: up.ln.Addr().String(), srvLogs: srvLogs}
 	r.live.Store(srv)
 	t.Cleanup(func() { r.live.Load().Close() })
 	mux := http.NewServeMux()
@@ -215,7 +217,8 @@ func newRig(t *testing.T, o rigOpts) *rig {
 
 // addConnector starts another connector of the same workspace at addr. Its
 // stop function ends it.
-func (r *rig) addConnector(t *testing.T, addr netip.Addr, allow []string) (*Connector, func()) {
+func (r *rig) addConnector(t *testing.T, addr netip.Addr, allow []string,
+	dialTarget func(ctx context.Context, network, addr string) (net.Conn, error)) (*Connector, func()) {
 	t.Helper()
 	key, _ := tunnel.GenerateKey()
 	if err := r.srv.SetDevice(tunnel.Device{PublicKey: key.Public(), Addr: addr, Workspace: workspace, Kind: tunnel.KindConnector}); err != nil {
@@ -225,7 +228,7 @@ func (r *rig) addConnector(t *testing.T, addr netip.Addr, allow []string) (*Conn
 		ServerKey: r.srv.PublicKey(), Endpoint: r.endpoint, PrivateKey: key, Addr: addr, Mode: ModeUDP,
 		AllowNames: []string{appName}, FallbackURL: r.fallbackURL,
 		HTTPSListen: "127.0.0.1:0", HTTPListen: "127.0.0.1:0", udpLocal: "127.0.0.1:0",
-		timing: fastTimings(), Allow: allow,
+		timing: fastTimings(), Allow: allow, dialTarget: dialTarget,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +253,7 @@ func (r *rig) stop(t *testing.T) string {
 // start brings a server with the same key back on udpAddr.
 func (r *rig) start(t *testing.T, udpAddr string) {
 	t.Helper()
-	srv, err := tunnel.New(tunnel.Config{PrivateKey: r.serverKey, UDPAddr: udpAddr, Upstream: r.upstreamAddr})
+	srv, err := tunnel.New(tunnel.Config{PrivateKey: r.serverKey, UDPAddr: udpAddr, Upstream: r.upstreamAddr, DNSUpstream: "127.0.0.1:1"})
 	if err != nil {
 		t.Fatal(err)
 	}

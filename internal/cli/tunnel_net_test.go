@@ -88,7 +88,7 @@ func TestTunnelCommandStartsAndStops(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "tunnel.key")
 	var out, errb bytes.Buffer
 	code := Run([]string{"tunnel", "--key-file", keyFile, "--create-key", "--udp", "127.0.0.1:0", "--listen", "127.0.0.1:0",
-		"--upstream", "127.0.0.1:1", "--peer", k.Public().String() + "=100.96.1.2"}, &out, &errb)
+		"--upstream", "127.0.0.1:1", "--dns-upstream", "127.0.0.1:1", "--peer", k.Public().String() + "=100.96.1.2"}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
@@ -100,7 +100,7 @@ func TestTunnelCommandStartsAndStops(t *testing.T) {
 	}
 	errb.Reset()
 	if code := Run([]string{"tunnel", "--key-file", keyFile, "--trusted-proxy", "nonsense", "--udp", "127.0.0.1:0",
-		"--listen", "127.0.0.1:0", "--upstream", "127.0.0.1:1"}, &out, &errb); code == 0 || !strings.Contains(errb.String(), "trusted-proxy") {
+		"--listen", "127.0.0.1:0", "--upstream", "127.0.0.1:1", "--dns-upstream", "127.0.0.1:1"}, &out, &errb); code == 0 || !strings.Contains(errb.String(), "trusted-proxy") {
 		t.Fatalf("bad trusted proxy: exit %d, %s", code, errb.String())
 	}
 	errb.Reset()

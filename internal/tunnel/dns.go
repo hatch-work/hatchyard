@@ -38,6 +38,24 @@ func (s *Server) SetPrivateNames(workspace string, names []string) {
 	s.names[workspace] = set
 }
 
+// resolvConfUpstream is the first usable nameserver in a resolv.conf, as
+// host:port, or "" when there is none. Link-local IPv6 servers need a
+// zone and are skipped.
+func resolvConfUpstream(conf string) string {
+	for _, line := range strings.Split(conf, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 || f[0] != "nameserver" {
+			continue
+		}
+		a, err := netip.ParseAddr(f[1])
+		if err != nil || a.Zone() != "" || a.IsLinkLocalUnicast() {
+			continue
+		}
+		return netip.AddrPortFrom(a, DNSPort).String()
+	}
+	return ""
+}
+
 func dnsName(n string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(n)), ".")
 }
@@ -84,6 +102,8 @@ func (s *Server) allowDNS(a netip.Addr) bool {
 
 func (s *Server) startDNS() error {
 	s.dnsLim.m = map[netip.Addr]*rate.Limiter{}
+	s.dnsConns = map[netip.Addr]int{}
+	s.dnsWork = make(chan struct{}, DNSUDPWorkers)
 	udp, err := s.tnet.ListenUDPAddrPort(netip.AddrPortFrom(ServerAddr, DNSPort))
 	if err != nil {
 		return err
@@ -111,8 +131,14 @@ func (s *Server) startDNS() error {
 			if !ok {
 				continue
 			}
+			select {
+			case s.dnsWork <- struct{}{}:
+			default:
+				continue // busy: dropped, and the device asks again
+			}
 			q := append([]byte(nil), buf[:n]...)
 			go func() {
+				defer func() { <-s.dnsWork }()
 				if resp := s.answerDNS(q, src.Addr(), "udp"); resp != nil {
 					_, _ = udp.WriteTo(resp, from)
 				}
@@ -151,6 +177,20 @@ func (s *Server) serveDNSTCP(c net.Conn) {
 	if !ok {
 		return
 	}
+	s.dnsLim.mu.Lock()
+	if s.dnsConns[src.Addr()] >= MaxDNSConnsPerDevice {
+		s.dnsLim.mu.Unlock()
+		return
+	}
+	s.dnsConns[src.Addr()]++
+	s.dnsLim.mu.Unlock()
+	defer func() {
+		s.dnsLim.mu.Lock()
+		if s.dnsConns[src.Addr()]--; s.dnsConns[src.Addr()] <= 0 {
+			delete(s.dnsConns, src.Addr())
+		}
+		s.dnsLim.mu.Unlock()
+	}()
 	for {
 		_ = c.SetDeadline(time.Now().Add(dnsTCPIdle))
 		var l [2]byte

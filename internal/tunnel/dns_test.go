@@ -6,6 +6,9 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -247,6 +250,92 @@ func TestDNSSurvivesMalformedPackets(t *testing.T) {
 	// And the resolver still answers afterwards.
 	if got := parseAnswer(t, askUDP(t, dev, dnsQuery(t, 8, "app.team-a.example.com.", dnsmessage.TypeA), 5*time.Second)); len(got.a) != 1 {
 		t.Fatalf("resolver broken after junk: %+v", got)
+	}
+}
+
+func TestResolvConfUpstream(t *testing.T) {
+	cases := map[string]string{
+		"# k3s\nsearch team-a.svc.cluster.local svc.cluster.local\nnameserver 192.0.2.53\nnameserver 192.0.2.54\noptions ndots:5\n": "192.0.2.53:53",
+		"; comment\n  nameserver\t2001:db8::53 \n":           "[2001:db8::53]:53",
+		"nameserver fe80::1%eth0\nnameserver 198.51.100.7\n": "198.51.100.7:53",
+		"search example.com\n":                               "",
+		"nameserver not-an-ip\n":                             "",
+		"":                                                   "",
+	}
+	for in, want := range cases {
+		if got := resolvConfUpstream(in); got != want {
+			t.Errorf("resolvConfUpstream(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestNewTakesTheDNSUpstreamFromResolvConf(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "resolv.conf")
+	if err := os.WriteFile(conf, []byte("nameserver 192.0.2.53\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k, _ := GenerateKey()
+	s, err := New(Config{PrivateKey: k, UDPAddr: "127.0.0.1:0", Upstream: "127.0.0.1:1", resolvConf: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s.cfg.DNSUpstream != "192.0.2.53:53" {
+		t.Fatalf("upstream %q", s.cfg.DNSUpstream)
+	}
+	_, err = New(Config{PrivateKey: k, UDPAddr: "127.0.0.1:0", Upstream: "127.0.0.1:1", resolvConf: filepath.Join(dir, "missing")})
+	if err == nil || !strings.Contains(err.Error(), "--dns-upstream") {
+		t.Fatalf("no resolver anywhere: %v", err)
+	}
+}
+
+// dnsTCP opens a TCP connection from a device to the resolver.
+func dnsTCP(t *testing.T, dev *netstack.Net) net.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := dev.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(ServerAddr, DNSPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+func TestDNSOverTCPRefusesBadFrames(t *testing.T) {
+	_, dev, _ := dnsRig(t, Config{})
+	// A zero-length message: closed, no answer.
+	c := dnsTCP(t, dev)
+	_, _ = c.Write([]byte{0, 0})
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if n, _ := c.Read(make([]byte, 2)); n != 0 {
+		t.Fatal("a zero-length message was answered")
+	}
+	// A length longer than what follows: no answer, no hang for others.
+	c2 := dnsTCP(t, dev)
+	_, _ = c2.Write([]byte{0x10, 0x00, 1, 2, 3})
+	_ = c2.SetReadDeadline(time.Now().Add(time.Second))
+	if n, _ := c2.Read(make([]byte, 2)); n != 0 {
+		t.Fatal("a short message was answered")
+	}
+	if got := parseAnswer(t, askUDP(t, dev, dnsQuery(t, 11, "app.team-a.example.com.", dnsmessage.TypeA), 5*time.Second)); len(got.a) != 1 {
+		t.Fatalf("resolver stuck: %+v", got)
+	}
+}
+
+func TestDNSOverTCPIsCappedPerDevice(t *testing.T) {
+	_, dev, _ := dnsRig(t, Config{})
+	for i := 0; i < MaxDNSConnsPerDevice; i++ {
+		dnsTCP(t, dev)
+	}
+	time.Sleep(200 * time.Millisecond)
+	extra := dnsTCP(t, dev)
+	q := dnsQuery(t, 12, "app.team-a.example.com.", dnsmessage.TypeA)
+	_, _ = extra.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(q))), q...))
+	_ = extra.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if n, _ := extra.Read(make([]byte, 2)); n != 0 {
+		t.Fatal("a device held more TCP connections to the resolver than the cap")
 	}
 }
 

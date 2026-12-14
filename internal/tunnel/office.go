@@ -143,12 +143,28 @@ func (s *Server) DialOffice(ctx context.Context, workspace string, connector Pub
 		return nil, fmt.Errorf("workspace %s already has %d office connections open", workspace, s.officeCap())
 	}
 	release := func() { s.giveOfficeSlot(workspace) }
-	var tried []string
+	var candidates []Device
 	for _, d := range s.workspaceConnectors(workspace) {
-		if connector != (PublicKey{}) && d.PublicKey != connector {
-			continue
+		if connector == (PublicKey{}) || d.PublicKey == connector {
+			candidates = append(candidates, d)
 		}
-		c, status, err := s.dialConnector(ctx, d, target)
+	}
+	var tried []string
+	for i, d := range candidates {
+		// Each connector gets its share of the time left, so one that
+		// hangs can't spend it all.
+		share := OfficeAttemptTimeout
+		if s.cfg.officeDial != 0 {
+			share = s.cfg.officeDial
+		}
+		if dl, ok := ctx.Deadline(); ok {
+			if left := time.Until(dl) / time.Duration(len(candidates)-i); left < share {
+				share = left
+			}
+		}
+		actx, cancel := context.WithTimeout(ctx, share)
+		c, status, err := s.dialConnector(actx, d, target)
+		cancel()
 		if err == nil {
 			return &officeConn{Conn: c, release: release}, nil
 		}
@@ -178,18 +194,17 @@ func officeWords(d Device, status byte, err error) string {
 	return name + " did not answer (" + err.Error() + ")"
 }
 
+// dialConnector asks one connector for target, all within ctx.
 func (s *Server) dialConnector(ctx context.Context, d Device, target string) (net.Conn, byte, error) {
-	dial := s.cfg.officeDial
-	if dial == 0 {
-		dial = OfficeDialTimeout
-	}
-	dctx, cancel := context.WithTimeout(ctx, dial)
-	defer cancel()
-	c, err := s.tnet.DialContextTCPAddrPort(dctx, netip.AddrPortFrom(d.Addr, OfficePort))
+	c, err := s.tnet.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(d.Addr, OfficePort))
 	if err != nil {
 		return nil, 0xff, err
 	}
-	_ = c.SetDeadline(time.Now().Add(OfficeRequestTimeout))
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(OfficeAttemptTimeout)
+	}
+	_ = c.SetDeadline(deadline)
 	if err := WriteOfficeRequest(c, OpDial, target); err != nil {
 		c.Close()
 		return nil, 0xff, err
@@ -328,12 +343,14 @@ func (s *Server) serveOffice(ln net.Listener, workspace, target string) {
 func (s *Server) officeStream(c net.Conn, workspace, target string) {
 	remote, _ := netip.ParseAddrPort(c.RemoteAddr().String())
 	if s.cfg.SourceAllowed == nil || !s.cfg.SourceAllowed(remote, workspace) {
-		s.log.Warn("tunnel: refused a connection to an office system from outside its workspace",
-			"workspace", workspace, "target", target, "from", remote.Addr().String())
+		if s.shouldLogRefused(workspace + " " + remote.Addr().String()) {
+			s.log.Warn("tunnel: refused a connection to an office system from outside its workspace",
+				"workspace", workspace, "target", target, "from", remote.Addr().String())
+		}
 		c.Close()
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), OfficeRequestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), OfficeConnectBudget)
 	oc, err := s.DialOffice(ctx, workspace, PublicKey{}, target)
 	cancel()
 	if err != nil {
@@ -342,6 +359,22 @@ func (s *Server) officeStream(c net.Conn, workspace, target string) {
 		return
 	}
 	Pipe(c, oc, s.streamIdle())
+}
+
+// shouldLogRefused limits the refused-caller line, so a busy or hostile
+// pod can't flood the log.
+func (s *Server) shouldLogRefused(key string) bool {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if last, ok := s.refusedLog[key]; ok && now.Sub(last) < OfficeRefusedLogEvery {
+		return false
+	}
+	if len(s.refusedLog) >= officeRefusedLogKeys {
+		clear(s.refusedLog)
+	}
+	s.refusedLog[key] = now
+	return true
 }
 
 func (s *Server) streamIdle() time.Duration {

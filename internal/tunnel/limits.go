@@ -96,6 +96,19 @@ const (
 	OfficeRequestTimeout = 10 * time.Second
 	OfficeDialTimeout    = 5 * time.Second
 
+	// OfficeAttemptTimeout bounds one connector's try at a target; it
+	// outlasts the connector's own dial, so its "unreachable" gets back.
+	// When the caller's time is shorter, it is shared between the
+	// connectors still to try. OfficeConnectBudget is a listener's whole
+	// time to find a connector that reaches the target.
+	OfficeAttemptTimeout = OfficeDialTimeout + 3*time.Second
+	OfficeConnectBudget  = 20 * time.Second
+
+	// OfficeRefusedLogEvery limits the log line for a caller refused at an
+	// office listener: once per workspace and source in this time.
+	OfficeRefusedLogEvery = time.Minute
+	officeRefusedLogKeys  = 1024
+
 	// MaxOfficeStreamsPerWorkspace caps the streams one workspace's apps
 	// hold open to its office systems.
 	MaxOfficeStreamsPerWorkspace = 256
@@ -107,12 +120,21 @@ const (
 	DNSPort           = 53
 	DNSTTL            = 60
 	DNSForwardTimeout = 3 * time.Second
-	DNSRatePerSecond  = 20
-	DNSBurst          = 40
+	DNSRatePerSecond  = 50
+	DNSBurst          = 200
 	DNSMaxMessage     = 65535
 	dnsTCPIdle        = 10 * time.Second
 	maxDNSLimiters    = 4096 // per-device limiters kept; the map starts over past it
 
+	// MaxDNSConnsPerDevice caps one device's open TCP connections to the
+	// resolver, and DNSUDPWorkers the UDP queries answered at once; more
+	// are dropped, and the device's resolver asks again.
+	MaxDNSConnsPerDevice = 8
+	DNSUDPWorkers        = 256
+
+	// ResolvConf is where the pod's own resolver is found when no DNS
+	// upstream is set.
+	ResolvConf = "/etc/resolv.conf"
 	// ReadHeaderTimeout and HTTPIdleTimeout are for the plain HTTP
 	// listeners: the :80 redirect and the fallback's listener.
 	ReadHeaderTimeout = 10 * time.Second

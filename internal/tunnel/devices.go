@@ -48,8 +48,9 @@ type DeviceStatus struct {
 	Version   string     `json:"version,omitempty"`
 }
 
-// Status is every device's status now, sorted by workspace and address.
-func (s *Server) Status() ([]DeviceStatus, error) {
+// StatusFor is the status of one workspace's devices now, sorted by
+// address. It never shows another workspace's devices.
+func (s *Server) StatusFor(workspace string) ([]DeviceStatus, error) {
 	peers, err := s.Peers()
 	if err != nil {
 		return nil, err
@@ -62,6 +63,9 @@ func (s *Server) Status() ([]DeviceStatus, error) {
 	s.mu.Lock()
 	out := make([]DeviceStatus, 0, len(s.devices))
 	for _, d := range s.devices {
+		if d.Workspace != workspace {
+			continue
+		}
 		p := byKey[d.PublicKey]
 		st := DeviceStatus{
 			Name: d.Name, Address: d.Addr.String(), Workspace: d.Workspace, Kind: d.Kind,
@@ -84,9 +88,6 @@ func (s *Server) Status() ([]DeviceStatus, error) {
 	}
 	s.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Workspace != out[j].Workspace {
-			return out[i].Workspace < out[j].Workspace
-		}
 		return netip.MustParseAddr(out[i].Address).Less(netip.MustParseAddr(out[j].Address))
 	})
 	return out, nil

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -119,21 +120,87 @@ func TestOfficeRefusesTargetsNotOnTheList(t *testing.T) {
 	}
 }
 
-func TestOfficeListenerRefusesAnotherWorkspacesCaller(t *testing.T) {
-	sys := echoSystem(t)
-	r := newRig(t, rigOpts{mode: ModeUDP, allow: []string{sys}, sourceAllowed: inTeamA})
-	waitTransport(t, r, tunnel.TransportUDP)
-	// team-b's listener for the same system: the caller is in team-a.
-	addr, err := r.srv.ListenOffice("team-b", sys, "127.0.0.1:0")
+// countingSystem is an echo system that counts its connections.
+func countingSystem(t *testing.T) (string, *atomic.Int64) {
+	t.Helper()
+	var n atomic.Int64
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			n.Add(1)
+			go func() {
+				defer c.Close()
+				line, err := bufio.NewReader(c).ReadString('\n')
+				if err == nil {
+					fmt.Fprintf(c, "echo: %s", line)
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String(), &n
+}
+
+func TestOfficeListenerRefusesAnotherWorkspacesCaller(t *testing.T) {
+	sys, seen := countingSystem(t)
+	// The fake pod check: the caller is in team-b until it moves to team-a.
+	var mu sync.Mutex
+	callerIn := "team-b"
+	var asked []string
+	check := func(_ netip.AddrPort, ws string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, ws)
+		return ws == callerIn
+	}
+	r := newRig(t, rigOpts{mode: ModeUDP, allow: []string{sys}, sourceAllowed: check})
+	waitTransport(t, r, tunnel.TransportUDP)
+	// team-a's listener; team-a has the connector, so only the check stands
+	// between this caller and the office system.
+	addr, err := r.srv.ListenOffice(workspace, sys, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		lc, err := net.Dial("tcp", addr.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := talk(t, lc); err == nil {
+			t.Fatalf("another workspace's caller got through: %q", got)
+		}
+	}
+	if seen.Load() != 0 {
+		t.Fatalf("the office system saw %d connections from a refused caller", seen.Load())
+	}
+	mu.Lock()
+	if len(asked) == 0 || asked[0] != workspace {
+		t.Fatalf("the check was asked about %v, want %s", asked, workspace)
+	}
+	callerIn = workspace
+	mu.Unlock()
+	// Refused callers are logged once a minute per source, not each time.
+	if n := strings.Count(r.srvLogs.String(), "from outside its workspace"); n != 1 {
+		t.Fatalf("refusal logged %d times:\n%s", n, r.srvLogs)
+	}
+
+	// The same caller, now in team-a, gets through on the same listener.
 	lc, err := net.Dial("tcp", addr.String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := talk(t, lc); err == nil {
-		t.Fatalf("another workspace's caller got through: %q", got)
+	if got, err := talk(t, lc); err != nil || got != "echo: hello" {
+		t.Fatalf("allowed caller: %q %v", got, err)
+	}
+	if seen.Load() != 1 {
+		t.Fatalf("the office system saw %d connections", seen.Load())
 	}
 	// And team-b has no connector of its own to use anyway.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -245,12 +312,12 @@ func TestOfficeFailsOverToAnotherConnector(t *testing.T) {
 	// The rig's own connector lists nothing, so it refuses.
 	r := newRig(t, rigOpts{mode: ModeUDP})
 	waitTransport(t, r, tunnel.TransportUDP)
-	c3, _ := r.addConnector(t, netip.MustParseAddr("100.96.1.3"), []string{sys})
+	c3, _ := r.addConnector(t, netip.MustParseAddr("100.96.1.3"), []string{sys}, nil)
 	waitFor(t, "connector 3", 10*time.Second, func() bool { _, hs := c3.Status(); return !hs.IsZero() })
 	time.Sleep(50 * time.Millisecond)
 	// Connector 4 joins last, so it is heard most recently and tried first;
 	// then it goes down without the server knowing yet.
-	c4, stop4 := r.addConnector(t, netip.MustParseAddr("100.96.1.4"), []string{sys})
+	c4, stop4 := r.addConnector(t, netip.MustParseAddr("100.96.1.4"), []string{sys}, nil)
 	waitFor(t, "connector 4", 10*time.Second, func() bool { _, hs := c4.Status(); return !hs.IsZero() })
 	stop4()
 
@@ -260,6 +327,36 @@ func TestOfficeFailsOverToAnotherConnector(t *testing.T) {
 	}
 	if got, err := talk(t, c); err != nil || got != "echo: hello" {
 		t.Fatalf("%q %v", got, err)
+	}
+}
+
+func TestOfficeFailsOverPastAHungConnector(t *testing.T) {
+	sys := echoSystem(t)
+	r := newRig(t, rigOpts{mode: ModeUDP})
+	waitTransport(t, r, tunnel.TransportUDP)
+	c3, _ := r.addConnector(t, netip.MustParseAddr("100.96.1.3"), []string{sys}, nil)
+	waitFor(t, "connector 3", 10*time.Second, func() bool { _, hs := c3.Status(); return !hs.IsZero() })
+	time.Sleep(50 * time.Millisecond)
+	// Connector 4 is tried first, and its route to the system hangs: it
+	// would answer only after its own dial timeout.
+	hang := func(ctx context.Context, _, _ string) (net.Conn, error) { <-ctx.Done(); return nil, ctx.Err() }
+	c4, _ := r.addConnector(t, netip.MustParseAddr("100.96.1.4"), []string{sys}, hang)
+	waitFor(t, "connector 4", 10*time.Second, func() bool { _, hs := c4.Status(); return !hs.IsZero() })
+
+	// The budget is shorter than connector 4's dial timeout: it must be
+	// shared, not spent on the first connector.
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	start := time.Now()
+	c, err := r.srv.DialOffice(ctx, workspace, tunnel.PublicKey{}, sys)
+	if err != nil {
+		t.Fatalf("no failover past a hung connector: %v", err)
+	}
+	if got, err := talk(t, c); err != nil || got != "echo: hello" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if took := time.Since(start); took > 4*time.Second {
+		t.Fatalf("took %v", took)
 	}
 }
 

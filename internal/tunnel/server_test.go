@@ -14,7 +14,7 @@ func newTestServer(t *testing.T) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{PrivateKey: k, UDPAddr: "127.0.0.1:0", Upstream: "127.0.0.1:1"})
+	s, err := New(Config{PrivateKey: k, UDPAddr: "127.0.0.1:0", Upstream: "127.0.0.1:1", DNSUpstream: "127.0.0.1:1"})
 	if err != nil {
 		t.Fatal(err)
 	}

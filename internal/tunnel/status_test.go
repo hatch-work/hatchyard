@@ -55,17 +55,19 @@ func TestStatus(t *testing.T) {
 	kb, _ := GenerateKey()
 	_ = s.SetDevice(Device{PublicKey: ka.Public(), Addr: addrA, Workspace: "team-a", Kind: KindConnector, Name: "Front office", Version: "v1.2.3"})
 	_ = s.SetDevice(Device{PublicKey: kb.Public(), Addr: addrB, Workspace: "team-a", Kind: KindPerson})
+	kc, _ := GenerateKey()
+	_ = s.SetDevice(Device{PublicKey: kc.Public(), Addr: netip.MustParseAddr("100.96.2.9"), Workspace: "team-b", Kind: KindPerson, Name: "Other team"})
 	if err := s.SetDevice(Device{PublicKey: kb.Public(), Addr: addrB, Kind: "robot"}); err == nil {
 		t.Fatal("an unknown kind was accepted")
 	}
 
 	testDevice(t, s, ka, addrA)
 	waitUntil(t, "a handshake", 5*time.Second, func() bool {
-		st, _ := s.Status()
+		st, _ := s.StatusFor("team-a")
 		return st[0].LastSeen != nil
 	})
 	clock.set(time.Now())
-	st, err := s.Status()
+	st, err := s.StatusFor("team-a")
 	if err != nil || len(st) != 2 {
 		t.Fatalf("%v %v", st, err)
 	}
@@ -79,9 +81,17 @@ func TestStatus(t *testing.T) {
 	}
 
 	clock.set(a.LastSeen.Add(ConnectedWindow + time.Second))
-	st, _ = s.Status()
+	st, _ = s.StatusFor("team-a")
 	if st[0].Connected {
 		t.Fatal("still connected after the window")
+	}
+	for _, d := range st {
+		if d.Workspace != "team-a" {
+			t.Fatalf("team-a's status shows %+v", d)
+		}
+	}
+	if other, _ := s.StatusFor("team-b"); len(other) != 1 || other[0].Name != "Other team" {
+		t.Fatalf("team-b: %+v", other)
 	}
 
 	js, _ := json.Marshal(st[0])
