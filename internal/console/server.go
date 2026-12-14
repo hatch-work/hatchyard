@@ -469,6 +469,11 @@ type Server struct {
 	// (access_requests.go).
 	doorCalls  *rateLimit
 	accessAsks *rateLimit
+	// acmeCalls caps the ACME calls of one server's credential, by order;
+	// acmeMu orders the ACME endpoint's record changes and its sweep
+	// (acme.go).
+	acmeCalls *rateLimit
+	acmeMu    sync.Mutex
 	// accessApps keeps each server's apps for the request page a short
 	// while (access_requests.go).
 	accessApps appsCache
@@ -624,6 +629,7 @@ func New(cfg Config) (*Server, error) {
 		exchanges:        newRateLimit(exchangesPerMinute, time.Minute),
 		doorCalls:        newRateLimit(doorCallsPerMinute, time.Minute),
 		accessAsks:       newRateLimit(accessAsksPerHour, time.Hour),
+		acmeCalls:        newRateLimit(acmeCallsPerHour, time.Hour),
 		mcpRegisters:     newRateLimit(mcpRegistersPerHour, time.Hour),
 		mail:             cfg.Mail,
 		resets:           newPasswordResets(),
@@ -992,6 +998,12 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("PUT /api/door/app-client", s.appClientPutAPI)
 	handle("DELETE /api/door/app-client", s.appClientDeleteAPI)
 	handle("PUT "+peoplePath, s.peoplePutAPI)
+	// Workspace certificates by DNS-01 (acme.go): the door client takes an
+	// ACME credential; lego's httpreq provider calls present and cleanup
+	// with it.
+	handle("POST /api/acme/credential", s.acmeCredentialAPI)
+	handle("POST /api/acme/present", s.acmePresentAPI)
+	handle("POST /api/acme/cleanup", s.acmeCleanupAPI)
 	// Asking to open a private app, and deciding (access_requests.go).
 	handle("GET "+accessRequestPath, s.withBrowserSession(s.requireSignedIn(s.accessRequestPage)))
 	handle("POST "+accessRequestPath, s.requireSignedIn(s.accessRequestSubmit))

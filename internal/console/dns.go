@@ -75,7 +75,9 @@ func (c *doAPI) CreateRecord(ctx context.Context, domain string, r DNSRecord) (i
 	if err := config.ValidateDomain(domain); err != nil {
 		return 0, err
 	}
-	if !dnsRecordName.MatchString(r.Name) {
+	// A TXT record may also be an ACME challenge (acme.go); every other
+	// name keeps the general rule.
+	if !dnsRecordName.MatchString(r.Name) && (r.Type != "TXT" || !acmeChallengeName.MatchString(r.Name)) {
 		return 0, errors.New("the console only creates records with a plain lower-case name")
 	}
 	body := doRecordRequest{Type: r.Type, Name: r.Name, Data: r.Data, TTL: r.TTL}

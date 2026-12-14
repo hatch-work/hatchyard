@@ -90,6 +90,7 @@ func (s *Server) SweepOrders(ctx context.Context) {
 	}
 
 	s.sweepOrphanRecords(ctx)
+	s.sweepACMEChallenges(ctx)
 	if all, err := s.store.AllOrders(); err == nil {
 		s.sweepKeptVolumes(ctx, all)
 		s.sweepStops(ctx, all)

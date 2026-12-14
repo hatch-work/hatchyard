@@ -1,0 +1,140 @@
+package console
+
+import (
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+)
+
+// acmeMigration is migration 58 (acme.go). acme_credentials is each
+// ordered server's ACME credential: a random username and the SHA-256 of
+// its password, one per order, replaced when the server asks again.
+// acme_challenges are the DNS-01 TXT records the endpoint made, by stored
+// record id and domain, so cleanup and the sweep delete only those.
+const acmeMigration = `
+CREATE TABLE acme_credentials (
+  order_id    TEXT PRIMARY KEY,
+  username    TEXT NOT NULL UNIQUE,
+  secret_hash TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+);
+CREATE TABLE acme_challenges (
+  record_id  INTEGER PRIMARY KEY,
+  order_id   TEXT NOT NULL,
+  domain     TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  value      TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (domain, name, value)
+);
+CREATE INDEX acme_challenges_created ON acme_challenges(created_at);
+`
+
+// acmeChallenge is one stored challenge record. Name is relative to
+// Domain, as DigitalOcean takes it: _acme-challenge.<slug>.
+type acmeChallenge struct {
+	RecordID int64
+	OrderID  string
+	Domain   string
+	Name     string
+	Value    string
+}
+
+// putACMECredential makes username and secretHash the credential of
+// order orderID, replacing any it had.
+func (s *Store) putACMECredential(orderID, username, secretHash string, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO acme_credentials (order_id, username, secret_hash, created_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(order_id) DO UPDATE SET username = excluded.username, secret_hash = excluded.secret_hash, created_at = excluded.created_at`,
+		orderID, username, secretHash, ts(at))
+	return err
+}
+
+// acmeCredential is the order and secret hash of username, or ErrNotFound.
+// The credential of a deleted order is never found.
+func (s *Store) acmeCredential(username string) (orderID, secretHash string, err error) {
+	err = s.db.QueryRow(`SELECT c.order_id, c.secret_hash FROM acme_credentials c JOIN orders o ON o.id = c.order_id
+		WHERE c.username = ? AND o.state != ?`, username, orderDeleted).Scan(&orderID, &secretHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	return orderID, secretHash, err
+}
+
+// acmeOrderOfInstall is the live order whose server is install row row, or
+// ErrNotFound for a server that was not ordered.
+func (s *Store) acmeOrderOfInstall(row string) (string, error) {
+	var id string
+	err := s.db.QueryRow(`SELECT id FROM orders WHERE install_row = ? AND state != ? ORDER BY created_at DESC LIMIT 1`, row, orderDeleted).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
+}
+
+// acmeMachineOrders are the orders whose workspaces are on the same
+// machine as order orderID. Today one order is one server, so it is that
+// order alone; shared servers widen it here and nowhere else.
+func (s *Store) acmeMachineOrders(orderID string) ([]string, error) {
+	return []string{orderID}, nil
+}
+
+// acmeSlugOwner is which of orders holds slug now (claimed, not released,
+// the order not deleted), or "" when none does.
+func (s *Store) acmeSlugOwner(slug string, orders []string) (string, error) {
+	if len(orders) == 0 {
+		return "", nil
+	}
+	args := []any{slug, orderDeleted}
+	for _, o := range orders {
+		args = append(args, o)
+	}
+	var id string
+	err := s.db.QueryRow(`SELECT ws.order_id FROM workspace_slugs ws JOIN orders o ON o.id = ws.order_id
+		WHERE ws.slug = ? AND ws.released_at IS NULL AND o.state != ? AND o.slug = ws.slug
+		AND ws.order_id IN (?`+strings.Repeat(", ?", len(orders)-1)+`)`, args...).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// acmeChallengesNamed are the stored records of name in domain.
+func (s *Store) acmeChallengesNamed(domain, name string) ([]acmeChallenge, error) {
+	return s.acmeChallengesWhere(`domain = ? AND name = ?`, domain, name)
+}
+
+// staleACMEChallenges are the stored records made before before.
+func (s *Store) staleACMEChallenges(before time.Time) ([]acmeChallenge, error) {
+	return s.acmeChallengesWhere(`created_at < ?`, before.Unix())
+}
+
+func (s *Store) acmeChallengesWhere(where string, args ...any) ([]acmeChallenge, error) {
+	rows, err := s.db.Query(`SELECT record_id, order_id, domain, name, value FROM acme_challenges WHERE `+where+` ORDER BY created_at, record_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []acmeChallenge
+	for rows.Next() {
+		var c acmeChallenge
+		if err := rows.Scan(&c.RecordID, &c.OrderID, &c.Domain, &c.Name, &c.Value); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// addACMEChallenge stores a record the endpoint just made.
+func (s *Store) addACMEChallenge(c acmeChallenge, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO acme_challenges (record_id, order_id, domain, name, value, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		c.RecordID, c.OrderID, c.Domain, c.Name, c.Value, at.Unix())
+	return err
+}
+
+// removeACMEChallenge forgets a record once it is deleted.
+func (s *Store) removeACMEChallenge(recordID int64) error {
+	_, err := s.db.Exec(`DELETE FROM acme_challenges WHERE record_id = ?`, recordID)
+	return err
+}
