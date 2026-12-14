@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // What a gateway access token may do. The gateway does not enforce roles:
@@ -20,6 +21,10 @@ import (
 //   - contributor: read and propose scopes only. Never templates:deploy,
 //     apps:admin or sites:publish, whatever the gateway lists.
 //
+// changes:approve is an admin's only (adminOnlyGrants): an approver who is
+// not an admin approves as a person, in the console with step-up, never
+// through their AI.
+//
 // operator, observer, agent and the machine grants (scans:report,
 // registry:push), and every grant-only scope, are never in a token.
 //
@@ -32,7 +37,11 @@ import (
 var tokenNeverGrants = map[string]bool{
 	gateway.OperatorGrant: true, gateway.ObserverGrant: true, gateway.AgentGrant: true,
 	gateway.ScansReportGrant: true, gateway.RegistryPushGrant: true,
+	model.ChangesReportGrant: true,
 }
+
+// adminOnlyGrants go in an admin's token only, whatever their scope's name.
+var adminOnlyGrants = map[string]bool{model.ChangesBundleName + ":" + model.ChangesApproveScope: true}
 
 // contributorNever are refused to contributors by name, as well as by the
 // scope rule, so no new building block's naming can give them out.
@@ -52,9 +61,9 @@ func roleAllowsGrant(role Role, grant string) bool {
 	case RoleAdmin:
 		return true
 	case RoleDeveloper:
-		return scope != "admin"
+		return scope != "admin" && !adminOnlyGrants[grant]
 	case RoleContributor:
-		return !contributorNever[grant] && (scope == "read" || scope == "propose")
+		return !contributorNever[grant] && !adminOnlyGrants[grant] && (scope == "read" || scope == "propose")
 	}
 	return false
 }

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // env:read goes to every role; env:write, which saves an app's
@@ -41,5 +42,32 @@ func TestSitesPublishRoleGrants(t *testing.T) {
 	}
 	if a, ok := parseGatewayScope("sites:publish apps:read"); !ok || len(a.give(roleGrants(RoleContributor, bundles))) != 0 {
 		t.Fatalf("a contributor asking for sites:publish: %+v %v", a, ok)
+	}
+}
+
+// The change queue's grants: every role reads, admins and developers and
+// contributors propose, and only an admin's token may approve. A
+// non-admin approver approves as a person in the console, never through
+// their AI. changes:report is a pipeline's, never in a token.
+func TestChangesRoleGrants(t *testing.T) {
+	bundles := []gateway.Bundle{gateway.ChangesBundle(nil)}
+	approve := model.ChangesBundleName + ":" + model.ChangesApproveScope
+	for role, want := range map[Role]bool{RoleAdmin: true, RoleDeveloper: false, RoleContributor: false} {
+		got := roleGrants(role, bundles)
+		for _, g := range []string{"changes:read", "changes:propose"} {
+			if !slices.Contains(got, g) {
+				t.Errorf("%s lacks %s: %v", role, g, got)
+			}
+		}
+		if slices.Contains(got, approve) != want || roleAllowsGrant(role, approve) != want {
+			t.Errorf("%s and %s: %v", role, approve, got)
+		}
+		if slices.Contains(got, model.ChangesReportGrant) || roleAllowsGrant(role, model.ChangesReportGrant) {
+			t.Errorf("%s may hold %s", role, model.ChangesReportGrant)
+		}
+	}
+	// A refresh drops approve from a member who is no longer an admin.
+	if got := stillAllowed(RoleDeveloper, "changes:read "+approve); !slices.Equal(got, []string{"changes:read"}) {
+		t.Fatalf("still allowed: %v", got)
 	}
 }
