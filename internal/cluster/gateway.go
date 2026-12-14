@@ -380,9 +380,18 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 							Items:       []corev1.KeyToPath{{Key: gatewayMasterKey, Path: gatewayMasterKey}},
 							DefaultMode: ptr(int32(0o400)),
 						}}},
-						{Name: "policy", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-							LocalObjectReference: corev1.LocalObjectReference{Name: gatewayPolicyCM},
-						}}},
+						// The policy, and the private network's read token
+						// hash at TunnelReadHashPath when the private network
+						// is set up (tunnel.go). Without that Secret the file
+						// is missing, and the gateway refuses the tunnel's read.
+						{Name: "policy", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
+							{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: gatewayPolicyCM}}},
+							{Secret: &corev1.SecretProjection{
+								LocalObjectReference: corev1.LocalObjectReference{Name: TunnelReadHashSecret},
+								Items:                []corev1.KeyToPath{{Key: tunnelReadHashItem, Path: tunnelReadHashRel}},
+								Optional:             ptr(true),
+							}},
+						}}}},
 						{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 					},
 				},

@@ -26,6 +26,7 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/netpeers"
 )
 
 func testGatewayOpts() GatewayOpts {
@@ -215,8 +216,14 @@ func TestGatewayManifestsDeployment(t *testing.T) {
 		len(v.Secret.Items) != 1 || v.Secret.Items[0].Key != "key" || v.Secret.Items[0].Path != "key" {
 		t.Fatalf("master key mount %+v volume %+v", m, v)
 	}
-	if _, v := check("/etc/hatchyard"); v.ConfigMap == nil || v.ConfigMap.Name != "hatchyard-policy" {
+	// The policy, and the private network's read token hash where
+	// netpeers looks for it, optional so a gateway starts without it.
+	if _, v := check("/etc/hatchyard"); v.Projected == nil || len(v.Projected.Sources) != 2 ||
+		v.Projected.Sources[0].ConfigMap == nil || v.Projected.Sources[0].ConfigMap.Name != "hatchyard-policy" {
 		t.Fatalf("policy volume %+v", v)
+	} else if s := v.Projected.Sources[1].Secret; s == nil || s.Name != TunnelReadHashSecret || s.Optional == nil || !*s.Optional ||
+		len(s.Items) != 1 || "/etc/hatchyard/"+s.Items[0].Path != netpeers.TokenHashFile {
+		t.Fatalf("read token hash %+v", v.Projected.Sources[1])
 	}
 
 	var pvc corev1.PersistentVolumeClaim

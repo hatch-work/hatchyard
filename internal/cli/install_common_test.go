@@ -141,6 +141,9 @@ type fakeInstall struct {
 	// order records the cluster steps of upgrade in the order they ran.
 	order       []string
 	traefikMail []string
+	// privateNet records each private network step's turnOn.
+	privateNet    []bool
+	privateNetErr error
 	// traefikDNS is the DNS-01 setting of each Traefik apply (nil: off).
 	traefikDNS []*cluster.DNSChallenge
 	// guards is the cookie guard of each cookie-filter step (nil: off).
@@ -191,6 +194,10 @@ func installFakes(t *testing.T) *fakeInstall {
 		f.traefikMail = append(f.traefikMail, email)
 		f.traefikDNS = append(f.traefikDNS, dns)
 		return f.traefikErr
+	}
+	installDeps.ensurePrivateNetwork = func(ctx context.Context, k *cluster.Kube, o cluster.PrivateNetworkOpts, turnOn bool, log func(string)) error {
+		f.privateNet = append(f.privateNet, turnOn)
+		return f.privateNetErr
 	}
 	installDeps.applyCookieGuard = func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, guard *cluster.CookieGuard, routes func(context.Context) error, log func(string)) error {
 		f.order = append(f.order, "cookieGuard")

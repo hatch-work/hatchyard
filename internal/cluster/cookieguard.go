@@ -291,6 +291,14 @@ func ApplyCookieGuard(ctx context.Context, k *Kube, email string, dns *DNSChalle
 	}
 	u := &unstructured.Unstructured{Object: obj}
 	live := k.liveTraefikConfig(ctx, u)
+	// The private network's entry point stays as the cluster has it
+	// (tunnel.go).
+	tun := liveTunnel(live)
+	if tun != nil {
+		if u, err = traefikObject(email, dns, guard, true, tun); err != nil {
+			return err
+		}
+	}
 	if guard == nil {
 		if err := k.applyDoorStrip(ctx); err != nil {
 			return err
@@ -364,7 +372,7 @@ func (k *Kube) undoCookieGuard(ctx context.Context, applied, live *unstructured.
 		return live.Object
 	}(), "spec", "valuesContent")
 	if prev == "" || guardAnnotation(prev) != "" {
-		data, err := TraefikACME(email, dns, nil)
+		data, err := traefikACME(email, dns, nil, true, tunnelInValues(prev))
 		if err != nil {
 			return err
 		}

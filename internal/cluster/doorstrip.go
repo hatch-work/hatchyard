@@ -220,12 +220,12 @@ func readStripLog(log string) (loaded bool, failure string) {
 // and says so: every app but the private ones works again, and those
 // cannot be opened (their own strip middleware has no plugin) until the
 // strip loads. cause is why it was taken out.
-func (k *Kube) undoDoorStrip(ctx context.Context, applied *unstructured.Unstructured, email string, dns *DNSChallenge, guard bool, cause error) error {
+func (k *Kube) undoDoorStrip(ctx context.Context, applied *unstructured.Unstructured, email string, dns *DNSChallenge, guard bool, tun *traefikTunnel, cause error) error {
 	var g *CookieGuard
 	if guard {
 		g = &CookieGuard{}
 	}
-	data, err := traefikACME(email, dns, g, false)
+	data, err := traefikACME(email, dns, g, false, tun)
 	if err != nil {
 		return err
 	}

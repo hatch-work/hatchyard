@@ -40,6 +40,7 @@ func runUpgrade(args []string, io IO) int {
 	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
 	fs.StringVar(&dnsF.tokenFile, "dns-token-file", "", dnsTokenFileUsage)
 	cookieZoneF := fs.String("cookie-zone", "", cookieZoneUsage)
+	privateNet := fs.Bool("private-network", false, privateNetworkUsage)
 	dataDisk := fs.String("data-disk", "", "the server's data disk, checked and grown to fill the disk (auto or its path). A server without one moves its data with: sudo hatchyard move-data --data-disk auto")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -54,6 +55,9 @@ func runUpgrade(args []string, io IO) int {
 	}
 	if *listen != "" && len(pos) != 0 {
 		return fail2(io, "--listen is for the gateway: run hatchyard upgrade --listen local|public without a tool name")
+	}
+	if *privateNet && len(pos) != 0 {
+		return fail2(io, "--private-network is for the server: run hatchyard upgrade --private-network without a tool name")
 	}
 	if *dataDisk != "" && len(pos) != 0 {
 		return fail2(io, "--data-disk is for the server: run hatchyard upgrade --data-disk auto without a tool name")
@@ -104,7 +108,7 @@ func runUpgrade(args []string, io IO) int {
 		if *rotate {
 			return fail2(io, "--rotate is for a tool's tokens: name the tool, for example: hatchyard upgrade gitea --rotate")
 		}
-		return upgradeGateway(io, f, *image, *rotateAgent, *listen, dnsF, zoneF, policyChange{RetainDays: *retain, VisibleDays: *visible, MaxSize: *maxSize}, *dataDisk)
+		return upgradeGateway(io, f, *image, *rotateAgent, *listen, dnsF, zoneF, policyChange{RetainDays: *retain, VisibleDays: *visible, MaxSize: *maxSize}, *dataDisk, *privateNet)
 	case 1:
 		if *image != "" {
 			return fail2(io, "--gateway-image is for upgrading the gateway: run hatchyard upgrade --gateway-image <image> without a tool name")
@@ -327,7 +331,7 @@ var setupRunsOnce = map[string]string{
 
 // upgradeGateway re-applies the gateway with this binary's image, waits for
 // it, then names the tools that have a newer revision.
-func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, listen string, dnsF dnsFlags, zoneF zoneFlag, change policyChange, dataDisk string) int {
+func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, listen string, dnsF dnsFlags, zoneF zoneFlag, change policyChange, dataDisk string, privateNet bool) int {
 	env, err := openInstall(f.dir)
 	if err != nil {
 		return fail(io, err)
@@ -379,6 +383,12 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		if zone, err = cookieZone(zoneF.value, zoneF.given, env.cfg.CookieZone, env.cfg.Domain); err != nil {
 			return fail2(io, err.Error())
 		}
+	}
+	switch {
+	case privateNet && ipMode:
+		return fail2(io, errPrivateNetworkIPMode.Error())
+	case privateNet && !onK3s:
+		return fail2(io, errPrivateNetworkNeedsK3s.Error())
 	}
 	switch {
 	case listen != "" && !ipMode:
@@ -568,6 +578,15 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		}
 		if gerr != nil {
 			return fail(io, fmt.Errorf("%s The gateway was updated. Fix this, then run again: hatchyard upgrade", sentence(gerr)))
+		}
+		// The private network: added only with --private-network, which
+		// restarts Traefik; kept up to date where it is on (privatenet.go).
+		if err := privateNetwork(ctx, installDeps.ensurePrivateNetwork, kube, env.cfg.Domain, env.cfg.Email, opts.Image, opts.Wildcard, dns, privateNet, log); err != nil {
+			rerun := "hatchyard upgrade"
+			if privateNet {
+				rerun += " --private-network"
+			}
+			return fail(io, fmt.Errorf("%s The gateway was updated. Fix this, then run again: %s", sentence(err), rerun))
 		}
 	}
 	if env.cfg.ListenPublicly() {

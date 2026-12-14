@@ -234,6 +234,8 @@ var installDeps = struct {
 	// applyCookieGuard turns the cookie filter on or off, checked
 	// (cluster.ApplyCookieGuard).
 	applyCookieGuard cookieGuardFunc
+	// ensurePrivateNetwork is cluster.EnsurePrivateNetwork.
+	ensurePrivateNetwork privateNetworkFunc
 	// cookieZoneInForce is the zone the cookie filter runs with in the
 	// cluster, "" when off (cluster.CookieZoneInForce).
 	cookieZoneInForce func(ctx context.Context, k *cluster.Kube) (string, error)
@@ -251,21 +253,22 @@ var installDeps = struct {
 	// setUpDemo is cluster.SetUpDemo (hatchyard demo).
 	setUpDemo func(ctx context.Context, k *cluster.Kube, domain string) error
 }{
-	connect:            cluster.Connect,
-	newHelm:            func(kubeconfig string) (bundles.Helm, error) { return cluster.NewHelm(kubeconfig) },
-	newGateway:         func(url, key string) gatewayAPI { return client.New(url, key, client.AsOperator()) },
-	newInstaller:       func(in *bundles.Installer) bundleOps { return in },
-	ensureGateway:      ensureGatewayAndBuilds,
-	gatewaySentryDSN:   func(ctx context.Context, k *cluster.Kube) (string, error) { return k.GatewaySentryDSN(ctx) },
-	waitHealthy:        cluster.WaitHealthy,
-	applyTraefikACME:   cluster.ApplyTraefikACME,
-	applyTraefikIPMode: cluster.ApplyTraefikIPMode,
-	applyCookieGuard:   cluster.ApplyCookieGuard,
-	cookieZoneInForce:  cluster.CookieZoneInForce,
-	checkLoopback:      cluster.CheckLoopbackGuard,
-	isTerminal:         stdinIsTerminal,
-	stdin:              func() io.Reader { return os.Stdin },
-	nodeRegistry:       configureNodeRegistry,
+	connect:              cluster.Connect,
+	newHelm:              func(kubeconfig string) (bundles.Helm, error) { return cluster.NewHelm(kubeconfig) },
+	newGateway:           func(url, key string) gatewayAPI { return client.New(url, key, client.AsOperator()) },
+	newInstaller:         func(in *bundles.Installer) bundleOps { return in },
+	ensureGateway:        ensureGatewayAndBuilds,
+	gatewaySentryDSN:     func(ctx context.Context, k *cluster.Kube) (string, error) { return k.GatewaySentryDSN(ctx) },
+	waitHealthy:          cluster.WaitHealthy,
+	applyTraefikACME:     cluster.ApplyTraefikACME,
+	applyTraefikIPMode:   cluster.ApplyTraefikIPMode,
+	applyCookieGuard:     cluster.ApplyCookieGuard,
+	ensurePrivateNetwork: cluster.EnsurePrivateNetwork,
+	cookieZoneInForce:    cluster.CookieZoneInForce,
+	checkLoopback:        cluster.CheckLoopbackGuard,
+	isTerminal:           stdinIsTerminal,
+	stdin:                func() io.Reader { return os.Stdin },
+	nodeRegistry:         configureNodeRegistry,
 	fenceArgo: func(ctx context.Context, k *cluster.Kube, domain string, log func(string)) error {
 		return k.FenceArgoDefault(ctx, domain, log)
 	},

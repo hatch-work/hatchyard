@@ -49,6 +49,8 @@ var upDeps = struct {
 	applyTraefikIPMode func(ctx context.Context, k *cluster.Kube, log func(string)) error
 	// applyCookieGuard turns the cookie filter on, checked.
 	applyCookieGuard cookieGuardFunc
+	// ensurePrivateNetwork is cluster.EnsurePrivateNetwork.
+	ensurePrivateNetwork privateNetworkFunc
 	// checkLoopback checks that other machines cannot reach this
 	// server's 127.0.0.1 ports (IP mode, listen local).
 	checkLoopback func(ctx context.Context) error
@@ -72,19 +74,20 @@ var upDeps = struct {
 	agentKeyActive: func(ctx context.Context, url, opKey, hash string) (bool, error) {
 		return client.New(url, opKey).AgentKeyActive(ctx, hash)
 	},
-	ensureAgentKey:     cluster.EnsureAgentKey,
-	connect:            cluster.Connect,
-	ensureK3s:          cluster.EnsureK3s,
-	applyTraefikACME:   cluster.ApplyTraefikACME,
-	applyTraefikIPMode: cluster.ApplyTraefikIPMode,
-	applyCookieGuard:   cluster.ApplyCookieGuard,
-	checkLoopback:      cluster.CheckLoopbackGuard,
-	gatewayExists:      func(ctx context.Context, k *cluster.Kube) (bool, error) { return k.GatewayExists(ctx) },
-	ensureGateway:      ensureGatewayAndBuilds,
-	waitHealthy:        cluster.WaitHealthy,
-	euid:               os.Geteuid,
-	bootstrapHash:      func(ctx context.Context, k *cluster.Kube) (string, error) { return k.BootstrapHash(ctx) },
-	goos:               func() string { return runtime.GOOS },
+	ensureAgentKey:       cluster.EnsureAgentKey,
+	connect:              cluster.Connect,
+	ensureK3s:            cluster.EnsureK3s,
+	applyTraefikACME:     cluster.ApplyTraefikACME,
+	applyTraefikIPMode:   cluster.ApplyTraefikIPMode,
+	applyCookieGuard:     cluster.ApplyCookieGuard,
+	ensurePrivateNetwork: cluster.EnsurePrivateNetwork,
+	checkLoopback:        cluster.CheckLoopbackGuard,
+	gatewayExists:        func(ctx context.Context, k *cluster.Kube) (bool, error) { return k.GatewayExists(ctx) },
+	ensureGateway:        ensureGatewayAndBuilds,
+	waitHealthy:          cluster.WaitHealthy,
+	euid:                 os.Geteuid,
+	bootstrapHash:        func(ctx context.Context, k *cluster.Kube) (string, error) { return k.BootstrapHash(ctx) },
+	goos:                 func() string { return runtime.GOOS },
 	installID: func(ctx context.Context, url, key string) (string, error) {
 		return client.New(url, key).InstallID(ctx)
 	},
@@ -579,6 +582,14 @@ func runUp(args []string, io IO) int {
 		// The filter is on: the gateway reports its zone from now on.
 		if err := gatewayCookieZone(ctx, upDeps.ensureGateway, upDeps.waitHealthy, kube, &opts, zone, url, log); err != nil {
 			return fail(io, fmt.Errorf("%s The cookie filter is on, but the gateway does not report it yet. Run: hatchyard upgrade", sentence(err)))
+		}
+	}
+	// 8c. The private network: set up on a fresh server, where Traefik
+	// restarting harms nothing; on a server that already ran a gateway it
+	// is only kept up to date where it is on (privatenet.go).
+	if onK3s && !ipMode {
+		if err := privateNetwork(ctx, upDeps.ensurePrivateNetwork, kube, *domain, *email, opts.Image, opts.Wildcard, dns, !existed, log); err != nil {
+			return fail(io, fmt.Errorf("%s Hatchyard is installed and the gateway answers. Fix this, then run: sudo hatchyard upgrade --private-network", sentence(err)))
 		}
 	}
 	// 9. The gateway must know the agent key saved here; when it says it

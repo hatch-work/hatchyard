@@ -1,0 +1,735 @@
+package cluster
+
+// The private network's cluster half: the tunnel (internal/tunnel, run as
+// `hatchyard tunnel`) as a Deployment in kube-system, Traefik's tunnel
+// entry point, the NetworkPolicies that hold both to their callers, and the
+// routes at connect.<domain>.
+//
+//   - The tunnel pod takes WireGuard on UDP 51830 through a hostPort, and
+//     the fallback's WebSocket on plain HTTP :8080, which only Traefik
+//     reaches (the route connect.<domain>/tunnel). Every stream a device
+//     opens to the server's tunnel address :443 goes to Traefik's tunnel
+//     entry point (:8444) behind a PROXY v2 header.
+//   - Traefik's tunnel entry point is never on the public Service
+//     (expose.default false). The tunnel reaches it through a Service of its
+//     own, hatchyard-traefik-tunnel. Traefik trusts PROXY headers from the
+//     pod network, which is safe only because a NetworkPolicy admits :8444
+//     from the tunnel pod alone.
+//   - The tunnel runs with dnsPolicy Default (see internal/tunnel's package
+//     doc), so it cannot resolve cluster names: it finds Traefik's Service
+//     through the address Kubernetes puts in its environment.
+//   - The tunnel's WireGuard key is made once, in a Secret; so is the token
+//     it reads devices from the gateways with. Each gateway gets the
+//     token's SHA-256 in a Secret of its own namespace, mounted at
+//     TunnelReadHashPath; a gateway without the file refuses the read.
+//
+// When it changes. Traefik's new entry point restarts Traefik, and no
+// unplanned restart may happen on a server already in use. So
+// EnsurePrivateNetwork adds the entry point only when asked to (turnOn):
+// on a fresh setup (hatchyard up on a cluster with no gateway yet), or
+// when the operator runs hatchyard upgrade --private-network. Otherwise it
+// looks at Traefik's settings in the cluster: with the entry point already
+// there it keeps the tunnel's objects up to date (a new release restarts
+// the tunnel pod, never Traefik); without it, it changes nothing. Every
+// other step that writes Traefik's settings (ApplyTraefikACME, the cookie
+// filter, their rollbacks) keeps the entry point exactly as the cluster
+// has it, so an ordinary upgrade neither adds nor drops it.
+//
+// The host firewall needs no change: HATCHYARD-INPUT only drops the
+// Kubernetes ports, never UDP 51830, and a hostPort is rewritten before
+// INPUT anyway (firewall.go). A cloud firewall in front of the server, if
+// there is one, must allow UDP 51830.
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	sigsyaml "sigs.k8s.io/yaml"
+
+	"github.com/hatch-work/hatchyard/internal/config"
+	"github.com/hatch-work/hatchyard/internal/ingress"
+	"github.com/hatch-work/hatchyard/internal/netpeers"
+	"github.com/hatch-work/hatchyard/internal/tunnel"
+)
+
+// Names and ports of the private network's cluster objects, in one place.
+const (
+	// TunnelNamespace is where the tunnel runs: beside Traefik, outside
+	// any team's namespace, so its hostPort is allowed.
+	TunnelNamespace = traefikNamespace
+	// TunnelName names the tunnel's Deployment, Service, pods (label
+	// app.kubernetes.io/name) and NetworkPolicy.
+	TunnelName = "hatchyard-tunnel"
+	// TunnelEntryPoint is Traefik's entry point for streams from the
+	// tunnel, and TunnelEntryPort its port in Traefik's pods.
+	TunnelEntryPoint = "tunnel"
+	TunnelEntryPort  = 8444
+	// TunnelUDPPort is WireGuard's port, on the node (hostPort) and in the
+	// pod.
+	TunnelUDPPort = tunnel.UDPPort
+	// TunnelFallbackPort is where the tunnel serves the fallback's
+	// WebSocket (tunnel.DefaultFallbackListen), for Traefik only.
+	TunnelFallbackPort = 8080
+	// TunnelInfoPort is where the tunnel serves netpeers.InfoPath and
+	// StatusPath for the gateways.
+	TunnelInfoPort = 8081
+	// TunnelReadHashPath is where each gateway finds the SHA-256 of the
+	// tunnel's read token (hex). The gateway refuses the read without it.
+	TunnelReadHashPath = netpeers.TokenHashFile
+	// TunnelReadHashSecret holds that hash in each gateway's namespace.
+	TunnelReadHashSecret = "hatchyard-tunnel-read-hash"
+	// TunnelConnectPrefix starts the name devices reach the server by:
+	// connect.<domain>, for the fallback and for joining.
+	TunnelConnectPrefix = "connect."
+	// TunnelJoinPath is the gateway's join endpoint on that name.
+	TunnelJoinPath = "/join"
+
+	tunnelKeySecret    = "hatchyard-tunnel-key"
+	tunnelKeyItem      = "key"
+	tunnelKeyDir       = "/run/secrets/tunnel-key"
+	tunnelReadSecret   = "hatchyard-tunnel-read"
+	tunnelReadItem     = "token"
+	tunnelReadDir      = "/run/secrets/tunnel-read"
+	tunnelReadHashItem = "hash"
+	// tunnelReadHashRel is TunnelReadHashPath inside the gateway's
+	// /etc/hatchyard volume.
+	tunnelReadHashRel    = "tunnel-read/hash"
+	tunnelJoinIngress    = "hatchyard-connect-join"
+	traefikTunnelService = "hatchyard-traefik-tunnel"
+	// traefikTunnelPolicy holds Traefik's :8444 to the tunnel pod.
+	traefikTunnelPolicy = "hatchyard-traefik-tunnel"
+	// tunnelRanges keeps each workspace's /24 of the private network's
+	// range, made once per workspace and never changed: devices keep their
+	// addresses.
+	tunnelRanges     = "hatchyard-tunnel-ranges"
+	tunnelUser       = 65532
+	tunnelTokenBytes = 32
+	// tunnelProgram is the hatchyard binary in the gateway image. It is run
+	// directly, not through the image's entrypoint, which expects to start
+	// as root.
+	tunnelProgram = "/usr/local/bin/hatchyard"
+)
+
+// tunnelLabels are the tunnel pod's labels, which the policies select.
+func tunnelLabels() map[string]string {
+	return map[string]string{"app.kubernetes.io/name": TunnelName, ManagedByLabel: "hatchyard"}
+}
+
+// traefikPodLabels select Traefik's pods (traefikPodSelector).
+func traefikPodLabels() map[string]string {
+	return map[string]string{"app.kubernetes.io/name": traefikName}
+}
+
+// namespaceIs selects a namespace by its name, through the label
+// Kubernetes sets itself and nobody else can.
+func namespaceIs(name string) *metav1.LabelSelector {
+	return &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": name}}
+}
+
+// serviceHostEnv is the variable Kubernetes gives pods in a Service's
+// namespace with the Service's address.
+func serviceHostEnv(service string) string {
+	return strings.ToUpper(strings.ReplaceAll(service, "-", "_")) + "_SERVICE_HOST"
+}
+
+// PrivateNetworkOpts are the private network's settings on a server.
+type PrivateNetworkOpts struct {
+	// Domain is the server's domain: devices reach it at connect.<Domain>.
+	Domain string
+	// Image is the hatchyard image (the gateway's), which runs the tunnel.
+	Image string
+	// Email and DNS are Traefik's certificate settings, as for
+	// ApplyTraefikACME.
+	Email string
+	DNS   *DNSChallenge
+	// Wildcard is Domain when wildcard certificates are on.
+	Wildcard string
+	// PodRanges are the cluster's pod ranges (K3sPodRanges): the sources
+	// Traefik's tunnel entry point takes PROXY headers from, and the
+	// tunnel's fallback takes X-Forwarded-For from. The NetworkPolicies
+	// narrow both to the one pod that may send them.
+	PodRanges []string
+	// Workspaces are the workspaces whose devices the tunnel reads. Filled
+	// in by EnsurePrivateNetwork: the server's one gateway today. Hook: a
+	// shared server adds each placed workspace.
+	Workspaces []TunnelWorkspace
+}
+
+// TunnelWorkspace is one workspace the tunnel serves: its key (the
+// gateway's namespace), its gateway's address, and its /24.
+type TunnelWorkspace struct {
+	Name string
+	// Gateway is the gateway's base URL by address: the tunnel has no
+	// cluster DNS.
+	Gateway string
+	Range   netip.Prefix
+}
+
+// Flag is the workspace as `hatchyard tunnel --workspace` reads it.
+func (w TunnelWorkspace) Flag() string {
+	return "name=" + w.Name + ",gateway=" + w.Gateway + ",range=" + w.Range.String()
+}
+
+func (o PrivateNetworkOpts) check() error {
+	if err := config.ValidateDomain(o.Domain); err != nil {
+		return err
+	}
+	if strings.TrimSpace(o.Image) == "" || strings.ContainsAny(o.Image, " \t\r\n") {
+		return fmt.Errorf("the tunnel image %q is not a valid image reference", o.Image)
+	}
+	if o.Wildcard != "" && o.Wildcard != o.Domain {
+		return fmt.Errorf("the wildcard certificate must be for the server's own domain %q, not %q", o.Domain, o.Wildcard)
+	}
+	if len(o.PodRanges) == 0 {
+		return errors.New("the private network needs the cluster's pod range, such as 10.42.0.0/16")
+	}
+	for _, r := range o.PodRanges {
+		if _, err := netip.ParsePrefix(r); err != nil {
+			return fmt.Errorf("the pod range %q is not an address range such as 10.42.0.0/16", r)
+		}
+	}
+	if len(o.Workspaces) == 0 {
+		return errors.New("the private network needs at least one workspace")
+	}
+	for _, w := range o.Workspaces {
+		if w.Name == "" || strings.ContainsAny(w.Name+w.Gateway, ", \t\r\n") || !strings.HasPrefix(w.Gateway, "http://") || !w.Range.IsValid() {
+			return fmt.Errorf("the private network's workspace %q is not complete: it needs a name, its gateway's address and its block", w.Name)
+		}
+	}
+	return nil
+}
+
+// K3sPodRanges are this server's pod ranges, from k3s's settings (as the
+// firewall reads them), or k3s's default.
+func K3sPodRanges() ([]string, error) {
+	n, err := readK3sNetwork(os.ReadFile, filepath.Glob, k3sUnitDir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(n.pods))
+	for _, p := range n.pods {
+		out = append(out, p.String())
+	}
+	return out, nil
+}
+
+// traefikTunnel is Traefik's tunnel entry point in its settings: present
+// or not, and the sources it trusts PROXY headers from.
+type traefikTunnel struct {
+	TrustedIPs []string
+}
+
+// tunnelTrustArg starts the argument that lists the trusted sources.
+const tunnelTrustArg = "--entryPoints." + TunnelEntryPoint + ".proxyProtocol.trustedIPs="
+
+// traefikEntryPort is one entry of the Traefik chart's ports value.
+type traefikEntryPort struct {
+	Port        int32         `json:"port"`
+	ExposedPort int32         `json:"exposedPort"`
+	Protocol    string        `json:"protocol"`
+	Expose      traefikExpose `json:"expose"`
+}
+
+type traefikExpose struct {
+	Default bool `json:"default"`
+}
+
+// addTraefikTunnel adds the tunnel entry point to Traefik's values: the
+// port, kept off the public Service, TLS on every route, and the PROXY
+// trust. entry are the entry point middlewares websecure runs (the door
+// strip, the cookie guard): the tunnel's routes get the same.
+func addTraefikTunnel(v *traefikValues, t *traefikTunnel, entry []string) {
+	v.Ports.Tunnel = &traefikEntryPort{Port: TunnelEntryPort, ExposedPort: TunnelEntryPort, Protocol: "TCP", Expose: traefikExpose{Default: false}}
+	v.AdditionalArguments = append(v.AdditionalArguments, "--entryPoints."+TunnelEntryPoint+".http.tls=true")
+	if len(t.TrustedIPs) > 0 {
+		v.AdditionalArguments = append(v.AdditionalArguments, tunnelTrustArg+strings.Join(t.TrustedIPs, ","))
+	}
+	if len(entry) > 0 {
+		v.AdditionalArguments = append(v.AdditionalArguments, "--entryPoints."+TunnelEntryPoint+".http.middlewares="+strings.Join(entry, ","))
+	}
+}
+
+// liveTunnel is the tunnel entry point in live, Hatchyard's Traefik
+// settings in the cluster, or nil when they have none.
+func liveTunnel(live *unstructured.Unstructured) *traefikTunnel {
+	if live == nil {
+		return nil
+	}
+	vc, _, _ := unstructured.NestedString(live.Object, "spec", "valuesContent")
+	return tunnelInValues(vc)
+}
+
+// tunnelInValues reads the tunnel entry point from Traefik's values.
+func tunnelInValues(valuesContent string) *traefikTunnel {
+	var v struct {
+		Ports struct {
+			Tunnel *traefikEntryPort `json:"tunnel"`
+		} `json:"ports"`
+		AdditionalArguments []string `json:"additionalArguments"`
+	}
+	if valuesContent == "" || sigsyaml.Unmarshal([]byte(valuesContent), &v) != nil || v.Ports.Tunnel == nil {
+		return nil
+	}
+	t := &traefikTunnel{}
+	for _, a := range v.AdditionalArguments {
+		if rest, ok := strings.CutPrefix(a, tunnelTrustArg); ok {
+			t.TrustedIPs = splitComma(rest)
+		}
+	}
+	return t
+}
+
+// traefikConfigRef names Hatchyard's Traefik settings, for a read.
+func traefikConfigRef() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "helm.cattle.io/v1", "kind": "HelmChartConfig",
+		"metadata": map[string]any{"name": traefikName, "namespace": traefikNamespace}}}
+}
+
+// traefikObject is traefikACME's settings as an object to apply.
+func traefikObject(email string, dns *DNSChallenge, guard *CookieGuard, strip bool, tun *traefikTunnel) (*unstructured.Unstructured, error) {
+	data, err := traefikACME(email, dns, guard, strip, tun)
+	if err != nil {
+		return nil, err
+	}
+	obj := map[string]any{}
+	if err := sigsyaml.Unmarshal(data, &obj); err != nil {
+		return nil, fmt.Errorf("could not read the Traefik settings: %v", err)
+	}
+	return &unstructured.Unstructured{Object: obj}, nil
+}
+
+// allPortsBut admits every port of both protocols but port over TCP. A
+// policy that selects a pod refuses whatever it does not admit, so the
+// policies here, which hold one port to one caller, admit the rest from
+// anywhere: the pod keeps serving everything it served before.
+func allPortsBut(port int32) []networkingv1.NetworkPolicyPort {
+	tcp, udp := corev1.ProtocolTCP, corev1.ProtocolUDP
+	return []networkingv1.NetworkPolicyPort{
+		{Protocol: &tcp, Port: ptr(intstr.FromInt32(1)), EndPort: ptr(port - 1)},
+		{Protocol: &tcp, Port: ptr(intstr.FromInt32(port + 1)), EndPort: ptr(int32(65535))},
+		{Protocol: &udp, Port: ptr(intstr.FromInt32(1)), EndPort: ptr(int32(65535))},
+	}
+}
+
+func tcpPort(port int32) []networkingv1.NetworkPolicyPort {
+	return []networkingv1.NetworkPolicyPort{{Protocol: ptr(corev1.ProtocolTCP), Port: ptr(intstr.FromInt32(port))}}
+}
+
+// fromTunnel is the tunnel pod, in its namespace.
+func fromTunnel() []networkingv1.NetworkPolicyPeer {
+	return []networkingv1.NetworkPolicyPeer{{NamespaceSelector: namespaceIs(TunnelNamespace), PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": TunnelName}}}}
+}
+
+func netpol(name, ns string, pods map[string]string, rules []networkingv1.NetworkPolicyIngressRule) *networkingv1.NetworkPolicy {
+	return &networkingv1.NetworkPolicy{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{ManagedByLabel: "hatchyard"}},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: pods},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress:     rules,
+		},
+	}
+}
+
+// privateNetworkObjects are the private network's objects, in the order
+// they are applied: the policies before what they guard, the Services
+// before the Deployment that reads their address.
+func privateNetworkObjects(o PrivateNetworkOpts) ([]any, error) {
+	if err := o.check(); err != nil {
+		return nil, err
+	}
+	host := TunnelConnectPrefix + o.Domain
+
+	// Traefik's :8444 from the tunnel pod only; every other port of
+	// Traefik's as before.
+	traefikPolicy := netpol(traefikTunnelPolicy, traefikNamespace, traefikPodLabels(), []networkingv1.NetworkPolicyIngressRule{
+		{Ports: allPortsBut(TunnelEntryPort)},
+		{Ports: tcpPort(TunnelEntryPort), From: fromTunnel()},
+	})
+	// The tunnel pod: WireGuard from anywhere, the fallback from Traefik
+	// only, the info port from the gateway only. Nothing else.
+	udp := corev1.ProtocolUDP
+	tunnelPolicy := netpol(TunnelName, TunnelNamespace, map[string]string{"app.kubernetes.io/name": TunnelName}, []networkingv1.NetworkPolicyIngressRule{
+		{Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: ptr(intstr.FromInt32(TunnelUDPPort))}}},
+		{Ports: tcpPort(TunnelFallbackPort), From: []networkingv1.NetworkPolicyPeer{{
+			NamespaceSelector: namespaceIs(traefikNamespace), PodSelector: &metav1.LabelSelector{MatchLabels: traefikPodLabels()},
+		}}},
+		// Hook: on a shared server every workspace's gateway namespace is
+		// added here as it is placed.
+		{Ports: tcpPort(TunnelInfoPort), From: []networkingv1.NetworkPolicyPeer{{
+			NamespaceSelector: namespaceIs(gatewayNamespace), PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": gatewayName}},
+		}}},
+	})
+
+	traefikSvc := &corev1.Service{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
+		ObjectMeta: metav1.ObjectMeta{Name: traefikTunnelService, Namespace: traefikNamespace, Labels: map[string]string{ManagedByLabel: "hatchyard"}},
+		Spec: corev1.ServiceSpec{
+			Selector: traefikPodLabels(),
+			Ports:    []corev1.ServicePort{{Name: TunnelEntryPoint, Port: TunnelEntryPort, TargetPort: intstr.FromInt32(TunnelEntryPort), Protocol: corev1.ProtocolTCP}},
+		},
+	}
+	tunnelSvc := &corev1.Service{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
+		ObjectMeta: metav1.ObjectMeta{Name: TunnelName, Namespace: TunnelNamespace, Labels: tunnelLabels()},
+		Spec: corev1.ServiceSpec{
+			Selector: map[string]string{"app.kubernetes.io/name": TunnelName},
+			Ports: []corev1.ServicePort{
+				{Name: "fallback", Port: TunnelFallbackPort, TargetPort: intstr.FromInt32(TunnelFallbackPort), Protocol: corev1.ProtocolTCP},
+				{Name: "info", Port: TunnelInfoPort, TargetPort: intstr.FromInt32(TunnelInfoPort), Protocol: corev1.ProtocolTCP},
+			},
+		},
+	}
+
+	container := corev1.Container{
+		Name:            "tunnel",
+		Image:           o.Image,
+		ImagePullPolicy: corev1.PullIfNotPresent,
+		Command:         []string{tunnelProgram},
+		// Devices come from each workspace's gateway (internal/netpeers),
+		// read with the token in tunnelReadDir.
+		Args: append([]string{
+			"tunnel",
+			"--key-file=" + tunnelKeyDir + "/" + tunnelKeyItem,
+			"--udp=:" + strconv.Itoa(TunnelUDPPort),
+			"--listen=:" + strconv.Itoa(TunnelFallbackPort),
+			// Expanded by Kubernetes from the Service's address in the pod's
+			// environment: with dnsPolicy Default there is no cluster DNS.
+			"--upstream=$(" + serviceHostEnv(traefikTunnelService) + "):" + strconv.Itoa(TunnelEntryPort),
+			"--trusted-proxy=" + strings.Join(o.PodRanges, ","),
+			"--info-listen=:" + strconv.Itoa(TunnelInfoPort),
+			"--read-token-file=" + tunnelReadDir + "/" + tunnelReadItem,
+			"--endpoint=" + host,
+		}, workspaceFlags(o.Workspaces)...),
+		Ports: []corev1.ContainerPort{
+			{Name: "wireguard", ContainerPort: TunnelUDPPort, HostPort: TunnelUDPPort, Protocol: corev1.ProtocolUDP},
+			{Name: "fallback", ContainerPort: TunnelFallbackPort, Protocol: corev1.ProtocolTCP},
+			{Name: "info", ContainerPort: TunnelInfoPort, Protocol: corev1.ProtocolTCP},
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: "key", MountPath: tunnelKeyDir, ReadOnly: true},
+			{Name: "read-token", MountPath: tunnelReadDir, ReadOnly: true},
+		},
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
+			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("512Mi")},
+		},
+		SecurityContext: &corev1.SecurityContext{
+			RunAsNonRoot:             ptr(true),
+			RunAsUser:                ptr(int64(tunnelUser)),
+			RunAsGroup:               ptr(int64(tunnelUser)),
+			ReadOnlyRootFilesystem:   ptr(true),
+			AllowPrivilegeEscalation: ptr(false),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+		},
+	}
+	dep := &appsv1.Deployment{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
+		ObjectMeta: metav1.ObjectMeta{Name: TunnelName, Namespace: TunnelNamespace, Labels: tunnelLabels()},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: ptr(int32(1)),
+			// The hostPort can be held by one pod at a time.
+			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": TunnelName}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: tunnelLabels()},
+				Spec: corev1.PodSpec{
+					// The node's resolver, never CoreDNS: internal/tunnel's
+					// package doc.
+					DNSPolicy: corev1.DNSDefault,
+					// The upstream's address comes from the Service links.
+					EnableServiceLinks: ptr(true),
+					// The tunnel never talks to Kubernetes.
+					AutomountServiceAccountToken: ptr(false),
+					SecurityContext: &corev1.PodSecurityContext{
+						RunAsNonRoot:   ptr(true),
+						RunAsUser:      ptr(int64(tunnelUser)),
+						RunAsGroup:     ptr(int64(tunnelUser)),
+						FSGroup:        ptr(int64(tunnelUser)),
+						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+					},
+					Containers: []corev1.Container{container},
+					Volumes: []corev1.Volume{
+						{Name: "key", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+							SecretName: tunnelKeySecret, Items: []corev1.KeyToPath{{Key: tunnelKeyItem, Path: tunnelKeyItem}}, DefaultMode: ptr(int32(0o400)),
+						}}},
+						{Name: "read-token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+							SecretName: tunnelReadSecret, Items: []corev1.KeyToPath{{Key: tunnelReadItem, Path: tunnelReadItem}}, DefaultMode: ptr(int32(0o400)),
+						}}},
+					},
+				},
+			},
+		},
+	}
+
+	route := func(name, ns, path string, pt networkingv1.PathType, svc string, port int32) *networkingv1.Ingress {
+		return &networkingv1.Ingress{
+			TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "Ingress"},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{ManagedByLabel: "hatchyard"},
+				Annotations: ingress.TLSAnnotations(o.Wildcard, host)},
+			Spec: networkingv1.IngressSpec{
+				IngressClassName: ptr("traefik"),
+				TLS:              []networkingv1.IngressTLS{{Hosts: []string{host}}},
+				Rules: []networkingv1.IngressRule{{Host: host, IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
+					Paths: []networkingv1.HTTPIngressPath{{Path: path, PathType: ptr(pt), Backend: networkingv1.IngressBackend{
+						Service: &networkingv1.IngressServiceBackend{Name: svc, Port: networkingv1.ServiceBackendPort{Number: port}},
+					}}},
+				}}}},
+			},
+		}
+	}
+	// The fallback, through Traefik's public websecure entry point.
+	fallback := route(TunnelName, TunnelNamespace, tunnel.WebSocketPath, networkingv1.PathTypeExact, TunnelName, TunnelFallbackPort)
+	// Joining goes to the gateway (POST /join). Hook: a shared server
+	// writes one per workspace, connect.<slug>.<domain> to that
+	// workspace's gateway.
+	join := route(tunnelJoinIngress, gatewayNamespace, TunnelJoinPath, networkingv1.PathTypeExact, gatewayService, 80)
+
+	return []any{traefikPolicy, tunnelPolicy, traefikSvc, tunnelSvc, dep, fallback, join}, nil
+}
+
+func workspaceFlags(ws []TunnelWorkspace) []string {
+	out := make([]string, 0, len(ws))
+	for _, w := range ws {
+		out = append(out, "--workspace="+w.Flag())
+	}
+	return out
+}
+
+// PrivateNetworkManifests are the private network's objects as
+// multi-document YAML, the Secrets left out.
+func PrivateNetworkManifests(o PrivateNetworkOpts) ([]byte, error) {
+	objs, err := privateNetworkObjects(o)
+	if err != nil {
+		return nil, err
+	}
+	return marshalDocs(objs)
+}
+
+// PrivateNetworkInForce reports whether Traefik's settings in the cluster
+// carry the tunnel entry point.
+func PrivateNetworkInForce(ctx context.Context, k *Kube) bool {
+	return liveTunnel(k.liveTraefikConfig(ctx, traefikConfigRef())) != nil
+}
+
+// EnsurePrivateNetwork puts the private network's cluster half in place,
+// or keeps it up to date. With turnOn it also adds Traefik's tunnel entry
+// point, which restarts Traefik once; without, it does nothing on a server
+// whose Traefik has no tunnel entry point, and never changes Traefik's
+// settings (see the top of this file). Run it after ApplyTraefikACME and
+// once the gateway runs: the read token's hash goes in its namespace.
+func EnsurePrivateNetwork(ctx context.Context, k *Kube, o PrivateNetworkOpts, turnOn bool, log func(string)) error {
+	if log == nil {
+		log = func(string) {}
+	}
+	// Checked with a stand-in workspace first, so nothing is read from or
+	// written to the cluster with settings that cannot work.
+	probe := o
+	probe.Workspaces = []TunnelWorkspace{{Name: gatewayNamespace, Gateway: "http://192.0.2.1", Range: netip.MustParsePrefix("100.96.1.0/24")}}
+	if err := probe.check(); err != nil {
+		return err
+	}
+	if err := k.waitForKind(ctx, schema.GroupVersion{Group: "helm.cattle.io", Version: "v1"}, "HelmChartConfig", log); err != nil {
+		return err
+	}
+	live := k.liveTraefikConfig(ctx, traefikConfigRef())
+	inForce := liveTunnel(live)
+	if inForce == nil && !turnOn {
+		return nil
+	}
+	if live == nil {
+		return errors.New("Traefik has no Hatchyard settings yet, so the private network cannot be added to it. Run: sudo hatchyard upgrade, then try again")
+	}
+	if turnOn && inForce == nil {
+		log("Setting up the private network (connectors and VPN)…")
+	}
+	if err := k.ensureTunnelSecrets(ctx); err != nil {
+		return err
+	}
+	var err error
+	if o.Workspaces, err = k.tunnelWorkspaces(ctx); err != nil {
+		return err
+	}
+	objs, err := privateNetworkObjects(o)
+	if err != nil {
+		return err
+	}
+	docs, err := marshalDocs(objs)
+	if err != nil {
+		return err
+	}
+	if err := k.applySystem(ctx, docs); err != nil {
+		return err
+	}
+	if !turnOn {
+		return nil
+	}
+	var guard *CookieGuard
+	if runsCookieGuard(live) {
+		guard = &CookieGuard{}
+	}
+	u, err := traefikObject(o.Email, o.DNS, guard, stripAnnotation(live) != "", &traefikTunnel{TrustedIPs: o.PodRanges})
+	if err != nil {
+		return err
+	}
+	if sameValues(live, u) {
+		return nil
+	}
+	before := k.traefikGeneration(ctx)
+	if err := k.applySystemObject(ctx, u); err != nil {
+		return err
+	}
+	log("Opening Traefik's entry point for the private network; waiting for Traefik to restart…")
+	if err := k.waitTraefikRollout(ctx, before); err != nil {
+		return err
+	}
+	log("The private network is set up: connectors and VPN devices can reach this server on UDP " + strconv.Itoa(TunnelUDPPort) + ", or through " + TunnelConnectPrefix + o.Domain + " where UDP is blocked.")
+	return nil
+}
+
+// tunnelWorkspaces are the workspaces the tunnel serves: the server's
+// gateway, reached at its Service's address, with its /24. Each block is
+// handed out once and kept in the ConfigMap tunnelRanges, so a device's
+// address never changes. Hook: a shared server lists every placed
+// workspace's gateway here.
+func (k *Kube) tunnelWorkspaces(ctx context.Context) ([]TunnelWorkspace, error) {
+	svc, err := k.typed.CoreV1().Services(gatewayNamespace).Get(ctx, gatewayService, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("could not find the gateway's Service %s/%s, which the private network reads its devices from: %s", gatewayNamespace, gatewayService, apiReason(err))
+	}
+	ip, err := netip.ParseAddr(svc.Spec.ClusterIP)
+	if err != nil {
+		return nil, fmt.Errorf("the gateway's Service %s/%s has no address yet; wait a minute, then run again", gatewayNamespace, gatewayService)
+	}
+	cms := k.typed.CoreV1().ConfigMaps(TunnelNamespace)
+	cm, err := cms.Get(ctx, tunnelRanges, metav1.GetOptions{})
+	exists := err == nil
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("could not read the ConfigMap %s/%s: %s", TunnelNamespace, tunnelRanges, apiReason(err))
+	}
+	existing := map[string]netip.Prefix{}
+	if exists {
+		for ws, v := range cm.Data {
+			p, err := netip.ParsePrefix(v)
+			if err != nil {
+				return nil, fmt.Errorf("the ConfigMap %s/%s gives workspace %s the block %q, which is not an address range. Hatchyard does not change it; fix it by hand", TunnelNamespace, tunnelRanges, ws, v)
+			}
+			existing[ws] = p
+		}
+	}
+	alloc, err := tunnel.NewAllocator(existing)
+	if err != nil {
+		return nil, fmt.Errorf("the ConfigMap %s/%s is not usable: %v", TunnelNamespace, tunnelRanges, err)
+	}
+	block, err := alloc.Workspace(gatewayNamespace)
+	if err != nil {
+		return nil, err
+	}
+	if _, had := existing[gatewayNamespace]; !had {
+		if !exists {
+			cm = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: tunnelRanges, Namespace: TunnelNamespace, Labels: map[string]string{ManagedByLabel: "hatchyard"}}}
+		}
+		if cm.Data == nil {
+			cm.Data = map[string]string{}
+		}
+		cm.Data[gatewayNamespace] = block.String()
+		if exists {
+			_, err = cms.Update(ctx, cm, metav1.UpdateOptions{FieldManager: fieldManager})
+		} else {
+			_, err = cms.Create(ctx, cm, metav1.CreateOptions{FieldManager: fieldManager})
+		}
+		if err != nil {
+			return nil, fmt.Errorf("could not save the private network's blocks in %s/%s: %s", TunnelNamespace, tunnelRanges, apiReason(err))
+		}
+	}
+	port := int32(80)
+	if len(svc.Spec.Ports) > 0 {
+		port = svc.Spec.Ports[0].Port
+	}
+	return []TunnelWorkspace{{
+		Name:    gatewayNamespace,
+		Gateway: "http://" + netip.AddrPortFrom(ip, uint16(port)).String(),
+		Range:   block,
+	}}, nil
+}
+
+// ensureTunnelSecrets makes the tunnel's key and read token once, and
+// writes the token's hash where the gateway reads it. An existing key or
+// token is never replaced: a new key would cut every device off.
+func (k *Kube) ensureTunnelSecrets(ctx context.Context) error {
+	key, err := tunnel.GenerateKey()
+	if err != nil {
+		return fmt.Errorf("could not make the tunnel's key: %v", err)
+	}
+	if _, err := k.createSecretOnce(ctx, TunnelNamespace, tunnelKeySecret, tunnelKeyItem, base64.StdEncoding.EncodeToString(key[:])+"\n"); err != nil {
+		return err
+	}
+	tok := make([]byte, tunnelTokenBytes)
+	if _, err := rand.Read(tok); err != nil {
+		return fmt.Errorf("could not make the tunnel's read token: %v", err)
+	}
+	token, err := k.createSecretOnce(ctx, TunnelNamespace, tunnelReadSecret, tunnelReadItem, hex.EncodeToString(tok))
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256([]byte(token))
+	hash := &corev1.Secret{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{Name: TunnelReadHashSecret, Namespace: gatewayNamespace, Labels: map[string]string{ManagedByLabel: "hatchyard"}},
+		StringData: map[string]string{tunnelReadHashItem: hex.EncodeToString(sum[:])},
+	}
+	doc, err := marshalDocs([]any{hash})
+	if err != nil {
+		return err
+	}
+	return k.applySystem(ctx, doc)
+}
+
+// createSecretOnce creates the Secret ns/name holding value under item,
+// unless it exists, and returns the value it holds.
+func (k *Kube) createSecretOnce(ctx context.Context, ns, name, item, value string) (string, error) {
+	secrets := k.typed.CoreV1().Secrets(ns)
+	got, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	if err == nil {
+		v, ok := got.Data[item]
+		if !ok || len(v) == 0 {
+			return "", fmt.Errorf("the Secret %s/%s has no %s. Hatchyard does not replace it; delete it to have a new one made (every connector and VPN device must then join again)", ns, name, item)
+		}
+		return string(v), nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return "", fmt.Errorf("could not read the Secret %s/%s: %s", ns, name, apiReason(err))
+	}
+	s := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{ManagedByLabel: "hatchyard"}},
+		Data:       map[string][]byte{item: []byte(value)},
+	}
+	if _, err := secrets.Create(ctx, s, metav1.CreateOptions{FieldManager: fieldManager}); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return k.createSecretOnce(ctx, ns, name, item, value)
+		}
+		return "", fmt.Errorf("could not create the Secret %s/%s: %s", ns, name, apiReason(err))
+	}
+	return value, nil
+}

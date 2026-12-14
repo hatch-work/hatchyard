@@ -633,6 +633,25 @@ still busy then, the agent is left alone and the upgrade tells you to run
 `sudo systemctl restart hatchyard-agent` later. On a machine without systemd,
 or where you run `hatchyard agent` yourself, stop the agent and start it again.
 
+### The private network
+
+The private network lets a team's connector (inside their office) and their
+people's VPN devices reach apps that have no public way in. A new server
+gets it when `hatchyard up` installs it. A server set up before it existed
+gets it only when you ask, because adding it restarts Traefik once, and every
+app is unreachable for a few seconds while that happens. Pick a quiet time,
+then run:
+
+```sh
+sudo hatchyard upgrade --private-network
+```
+
+After that, every `hatchyard upgrade` keeps it up to date without restarting
+Traefik again. Connectors and VPN devices reach the server on UDP port 51830,
+or over HTTPS at `connect.<your domain>` where UDP is blocked. Hatchyard's own
+firewall leaves UDP 51830 open; if your cloud provider puts a firewall in
+front of the server, allow UDP 51830 there too.
+
 ### Upgrade from the console
 
 A console moves a server to another Hatchyard release with an upgrade request

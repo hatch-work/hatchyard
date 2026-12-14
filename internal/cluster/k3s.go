@@ -413,6 +413,9 @@ type traefikPersistence struct {
 
 type traefikPorts struct {
 	Web traefikWebPort `json:"web"`
+	// Tunnel is the private network's entry point (tunnel.go), set only
+	// once the private network is turned on.
+	Tunnel *traefikEntryPort `json:"tunnel,omitempty"`
 }
 
 type traefikWebPort struct {
@@ -465,12 +468,14 @@ type helmChartConfigValues struct {
 // Secret's name is in these settings, never the token. With guard it also
 // runs the cookie guard on every route (cookieguard.go).
 func TraefikACME(email string, dns *DNSChallenge, guard *CookieGuard) ([]byte, error) {
-	return traefikACME(email, dns, guard, true)
+	return traefikACME(email, dns, guard, true, nil)
 }
 
 // traefikACME is TraefikACME, with the door strip only when strip is
 // set: without it is the rollback when Traefik cannot load the strip.
-func traefikACME(email string, dns *DNSChallenge, guard *CookieGuard, strip bool) ([]byte, error) {
+// With tun it also has the private network's tunnel entry point
+// (tunnel.go), with the same entry middlewares as websecure.
+func traefikACME(email string, dns *DNSChallenge, guard *CookieGuard, strip bool, tun *traefikTunnel) ([]byte, error) {
 	if err := config.ValidateEmail(email); err != nil {
 		return nil, err
 	}
@@ -517,6 +522,9 @@ func traefikACME(email string, dns *DNSChallenge, guard *CookieGuard, strip bool
 	}
 	if len(entry) > 0 {
 		values.AdditionalArguments = append(values.AdditionalArguments, "--entryPoints.websecure.http.middlewares="+strings.Join(entry, ","))
+	}
+	if tun != nil {
+		addTraefikTunnel(&values, tun, entry)
 	}
 	return traefikHelmChartConfig(values)
 }
@@ -568,6 +576,15 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 	if managedByOthers(live) {
 		log(customTraefikNote)
 	}
+	// The private network's entry point stays exactly as the cluster has
+	// it: adding or dropping it restarts Traefik, which only
+	// EnsurePrivateNetwork's turn-on may do (tunnel.go).
+	tun := liveTunnel(live)
+	if tun != nil {
+		if u, err = traefikObject(email, dns, nil, true, tun); err != nil {
+			return err
+		}
+	}
 	// The door strip's plugin files and entry Middleware first: the
 	// settings name them. Without the Helm kinds this is no k3s, which
 	// the settings' own apply says.
@@ -577,14 +594,9 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 		}
 	}
 	if runsCookieGuard(live) {
-		if data, err = TraefikACME(email, dns, &CookieGuard{}); err != nil {
+		if u, err = traefikObject(email, dns, &CookieGuard{}, true, tun); err != nil {
 			return err
 		}
-		obj = map[string]any{}
-		if err := sigsyaml.Unmarshal(data, &obj); err != nil {
-			return fmt.Errorf("could not read the Traefik settings: %v", err)
-		}
-		u = &unstructured.Unstructured{Object: obj}
 	}
 	if sameValues(live, u) {
 		// Already in effect: applying again restarts nothing. A run that was
@@ -637,7 +649,7 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 		return nil
 	}
 	log("Traefik did not load the door strip (" + guardSentence(err) + "); taking it out again…")
-	return k.undoDoorStrip(ctx, u, email, dns, runsCookieGuard(live), err)
+	return k.undoDoorStrip(ctx, u, email, dns, runsCookieGuard(live), tun, err)
 }
 
 const (

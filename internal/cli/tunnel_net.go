@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/hatch-work/hatchyard/internal/connector"
+	"github.com/hatch-work/hatchyard/internal/netpeers"
 	"github.com/hatch-work/hatchyard/internal/tunnel"
 )
 
@@ -230,11 +231,32 @@ func runTunnel(args []string, io IO) int {
 			"Needed where there is no "+tunnel.ResolvConf+", such as on Windows, or the tunnel won't start")
 	peers := peerFlags{}
 	fs.Var(peers, "peer", "<public key>=<address>: a device allowed in, for testing by hand; repeatable. Devices normally come from the gateway")
+	var workspaces workspaceFlags
+	fs.Var(&workspaces, "workspace", "name=<namespace>,gateway=<url>,range=<block>: a workspace whose devices are read from its gateway; repeatable")
+	readTokenFile := fs.String("read-token-file", envOr("HATCHYARD_TUNNEL_READ_TOKEN_FILE", ""), "file holding the token the gateways' device lists are read with (or HATCHYARD_TUNNEL_READ_TOKEN_FILE); needed with --workspace")
+	infoListen := fs.String("info-listen", envOr("HATCHYARD_TUNNEL_INFO_LISTEN", ""), "where the gateways read the tunnel's details and device state, over plain HTTP (or HATCHYARD_TUNNEL_INFO_LISTEN). Empty: not served")
+	endpoint := fs.String("endpoint", envOr("HATCHYARD_TUNNEL_ENDPOINT", ""), "the name devices reach this server by, such as connect.example.com (or HATCHYARD_TUNNEL_ENDPOINT)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if *keyFile == "" {
 		return fail(io, errors.New("tell me where the tunnel's key is: --key-file or HATCHYARD_TUNNEL_KEY_FILE"))
+	}
+	var readToken string
+	if len(workspaces) > 0 {
+		if *readTokenFile == "" {
+			return fail(io, errors.New("--workspace needs the read token: --read-token-file or HATCHYARD_TUNNEL_READ_TOKEN_FILE"))
+		}
+		raw, err := os.ReadFile(*readTokenFile)
+		if err != nil {
+			return fail(io, fmt.Errorf("the read token file %s could not be read: %w", *readTokenFile, err))
+		}
+		if readToken = strings.TrimSpace(string(raw)); readToken == "" {
+			return fail(io, fmt.Errorf("the read token file %s is empty", *readTokenFile))
+		}
+	}
+	if *infoListen != "" && *endpoint == "" {
+		return fail(io, errors.New("--info-listen needs --endpoint: the name devices reach this server by"))
 	}
 	key, err := tunnel.LoadKey(*keyFile, *createKey)
 	if err != nil {
@@ -276,10 +298,25 @@ func runTunnel(args []string, io IO) int {
 	go func() { _ = hs.Serve(ln) }()
 	defer hs.Close()
 
+	if *infoListen != "" {
+		iln, err := net.Listen("tcp", *infoListen)
+		if err != nil {
+			return fail(io, fmt.Errorf("the tunnel could not listen on %s: %w", *infoListen, err))
+		}
+		is := &http.Server{Handler: tunnelInfoMux(srv, workspaces, *endpoint), ReadHeaderTimeout: tunnel.ReadHeaderTimeout, IdleTimeout: tunnel.HTTPIdleTimeout}
+		go func() { _ = is.Serve(iln) }()
+		defer is.Close()
+	}
+
 	udpAddr, _ := srv.UDPAddr()
-	log.Info("tunnel started", "public_key", srv.PublicKey().String(), "udp", fmt.Sprint(udpAddr), "fallback", ln.Addr().String()+tunnel.WebSocketPath, "upstream", *upstream, "devices", len(peers))
+	log.Info("tunnel started", "public_key", srv.PublicKey().String(), "udp", fmt.Sprint(udpAddr), "fallback", ln.Addr().String()+tunnel.WebSocketPath, "upstream", *upstream, "devices", len(peers), "workspaces", len(workspaces))
 	ctx, stop := tunnelSignalContext()
 	defer stop()
+	peerSync := newTunnelPeers(srv, log, workspaces)
+	for _, w := range workspaces {
+		src := &netpeers.HTTPSource{BaseURL: w.gateway, Token: readToken}
+		go peerSync.poll(ctx, w.name, src, tunnelPollEvery)
+	}
 	<-ctx.Done()
 	return 0
 }

@@ -48,8 +48,10 @@ type fakeUpCluster struct {
 	// dns is the DNS-01 setting Traefik was given (nil: off).
 	dns *cluster.DNSChallenge
 	// guard is the cookie guard of the cookie-filter step (nil: off).
-	guard    *cluster.CookieGuard
-	guardErr error
+	guard *cluster.CookieGuard
+	// privateNet records each private network step's turnOn.
+	privateNet []bool
+	guardErr   error
 }
 
 func (f *fakeUpCluster) called(name string) bool {
@@ -104,6 +106,10 @@ func installFakeUp(t *testing.T) *fakeUpCluster {
 		f.calls = append(f.calls, "applyTraefikACME")
 		f.dns = dns
 		return f.traefikErr
+	}
+	upDeps.ensurePrivateNetwork = func(ctx context.Context, k *cluster.Kube, o cluster.PrivateNetworkOpts, turnOn bool, log func(string)) error {
+		f.privateNet = append(f.privateNet, turnOn)
+		return nil
 	}
 	upDeps.applyCookieGuard = func(ctx context.Context, k *cluster.Kube, email string, dns *cluster.DNSChallenge, guard *cluster.CookieGuard, routes func(context.Context) error, log func(string)) error {
 		f.calls = append(f.calls, "applyCookieGuard")
