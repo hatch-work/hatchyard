@@ -116,6 +116,10 @@ type Config struct {
 	Mode       Mode
 	AllowNames []string // the app names it forwards; everything else is refused
 
+	// Allow lists the office systems (host:port) the server may reach
+	// through this connector (HATCHYARD_ALLOW). Nothing else is reachable.
+	Allow []string
+
 	// FallbackURL is the WebSocket address; empty means
 	// wss://<endpoint host>/tunnel.
 	FallbackURL string
@@ -130,7 +134,9 @@ type Config struct {
 
 	// For tests: the local UDP address, and shorter timings.
 	udpLocal string
-	timing   *timings
+	// dialTarget dials an office system; tests replace it.
+	dialTarget func(ctx context.Context, network, addr string) (net.Conn, error)
+	timing     *timings
 }
 
 type timings struct {
@@ -174,6 +180,10 @@ type Connector struct {
 
 	refusedMu sync.Mutex
 	refused   map[string]time.Time // name -> last logged
+
+	allow  map[string]bool // office systems, normalized
+	allowL []string        // the same, in the order given
+	office net.Listener    // OfficePort on this connector's private address
 }
 
 // New checks cfg and opens the office listeners. Run starts the tunnel.
@@ -190,6 +200,14 @@ func New(cfg Config) (*Connector, error) {
 	host, port, err := splitEndpoint(cfg.Endpoint)
 	if err != nil {
 		return nil, err
+	}
+	allow, allowL, err := parseAllow(cfg.Allow)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.dialTarget == nil {
+		d := &net.Dialer{Timeout: tunnel.OfficeDialTimeout}
+		cfg.dialTarget = d.DialContext
 	}
 	names := newNameSet(cfg.AllowNames)
 	if len(names) == 0 {
@@ -216,7 +234,7 @@ func New(cfg Config) (*Connector, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	c := &Connector{cfg: cfg, t: t, log: log, names: names, host: host, port: port,
+	c := &Connector{cfg: cfg, t: t, log: log, names: names, host: host, port: port, allow: allow, allowL: allowL,
 		wsReady: make(chan struct{}, 1), refused: map[string]time.Time{}}
 
 	c.https, err = net.Listen("tcp", cfg.HTTPSListen)
@@ -245,6 +263,11 @@ func New(cfg Config) (*Connector, error) {
 	if err := c.dev.IpcSet(cfg.PrivateKey.UAPI()); err != nil {
 		c.Close()
 		return nil, errors.New("this connector's own key was refused; join again to get a new one")
+	}
+	c.office, err = tnet.ListenTCPAddrPort(netip.AddrPortFrom(cfg.Addr, tunnel.OfficePort))
+	if err != nil {
+		c.Close()
+		return nil, fmt.Errorf("the connector could not open its office port: %w", err)
 	}
 	return c, nil
 }
@@ -300,13 +323,15 @@ func (c *Connector) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
+	go func() { defer wg.Done(); c.serve(ctx, c.office, c.handleOffice) }()
 	go func() { defer wg.Done(); c.serve(ctx, c.https, c.handleHTTPS) }()
 	go func() { defer wg.Done(); c.serve(ctx, c.http, c.handleHTTP) }()
 	go func() { defer wg.Done(); c.supervise(ctx) }()
 	<-ctx.Done()
 	c.https.Close()
 	c.http.Close()
+	c.office.Close()
 	wg.Wait()
 	return nil
 }
@@ -316,6 +341,9 @@ func (c *Connector) Run(ctx context.Context) error {
 func (c *Connector) Close() error {
 	c.https.Close()
 	c.http.Close()
+	if c.office != nil {
+		c.office.Close()
+	}
 	if c.dev != nil {
 		c.dev.Close()
 	}

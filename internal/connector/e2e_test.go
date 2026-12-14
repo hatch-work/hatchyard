@@ -80,6 +80,8 @@ func (u *upstream) seen() []netip.AddrPort {
 }
 
 type rig struct {
+	endpoint, fallbackURL string
+
 	live         atomic.Pointer[tunnel.Server] // what the fallback route serves
 	serverKey    tunnel.PrivateKey
 	upstreamAddr string
@@ -117,7 +119,13 @@ type rigOpts struct {
 	endpoint   string     // the UDP endpoint; default the server's own
 	udpRetry   time.Duration
 	noFallback bool // the fallback address answers nothing
+
+	allow         []string // office systems
+	dialTarget    func(ctx context.Context, network, addr string) (net.Conn, error)
+	sourceAllowed func(netip.AddrPort, string) bool
 }
+
+const workspace = "team-a"
 
 func fastTimings() *timings {
 	return &timings{
@@ -136,7 +144,8 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		t.Fatal(err)
 	}
 	up := newUpstream(t)
-	srv, err := tunnel.New(tunnel.Config{PrivateKey: serverKey, UDPAddr: "127.0.0.1:0", Upstream: up.ln.Addr().String()})
+	srv, err := tunnel.New(tunnel.Config{PrivateKey: serverKey, UDPAddr: "127.0.0.1:0", Upstream: up.ln.Addr().String(),
+		SourceAllowed: o.sourceAllowed})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +165,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		sees = connAddr
 	}
 	r.sees = sees
-	if err := srv.SetPeer(connKey.Public(), sees); err != nil {
+	if err := srv.SetDevice(tunnel.Device{PublicKey: connKey.Public(), Addr: sees, Workspace: workspace, Kind: tunnel.KindConnector}); err != nil {
 		t.Fatal(err)
 	}
 	udpAddr, _ := srv.UDPAddr()
@@ -189,6 +198,8 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		Logger:      slog.New(slog.NewTextHandler(logs, nil)),
 		udpLocal:    "127.0.0.1:0",
 		timing:      timing,
+		Allow:       o.allow,
+		dialTarget:  o.dialTarget,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -198,7 +209,34 @@ func newRig(t *testing.T, o rigOpts) *rig {
 	go func() { defer close(done); _ = c.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 	r.srv, r.up, r.ws, r.conn, r.connKey, r.logs = srv, up, ws, c, connKey, logs
+	r.endpoint, r.fallbackURL = endpoint, fallbackURL
 	return r
+}
+
+// addConnector starts another connector of the same workspace at addr. Its
+// stop function ends it.
+func (r *rig) addConnector(t *testing.T, addr netip.Addr, allow []string) (*Connector, func()) {
+	t.Helper()
+	key, _ := tunnel.GenerateKey()
+	if err := r.srv.SetDevice(tunnel.Device{PublicKey: key.Public(), Addr: addr, Workspace: workspace, Kind: tunnel.KindConnector}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(Config{
+		ServerKey: r.srv.PublicKey(), Endpoint: r.endpoint, PrivateKey: key, Addr: addr, Mode: ModeUDP,
+		AllowNames: []string{appName}, FallbackURL: r.fallbackURL,
+		HTTPSListen: "127.0.0.1:0", HTTPListen: "127.0.0.1:0", udpLocal: "127.0.0.1:0",
+		timing: fastTimings(), Allow: allow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = c.Run(ctx) }()
+	var once sync.Once
+	stop := func() { once.Do(func() { cancel(); <-done }) }
+	t.Cleanup(stop)
+	return c, stop
 }
 
 // stop takes the server away, as a restart does.
@@ -216,7 +254,7 @@ func (r *rig) start(t *testing.T, udpAddr string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.SetPeer(r.connKey.Public(), r.sees); err != nil {
+	if err := srv.SetDevice(tunnel.Device{PublicKey: r.connKey.Public(), Addr: r.sees, Workspace: workspace, Kind: tunnel.KindConnector}); err != nil {
 		t.Fatal(err)
 	}
 	r.srv = srv

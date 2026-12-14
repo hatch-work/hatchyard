@@ -63,6 +63,11 @@ func connectorConfig(getenv func(string) string, createKey bool) (connector.Conf
 			cfg.AllowNames = append(cfg.AllowNames, n)
 		}
 	}
+	for _, t := range strings.Split(getenv("HATCHYARD_ALLOW"), ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			cfg.Allow = append(cfg.Allow, t)
+		}
+	}
 	if cfg.Mode, err = connector.ParseMode(getenv("HATCHYARD_TRANSPORT")); err != nil {
 		return cfg, err
 	}
@@ -92,7 +97,7 @@ func runConnector(args []string, io IO) int {
 	}
 	ctx, stop := tunnelSignalContext()
 	defer stop()
-	cfg.Logger.Info("connector started", "public_key", cfg.PrivateKey.Public().String(), "office_https", c.HTTPSAddr().String(), "names", strings.Join(cfg.AllowNames, ","), "transport", string(cfg.Mode))
+	cfg.Logger.Info("connector started", "public_key", cfg.PrivateKey.Public().String(), "office_https", c.HTTPSAddr().String(), "names", strings.Join(cfg.AllowNames, ","), "office_systems", strings.Join(c.AllowedTargets(), ","), "transport", string(cfg.Mode))
 	if err := c.Run(ctx); err != nil {
 		return fail(io, err)
 	}
@@ -153,6 +158,9 @@ func runTunnel(args []string, io IO) int {
 	trusted := fs.String("trusted-proxy", envOr("HATCHYARD_TUNNEL_TRUSTED_PROXY", ""),
 		"comma-separated networks whose X-Forwarded-For names the client, for the per-source cap (or HATCHYARD_TUNNEL_TRUSTED_PROXY). "+
 			"Example: the pod network, such as 10.42.0.0/16, only when a NetworkPolicy lets nothing but Traefik reach this port")
+	dnsUpstream := fs.String("dns-upstream", envOr("HATCHYARD_TUNNEL_DNS_UPSTREAM", ""),
+		"host:port of the resolver that answers names other than the workspace's own, for VPN devices (or HATCHYARD_TUNNEL_DNS_UPSTREAM). "+
+			"Empty: devices get answers for their workspace's names only")
 	peers := peerFlags{}
 	fs.Var(peers, "peer", "<public key>=<address>: a device allowed in, for testing by hand; repeatable. Devices normally come from the gateway")
 	if err := fs.Parse(args); err != nil {
@@ -177,7 +185,8 @@ func runTunnel(args []string, io IO) int {
 		proxies = append(proxies, pfx)
 	}
 	log := slog.New(slog.NewTextHandler(io.Stderr, nil))
-	srv, err := tunnel.New(tunnel.Config{PrivateKey: key, UDPAddr: *udp, Upstream: *upstream, TrustedProxies: proxies, Logger: log})
+	srv, err := tunnel.New(tunnel.Config{PrivateKey: key, UDPAddr: *udp, Upstream: *upstream, TrustedProxies: proxies, Logger: log,
+		DNSUpstream: *dnsUpstream})
 	if err != nil {
 		return fail(io, err)
 	}

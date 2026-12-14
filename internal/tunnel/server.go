@@ -4,13 +4,18 @@
 // no privileges.
 //
 // Deny by default: the device forwards nothing, to other devices or
-// anywhere else. The only services a connected device can use are two
-// listeners on the server's own address: :443, piped to one upstream
-// (Traefik's tunnel entrypoint) behind a PROXY v2 header naming the
-// device's address, and :80, which redirects to https. netstack's own
-// protocol handling still answers on that address: ICMP echo, a TCP reset
-// on other ports and an ICMP unreachable for UDP. None of it reaches
-// anything else.
+// anywhere else. The only services a connected device can use are three
+// listeners on the server's own address:
+//   - :443, piped to one upstream (Traefik's tunnel entrypoint) behind a
+//     PROXY v2 header naming the device's address;
+//   - :80, which redirects to https;
+//   - :53, a resolver for the device's own workspace (dns.go).
+//
+// The other way, the server reaches office systems only through a
+// connector's OfficePort, which allows only the targets the customer
+// listed on the connector (office.go). netstack's own protocol handling
+// still answers on the server's address: ICMP echo, a TCP reset on other
+// ports and an ICMP unreachable for UDP. None of it reaches anything else.
 //
 // Deployment requirement: the fallback's plain HTTP listener (default
 // :8080) must be reachable only by Traefik. A NetworkPolicy in kube-system
@@ -54,7 +59,20 @@ type Config struct {
 	// Logger gets errors in plain words. It never gets keys.
 	Logger *slog.Logger
 
-	// For tests: shorter limits. Zero means the constant.
+	// SourceAllowed says whether a connection to an office listener comes
+	// from inside that workspace (the cluster work checks the caller's pod
+	// namespace). Nil refuses everything.
+	SourceAllowed func(remote netip.AddrPort, workspace string) bool
+	// DNSUpstream is where the tunnel's resolver sends names that aren't
+	// private, as host:port. Empty means it answers only private names.
+	DNSUpstream string
+
+	// For tests: shorter limits and a clock. Zero means the constant.
+	clock        func() time.Time
+	officeDial   time.Duration
+	officeCap    int
+	dnsRate      float64
+	dnsBurst     int
 	streamIdle   time.Duration
 	perDevice    int
 	handshakeDue time.Duration
@@ -85,11 +103,17 @@ type Server struct {
 	dev  *device.Device
 	tnet *netstack.Net
 
-	mu    sync.Mutex
-	peers map[PublicKey]netip.Addr
+	mu      sync.Mutex
+	devices map[PublicKey]Device
+	names   map[string]map[string]bool // workspace -> private names
+	office  map[officeKey]net.Listener
+	ostream map[string]int // workspace -> open office streams
 
 	https   net.Listener
 	http    *http.Server
+	dnsUDP  net.PacketConn
+	dnsTCP  net.Listener
+	dnsLim  dnsLimiters
 	wg      sync.WaitGroup
 	closing atomic.Bool
 
@@ -157,7 +181,10 @@ func New(cfg Config) (*Server, error) {
 		pub:     cfg.PrivateKey.Public(),
 		bind:    newServerBind(cfg.UDPAddr, cfg.PrivateKey.Public(), cfg.TrustedProxies),
 		tnet:    tnet,
-		peers:   map[PublicKey]netip.Addr{},
+		devices: map[PublicKey]Device{},
+		names:   map[string]map[string]bool{},
+		office:  map[officeKey]net.Listener{},
+		ostream: map[string]int{},
 		streams: map[netip.Addr]map[*stream]struct{}{},
 	}
 	if cfg.handshakeDue != 0 {
@@ -182,6 +209,12 @@ func New(cfg Config) (*Server, error) {
 		s.https.Close()
 		s.dev.Close()
 		return nil, fmt.Errorf("the tunnel could not listen on its HTTP port: %w", err)
+	}
+	if err := s.startDNS(); err != nil {
+		ln80.Close()
+		s.https.Close()
+		s.dev.Close()
+		return nil, fmt.Errorf("the tunnel could not start its name resolver: %w", err)
 	}
 	s.http = &http.Server{
 		Handler:           http.HandlerFunc(redirectToHTTPS),
@@ -213,27 +246,36 @@ func (s *Server) UDPAddr() (net.Addr, error) { return s.bind.udpLocalAddr() }
 // WebSocketHandler serves the fallback. Mount it at WebSocketPath.
 func (s *Server) WebSocketHandler() http.Handler { return s.bind }
 
-// SetPeer adds a device, or changes its address, live. Its AllowedIPs is
-// exactly addr/32, so it can only ever send from that address.
+// SetPeer adds a connector with no workspace, for testing by hand. See
+// SetDevice.
 func (s *Server) SetPeer(pub PublicKey, addr netip.Addr) error {
-	if pub == (PublicKey{}) {
+	return s.SetDevice(Device{PublicKey: pub, Addr: addr, Kind: KindConnector})
+}
+
+// SetDevice adds a device, or changes it, live. Its AllowedIPs is exactly
+// its address/32, so it can only ever send from that address.
+func (s *Server) SetDevice(d Device) error {
+	if d.PublicKey == (PublicKey{}) {
 		return errors.New("a device needs a public key")
 	}
-	if err := ValidPeerAddr(addr); err != nil {
+	if err := ValidPeerAddr(d.Addr); err != nil {
 		return err
+	}
+	if d.Kind != KindConnector && d.Kind != KindPerson {
+		return fmt.Errorf("a device is a %s or a %s", KindConnector, KindPerson)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for k, a := range s.peers {
-		if a == addr && k != pub {
-			return fmt.Errorf("%s already belongs to another device", addr)
+	for k, o := range s.devices {
+		if o.Addr == d.Addr && k != d.PublicKey {
+			return fmt.Errorf("%s already belongs to another device", d.Addr)
 		}
 	}
-	conf := "public_key=" + pub.Hex() + "\nreplace_allowed_ips=true\nallowed_ip=" + netip.PrefixFrom(addr, 32).String() + "\n"
+	conf := "public_key=" + d.PublicKey.Hex() + "\nreplace_allowed_ips=true\nallowed_ip=" + netip.PrefixFrom(d.Addr, 32).String() + "\n"
 	if err := s.dev.IpcSet(conf); err != nil {
 		return fmt.Errorf("the device could not be added: %w", err)
 	}
-	s.peers[pub] = addr
+	s.devices[d.PublicKey] = d
 	return nil
 }
 
@@ -241,7 +283,8 @@ func (s *Server) SetPeer(pub PublicKey, addr netip.Addr) error {
 // reach anything afterwards.
 func (s *Server) RemovePeer(pub PublicKey) error {
 	s.mu.Lock()
-	addr, ok := s.peers[pub]
+	d, ok := s.devices[pub]
+	addr := d.Addr
 	if !ok {
 		s.mu.Unlock()
 		return nil
@@ -250,7 +293,7 @@ func (s *Server) RemovePeer(pub PublicKey) error {
 		s.mu.Unlock()
 		return fmt.Errorf("the device could not be removed: %w", err)
 	}
-	delete(s.peers, pub)
+	delete(s.devices, pub)
 	s.mu.Unlock()
 	s.closeStreams(func(a netip.Addr) bool { return a == addr })
 	return nil
@@ -372,14 +415,20 @@ func ParsePeers(raw string) []Peer {
 }
 
 func (s *Server) peerAddr(a netip.Addr) bool {
+	_, ok := s.deviceAt(a)
+	return ok
+}
+
+// deviceAt is the device with address a.
+func (s *Server) deviceAt(a netip.Addr) (Device, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, pa := range s.peers {
-		if pa == a {
-			return true
+	for _, d := range s.devices {
+		if d.Addr == a {
+			return d, true
 		}
 	}
-	return false
+	return Device{}, false
 }
 
 func (s *Server) acceptHTTPS() {
@@ -469,6 +518,14 @@ func (s *Server) Close() error {
 	s.closing.Store(true)
 	s.https.Close()
 	s.http.Close()
+	s.dnsUDP.Close()
+	s.dnsTCP.Close()
+	s.mu.Lock()
+	for k, ln := range s.office {
+		ln.Close()
+		delete(s.office, k)
+	}
+	s.mu.Unlock()
 	s.bind.shutdown()
 	s.closeStreams(func(netip.Addr) bool { return true })
 	s.dev.Close()

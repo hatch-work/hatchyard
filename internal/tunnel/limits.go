@@ -82,6 +82,37 @@ const (
 	AcceptBackoff  = 100 * time.Millisecond
 	ReceiveBackoff = 10 * time.Millisecond
 
+	// OfficePort is where a connector listens on its own private address
+	// for the server's requests to reach office systems.
+	OfficePort = 7000
+
+	// MaxOfficeTarget is the longest host:port a request may name, and
+	// MaxOfficeList the longest list of targets a connector reports.
+	MaxOfficeTarget = 260
+	MaxOfficeList   = 16 << 10
+
+	// OfficeRequestTimeout bounds reading a request and its answer, and
+	// OfficeDialTimeout each dial: server to connector, connector to target.
+	OfficeRequestTimeout = 10 * time.Second
+	OfficeDialTimeout    = 5 * time.Second
+
+	// MaxOfficeStreamsPerWorkspace caps the streams one workspace's apps
+	// hold open to its office systems.
+	MaxOfficeStreamsPerWorkspace = 256
+
+	// DNSPort is the tunnel resolver's port on ServerAddr. DNSTTL is the
+	// time to live of its private answers, DNSForwardTimeout bounds each
+	// forwarded query, and DNSRatePerSecond with DNSBurst limit the queries
+	// one device may have forwarded.
+	DNSPort           = 53
+	DNSTTL            = 60
+	DNSForwardTimeout = 3 * time.Second
+	DNSRatePerSecond  = 20
+	DNSBurst          = 40
+	DNSMaxMessage     = 65535
+	dnsTCPIdle        = 10 * time.Second
+	maxDNSLimiters    = 4096 // per-device limiters kept; the map starts over past it
+
 	// ReadHeaderTimeout and HTTPIdleTimeout are for the plain HTTP
 	// listeners: the :80 redirect and the fallback's listener.
 	ReadHeaderTimeout = 10 * time.Second

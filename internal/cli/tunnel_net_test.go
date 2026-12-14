@@ -25,6 +25,7 @@ func TestConnectorConfigFromEnv(t *testing.T) {
 		"HATCHYARD_ADDR":        "100.96.1.2",
 		"HATCHYARD_ALLOW_NAMES": "app.example.com, wiki.example.com ,",
 		"HATCHYARD_TRANSPORT":   "tcp",
+		"HATCHYARD_ALLOW":       "192.0.2.5:1433, erp.example.com:8080",
 	}
 	if _, err := connectorConfig(envMap(env), false); err == nil || !strings.Contains(err.Error(), keyFile) {
 		t.Fatalf("missing key file without create: %v", err)
@@ -34,7 +35,8 @@ func TestConnectorConfigFromEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.ServerKey != sk.Public() || cfg.Endpoint != "connect.team.example.com" || cfg.Addr.String() != "100.96.1.2" ||
-		cfg.Mode != connector.ModeTCP || strings.Join(cfg.AllowNames, "|") != "app.example.com|wiki.example.com" {
+		cfg.Mode != connector.ModeTCP || strings.Join(cfg.AllowNames, "|") != "app.example.com|wiki.example.com" ||
+		strings.Join(cfg.Allow, "|") != "192.0.2.5:1433|erp.example.com:8080" {
 		t.Fatalf("cfg %+v", cfg)
 	}
 	again, err := connectorConfig(envMap(env), false)

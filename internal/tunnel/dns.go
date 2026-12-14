@@ -1,0 +1,285 @@
+package tunnel
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+	"golang.org/x/time/rate"
+)
+
+// The tunnel's resolver, on ServerAddr:53 over UDP and TCP, for devices
+// only. A device's workspace's private names are answered with ServerAddr;
+// another workspace's private names are refused; every other name is
+// forwarded to the configured upstream, rate-limited per device. A source
+// that isn't a known device is refused, so it is never an open resolver.
+
+// SetPrivateNames replaces a workspace's private names, live.
+func (s *Server) SetPrivateNames(workspace string, names []string) {
+	set := make(map[string]bool, len(names))
+	for _, n := range names {
+		if n = dnsName(n); n != "" {
+			set[n] = true
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(set) == 0 {
+		delete(s.names, workspace)
+		return
+	}
+	s.names[workspace] = set
+}
+
+func dnsName(n string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(n)), ".")
+}
+
+// nameOwner says whether name is a private name of workspace, and whether
+// it is one of any other workspace.
+func (s *Server) nameOwner(workspace, name string) (mine, others bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ws, set := range s.names {
+		if set[name] {
+			if ws == workspace {
+				mine = true
+			} else {
+				others = true
+			}
+		}
+	}
+	return mine, others
+}
+
+type dnsLimiters struct {
+	mu sync.Mutex
+	m  map[netip.Addr]*rate.Limiter
+}
+
+func (s *Server) allowDNS(a netip.Addr) bool {
+	s.dnsLim.mu.Lock()
+	defer s.dnsLim.mu.Unlock()
+	l := s.dnsLim.m[a]
+	if l == nil {
+		r, b := s.cfg.dnsRate, s.cfg.dnsBurst
+		if r == 0 {
+			r, b = DNSRatePerSecond, DNSBurst
+		}
+		l = rate.NewLimiter(rate.Limit(r), b)
+		if len(s.dnsLim.m) >= maxDNSLimiters {
+			clear(s.dnsLim.m)
+		}
+		s.dnsLim.m[a] = l
+	}
+	return l.Allow()
+}
+
+func (s *Server) startDNS() error {
+	s.dnsLim.m = map[netip.Addr]*rate.Limiter{}
+	udp, err := s.tnet.ListenUDPAddrPort(netip.AddrPortFrom(ServerAddr, DNSPort))
+	if err != nil {
+		return err
+	}
+	tcp, err := s.tnet.ListenTCPAddrPort(netip.AddrPortFrom(ServerAddr, DNSPort))
+	if err != nil {
+		udp.Close()
+		return err
+	}
+	s.dnsUDP, s.dnsTCP = udp, tcp
+	s.wg.Add(2)
+	go func() {
+		defer s.wg.Done()
+		buf := make([]byte, DNSMaxMessage)
+		for {
+			n, from, err := udp.ReadFrom(buf)
+			if err != nil {
+				if s.closing.Load() {
+					return
+				}
+				time.Sleep(ReceiveBackoff)
+				continue
+			}
+			src, ok := udpAddrPort(from)
+			if !ok {
+				continue
+			}
+			q := append([]byte(nil), buf[:n]...)
+			go func() {
+				if resp := s.answerDNS(q, src.Addr(), "udp"); resp != nil {
+					_, _ = udp.WriteTo(resp, from)
+				}
+			}()
+		}
+	}()
+	go func() {
+		defer s.wg.Done()
+		for {
+			c, err := tcp.Accept()
+			if err != nil {
+				if s.closing.Load() {
+					return
+				}
+				time.Sleep(AcceptBackoff)
+				continue
+			}
+			go s.serveDNSTCP(c)
+		}
+	}()
+	return nil
+}
+
+func udpAddrPort(a net.Addr) (netip.AddrPort, bool) {
+	ua, ok := a.(*net.UDPAddr)
+	if !ok {
+		return netip.AddrPort{}, false
+	}
+	ap := ua.AddrPort()
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), true
+}
+
+func (s *Server) serveDNSTCP(c net.Conn) {
+	defer c.Close()
+	src, ok := addrPort(c.RemoteAddr())
+	if !ok {
+		return
+	}
+	for {
+		_ = c.SetDeadline(time.Now().Add(dnsTCPIdle))
+		var l [2]byte
+		if _, err := io.ReadFull(c, l[:]); err != nil {
+			return
+		}
+		q := make([]byte, binary.BigEndian.Uint16(l[:]))
+		if _, err := io.ReadFull(c, q); err != nil {
+			return
+		}
+		resp := s.answerDNS(q, src.Addr(), "tcp")
+		if resp == nil {
+			return
+		}
+		out := binary.BigEndian.AppendUint16(nil, uint16(len(resp)))
+		if _, err := c.Write(append(out, resp...)); err != nil {
+			return
+		}
+	}
+}
+
+// answerDNS answers one query from a device, or returns nil to drop it.
+func (s *Server) answerDNS(q []byte, from netip.Addr, network string) []byte {
+	var p dnsmessage.Parser
+	h, err := p.Start(q)
+	if err != nil || h.Response {
+		return nil // not a query: dropped
+	}
+	questions, err := p.AllQuestions()
+	if err != nil {
+		return nil
+	}
+	reply := func(rcode dnsmessage.RCode, answer []dnsmessage.Resource) []byte {
+		rh := dnsmessage.Header{ID: h.ID, Response: true, OpCode: h.OpCode, RecursionDesired: h.RecursionDesired,
+			RecursionAvailable: true, Authoritative: rcode == dnsmessage.RCodeSuccess && answer != nil, RCode: rcode}
+		b := dnsmessage.NewBuilder(nil, rh)
+		b.EnableCompression()
+		_ = b.StartQuestions()
+		for _, qq := range questions {
+			_ = b.Question(qq)
+		}
+		_ = b.StartAnswers()
+		for _, a := range answer {
+			if r, ok := a.Body.(*dnsmessage.AResource); ok {
+				_ = b.AResource(a.Header, *r)
+			}
+		}
+		out, err := b.Finish()
+		if err != nil {
+			return nil
+		}
+		return out
+	}
+	d, known := s.deviceAt(from)
+	if !known {
+		return reply(dnsmessage.RCodeRefused, nil)
+	}
+	if h.OpCode != 0 || len(questions) != 1 {
+		return reply(dnsmessage.RCodeNotImplemented, nil)
+	}
+	qq := questions[0]
+	name := dnsName(qq.Name.String())
+	mine, others := s.nameOwner(d.Workspace, name)
+	switch {
+	case mine:
+		if qq.Type == dnsmessage.TypeA && qq.Class == dnsmessage.ClassINET {
+			return reply(dnsmessage.RCodeSuccess, []dnsmessage.Resource{{
+				Header: dnsmessage.ResourceHeader{Name: qq.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: DNSTTL},
+				Body:   &dnsmessage.AResource{A: ServerAddr.As4()},
+			}})
+		}
+		return reply(dnsmessage.RCodeSuccess, nil) // AAAA and the rest: the name exists, nothing of that type
+	case others:
+		return reply(dnsmessage.RCodeRefused, nil)
+	}
+	if s.cfg.DNSUpstream == "" {
+		return reply(dnsmessage.RCodeRefused, nil)
+	}
+	if !s.allowDNS(from) {
+		return reply(dnsmessage.RCodeRefused, nil)
+	}
+	resp, err := s.forwardDNS(q, h.ID, network)
+	if err != nil {
+		return reply(dnsmessage.RCodeServerFailure, nil)
+	}
+	return resp
+}
+
+// forwardDNS sends q to the upstream and returns its answer, checked to be
+// a DNS response to the same ID: DNS only, nothing else passes.
+func (s *Server) forwardDNS(q []byte, id uint16, network string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), DNSForwardTimeout)
+	defer cancel()
+	var d net.Dialer
+	c, err := d.DialContext(ctx, network, s.cfg.DNSUpstream)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	deadline, _ := ctx.Deadline()
+	_ = c.SetDeadline(deadline)
+	var resp []byte
+	if network == "tcp" {
+		if _, err := c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(q))), q...)); err != nil {
+			return nil, err
+		}
+		var l [2]byte
+		if _, err := io.ReadFull(c, l[:]); err != nil {
+			return nil, err
+		}
+		resp = make([]byte, binary.BigEndian.Uint16(l[:]))
+		if _, err := io.ReadFull(c, resp); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := c.Write(q); err != nil {
+			return nil, err
+		}
+		buf := make([]byte, DNSMaxMessage)
+		n, err := c.Read(buf)
+		if err != nil {
+			return nil, err
+		}
+		resp = buf[:n]
+	}
+	var p dnsmessage.Parser
+	h, err := p.Start(resp)
+	if err != nil || !h.Response || h.ID != id {
+		return nil, errors.New("the upstream did not answer with DNS")
+	}
+	return resp, nil
+}
