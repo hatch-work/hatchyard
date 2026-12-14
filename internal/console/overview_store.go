@@ -122,42 +122,84 @@ func (s *Store) OverviewCache(installID string) (overviewCached, error) {
 	return c, nil
 }
 
-// PutOverviewRead stores a good read.
+// PutOverviewRead stores a good read. Apps written since the read began
+// (a newer apps_at, see stackSnap.AppsAt) stay, with the rest of the read
+// around them.
 func (s *Store) PutOverviewRead(installID, body string, at time.Time) error {
 	_, err := s.db.Exec(`INSERT INTO overview_cache (install_id, tried_at, read_at, body, problem) VALUES (?, ?, ?, ?, '')
-		ON CONFLICT (install_id) DO UPDATE SET tried_at = excluded.tried_at, read_at = excluded.read_at, body = excluded.body, problem = ''`,
+		ON CONFLICT (install_id) DO UPDATE SET tried_at = excluded.tried_at, read_at = excluded.read_at, problem = '',
+		body = CASE
+			WHEN overview_cache.body <> '' AND json_valid(overview_cache.body) AND json_valid(excluded.body)
+				AND coalesce(json_extract(overview_cache.body, '$.apps_at'), 0) > coalesce(json_extract(excluded.body, '$.apps_at'), 0)
+			THEN json_set(excluded.body,
+				'$.apps', json(coalesce(json_extract(overview_cache.body, '$.apps'), 'null')),
+				'$.apps_at', json_extract(overview_cache.body, '$.apps_at'))
+			ELSE excluded.body END`,
 		installID, ts(at), ts(at), body)
 	return err
 }
 
-// PutOverviewApps replaces the apps of a stored read with apps (JSON),
-// leaving the rest of it and when it was read as they are. It reports
-// whether they changed; a stack never read is left alone.
-func (s *Store) PutOverviewApps(installID, apps string) (bool, error) {
-	res, err := s.db.Exec(`UPDATE overview_cache SET body = json_set(body, '$.apps', json(?))
-		WHERE install_id = ? AND body <> '' AND json_valid(body) AND coalesce(json(json_extract(body, '$.apps')), 'null') <> json(?)`,
-		apps, installID, apps)
+// PutOverviewApps writes apps (JSON), read at at, into a stack's stored
+// read, leaving the rest of it and when it was read as they are; for a
+// stack never read it stores the apps alone, still due a full read. Apps
+// older than those stored are dropped (at the same time, the later write
+// wins: its read ended later). It reports whether the stored apps
+// changed.
+func (s *Store) PutOverviewApps(installID, apps string, at time.Time) (bool, error) {
+	tx, err := s.db.Begin()
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	defer tx.Rollback()
+	var body string
+	err = tx.QueryRow(`SELECT body FROM overview_cache WHERE install_id = ?`, installID).Scan(&body)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// tried_at zero: the team overview still reads it in full.
+		if _, err := tx.Exec(`INSERT INTO overview_cache (install_id, tried_at, body) VALUES (?, ?, json_object('apps', json(?), 'apps_at', ?))`,
+			installID, ts(time.Time{}), apps, at.UnixNano()); err != nil {
+			return false, err
+		}
+		return true, tx.Commit()
+	case err != nil:
+		return false, err
+	}
+	var same bool
+	var storedAt int64
+	if err := tx.QueryRow(`SELECT coalesce(json(json_extract(b, '$.apps')), 'null') = json(?), coalesce(json_extract(b, '$.apps_at'), 0)
+		FROM (SELECT CASE WHEN json_valid(?) THEN ? ELSE '{}' END AS b)`, apps, body, body).Scan(&same, &storedAt); err != nil {
+		return false, err
+	}
+	if storedAt > at.UnixNano() {
+		return false, nil
+	}
+	if _, err := tx.Exec(`UPDATE overview_cache SET body = json_set(CASE WHEN json_valid(body) AND body <> '' THEN body ELSE '{}' END, '$.apps', json(?), '$.apps_at', ?)
+		WHERE install_id = ?`, apps, at.UnixNano(), installID); err != nil {
+		return false, err
+	}
+	return !same, tx.Commit()
 }
 
-// overviewTried is when each install's read was last tried.
-func (s *Store) overviewTried() (map[string]time.Time, error) {
-	rows, err := s.db.Query(`SELECT install_id, tried_at FROM overview_cache`)
+// overviewAppsAt is when each install's stored apps were read: zero for
+// reads stored before that was kept.
+func (s *Store) overviewAppsAt() (map[string]time.Time, error) {
+	rows, err := s.db.Query(`SELECT install_id, coalesce(json_extract(body, '$.apps_at'), 0) FROM overview_cache WHERE json_valid(body)`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[string]time.Time{}
 	for rows.Next() {
-		var id, at string
+		var id string
+		var at int64
 		if err := rows.Scan(&id, &at); err != nil {
 			return nil, err
 		}
-		out[id] = parseTS(at)
+		if at > 0 {
+			out[id] = time.Unix(0, at).UTC()
+		} else {
+			out[id] = time.Time{}
+		}
 	}
 	return out, rows.Err()
 }

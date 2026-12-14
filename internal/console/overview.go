@@ -237,13 +237,16 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 		row := rowOf(sr.In)
 		// Every stack listed is the team's, so every member may open it.
 		stk := ovStack{Name: row.Name, Domain: row.Domain, Link: "/installs/" + sr.In.ID, Short: short[sr.In.ID]}
+		// The sweep may have stored the apps of a stack never read in full
+		// (ReadAt zero): that is not a read to date.
+		read := sr.Snap != nil && !sr.ReadAt.IsZero()
 		switch {
 		// A workspace the console cannot reach is ours to fix: it shows
 		// no status of its own, only when its data is from; site admins
 		// see why (Unreached) and so does the server log.
-		case sr.Problem != "" && sr.Snap != nil:
+		case sr.Problem != "" && read:
 			stk.Read = "Showing data from " + day(sr.ReadAt)
-		case sr.Problem != "":
+		case sr.Problem != "" || !read:
 			stk.Read = "Nothing read from it yet"
 		default:
 			stk.Read = "Read " + day(sr.ReadAt)
@@ -255,7 +258,7 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 		v.Stacks = append(v.Stacks, stk)
 		if sr.Problem != "" {
 			s.log.WarnContext(r.Context(), "overview: a workspace did not answer; the customer sees it as setting up", "install_id", sr.In.ID, "problem", sr.Problem)
-			if sr.Snap != nil {
+			if read {
 				v.Unreached = append(v.Unreached, "Couldn't reach "+sr.In.Name+", showing data from "+day(sr.ReadAt)+": "+sr.Problem)
 			} else {
 				v.Unreached = append(v.Unreached, "Couldn't reach "+sr.In.Name+", so nothing from it is shown yet: "+sr.Problem)

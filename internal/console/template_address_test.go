@@ -27,7 +27,7 @@ func TestTemplateFormShowsAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"[data-addresses]", "[data-address]", `"<name>"`, ".textContent"} {
+	for _, want := range []string{"[data-addresses]", "[data-address]", `.split("<name>").join(name)`, ".textContent"} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("console.js lacks %s", want)
 		}

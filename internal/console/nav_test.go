@@ -27,10 +27,10 @@ func between(body, open, close string) string {
 }
 
 // hrefsIn lists the link addresses and texts of a piece of a page, in
-// order, as "text href".
+// order, as "text href" (a count after the text is left out).
 func hrefsIn(part string) []string {
 	var out []string
-	for _, m := range regexp.MustCompile(`<a [^>]*href="([^"]*)"[^>]*>(?:<svg.*?</svg>)?([^<]*)</a>`).FindAllStringSubmatch(part, -1) {
+	for _, m := range regexp.MustCompile(`<a [^>]*href="([^"]*)"[^>]*>(?:<svg.*?</svg>)?([^<]*)(?:<span class="cnt">\d+</span>)?</a>`).FindAllStringSubmatch(part, -1) {
 		out = append(out, m[2]+" "+m[1])
 	}
 	return out

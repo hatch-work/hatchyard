@@ -773,7 +773,7 @@
       var name = field.value.trim().toLowerCase();
       for (var i = 0; i < shown.length; i++) {
         var pattern = shown[i].getAttribute("data-address") || "";
-        shown[i].textContent = name ? pattern.replace("<name>", name) : pattern;
+        shown[i].textContent = name ? pattern.split("<name>").join(name) : pattern;
       }
     });
   }

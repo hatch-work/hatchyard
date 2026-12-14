@@ -656,6 +656,7 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 		err, errC error
 		wg        sync.WaitGroup
 	)
+	appsAt := s.now()
 	wg.Go(func() { apps, err = c.ListApps(ctx) })
 	wg.Go(func() { calls, errC = c.Calls(ctx, gateway.CallFilter{Limit: freshCalls}) })
 	wg.Wait()
@@ -679,7 +680,7 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 		s.render(w, http.StatusOK, "apps", p)
 		return
 	}
-	s.keepLiveApps(r.Context(), in, apps)
+	s.keepLiveApps(r.Context(), in, apps, appsAt)
 	p.AppsRead = true
 	p.TeamAdmin = s.canAdmin(r)
 	if p.View == "fit" {

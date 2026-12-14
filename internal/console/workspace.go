@@ -288,6 +288,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	c := s.installGateway(in, string(key))
 	var (
 		apps             []gateway.App
+		appsAt           time.Time
 		keys             []gateway.Key
 		calls, recent    []gateway.Call
 		usage            mcpUsage
@@ -317,6 +318,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	wg.Go(func() {
 		ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
 		defer cancel()
+		appsAt = s.now()
 		apps, errA = c.ListApps(ctx)
 	})
 	// The Uptime card's incidents, kept a minute like the page's other
@@ -375,7 +377,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	}
 	var tiles []appTile
 	if errA == nil {
-		s.keepLiveApps(r.Context(), in, apps)
+		s.keepLiveApps(r.Context(), in, apps, appsAt)
 		ws.AppsRead = true
 		now := s.now()
 		shown := shownApps(apps)

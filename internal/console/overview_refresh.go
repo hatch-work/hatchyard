@@ -130,6 +130,7 @@ func (s *Server) readTeam(ins []Install) {
 
 // readOne reads one stack on a context of its own and keeps the result.
 func (s *Server) readOne(in *Install) {
+	begun := s.now()
 	snap, problem := s.readStackSafely(in)
 	now := s.now()
 	if problem != nil {
@@ -138,6 +139,9 @@ func (s *Server) readOne(in *Install) {
 		}
 		return
 	}
+	// Its apps were read after begun: apps a page or the sweep wrote
+	// later than that stay (PutOverviewRead).
+	snap.AppsAt = begun.UnixNano()
 	body, _ := json.Marshal(snap)
 	if err := s.store.PutOverviewRead(in.ID, string(body), now); err != nil {
 		s.log.ErrorContext(context.Background(), "the overview could not keep what it read", "install_id", in.ID, "err", err)

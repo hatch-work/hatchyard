@@ -77,6 +77,10 @@ type stackSnap struct {
 	// Scans are the newest scan of each repository, for the overview's
 	// Latest scan card. Reads stored before it existed have none.
 	Scans []snapScan `json:"scans,omitempty"`
+	// AppsAt is when Apps were read (Unix nanoseconds; 0 in reads stored
+	// before it existed). Pages and the sweep write the apps on their own
+	// (PutOverviewApps): the newest apps win, whichever wrote them.
+	AppsAt int64 `json:"apps_at,omitempty"`
 }
 
 // snapScan is one repository's newest scan: its counts, never its list.
