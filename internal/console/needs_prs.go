@@ -113,6 +113,9 @@ func (s *Server) SweepProposals(ctx context.Context) {
 		if err := s.syncProposals(ctx, &ins[i]); err != nil {
 			s.log.DebugContext(ctx, "a server's pull requests could not be read; the proposal sweep tries again", "install", ins[i].ID, "err", err)
 		}
+		if err := s.syncChangeNeeds(ctx, &ins[i]); err != nil {
+			s.log.DebugContext(ctx, "a server's changes could not be read for the queue; the proposal sweep tries again", "install", ins[i].ID, "err", err)
+		}
 	}
 }
 

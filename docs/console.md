@@ -1041,7 +1041,7 @@ minute.
 | `POST /api/needs/{id}/done`, `/dismiss` | Close a task or question, with an optional `{"reason":"…"}`. |
 | `POST /api/needs/{id}/reopen` | Open a closed task or question again. |
 | `POST /api/needs/{id}/assign` | `{"assignee":"12"}`, or `""` for anyone on the team. |
-| `POST /api/needs/{id}/decide` | `{"decision":"approve"}` or `"decline"`, on an open approval. |
+| `POST /api/needs/{id}/decide` | `{"decision":"approve"}` or `"decline"`, on an open approval. A change's approval (`source_ref` `change:<workspace>:<n>`) needs `"reason"` to decline: its requester reads it. Other approvals take no reason. |
 | `GET /api/needs/closed?days=7` | Items closed in the last 1 to 90 days, the last closed first. |
 
 An item looks like this (member ids are the `sub` of the sign-in; times are

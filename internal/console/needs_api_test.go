@@ -390,6 +390,7 @@ func TestNeedsApprovals(t *testing.T) {
 	wantNeedsError(t, "not an approver", f.needsCall("POST", "/api/needs/"+a.ID+"/decide", f.dev, `{"decision":"approve"}`), http.StatusForbidden, "not_an_approver")
 	wantNeedsError(t, "assistant", f.needsCall("POST", "/api/needs/"+a.ID+"/decide", f.assist, `{"decision":"approve"}`), http.StatusForbidden, "assistant_cannot_decide")
 	wantNeedsError(t, "bad decision", f.needsCall("POST", "/api/needs/"+a.ID+"/decide", f.admin, `{"decision":"maybe"}`), http.StatusBadRequest, "bad_decision")
+	wantNeedsError(t, "a reason", f.needsCall("POST", "/api/needs/"+a.ID+"/decide", f.admin, `{"decision":"decline","reason":"no"}`), http.StatusBadRequest, "bad_body")
 	wantNeedsError(t, "a task", f.needsCall("POST", "/api/needs/"+task.ID+"/decide", f.admin, `{"decision":"approve"}`), http.StatusConflict, "not_an_approval")
 	got := needOf(t, "approve", f.needsCall("POST", "/api/needs/"+a.ID+"/decide", f.admin, `{"decision":"approve"}`), http.StatusOK)
 	if got.State != "approved" || got.ClosedBy == nil || *got.ClosedBy != admin || got.ClosedByAssistant {

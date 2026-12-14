@@ -744,6 +744,9 @@ func (s *Server) needsChange(w http.ResponseWriter, r *http.Request, c needsCall
 // needsDecideBody is the body of decide.
 type needsDecideBody struct {
 	Decision string `json:"decision"`
+	// Reason is why a change is declined (needs_changes.go), which its
+	// requester reads; other approvals take none.
+	Reason string `json:"reason,omitempty"`
 }
 
 // decideRule says whether c may decide it.
@@ -798,7 +801,16 @@ func (s *Server) needsDecideAPI(w http.ResponseWriter, r *http.Request) {
 		s.needsFailed(w, r, err)
 		return
 	}
-	if it.Source == sourceHatchyard {
+	if in.Reason != "" && !strings.HasPrefix(it.SourceRef, changeNeedPrefix) {
+		s.needsFailed(w, r, refuse(http.StatusBadRequest, "bad_body", "Only a change's approval takes a reason."))
+		return
+	}
+	if it.Source == sourceHatchyard && strings.HasPrefix(it.SourceRef, changeNeedPrefix) {
+		if err := s.decideChangeNeed(r, c, it, state, strings.TrimSpace(in.Reason)); err != nil {
+			s.needsFailed(w, r, err)
+			return
+		}
+	} else if it.Source == sourceHatchyard {
 		if err := s.decideBind(r, c, it, state); err != nil {
 			s.needsFailed(w, r, err)
 			return
