@@ -1722,3 +1722,25 @@ func TestNetworkSetupWays(t *testing.T) {
 		}
 	}
 }
+
+// A release read that failed is not kept for the request: the next ask in
+// the same request reads again and gives the real answer.
+func TestNetworkStatusMemoSkipsReadErrors(t *testing.T) {
+	f := netTeam(t)
+	f.e.srv.uncheckedGatewayVersion = ""
+	networkAt(t, f, minNetworkGatewayVersion)
+	in := ownIn(t, f)
+	req := withNetMemo(t.Context())
+	if _, err := f.e.store.db.Exec(`ALTER TABLE installs RENAME COLUMN checkin_version TO cv_gone`); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.e.srv.networkStatus(req, in); got != networkUnknown {
+		t.Fatalf("a read error: %d", got)
+	}
+	if _, err := f.e.store.db.Exec(`ALTER TABLE installs RENAME COLUMN cv_gone TO checkin_version`); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.e.srv.networkStatus(req, in); got != networkReadyNow {
+		t.Errorf("after the error the request kept it: %d", got)
+	}
+}

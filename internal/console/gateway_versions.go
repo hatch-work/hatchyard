@@ -42,19 +42,20 @@ func (s *Store) teamCheckinVersion(in *Install) (string, error) {
 // latest check-in of a row of it in in's team), or uncheckedGatewayVersion
 // for a server that never checked in; "" when not known. never says it
 // never checked in and nothing stands in for it (a read error is not
-// never: it is not known).
-func (s *Server) gatewayVersionOf(in *Install) (version string, never bool) {
+// never: it is not known). readErr says the check-in could not be read:
+// that answer is for now only, never kept (networkStatus).
+func (s *Server) gatewayVersionOf(in *Install) (version string, never, readErr bool) {
 	if in.InstallID == "" || in.URL == "" {
-		return "", false // not a whole row: not known
+		return "", false, false // not a whole row: not known
 	}
 	version, err := s.store.teamCheckinVersion(in)
 	if err != nil {
-		return "", false
+		return "", false, true
 	}
 	if version == "" {
 		version = s.uncheckedGatewayVersion
 	}
-	return version, version == ""
+	return version, version == "", false
 }
 
 // Answers of networkStatus.
@@ -70,21 +71,30 @@ const (
 
 // networkStatus is whether in's server release has the private network:
 // the one check, which networkReady and the member drop sweep read. In a
-// request (trace gives its context a netMemo) each server is read once.
+// request (trace gives its context a netMemo) each server is read once;
+// a read that failed is not kept, so the next ask reads again.
 func (s *Server) networkStatus(ctx context.Context, in *Install) int {
 	memo := netMemoOf(ctx)
 	key := netMemoKeyOf(in)
 	if v, ok := memo.get(key); ok {
 		return v
 	}
-	v := s.networkStatusNow(in)
-	memo.put(key, v)
+	v, readErr := s.networkStatusNow(in)
+	if !readErr {
+		memo.put(key, v)
+	}
 	return v
 }
 
-// networkStatusNow is networkStatus read now.
-func (s *Server) networkStatusNow(in *Install) int {
-	v, never := s.gatewayVersionOf(in)
+// networkStatusNow is networkStatus read now; readErr says the check-in
+// could not be read (the answer is then networkUnknown).
+func (s *Server) networkStatusNow(in *Install) (status int, readErr bool) {
+	v, never, readErr := s.gatewayVersionOf(in)
+	return releaseStatus(v, never), readErr
+}
+
+// releaseStatus is networkStatus's answer for release v.
+func releaseStatus(v string, never bool) int {
 	switch {
 	case never:
 		return networkNever
