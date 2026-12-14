@@ -40,19 +40,21 @@ func (s *Store) teamCheckinVersion(in *Install) (string, error) {
 
 // gatewayVersionOf is the release in's server last said it runs (the
 // latest check-in of a row of it in in's team), or uncheckedGatewayVersion
-// for a server that never checked in; "" when not known.
-func (s *Server) gatewayVersionOf(in *Install) string {
+// for a server that never checked in; "" when not known. never says it
+// never checked in and nothing stands in for it (a read error is not
+// never: it is not known).
+func (s *Server) gatewayVersionOf(in *Install) (version string, never bool) {
 	if in.InstallID == "" || in.URL == "" {
-		return "" // not a whole row: not known
+		return "", false // not a whole row: not known
 	}
 	version, err := s.store.teamCheckinVersion(in)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	if version == "" {
 		version = s.uncheckedGatewayVersion
 	}
-	return version
+	return version, version == ""
 }
 
 // Answers of networkStatus.
@@ -60,6 +62,10 @@ const (
 	networkUnknown  = iota // the release is not known
 	networkOld             // known, and older than minNetworkGatewayVersion
 	networkReadyNow        // minNetworkGatewayVersion or later
+	// networkNever: the server never checked in, so it cannot run the
+	// network's release (check-in came first). Not ready, as unknown; the
+	// member drop sweep alone counts it as old (done), not a retry.
+	networkNever
 )
 
 // networkStatus is whether in's server release has the private network:
@@ -78,8 +84,10 @@ func (s *Server) networkStatus(ctx context.Context, in *Install) int {
 
 // networkStatusNow is networkStatus read now.
 func (s *Server) networkStatusNow(in *Install) int {
-	v := s.gatewayVersionOf(in)
+	v, never := s.gatewayVersionOf(in)
 	switch {
+	case never:
+		return networkNever
 	case v == "":
 		return networkUnknown
 	case versionAtLeast(v, minNetworkGatewayVersion):

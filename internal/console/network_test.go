@@ -1556,13 +1556,14 @@ func TestNetworkPrivateAppLockedOnOldServer(t *testing.T) {
 }
 
 // The member drop sweep counts a server whose release is known to be
-// older as done for VPN devices, and tries one whose release is not known
+// older as done for VPN devices, and one that never checked in (it cannot
+// run the network release), and tries one whose release is not a release
 // again.
 func TestMemberDropOldDoneUnknownRetried(t *testing.T) {
 	for _, tc := range []struct {
 		version string
 		done    bool
-	}{{"v8.9.9", true}, {"", false}, {"not-a-release", false}} {
+	}{{"v8.9.9", true}, {"", true}, {"not-a-release", false}} {
 		t.Run("version "+tc.version, func(t *testing.T) {
 			f := netTeam(t)
 			if tc.version == "not-a-release" {
@@ -1681,5 +1682,25 @@ func TestNetworkAddOnPrivateAppSaysItMoves(t *testing.T) {
 	}
 	if got := f.g.allowChanges(); len(got) != 1 || !strings.HasPrefix(got[0], gateway.AllowNetworks+" ") {
 		t.Fatalf("sent %v", got)
+	}
+}
+
+// Never checked in is not ready (the UI gate stays shut) but differs from
+// a check-in that could not be read, which stays unknown.
+func TestNetworkStatusNeverCheckedInAndReadError(t *testing.T) {
+	f := netTeam(t)
+	f.e.srv.uncheckedGatewayVersion = ""
+	in := ownIn(t, f)
+	if got := f.e.srv.networkStatus(t.Context(), in); got != networkNever {
+		t.Fatalf("never checked in: %d", got)
+	}
+	if f.e.srv.networkReady(t.Context(), in) {
+		t.Error("never checked in is ready")
+	}
+	if _, err := f.e.store.db.Exec(`ALTER TABLE installs RENAME COLUMN checkin_version TO cv_gone`); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.e.srv.networkStatus(t.Context(), in); got != networkUnknown {
+		t.Errorf("a read error: %d, want unknown", got)
 	}
 }

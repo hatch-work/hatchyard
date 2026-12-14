@@ -175,10 +175,12 @@ func (s *Server) dropFromTeamApps(ctx context.Context, d memberDrop) (appsOK, vp
 		// Their VPN devices on every server, front door or not (network.go):
 		// a private network turned off keeps its devices.
 		// A server whose release is known to have no private network has
-		// no devices: done. Once it has, a read revokes leavers
-		// (revokeLeavers). A release not known is tried again.
+		// no devices: done, and so does one that never checked in (it
+		// cannot run that release). Once it has, a read revokes leavers
+		// (revokeLeavers). A release not known (a read error, or not a
+		// release) is tried again.
 		switch status := s.networkStatus(ctx, in); {
-		case status == networkOld:
+		case status == networkOld, status == networkNever:
 		case status == networkUnknown:
 			s.log.WarnContext(ctx, "a server's release is not known, so a person who left could not have their VPN devices revoked there yet; the sweep tries again", "install", in.ID)
 			vpnOK = false
