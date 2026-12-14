@@ -741,4 +741,53 @@ CREATE TABLE baseline_apps (
   at        TEXT NOT NULL
 );
 `,
+	`
+-- The team's private network (gateway/network.go; design 2026-12-14
+-- private network connector, §3.5). network_settings is its one row: the
+-- switch (off by default: no device is accepted) and rev, a counter every
+-- write to the network moves on, so the tunnel sees a change. tunnel_peers
+-- are its connectors and its people's VPN devices: public keys and
+-- addresses only, never a private key. A connector has no key or address
+-- until it joins; member is the console's account id of a person's
+-- device. revoked_at is '' for a device in use: a revoked one is kept for
+-- the record, its key and address free again. Live state (last handshake,
+-- transport) comes from the tunnel and is never stored. office_targets
+-- are the names the team gives the office systems a connector reports.
+-- network_join_codes are connectors' single-use join codes, by sha256 of
+-- the code in hex only.
+CREATE TABLE network_settings (
+  one     INTEGER PRIMARY KEY CHECK (one = 1),
+  enabled INTEGER NOT NULL DEFAULT 0,
+  rev     INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO network_settings (one, enabled, rev) VALUES (1, 0, 0);
+CREATE TABLE tunnel_peers (
+  id          TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL CHECK (kind IN ('connector', 'person')),
+  member      TEXT NOT NULL DEFAULT '',
+  public_key  TEXT,
+  address     TEXT,
+  name        TEXT NOT NULL,
+  version     TEXT NOT NULL DEFAULT '',
+  lan_address TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  revoked_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX tunnel_peers_key ON tunnel_peers(public_key) WHERE public_key IS NOT NULL AND revoked_at = 0;
+CREATE UNIQUE INDEX tunnel_peers_address ON tunnel_peers(address) WHERE address IS NOT NULL AND revoked_at = 0;
+CREATE INDEX tunnel_peers_member ON tunnel_peers(member) WHERE member <> '';
+CREATE TABLE office_targets (
+  connector TEXT NOT NULL,
+  target    TEXT NOT NULL,
+  name      TEXT NOT NULL,
+  PRIMARY KEY (connector, target)
+);
+CREATE TABLE network_join_codes (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  connector  TEXT NOT NULL,
+  code_hash  TEXT NOT NULL UNIQUE,
+  expires_at INTEGER NOT NULL,
+  used_at    INTEGER NOT NULL DEFAULT 0
+);
+`,
 }
