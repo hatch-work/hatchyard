@@ -26,11 +26,16 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -166,8 +171,8 @@ func (g *Gateway) consoleLinked() bool {
 // form of its own: a person acting without free rein gets the whole call
 // held as a change (202, with the change's answer), and the release makes
 // the call as them. Anyone with free rein, and the operator, go on at
-// once. kind says the change's kind and summary.
-func (g *Gateway) heldRoute(route string, h http.HandlerFunc, kind func(r *http.Request, body []byte) (model.ChangeKind, string)) http.HandlerFunc {
+// once. kind says the change's kind and summary for app a.
+func (g *Gateway) heldRoute(route string, h http.HandlerFunc, kind func(r *http.Request, body []byte, a App) (model.ChangeKind, string)) http.HandlerFunc {
 	g.chg.replay[route] = h
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
@@ -200,8 +205,8 @@ func (g *Gateway) heldRoute(route string, h http.HandlerFunc, kind func(r *http.
 			writeError(w, http.StatusBadRequest, "the body must be JSON")
 			return
 		}
-		k, summary := kind(r.WithContext(ctx), body)
-		rp := &model.ChangeReplay{Route: route, ID: a.ID}
+		k, summary := kind(r.WithContext(ctx), body, a)
+		rp := &model.ChangeReplay{Route: route, ID: a.ID, Name: r.PathValue("name")}
 		if len(bytes.TrimSpace(body)) > 0 {
 			rp.Body = json.RawMessage(body)
 		}
@@ -228,16 +233,32 @@ func (g *Gateway) releaseReplay(ctx context.Context, ch model.Change, rp model.C
 	if !ok {
 		return fmt.Errorf("this gateway can't make the held call %s", rp.Route)
 	}
-	method, _, _ := strings.Cut(rp.Route, " ")
+	method, pattern, _ := strings.Cut(rp.Route, " ")
 	ctx = withCaller(ctx, ch.RequestedBy, model.ChangeConsoleClient)
 	ctx = context.WithValue(ctx, replayKey{}, true)
 	ctx = WithKey(ctx, Key{Name: model.ChangeGatewayClient})
-	req, err := http.NewRequestWithContext(ctx, method, "/api/apps/"+rp.ID, bytes.NewReader(rp.Body))
+	path := strings.NewReplacer("{id}", url.PathEscape(rp.ID), "{name}", url.PathEscape(rp.Name)).Replace(pattern)
+	req, err := http.NewRequestWithContext(ctx, method, path, bytes.NewReader(rp.Body))
 	if err != nil {
 		return err
 	}
 	req.SetPathValue("id", rp.ID)
+	if rp.Name != "" {
+		req.SetPathValue("name", rp.Name)
+	}
 	req.Header.Set("Content-Type", "application/json")
+	// A lockdown was approved as one: it goes on only while it still
+	// only tightens who can reach or open the app, judged against the app
+	// as it is now.
+	if rp.Route == patchAppRoute && ch.Kind == model.AccessChangeKind(true) {
+		a, err := g.GetApp(ctx, rp.ID)
+		if err != nil {
+			return err
+		}
+		if k, _ := g.patchHold(req, rp.Body, a); k != ch.Kind {
+			return errors.New("the app's access changed since this was approved as a lockdown, and it would now let more people in, so it was not applied; ask for it again")
+		}
+	}
 	rec := &replayRecorder{header: http.Header{}}
 	h(rec, req)
 	switch {
@@ -273,17 +294,24 @@ func (r *replayRecorder) WriteHeader(code int) {
 	}
 }
 
-// patchHold is the change a person's PATCH /api/apps/{id} is held as: a
-// lockdown when it only tightens who can reach or open the app
-// (model.AccessChangeKind), else a settings change.
-func (g *Gateway) patchHold(r *http.Request, body []byte) (model.ChangeKind, string) {
-	id := r.PathValue("id")
-	summary := "Change the app's settings (" + id + ")."
+// patchAppRoute is PATCH /api/apps/{id}'s route as heldRoute keeps it.
+const patchAppRoute = "PATCH /api/apps/{id}"
+
+// patchHold is the change a person's PATCH /api/apps/{id} on app a is held
+// as: a lockdown when it only tightens who can reach or open the app
+// (model.AccessChangeKind), else a settings change. Its summary names the
+// app and says what changes (patchWords).
+func (g *Gateway) patchHold(r *http.Request, body []byte, a App) (model.ChangeKind, string) {
+	id := a.ID
 	var in AppPatch
-	if json.Unmarshal(body, &in) != nil || in.Sleep != nil || in.Roles != nil {
-		return model.ChangeKindSettings, summary
+	if json.Unmarshal(body, &in) != nil {
+		return model.ChangeKindSettings, "Change " + a.Name + "'s settings."
 	}
 	ctx := r.Context()
+	summary := "Change " + a.Name + ": " + strings.Join(g.patchWords(ctx, a, in), "; ") + "."
+	if in.Sleep != nil || in.Roles != nil {
+		return model.ChangeKindSettings, summary
+	}
 	tight := in.AllowMode != nil || in.AllowFrom != nil || in.Access != nil || in.MemberScope != nil || in.Members != nil || in.MembersAdd != nil || in.MembersRemove != nil
 	if ch := (AccessChange{Access: in.Access, MemberScope: in.MemberScope, Members: in.Members, MembersAdd: in.MembersAdd, MembersRemove: in.MembersRemove}); tight && !ch.empty() {
 		p, err := g.planAccess(ctx, "", id, ch)
@@ -301,13 +329,131 @@ func (g *Gateway) patchHold(r *http.Request, body []byte) (model.ChangeKind, str
 		p, err := g.planAllow(ctx, "", id, mode, from)
 		tight = err == nil && model.AllowTightens(p.cur.AllowMode, p.cur.AllowFrom, p.mode, p.from)
 	}
-	if tight {
-		return model.AccessChangeKind(true), "Change who can reach or open the app (" + id + ")."
+	return model.AccessChangeKind(tight), summary
+}
+
+// patchWords says, one plain phrase each, what PATCH in changes on app a:
+// "Access: team only → anyone", "Give ana@example.com the admin role".
+func (g *Gateway) patchWords(ctx context.Context, a App, in AppPatch) []string {
+	team, _ := g.DoorMembers(ctx)
+	who := func(id int64) string {
+		for _, m := range team {
+			if m.ID == id {
+				return cmp.Or(m.Email, m.Name)
+			}
+		}
+		return "member #" + strconv.FormatInt(id, 10)
 	}
-	return model.ChangeKindSettings, summary
+	people := func(ids []int64) string {
+		if len(ids) == 0 {
+			return "nobody"
+		}
+		names := make([]string, 0, len(ids))
+		for i, id := range ids {
+			if i == patchWordsPeople {
+				names = append(names, fmt.Sprintf("%d more", len(ids)-i))
+				break
+			}
+			names = append(names, who(id))
+		}
+		return strings.Join(names, ", ")
+	}
+	var out []string
+	if in.Sleep != nil {
+		out = append(out, "Sleep: "+sleepWords(a.SleepOverride)+" → "+sleepWords(*in.Sleep))
+	}
+	if in.AllowMode != nil || in.AllowFrom != nil {
+		mode := AllowNetworks
+		if in.AllowMode != nil {
+			mode = *in.AllowMode
+		}
+		var from []AllowEntry
+		if in.AllowFrom != nil {
+			from = *in.AllowFrom
+		}
+		out = append(out, "Reach: "+reachWords(a.AllowMode, a.AllowFrom)+" → "+reachWords(mode, from))
+	}
+	if in.Access != nil || in.MemberScope != nil {
+		access, scope := cmp.Or(a.Access, model.AccessAnyone), curScope(a)
+		if in.Access != nil {
+			access = *in.Access
+		}
+		if in.MemberScope != nil {
+			scope = *in.MemberScope
+		}
+		out = append(out, "Access: "+accessWords(cmp.Or(a.Access, model.AccessAnyone), curScope(a))+" → "+accessWords(access, scope))
+	}
+	if in.Members != nil {
+		out = append(out, "People listed: "+people(*in.Members))
+	}
+	if in.MembersAdd != nil && len(*in.MembersAdd) > 0 {
+		out = append(out, "Let "+people(*in.MembersAdd)+" open it")
+	}
+	if in.MembersRemove != nil && len(*in.MembersRemove) > 0 {
+		out = append(out, "Stop "+people(*in.MembersRemove)+" opening it")
+	}
+	if in.Roles != nil {
+		emails := slices.Sorted(maps.Keys(*in.Roles))
+		for i, e := range emails {
+			if i == patchWordsPeople {
+				out = append(out, fmt.Sprintf("and %d more role changes", len(emails)-i))
+				break
+			}
+			if role := (*in.Roles)[e]; role == AppRoleTeam {
+				out = append(out, "Give "+e+" their team role back")
+			} else {
+				out = append(out, "Give "+e+" the "+role+" role")
+			}
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, "its settings")
+	}
+	return out
+}
+
+// patchWordsPeople is how many people a held change's summary names
+// before "and N more".
+const patchWordsPeople = 5
+
+// sleepWords is an app's sleep setting in words.
+func sleepWords(s string) string {
+	switch s {
+	case "":
+		return "the app's default"
+	case "never":
+		return "never"
+	}
+	return "after " + s
+}
+
+// reachWords is who can reach an app over the network, in words.
+func reachWords(mode string, from []AllowEntry) string {
+	if mode == "" || mode == AllowAnyone {
+		return "any network"
+	}
+	if len(from) == 0 {
+		return "no network"
+	}
+	nets := make([]string, len(from))
+	for i, e := range from {
+		nets[i] = e.CIDR
+	}
+	return "only " + strings.Join(nets, ", ")
+}
+
+// accessWords is who may open an app, in words.
+func accessWords(access, scope string) string {
+	switch {
+	case access == model.AccessAnyone:
+		return "anyone"
+	case scope == model.MemberScopeListed:
+		return "listed people only"
+	}
+	return "team only"
 }
 
 // deleteHold is the change a person's DELETE /api/apps/{id} is held as.
-func deleteHold(r *http.Request, _ []byte) (model.ChangeKind, string) {
-	return model.ChangeKindRemove, "Forget the app (" + r.PathValue("id") + ") and its values."
+func deleteHold(_ *http.Request, _ []byte, a App) (model.ChangeKind, string) {
+	return model.ChangeKindRemove, "Forget " + a.Name + " and its values."
 }

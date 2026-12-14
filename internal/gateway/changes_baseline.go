@@ -21,8 +21,11 @@ package gateway
 // Saved settings need nothing here: the migration made every component's
 // released version the one the server holds. ArgoCD that can't be read,
 // and applications that failed, are tried again every ChangeBaselineRetry;
-// those pinned or skipped are not. A server without the build queue has
-// nothing to pin.
+// those pinned or skipped are not. An application syncing, or whose spec
+// names images it never deployed, is pending: looked at again every
+// ChangeBaselineSyncRetry, and failed (listed with why) once it has been
+// pending for ChangeBaselinePendingLimit. A server without the build queue
+// has nothing to pin.
 
 import (
 	"context"
@@ -49,7 +52,7 @@ const baselinePusher = "hatchyard-change-queue"
 var errBaselineSyncing = errors.New("a sync is under way")
 
 // BaselineWaitingToSync starts the reason of an application whose spec
-// names images its deploys never ran: left as it is.
+// names images its deploys never ran: pending, left as it is.
 const BaselineWaitingToSync = "waiting to sync"
 
 // baselineTick runs the first start's pinning until every application is
@@ -82,8 +85,8 @@ func (g *Gateway) baselineTick(ctx context.Context) {
 	defer cancel()
 	if err := g.runBaseline(asSystem(bctx)); err != nil {
 		if errors.Is(err, errBaselineSyncing) {
-			// An application is syncing: look again on the next tick.
-			g.chg.baselineNext = time.Time{}
+			// An application is syncing: look again soon.
+			g.chg.baselineNext = now.Add(model.ChangeBaselineSyncRetry)
 			g.changeLog().InfoContext(ctx, "changes: an application is syncing; pinning it on the next round", "err", err.Error())
 			return
 		}
@@ -110,27 +113,31 @@ func (g *Gateway) runBaseline(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	done := map[string]bool{}
-	if prev, err := g.store.BaselineApps(); err == nil {
-		for _, o := range prev {
-			if o.Outcome != model.BaselineFailed {
-				done[o.App] = true
-			}
+	prev := map[string]model.BaselineOutcome{}
+	if list, err := g.store.BaselineApps(); err == nil {
+		for _, o := range list {
+			prev[o.App] = o
 		}
 	}
 	var failed, syncing []string
 	for _, b := range apps {
-		if done[b.App] {
+		if p, ok := prev[b.App]; ok && (p.Outcome == model.BaselinePinned || p.Outcome == model.BaselineSkipped) {
 			continue
 		}
+		var o model.BaselineOutcome
 		if b.Operating && b.Skip == "" {
-			// A sync is under way: what it runs is moving. Nothing is
-			// recorded; it is pinned on a later round.
-			syncing = append(syncing, b.App)
-			continue
+			// A sync is under way: what it runs is moving.
+			o = model.BaselineOutcome{Outcome: model.BaselinePending, Reason: "a sync is under way"}
+		} else {
+			o = g.baselineApp(ctx, b)
 		}
-		o := g.baselineApp(ctx, b)
 		o.App, o.Repo, o.At = b.App, b.Repo, g.now()
+		if o.Outcome == model.BaselinePending {
+			o = baselinePending(o, prev[b.App])
+			if o.Outcome == model.BaselinePending {
+				syncing = append(syncing, b.App)
+			}
+		}
 		switch o.Outcome {
 		case model.BaselineFailed:
 			failed = append(failed, b.App+": "+o.Reason)
@@ -150,6 +157,27 @@ func (g *Gateway) runBaseline(ctx context.Context) error {
 	g.changeLog().InfoContext(ctx, "changes: pinned what runs on the first start", "apps", len(apps))
 	return nil
 }
+
+// baselinePending is pending outcome o, its At the time it first became
+// pending (from p, the application's last outcome): once that is
+// ChangeBaselinePendingLimit ago it is failed, with why. A failure of
+// this kind stays failed until the application settles.
+func baselinePending(o, p model.BaselineOutcome) model.BaselineOutcome {
+	since := o.At
+	if p.Outcome == model.BaselinePending || (p.Outcome == model.BaselineFailed && strings.HasPrefix(p.Reason, baselineStillPrefix)) {
+		since = p.At
+	}
+	if o.At.Sub(since) < model.ChangeBaselinePendingLimit {
+		o.At = since
+		return o
+	}
+	return model.BaselineOutcome{App: o.App, Repo: o.Repo, Outcome: model.BaselineFailed, At: since,
+		Reason: fmt.Sprintf("%s %s (%s), so it was not pinned; it is pinned once it settles", baselineStillPrefix, model.ChangeBaselinePendingLimit, o.Reason)}
+}
+
+// baselineStillPrefix starts the reason of an application failed for
+// staying pending too long.
+const baselineStillPrefix = "It did not settle within"
 
 // baselineApp pins one application: what it ran when the queue started
 // becomes a live baseline change of its app (a rollback can put it back,
@@ -193,8 +221,8 @@ func (g *Gateway) baselineApp(ctx context.Context, b BaselineApp) model.Baseline
 	}
 	if len(b.Images) > 0 && !b.Synced && !sameImages(b.Images, b.Deployed) {
 		// Its spec names images that never synced: pinning would put them
-		// live. It stays as it is.
-		return skip(BaselineWaitingToSync + ": its spec names images it never deployed, so the queue can't tell what runs")
+		// live. It stays as it is and is looked at again.
+		return model.BaselineOutcome{Outcome: model.BaselinePending, Reason: BaselineWaitingToSync + ": its spec names images it never deployed, so the queue can't tell what runs"}
 	}
 	ch, err := g.baselineChange(appID, appName, b.Repo, b.Running)
 	if err != nil {
@@ -371,6 +399,7 @@ func (g *Gateway) BaselineReport(ctx context.Context) (BaselineReport, error) {
 		return rep, nil
 	}
 	found := g.outsideFindings(live, last)
+	g.recordOutside(ctx, found, last)
 	for i, o := range rep.Apps {
 		rep.Apps[i].Outside = found[o.App]
 		delete(found, o.App)
@@ -413,17 +442,24 @@ func (g *Gateway) outsideFindings(live []BaselineApp, last []model.ReleaseRecord
 		if !ok || b.Operating || b.Skip != "" {
 			continue
 		}
+		// After the operator's emergency rollback (argocd.app_rollback,
+		// recorded as a live rollback change) the spec still points
+		// where it did: what runs is what its last deploy ran.
+		target, images := b.Target, b.Images
+		if g.emergencyRollback(rs[0].Change) {
+			target, images = b.Running, b.Deployed
+		}
 		words := ""
 		for _, r := range rs {
 			if r.SyncPending {
 				words, ok = "", false
 				break
 			}
-			if words == "" && b.Target != "" && fullCommitRe.MatchString(r.Commit) && b.Target != r.Commit {
-				words = ChangedOutsideWords + ": it points at " + shortRef(b.Target) + ", not change #" + fmt.Sprint(r.Change) + "'s commit " + shortCommit(r.Commit)
+			if words == "" && target != "" && fullCommitRe.MatchString(r.Commit) && target != r.Commit {
+				words = ChangedOutsideWords + ": it points at " + shortRef(target) + ", not change #" + fmt.Sprint(r.Change) + "'s commit " + shortCommit(r.Commit)
 			}
 			if words == "" {
-				words = outsideWords(r, b.Images)
+				words = outsideWords(r, images)
 			}
 		}
 		if ok {
@@ -442,14 +478,30 @@ func shortRef(rev string) string {
 	return rev
 }
 
-// outsideTick runs the "changed outside the queue" check on every tick: a
-// new finding is logged as a warning and recorded as an event on the
-// application's latest change, once.
+// emergencyRollback reports whether change n is the operator's emergency
+// rollback, recorded by recordEmergencyRollback.
+func (g *Gateway) emergencyRollback(n int64) bool {
+	ch, err := g.store.Change(n)
+	return err == nil && ch.Kind == model.ChangeKindRollback && ch.ClientID == model.ChangeOperatorClient && ch.RequestedBy.Operator
+}
+
+// outsideTick runs the "changed outside the queue" check every
+// model.ChangeOutsideEvery (a tick that comes sooner, a kick, does not
+// read ArgoCD again).
 func (g *Gateway) outsideTick(ctx context.Context) {
-	if g.chg.images == nil || !g.chg.outsideMu.TryLock() {
+	if g.chg.images == nil {
 		return
 	}
-	defer g.chg.outsideMu.Unlock()
+	now := g.now()
+	g.chg.outsideMu.Lock()
+	due := !now.Before(g.chg.outsideNext)
+	if due {
+		g.chg.outsideNext = now.Add(model.ChangeOutsideEvery)
+	}
+	g.chg.outsideMu.Unlock()
+	if !due {
+		return
+	}
 	last, err := g.store.LastReleases()
 	if err != nil || len(last) == 0 {
 		return
@@ -458,11 +510,20 @@ func (g *Gateway) outsideTick(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	g.recordOutside(ctx, g.outsideFindings(live, last), last)
+}
+
+// recordOutside logs each new finding of the outside check (found, per
+// ArgoCD application) as a warning and records it as an event on the
+// application's latest change, once.
+func (g *Gateway) recordOutside(ctx context.Context, found map[string]string, last []model.ReleaseRecord) {
+	g.chg.outsideMu.Lock()
+	defer g.chg.outsideMu.Unlock()
 	appOf := map[string]string{}
 	for _, r := range last {
 		appOf[r.ArgoApp] = r.AppID
 	}
-	for app, words := range g.outsideFindings(live, last) {
+	for app, words := range found {
 		if g.chg.outside[app] == words {
 			continue
 		}

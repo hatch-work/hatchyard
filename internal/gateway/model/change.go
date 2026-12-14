@@ -291,9 +291,11 @@ type ChangeRelease struct {
 // ChangeReplay is a held call: its route (method and pattern), the app id
 // in its path, and its JSON body ("" for none).
 type ChangeReplay struct {
-	Route string          `json:"route"`
-	ID    string          `json:"id"`
-	Body  json.RawMessage `json:"body,omitempty"`
+	Route string `json:"route"`
+	ID    string `json:"id"`
+	// Name is the route's {name} (a secret setting's), "" for none.
+	Name string          `json:"name,omitempty"`
+	Body json.RawMessage `json:"body,omitempty"`
 }
 
 // SupersedeGroup is the group two changes of one app must share to
@@ -305,6 +307,18 @@ func SupersedeGroup(ch Change) string {
 	if grp != "" && rel.Deploy != nil {
 		// A console deploy replaces only its own application's.
 		return grp + "/deploy:" + rel.Deploy.App
+	}
+	if grp != "" && rel.Replay != nil {
+		// A held call: a PATCH says only what it changes, so each one
+		// goes live; a secret's removal replaces the same secret's
+		// change; another route's call replaces its own route's.
+		switch {
+		case rel.Replay.Name != "":
+			return grp + "/secret:" + rel.Replay.Name
+		case strings.HasPrefix(rel.Replay.Route, "PATCH "):
+			return ""
+		}
+		return grp + "/replay:" + rel.Replay.Route
 	}
 	if grp == "" || ch.Kind != ChangeKindSettings {
 		return grp
@@ -386,6 +400,10 @@ const (
 	BaselinePinned  = "pinned"
 	BaselineSkipped = "skipped"
 	BaselineFailed  = "failed"
+	// BaselinePending: a sync is under way, or its spec names images it
+	// never deployed; tried again on later rounds, and failed after
+	// ChangeBaselinePendingLimit.
+	BaselinePending = "pending"
 )
 
 // BaselineOutcome is how the first start's pinning went for one ArgoCD
@@ -438,6 +456,15 @@ const (
 	// ChangeBaselineRetry is how often the first start's pinning is tried
 	// again while ArgoCD can't be read.
 	ChangeBaselineRetry = time.Minute
+	// ChangeBaselineSyncRetry is how soon the pinning looks again at
+	// applications that were syncing.
+	ChangeBaselineSyncRetry = 15 * time.Second
+	// ChangeBaselinePendingLimit is how long an application may stay
+	// syncing, or waiting to sync, before its pinning counts as failed.
+	ChangeBaselinePendingLimit = 30 * time.Minute
+	// ChangeOutsideEvery is how often the "changed outside the queue"
+	// check reads ArgoCD; opening the report checks at once too.
+	ChangeOutsideEvery = 5 * time.Minute
 	// ChangeJoinWindow is how long a code change waits, after a pipeline's
 	// first report of what it built, for the other components of its
 	// repository before it goes on with what it has.

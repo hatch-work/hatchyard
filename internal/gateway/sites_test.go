@@ -122,6 +122,8 @@ type fakeImages struct {
 	// moved makes PinRevision answer ErrPinMoved; syncFails makes
 	// ReleaseImage set the image but not start the sync.
 	moved, syncFails bool
+	// reads counts BaselineApps calls.
+	reads int
 }
 
 func (f *fakeImages) ReleaseImage(_ context.Context, ri model.ReleaseImage) error {
@@ -151,6 +153,7 @@ func (f *fakeImages) SyncApp(_ context.Context, app string) error {
 func (f *fakeImages) BaselineApps(context.Context) ([]BaselineApp, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reads++
 	return append([]BaselineApp(nil), f.apps...), nil
 }
 

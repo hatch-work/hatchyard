@@ -10,27 +10,36 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
-// The first start leaves an application that is syncing for the next
-// round, and one whose spec names images it never deployed as "waiting
-// to sync"; neither is pinned while so.
+// The first start leaves an application that is syncing, and one whose
+// spec names images it never deployed ("waiting to sync"), pending:
+// neither is pinned while so, both are looked at again on later rounds
+// (not every tick), and one still pending after
+// model.ChangeBaselinePendingLimit is failed with why, until it settles.
 func TestBaselineWaitsForSyncs(t *testing.T) {
 	running := strings.Repeat("1", 40)
 	digest := "sha256:" + strings.Repeat("e", 64)
+	blogImages := []string{"registry.example.test/yard/blog=registry.example.test/yard/blog@" + digest}
 	h, images := baselineHarness(t,
 		BaselineApp{App: "yard-site", Repo: "yard/site", Target: "main", Running: running, Head: running, Operating: true},
-		BaselineApp{App: "yard-blog", Repo: "yard/blog", Target: "main", Running: running, Head: running,
-			Images: []string{"registry.example.test/yard/blog=registry.example.test/yard/blog@" + digest}},
+		BaselineApp{App: "yard-blog", Repo: "yard/blog", Target: "main", Running: running, Head: running, Images: blogImages},
 	)
+	clk := &fakeClock{t: time.Now().UTC()}
+	h.g.opts.Now = clk.Now
+	report := func() (BaselineReport, map[string]model.BaselineOutcome) {
+		t.Helper()
+		rep, err := h.g.BaselineReport(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]model.BaselineOutcome{}
+		for _, o := range rep.Apps {
+			got[o.App] = o
+		}
+		return rep, got
+	}
 	tickChanges(t, h.g)
-	rep, err := h.g.BaselineReport(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]model.BaselineOutcome{}
-	for _, o := range rep.Apps {
-		got[o.App] = o
-	}
-	if rep.Done || got["yard-site"].Outcome != "" || got["yard-blog"].Outcome != model.BaselineSkipped ||
+	rep, got := report()
+	if rep.Done || got["yard-site"].Outcome != model.BaselinePending || got["yard-blog"].Outcome != model.BaselinePending ||
 		!strings.HasPrefix(got["yard-blog"].Reason, BaselineWaitingToSync) {
 		t.Fatalf("while syncing: %+v", rep)
 	}
@@ -41,19 +50,41 @@ func TestBaselineWaitsForSyncs(t *testing.T) {
 	if pinned != 0 {
 		t.Fatal("pinned while syncing or waiting to sync")
 	}
+	// Not looked at again on the very next tick.
 	tickChanges(t, h.g)
-	if rep, _ := h.g.BaselineReport(context.Background()); !rep.Done {
+	if _, got := report(); got["yard-site"].Outcome != model.BaselinePending {
+		t.Fatalf("looked at again at once: %+v", got["yard-site"])
+	}
+	clk.Add(model.ChangeBaselineSyncRetry)
+	tickChanges(t, h.g)
+	rep, got = report()
+	if rep.Done || got["yard-site"].Outcome != model.BaselinePinned || got["yard-blog"].Outcome != model.BaselinePending {
 		t.Fatalf("after the sync: %+v", rep)
+	}
+	// The blog never settles: failed with why after the limit.
+	clk.Add(model.ChangeBaselinePendingLimit)
+	tickChanges(t, h.g)
+	if rep, got = report(); rep.Done || got["yard-blog"].Outcome != model.BaselineFailed || !strings.Contains(got["yard-blog"].Reason, "did not settle") {
+		t.Fatalf("after the limit: %+v", rep)
+	}
+	// It settles: pinned, and the first start is done.
+	images.mu.Lock()
+	images.apps[1].Synced = true
+	images.mu.Unlock()
+	clk.Add(model.ChangeBaselineRetry)
+	tickChanges(t, h.g)
+	if rep, got = report(); !rep.Done || got["yard-blog"].Outcome != model.BaselinePinned {
+		t.Fatalf("after it settled: %+v", rep)
 	}
 	images.mu.Lock()
 	defer images.mu.Unlock()
-	if strings.Join(images.pinned, ",") != "yard-site@"+running {
+	if strings.Join(images.pinned, ",") != "yard-site@"+running+",yard-blog@"+running {
 		t.Fatalf("pinned %v", images.pinned)
 	}
 }
 
 // The operator's emergency rollback records what it put live, so a later
-// rollback can put it back.
+// rollback can put it back and the outside check doesn't flag it.
 func TestEmergencyRollbackRecordsWhatItPutLive(t *testing.T) {
 	h, f := templateHarness(t)
 	ctx := context.Background()
@@ -83,23 +114,47 @@ func TestEmergencyRollbackRecordsWhatItPutLive(t *testing.T) {
 	if err != nil || len(recs) != 1 || recs[0].Commit != older || recs[0].Digest != d0 || recs[0].ArgoApp != "yard-site" {
 		t.Fatalf("its releases: %+v %v", recs, err)
 	}
+	// The outside check takes it as what runs: the spec still points at
+	// the newer commit and image, what its last deploy ran is the older.
+	last, err := h.g.store.LastReleases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := []BaselineApp{{App: "yard-site", Repo: "yard/site", Target: newer, Running: older,
+		Images: []string{img + "=" + img + "@" + d1}, Deployed: []string{img + "=" + img + "@" + d0}}}
+	if found := h.g.outsideFindings(live, last); found["yard-site"] != "" {
+		t.Fatalf("the rollback was flagged: %q", found["yard-site"])
+	}
 }
 
 // What runs changed outside the queue (another revision or image than the
-// queue's release) is found on each tick, logged, and recorded once as an
-// event on the app's latest change.
+// queue's release) is found every model.ChangeOutsideEvery, not on each
+// tick, logged, and recorded once as an event on the app's latest change.
 func TestChangedOutsideIsRecordedOnEachTick(t *testing.T) {
 	running, other := strings.Repeat("1", 40), strings.Repeat("9", 40)
 	h, images := baselineHarness(t, BaselineApp{App: "yard-site", Repo: "yard/site", Target: "main", Running: running, Synced: true, Head: running})
+	clk := &fakeClock{t: time.Now().UTC()}
+	h.g.opts.Now = clk.Now
 	tickChanges(t, h.g)
 	images.mu.Lock()
 	images.apps[0].Target = running // as the pin left it
 	images.mu.Unlock()
+	clk.Add(model.ChangeOutsideEvery)
 	tickChanges(t, h.g)
 	images.mu.Lock()
 	images.apps[0].Target = other
+	reads := images.reads
 	images.mu.Unlock()
 	tickChanges(t, h.g)
+	images.mu.Lock()
+	again := images.reads != reads
+	images.mu.Unlock()
+	if again {
+		t.Fatal("ArgoCD read again before the check was due")
+	}
+	clk.Add(model.ChangeOutsideEvery)
+	tickChanges(t, h.g)
+	clk.Add(model.ChangeOutsideEvery)
 	tickChanges(t, h.g)
 	list, err := h.g.ListChanges(context.Background(), ChangeQuery{All: true})
 	if err != nil || len(list.Changes) == 0 {

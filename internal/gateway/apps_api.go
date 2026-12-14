@@ -32,7 +32,7 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps/{id}/resources", g.apiAppResources)
 	// Sleeping apps (sleep.go): the app's own sleep, and starting one now.
 	// Nothing a person does needs either: a visit wakes an app by itself.
-	mux.HandleFunc("PATCH /api/apps/{id}", g.withActing(g.heldRoute("PATCH /api/apps/{id}", g.apiPatchApp, g.patchHold), nil))
+	mux.HandleFunc("PATCH /api/apps/{id}", g.withActing(g.heldRoute(patchAppRoute, g.apiPatchApp, g.patchHold), nil))
 	mux.HandleFunc("POST /api/apps/{id}/wake", g.apiWakeApp)
 	// A person's restart, stop and start of an app (appctl.go).
 	mux.HandleFunc("POST /api/apps/{id}/restart", g.apiRestartApp)

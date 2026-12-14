@@ -70,6 +70,8 @@ type changeState struct {
 	// and recorded once; outsideMu keeps one check at a time.
 	outside   map[string]string
 	outsideMu sync.Mutex
+	// outsideNext is when the next outside check is due.
+	outsideNext time.Time
 	// replay are the routes a person's call is held on as a whole
 	// (heldRoute), by route, for the release to make the call.
 	replay map[string]http.HandlerFunc
