@@ -13,7 +13,7 @@ import (
 )
 
 // fakeGitea is a gitea bundle whose tools answer in process: repo_get
-// gives main as the default branch (and fails for the owner missing), the
+// gives main as the default branch (and fails for the repository missing), the
 // others echo their arguments.
 func fakeGitea(repoGets *atomic.Int32) Bundle {
 	echo := func(_ HandlerContext, args json.RawMessage) (json.RawMessage, error) { return args, nil }
@@ -25,7 +25,7 @@ func fakeGitea(repoGets *atomic.Int32) Bundle {
 		repoGets.Add(1)
 		var a struct{ Owner, Repo string }
 		json.Unmarshal(args, &a)
-		if a.Owner == "missing" {
+		if a.Repo == "missing" {
 			return nil, errors.New("the tool answered with status 404")
 		}
 		return json.RawMessage(`{"full_name":"` + a.Owner + "/" + a.Repo + `","default_branch":"main"}`), nil
@@ -87,7 +87,7 @@ func (h giteaHarness) session(t *testing.T, name string, grants ...string) *mcp.
 }
 
 func repoArgs(kv ...any) map[string]any {
-	m := map[string]any{"owner": "team", "repo": "site"}
+	m := map[string]any{"owner": "yard", "repo": "site"}
 	for i := 0; i+1 < len(kv); i += 2 {
 		m[kv[i].(string)] = kv[i+1]
 	}
@@ -135,7 +135,7 @@ func TestGiteaProposeKeepsOffTheDefaultBranch(t *testing.T) {
 		"files with no branch":      {"gitea.repo_change_files", repoArgs("body", body("files", []any{}))},
 		"branch named main":         {"gitea.repo_create_branch", repoArgs("body", body("new_branch_name", "main"))},
 		"delete main":               {"gitea.repo_delete_branch", repoArgs("branch", "main")},
-		"another casing of repo":    {"gitea.repo_delete_branch", map[string]any{"owner": "Team", "repo": "SITE", "branch": "main"}},
+		"another casing of repo":    {"gitea.repo_delete_branch", map[string]any{"owner": "Yard", "repo": "SITE", "branch": "main"}},
 	}
 	for name, c := range refused {
 		text, isErr := callText(t, proposer, c.tool, c.args)
@@ -147,7 +147,7 @@ func TestGiteaProposeKeepsOffTheDefaultBranch(t *testing.T) {
 	if text, isErr := callText(t, proposer, "gitea.repo_delete_branch", map[string]any{"branch": "x"}); !isErr || !strings.Contains(text, "owner and repo are required") {
 		t.Fatalf("no repository: %v %q", isErr, text)
 	}
-	if text, isErr := callText(t, proposer, "gitea.repo_delete_branch", map[string]any{"owner": "missing", "repo": "site", "branch": "x"}); !isErr || !strings.Contains(text, "could not be read") {
+	if text, isErr := callText(t, proposer, "gitea.repo_delete_branch", map[string]any{"owner": "yard", "repo": "missing", "branch": "x"}); !isErr || !strings.Contains(text, "could not be read") {
 		t.Fatalf("unreadable default branch: %v %q", isErr, text)
 	}
 	// The default branch is read once and kept (plus the repository that
@@ -198,23 +198,23 @@ func TestGiteaMigrateOnlyFromPublicHTTPS(t *testing.T) {
 		body["repo_name"] = "copy"
 		return callText(t, writer, "gitea.repo_migrate", map[string]any{"body": body})
 	}
-	if text, isErr := migrate(map[string]any{"clone_addr": "https://git.example.test/team/site.git"}); isErr {
+	if text, isErr := migrate(map[string]any{"clone_addr": "https://git.example.test/yard/site.git"}); isErr {
 		t.Fatalf("public https: %q", text)
 	}
 	for name, c := range map[string]struct{ addr, want string }{
-		"http":           {"http://git.example.test/team/site.git", "must be an https address"},
-		"ssh":            {"ssh://git@git.example.test/team/site.git", "must be an https address"},
+		"http":           {"http://git.example.test/yard/site.git", "must be an https address"},
+		"ssh":            {"ssh://git@git.example.test/yard/site.git", "must be an https address"},
 		"file":           {"file:///etc/passwd", "must be an https address"},
 		"none":           {"", "must be an https address"},
-		"credentials":    {"https://ana:secret@git.example.test/team/site.git", "must not hold a user name or password"},
-		"loopback":       {"https://127.0.0.1/team/site.git", "must be a public address"},
-		"loopback v6":    {"https://[::1]/team/site.git", "must be a public address"},
-		"private":        {"https://10.0.0.5/team/site.git", "must be a public address"},
+		"credentials":    {"https://ana:secret@git.example.test/yard/site.git", "must not hold a user name or password"},
+		"loopback":       {"https://127.0.0.1/yard/site.git", "must be a public address"},
+		"loopback v6":    {"https://[::1]/yard/site.git", "must be a public address"},
+		"private":        {"https://10.0.0.5/yard/site.git", "must be a public address"},
 		"metadata":       {"https://169.254.169.254/latest", "must be a public address"},
-		"localhost":      {"https://localhost/team/site.git", "must be a public address"},
-		"one private ip": {"https://mixed.example.test/team/site.git", "must be a public address"},
-		"unknown name":   {"https://nowhere.example.test/team/site.git", "could not be looked up"},
-		"mapped v4":      {"https://[::ffff:10.0.0.5]/team/site.git", "must be a public address"},
+		"localhost":      {"https://localhost/yard/site.git", "must be a public address"},
+		"one private ip": {"https://mixed.example.test/yard/site.git", "must be a public address"},
+		"unknown name":   {"https://nowhere.example.test/yard/site.git", "could not be looked up"},
+		"mapped v4":      {"https://[::ffff:10.0.0.5]/yard/site.git", "must be a public address"},
 	} {
 		text, isErr := migrate(map[string]any{"clone_addr": c.addr})
 		if !isErr || !strings.Contains(text, c.want) {
@@ -224,7 +224,7 @@ func TestGiteaMigrateOnlyFromPublicHTTPS(t *testing.T) {
 			t.Fatalf("%s: the refusal echoes the password: %q", name, text)
 		}
 	}
-	if text, isErr := migrate(map[string]any{"clone_addr": "https://git.example.test/team/site.git", "lfs_endpoint": "https://10.0.0.5/lfs"}); !isErr || !strings.Contains(text, "lfs_endpoint must be a public address") {
+	if text, isErr := migrate(map[string]any{"clone_addr": "https://git.example.test/yard/site.git", "lfs_endpoint": "https://10.0.0.5/lfs"}); !isErr || !strings.Contains(text, "lfs_endpoint must be a public address") {
 		t.Fatalf("private lfs_endpoint: %v %q", isErr, text)
 	}
 	// The refused row with credentials in clone_addr keeps neither the
@@ -238,7 +238,7 @@ func TestGiteaMigrateOnlyFromPublicHTTPS(t *testing.T) {
 		if strings.Contains(c.ArgsSummary+c.Error, "ana") || strings.Contains(c.ArgsSummary+c.Error, "secret") {
 			t.Fatalf("a migrate row keeps the credentials: %+v", c)
 		}
-		if strings.Contains(c.ArgsSummary, "https://[redacted]@git.example.test/team/site.git") {
+		if strings.Contains(c.ArgsSummary, "https://[redacted]@git.example.test/yard/site.git") {
 			found = true
 		}
 	}

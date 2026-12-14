@@ -502,6 +502,11 @@ func (g *Gateway) siteOf(ctx context.Context, keyName string, a App, need []stri
 	if err != nil {
 		return site{}, err
 	}
+	// Every publish, upload and setting change of a site goes through
+	// here: only the organisation's repositories are built and put online.
+	if err := templates.CheckBuildRepo(tg.full()); err != nil {
+		return site{}, refuse(http.StatusForbidden, "%s", err.Error())
+	}
 	repo, err := g.runTool(ctx, keyName, "gitea.repo_get", map[string]any{"owner": tg.org, "repo": tg.repo})
 	if err != nil {
 		return site{}, refuse(http.StatusBadGateway, "the repository %s could not be read from Gitea: %s", tg.full(), strings.TrimSuffix(sentenceOf(err), "."))

@@ -221,8 +221,8 @@ func (s *Service) toolStart(h gateway.HandlerContext, args json.RawMessage) (jso
 	if !repoRe.MatchString(in.Repo) {
 		return nil, errors.New("repo must look like org/repo")
 	}
-	if !s.watched(in.Repo) {
-		return nil, fmt.Errorf("only repositories of %s build: CI and ArgoCD see no other organisation", strings.Join(s.cfg.Orgs, ", "))
+	if err := watched(in.Repo); err != nil {
+		return nil, err
 	}
 	if in.Commit != "" && !commitRe.MatchString(in.Commit) {
 		return nil, errors.New("commit must be the full 40-character commit id, in lower case")

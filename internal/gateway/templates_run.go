@@ -644,6 +644,11 @@ func (g *Gateway) stepStarterRepo(ctx context.Context, run *templateRun, sp *tem
 		return runResult{state: runFailed, detail: "The plan has no repository step; this is a bug in hatchyard."}
 	}
 	rs := st.Repo
+	// The starter, an upload or a source_repo copy all land in the
+	// repository the install builds: only ever the organisation's.
+	if err := templates.CheckBuildRepo(rs.Org + "/" + rs.Name); err != nil {
+		return runResult{state: runFailed, detail: err.Error()}
+	}
 	switch {
 	case rs.Upload != "":
 		return g.stepUploadRepo(ctx, run, sp, rs)

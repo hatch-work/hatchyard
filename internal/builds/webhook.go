@@ -87,8 +87,12 @@ type pushEvent struct {
 func (s *Service) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		repo := r.PathValue("org") + "/" + r.PathValue("repo")
-		if !repoRe.MatchString(repo) || !s.watched(repo) {
+		if !repoRe.MatchString(repo) {
 			http.Error(w, "no such repository", http.StatusNotFound)
+			return
+		}
+		if err := watched(repo); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxDelivery+1))
@@ -132,6 +136,9 @@ func (s *Service) Handler() http.Handler {
 
 // queuePush queues a push build, or says why the push builds nothing.
 func (s *Service) queuePush(ctx context.Context, repo, ref, commit string) (int64, string) {
+	if err := watched(repo); err != nil {
+		return 0, err.Error()
+	}
 	if s.gw.HasBundle("jenkins") {
 		return 0, "Jenkins builds pushes on this server"
 	}
@@ -227,13 +234,13 @@ func (s *Service) syncHooks(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, org := range s.cfg.Orgs {
+	for _, org := range templates.BuildOwners {
 		repos, err := s.gitea.orgRepos(ctx, tok, org)
 		if err != nil {
 			return err
 		}
 		for _, rp := range repos {
-			if !repoRe.MatchString(rp.FullName) || rp.Archived {
+			if !repoRe.MatchString(rp.FullName) || rp.Archived || watched(rp.FullName) != nil {
 				continue
 			}
 			s.hookMu.Lock()

@@ -39,8 +39,16 @@ it.
 
 ## What the AI can do
 
-The gateway uses an admin token. A client key sees only the tools of the
-scopes it is granted:
+The gateway uses an admin token. Because that token could reach every
+repository, including members' own (personal sign-in gives each member a
+Gitea account), the gateway lets the tools reach only repositories owned by
+the `yard` organisation or by `hatchyard-admin` itself, before Gitea is
+called: any other owner is refused, a fork or migration may only land in
+one of those two, and searches and fork lists leave the rest out. Only
+`yard` repositories are built and put online. A later step is to give the
+tools a non-admin account that owns `yard`, so Gitea itself enforces this.
+
+A client key sees only the tools of the scopes it is granted:
 
 | Scope | What it lets an AI do |
 |---|---|

@@ -66,6 +66,9 @@ type cachedBranch struct {
 // guardTool refuses a call the key's scopes allow but a guard does not;
 // nil lets it go on.
 func (g *Gateway) guardTool(ctx context.Context, key Key, tool Tool, args json.RawMessage) error {
+	if err := g.guardOwners(tool.Name, args); err != nil {
+		return err
+	}
 	switch {
 	case tool.Name == "gitea.repo_migrate":
 		return g.guardMigrate(ctx, args)

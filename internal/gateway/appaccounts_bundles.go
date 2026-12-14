@@ -53,6 +53,7 @@ import (
 
 	bundlesfs "github.com/hatch-work/hatchyard/bundles"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
 const (
@@ -63,7 +64,7 @@ const (
 	// the client secret.
 	BundleSigninSecret = "hatchyard-signin"
 	// giteaOrg is the organisation whose teams the sign-in maps roles to.
-	giteaOrg = "yard"
+	giteaOrg = templates.DefaultOrg
 )
 
 // signinBundles are the building blocks that can sign people in.
@@ -277,7 +278,7 @@ var giteaReserved = []string{
 	"explore", "favicon.ico", "ghost", "issues", "login", "manifest.json", "metrics", "milestones", "new",
 	"notifications", "org", "pulls", "raw", "repo", "repo-avatars", "robots.txt", "search", "serviceworker.js",
 	"ssh_info", "swagger.v1.json", "user", "v2", "gitea-actions",
-	"hatchyard-admin", "hatchyard-ci", "hatchyard-deploy", giteaOrg,
+	templates.GiteaAdmin, "hatchyard-ci", "hatchyard-deploy", giteaOrg,
 }
 
 // giteaNameOf is the account name Gitea 1.22 makes for email with

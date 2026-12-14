@@ -388,6 +388,11 @@ func (g *Gateway) finishImport(ctx context.Context, run *templateRun, sp *templa
 // editGiteaRepo changes a repository's settings with the gateway's own
 // Gitea token: no tool offers it, so no key can.
 func (g *Gateway) editGiteaRepo(ctx context.Context, owner, repo string, body map[string]any) error {
+	// It calls Gitea with the admin's token, not through a tool: only an
+	// install's own repository, in the organisation, is edited.
+	if err := templates.CheckBuildRepo(owner + "/" + repo); err != nil {
+		return err
+	}
 	if f := g.tmplImports.edit; f != nil {
 		return f(ctx, owner, repo, body)
 	}

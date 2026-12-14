@@ -73,9 +73,6 @@ type Config struct {
 	BlockOn string
 	// Concurrency is how many builds run at once: 1 or 2, default 2.
 	Concurrency int
-	// Orgs are the Gitea organisations whose repositories build; default
-	// yard, the one CI and ArgoCD see.
-	Orgs []string
 	// GiteaURL and ArgoURL are the APIs; default https://gitea.<domain>
 	// and https://argocd.<domain>.
 	GiteaURL, ArgoURL string
@@ -142,9 +139,6 @@ func New(gw Gateway, st *store.Store, kube kubernetes.Interface, cfg Config) (*S
 	}
 	if cfg.Concurrency > MaxConcurrency {
 		return nil, fmt.Errorf("at most %d builds can run at once: the build namespace's quota holds no more", MaxConcurrency)
-	}
-	if len(cfg.Orgs) == 0 {
-		cfg.Orgs = []string{templates.DefaultOrg}
 	}
 	if cfg.GiteaURL == "" {
 		cfg.GiteaURL = "https://gitea." + cfg.Domain
@@ -284,14 +278,7 @@ func (s *Service) secret(ctx context.Context, bundle, name string) (string, erro
 	return string(v), nil
 }
 
-// watched reports whether repo (org/name) is in one of the organisations
-// the queue builds.
-func (s *Service) watched(repo string) bool {
-	org, _, _ := strings.Cut(repo, "/")
-	for _, o := range s.cfg.Orgs {
-		if strings.EqualFold(o, org) {
-			return true
-		}
-	}
-	return false
-}
+// watched refuses repo (org/name) unless it is in one of the organisations
+// the queue builds (templates.BuildOwners): a member's personal
+// repository never builds.
+func watched(repo string) error { return templates.CheckBuildRepo(repo) }

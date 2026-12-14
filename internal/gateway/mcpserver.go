@@ -390,7 +390,10 @@ func (g *Gateway) logToolFailure(ctx context.Context, level slog.Level, tool str
 }
 
 // executeSafely turns a panic in a tool into an error, so one bad tool is a
-// failed call and not an outage. The panic is logged with its stack.
+// failed call and not an outage. The panic is logged with its stack. Every
+// MCP and in-process tool call comes through here, so the Gitea owner
+// check (gitea_owners.go) runs here too: before the call, and on a listing
+// tool's answer.
 func (g *Gateway) executeSafely(ctx context.Context, tool Tool, args json.RawMessage) (out json.RawMessage, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -398,7 +401,13 @@ func (g *Gateway) executeSafely(ctx context.Context, tool Tool, args json.RawMes
 			err = fmt.Errorf("the tool failed unexpectedly (%v)", r)
 		}
 	}()
-	return g.Execute(ctx, tool, args)
+	if err := g.guardOwners(tool.Name, args); err != nil {
+		return nil, err
+	}
+	if out, err = g.Execute(ctx, tool, args); err != nil {
+		return nil, err
+	}
+	return filterGiteaAnswer(tool.Name, out)
 }
 
 func toolError(msg string) *mcp.CallToolResult {

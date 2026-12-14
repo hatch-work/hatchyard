@@ -192,6 +192,10 @@ type runner struct {
 }
 
 func (r *runner) do(ctx context.Context) error {
+	// Checked again here, whatever queued the build.
+	if err := watched(r.b.Repo); err != nil {
+		return failed("%s", err.Error())
+	}
 	if !r.b.Planned {
 		if err := r.plan(ctx); err != nil {
 			return err

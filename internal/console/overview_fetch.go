@@ -18,6 +18,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
 // The overview reads every stack of the team. It never uses an operator key
@@ -40,7 +41,7 @@ const (
 	overviewKeyPrefix = "console-overview"
 	// aiCommitter is the Gitea account the gateway's Gitea tools act as: a
 	// commit by it was made by an AI through the gateway.
-	aiCommitter = "hatchyard-admin"
+	aiCommitter = templates.GiteaAdmin
 	// overviewCalls is how many of a stack's newest AI calls are kept.
 	overviewCalls = 60
 )
@@ -487,7 +488,7 @@ func readRepos(ctx context.Context, sess *mcp.ClientSession, snap *stackSnap) er
 			Login string `json:"login"`
 		} `json:"owner"`
 	}
-	if err := callTool(ctx, sess, "gitea.org_list_repos", map[string]any{"org": "yard", "limit": 50}, &repos); err != nil {
+	if err := callTool(ctx, sess, "gitea.org_list_repos", map[string]any{"org": templates.DefaultOrg, "limit": 50}, &repos); err != nil {
 		return err
 	}
 	sort.SliceStable(repos, func(i, j int) bool { return repos[i].UpdatedAt.After(repos[j].UpdatedAt) })

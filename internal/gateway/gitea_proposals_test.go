@@ -34,7 +34,7 @@ func (f *prGitea) bundle() Bundle {
 					return json.RawMessage(f.reply), nil
 				}
 				f.next++
-				pr := giteaPR{Number: f.next, HTMLURL: fmt.Sprintf("https://git.example.com/team/site/pulls/%d", f.next), State: "open"}
+				pr := giteaPR{Number: f.next, HTMLURL: fmt.Sprintf("https://git.example.com/yard/site/pulls/%d", f.next), State: "open"}
 				f.prs[f.next] = pr
 				out, _ := json.Marshal(pr)
 				return out, nil
@@ -122,8 +122,8 @@ func TestGiteaProposalsRecordedAndEnded(t *testing.T) {
 		t.Fatalf("writer create: %s", text)
 	}
 	ps := h.list(t)
-	if len(ps) != 2 || ps[0].Repo != "team/site" || ps[0].Number != 1 || ps[0].State != ProposalOpen ||
-		ps[0].URL != "https://git.example.com/team/site/pulls/1" || ps[0].KeyName != "proposer" || ps[1].Number != 2 {
+	if len(ps) != 2 || ps[0].Repo != "yard/site" || ps[0].Number != 1 || ps[0].State != ProposalOpen ||
+		ps[0].URL != "https://git.example.com/yard/site/pulls/1" || ps[0].KeyName != "proposer" || ps[1].Number != 2 {
 		t.Fatalf("list %+v", ps)
 	}
 	// Merged through the gateway by a person with merge access.

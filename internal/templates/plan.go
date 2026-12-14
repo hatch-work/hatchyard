@@ -126,6 +126,64 @@ type PlanInput struct {
 // stack refuses work naming another (CheckWork).
 const DefaultOrg = "yard"
 
+// GiteaAdmin is the Gitea site admin the gitea bundle's setup job makes
+// (bundles/gitea/setup.yaml) and whose token the gateway's Gitea tools
+// act with: a commit by it was made through the gateway.
+const GiteaAdmin = "hatchyard-admin"
+
+// GiteaToolOwners are the only Gitea owners whose repositories the gitea
+// tools may read or change: the organisation Hatchyard's own repositories
+// live in, and the admin's own namespace, where a repository made with
+// gitea.create_current_user_repo or a fork with no organisation lands.
+// Members' own accounts (personal sign-in) are never on it. Owners compare
+// without regard to case, as Gitea's do.
+var GiteaToolOwners = []string{DefaultOrg, GiteaAdmin}
+
+// BuildOwners are the only Gitea owners whose repositories are built and
+// put online (the build queue, its push webhook, builds.start, site
+// publishing, ArgoCD applications): the organisation alone, whose
+// repositories CI and ArgoCD can read and an admin supervises. A member's
+// personal repository, or one in the admin's own namespace, never builds.
+var BuildOwners = []string{DefaultOrg}
+
+// IsGiteaToolOwner reports whether owner is on GiteaToolOwners.
+func IsGiteaToolOwner(owner string) bool { return ownerIn(GiteaToolOwners, owner) }
+
+// IsBuildOwner reports whether owner is on BuildOwners.
+func IsBuildOwner(owner string) bool { return ownerIn(BuildOwners, owner) }
+
+// CheckBuildRepo refuses repo ("owner/name") unless its owner is on
+// BuildOwners.
+func CheckBuildRepo(repo string) error {
+	owner, _, _ := strings.Cut(strings.TrimSpace(repo), "/")
+	if IsBuildOwner(owner) {
+		return nil
+	}
+	return fmt.Errorf("Only repositories in the %s organisation are built and put online; %s is a personal repository.", DefaultOrg, strings.TrimSpace(repo))
+}
+
+// ownerIn reports whether owner is on list, compared without regard to
+// case, as Gitea compares names. Only Gitea's own name characters (ASCII
+// letters, digits, '-', '_', '.') can match, so no Unicode folding or
+// stray character slips through; spaces around the name are ignored.
+func ownerIn(list []string, owner string) bool {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return false
+	}
+	for _, r := range owner {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	for _, o := range list {
+		if strings.EqualFold(owner, o) {
+			return true
+		}
+	}
+	return false
+}
+
 // Plan is an ordered install plan. It is data: the console shows it before
 // anything runs and runs it step by step.
 type Plan struct {

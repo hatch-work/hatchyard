@@ -132,7 +132,7 @@ func TestWebhookRefuses(t *testing.T) {
 		{"wrong secret", "/hooks/builds/yard/site", "nope", "push", main, 401, ""},
 		{"other repo's secret", "/hooks/builds/yard/site", h.secretFor("yard/other"), "push", main, 401, ""},
 		{"body names another repo", "/hooks/builds/yard/other", h.secretFor("yard/other"), "push", main, 400, ""},
-		{"unwatched org", "/hooks/builds/elsewhere/site", h.secretFor("elsewhere/site"), "push", main, 404, ""},
+		{"unwatched org", "/hooks/builds/elsewhere/site", h.secretFor("elsewhere/site"), "push", main, 403, "is a personal repository"},
 		{"branch", "/hooks/builds/yard/site", good, "push", push("refs/heads/feature", testCommit), 202, "only pushes to main or master build"},
 		{"tag", "/hooks/builds/yard/site", good, "push", push("refs/tags/v1", testCommit), 202, "only pushes to main or master build"},
 		{"delete", "/hooks/builds/yard/site", good, "push", push("refs/heads/main", strings.Repeat("0", 40)), 202, "the push deleted the branch"},
