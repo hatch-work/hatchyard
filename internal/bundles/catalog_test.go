@@ -708,7 +708,7 @@ func TestCatalogConsumers(t *testing.T) {
 	}
 	for provider, want := range map[string][]string{
 		"gitea":   {"argocd", "jenkins"},
-		"argocd":  {"jenkins"},
+		"argocd":  nil, // its ci-token is the gateway's own (the change queue's releases)
 		"jenkins": nil,
 	} {
 		got, err := c.Consumers(provider)

@@ -12,15 +12,13 @@
 #                   (the registry:push grant), as a docker config at <path>
 #   scan            trivy over the pushed image (out/image-ref.txt), to out/trivy-image.json
 #   report          verdict under the policy; hatchyard/build commit status; fails when blocked
-#   pull-secret     give the application's namespace the registry pull credential (Secret hatchyard-registry)
-#   deploy          set the image on the repository's ArgoCD application and sync it (refuses a
-#                   blocked image, an application that is not this repository's, a superseded build)
+#   candidate       send the pushed, scanned image to the gateway for this commit's change;
+#                   only the change puts it live (Jenkins holds no ArgoCD token)
 #   notify          send out/summary.json to the gateway; best effort
 #   unposted-error  a build that broke before report: tell Gitea
 #
-# The ArgoCD application is never chosen by the repository: it is always
-# <org>-<repo>[-<component>] and must carry the annotation hatchyard.dev/source-repo
-# naming exactly this org/repo (set when it was created).
+# The ArgoCD application is never chosen here: the change queue puts the
+# image on <org>-<repo>[-<component>] when the change goes live.
 set -euo pipefail
 
 : "${GITEA_URL:?}"
@@ -135,7 +133,7 @@ scan() {
   fi
   if [ "${POLICY_BLOCK_ON:-none}" = none ]; then
     rm -f "$OUT/trivy-image.json"
-    echo "build: the image could not be scanned; it deploys anyway, as nothing blocks (scans.block_on: none)"
+    echo "build: the image could not be scanned; it goes on anyway, as nothing blocks (scans.block_on: none)"
     return 0
   fi
   die "the image could not be scanned"
@@ -170,158 +168,42 @@ report() {
 }
 
 
-# app_check: ArgoCD's answer about this repository's application, checked: it
-# is named <org>-<repo>[-<component>], it carries hatchyard.dev/source-repo
-# naming exactly this org/repo, it is not one of the stack's own, and it deploys
-# into a namespace a build may write to. Sets APP_NAME, APP_NS and APP_DEPLOYED.
-app_check() {
-  : "${ARGOCD_URL:?}" "${ARGOCD_TOKEN:?}" "${REPO_FULL_NAME:?}"
+# candidate: the image this build pushed and scanned goes to the gateway, for
+# the change of this commit (POST /api/changes/candidates, the changes:report
+# grant of HATCHYARD_SCANS_KEY). Nothing here deploys: the change puts the
+# image live once it is approved, pinned to this commit and the image's
+# digest. Refuses unless report produced a verdict for this very image, so a
+# skipped or failed report sends nothing; a blocking verdict is sent as
+# blocked, which fails the change.
+report_candidate() {
+  : "${HATCHYARD_CANDIDATES_URL:?}" "${HATCHYARD_SCANS_KEY:?}" "${REPO_FULL_NAME:?}" "${SHA:?}"
   check_names
-  APP_NAME=$(app_name)
-  curl -fsS -o "$OUT/app.json" -H "Authorization: Bearer $ARGOCD_TOKEN" "$ARGOCD_URL/api/v1/applications/$APP_NAME" \
-    || die "could not read application $APP_NAME from ArgoCD; create it for $REPO_FULL_NAME (annotation hatchyard.dev/source-repo: $REPO_FULL_NAME) with that name"
-  local picked
-  picked=$(pipeline check-app "$OUT/app.json" "$REPO_FULL_NAME" "$APP_NAME") || die "application $APP_NAME is not this repository's to deploy to"
-  APP_NS=${picked%%$'\t'*}
-  APP_DEPLOYED=${picked#*$'\t'}
-}
-
-# superseded: a build started by a push does not deploy over a newer commit.
-# Two checks, and SUPERSEDED says which one held:
-#  - the branch the push went to (REF) has moved on: its head is no longer this
-#    commit, so the head's own build deploys. This is what keeps two builds that
-#    run side by side (a first push and the next one a minute later) from
-#    finishing in the wrong order: neither has deployed yet when both check.
-#  - the application remembers the commit it runs (hatchyard.dev/deployed-sha);
-#    when that commit is a descendant of this one, this build is the older one.
-# A head or comparison that cannot be read does not stop the deploy.
-# Builds started by hand (AUTO not true) always deploy, so a person can roll back.
-superseded() {
-  SUPERSEDED=""
-  [ "${AUTO:-}" = true ] && [ -n "${GITEA_TOKEN:-}" ] || return 1
-  local head
-  head=$(branch_head) || head=""
-  if [[ $head =~ ^[0-9a-f]{40}$ ]] && [ "$head" != "$SHA" ]; then
-    SUPERSEDED="branch ${REF#refs/heads/} has moved on to ${head:0:8}, whose build deploys instead"
-    return 0
-  fi
-  [ -n "${APP_DEPLOYED:-}" ] && [ "$APP_DEPLOYED" != "$SHA" ] && [[ $APP_DEPLOYED =~ ^[0-9a-f]{40}$ ]] || return 1
-  local mine ahead
-  # commits of the deployed one that this one does not have, and the reverse
-  ahead=$(compare_count "$SHA" "$APP_DEPLOYED") || return 1
-  mine=$(compare_count "$APP_DEPLOYED" "$SHA") || return 1
-  [ "$ahead" -gt 0 ] && [ "$mine" -eq 0 ] || return 1
-  SUPERSEDED="application $APP_NAME already runs a newer commit (${APP_DEPLOYED:0:8})"
-}
-
-# branch_head: the commit at the head of REF's branch now, from Gitea.
-branch_head() {
-  [[ ${REF:-} == refs/heads/?* ]] || return 1
-  curl -fsS -H "Authorization: token $GITEA_TOKEN" "$GITEA_URL/api/v1/repos/$REPO_FULL_NAME/branches/${REF#refs/heads/}" 2>/dev/null \
-    | "$PY" -c 'import json,sys; print((json.load(sys.stdin).get("commit") or {}).get("id", ""))' 2>/dev/null
-}
-
-# compare_count <base> <head>: how many commits head has that base does not.
-compare_count() {
-  curl -fsS -H "Authorization: token $GITEA_TOKEN" "$GITEA_URL/api/v1/repos/$REPO_FULL_NAME/compare/$1...$2" 2>/dev/null \
-    | "$PY" -c 'import json,sys; print(int(json.load(sys.stdin).get("total_commits", -1)))' 2>/dev/null | grep -E '^[0-9]+$'
-}
-
-# deploy: ArgoCD gets the image by digest on the application's kustomize
-# source and is told to sync. Refuses unless report produced a non-blocking
-# verdict for this very image, so a skipped or failed report cannot deploy.
-deploy() {
-  local ref verdict blocking
-  [ -f "$OUT/summary.json" ] || die "deploy needs the report step first"
-  verdict=$("$PY" -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["verdict"], "yes" if s.get("blocking") else "no")' "$OUT/summary.json")
-  blocking=${verdict##* }
-  verdict=${verdict%% *}
-  # A scan that could not finish (verdict error) stops the deploy unless the
-  # policy is none: then nothing blocks.
-  if [ "$blocking" = yes ] || { [ "$verdict" = error ] && [ "${POLICY_BLOCK_ON:-none}" != none ]; }; then
-    echo "build: not deployed: the scan verdict is $verdict"
-    exit 3
-  fi
-  app_check
-  local app=$APP_NAME
-  if superseded; then
-    echo "build: not deployed: $SUPERSEDED"
-    return 0
-  fi
-  ref=$(cat "$OUT/image-ref.txt")
-  # Name and tag: drop the digest, then a :tag only when it comes after the last / (a registry host may have a :port).
-  local name=${ref%%@*}
-  [[ ${name##*/} != *:* ]] || name=${name%:*}
-  # Merge-patch the kustomize image override, keeping the application's other
-  # overrides: "<name>=<ref>" replaces only the entry for the same name. An
-  # application that is not a kustomize or plain-manifest source is refused.
-  "$PY" - "$name" "$ref" "$SHA" "$OUT/app.json" > "$OUT/argocd-patch.json" <<'PYEOF' || die "application $app cannot take an image override"
+  [ -f "$OUT/summary.json" ] || die "candidate needs the report step first"
+  "$PY" - "$OUT/summary.json" "$OUT/image-ref.txt" "$REPO_FULL_NAME" "$SHA" "${COMPONENT:-}" "${POLICY_BLOCK_ON:-none}" > "$OUT/candidate.json" <<'PYEOF' || die "the image could not be described for its change"
 import json, sys
-name, ref, sha, path = sys.argv[1:5]
-src = json.load(open(path)).get("spec", {}).get("source", {})
-if src.get("helm") or src.get("chart"):
-    raise SystemExit("a Helm source takes no kustomize image")
-images = [i for i in (src.get("kustomize") or {}).get("images", []) if i.split("=", 1)[0] != name]
-images.append(f"{name}={ref}")
-# The commit deployed; a rollback's note of the commit to restore goes
-# (hatchyard.dev/rolled-back-from), as this one is now what the spec deploys.
-patch = {"metadata": {"annotations": {"hatchyard.dev/deployed-sha": sha, "hatchyard.dev/rolled-back-from": None}}, "spec": {"source": {"kustomize": {"images": images}}}}
-print(json.dumps({"patch": json.dumps(patch), "patchType": "merge"}))
+summary, ref_file, repo, sha, component, block_on = sys.argv[1:7]
+s = json.load(open(summary))
+ref = open(ref_file).read().strip()
+name, _, digest = ref.partition("@")
+if not digest.startswith("sha256:"):
+    raise SystemExit("the image has no digest")
+last = name.rsplit("/", 1)[-1]
+if ":" in last:
+    name = name[: -(len(last) - last.index(":"))]
+scan = "passed"
+if s.get("blocking"):
+    scan = "blocked"
+elif s.get("verdict") == "error" and block_on != "none":
+    scan = "error"
+print(json.dumps({"repo": repo, "commit": sha, "candidates": [{"component": component, "image": name, "digest": digest, "scan": scan}]}))
 PYEOF
-  curl -fsS -o /dev/null -X PATCH -H "Authorization: Bearer $ARGOCD_TOKEN" -H 'Content-Type: application/json' \
-    --data-binary @"$OUT/argocd-patch.json" "$ARGOCD_URL/api/v1/applications/$app" || die "ArgoCD did not accept the image for application $app"
-  # Applications with automated sync often start on the patch itself; ArgoCD
-  # then answers the explicit sync with 400 "another operation is already in
-  # progress", which is the outcome wanted, not a failure.
   local code
-  code=$(curl -sS -o "$OUT/argocd-sync.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $ARGOCD_TOKEN" -H 'Content-Type: application/json'     --data '{"prune":false}' "$ARGOCD_URL/api/v1/applications/$app/sync" || echo 000)
+  code=$(curl -sS --max-time 30 -o "$OUT/candidate-answer.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $HATCHYARD_SCANS_KEY" \
+    -H 'Content-Type: application/json' --data-binary @"$OUT/candidate.json" "$HATCHYARD_CANDIDATES_URL" || echo 000)
   case "$code" in
-    2*) echo "build: application $app is being updated to the new image" ;;
-    400) grep -q "already in progress" "$OUT/argocd-sync.json" || die "ArgoCD did not start the sync of application $app (status 400)"
-         echo "build: application $app is already syncing to the new image" ;;
-    *) die "ArgoCD did not start the sync of application $app (status $code)" ;;
+    2*) echo "build: built and scanned; it goes live when its change does" ;;
+    *) die "the gateway did not take the image for its change (status $code)" ;;
   esac
-}
-
-# pull-secret: the namespace of this repository's application (read from
-# ArgoCD, after the application is checked to be this repository's) gets the
-# registry pull credential as the Secret hatchyard-registry, and its default
-# service account pulls with it. Nothing else is written, and nowhere else. The
-# credential can only get pull tokens. On a k3s node the mirror pulls anyway;
-# the Secret is for runtimes that pull by the registry's name.
-pull_secret() {
-  : "${REGISTRY:?}" "${REGISTRY_PULL_USER:?}" "${REGISTRY_PULL_TOKEN:?}"
-  app_check
-  local sa=${K8S_SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount} api=${K8S_API:-https://kubernetes.default.svc}
-  local ns=$APP_NS token code i
-  token=$(cat "$sa/token")
-  local ca=()
-  [ -f "$sa/ca.crt" ] && ca=(--cacert "$sa/ca.crt")
-  kube() { # method path body-file content-type -> status code
-    curl -sS -o "$OUT/kube-answer.json" -w '%{http_code}' "${ca[@]}" -X "$1" -H "Authorization: Bearer $token"       -H "Content-Type: $4" --data-binary @"$3" "$api$2" || echo 000
-  }
-  "$PY" -c 'import json,sys; print(json.dumps({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": sys.argv[1]}}))' "$ns" > "$OUT/namespace.json"
-  code=$(kube POST /api/v1/namespaces "$OUT/namespace.json" application/json)
-  case "$code" in 200|201|409) ;; *) die "could not create the namespace $ns (status $code)" ;; esac
-  "$PY" - "$ns" "$REGISTRY" "$REGISTRY_PULL_USER" "$REGISTRY_PULL_TOKEN" > "$OUT/pull-secret.json" <<'PYEOF'
-import base64, json, sys
-ns, registry, user, token = sys.argv[1:5]
-config = json.dumps({"auths": {registry: {"auth": base64.b64encode(f"{user}:{token}".encode()).decode()}}})
-print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "hatchyard-registry", "namespace": ns},
-                  "type": "kubernetes.io/dockerconfigjson", "data": {".dockerconfigjson": base64.b64encode(config.encode()).decode()}}))
-PYEOF
-  code=$(kube PATCH "/api/v1/namespaces/$ns/secrets/hatchyard-registry?fieldManager=hatchyard-build&force=true" "$OUT/pull-secret.json" application/apply-patch+yaml)
-  rm -f "$OUT/pull-secret.json"
-  case "$code" in 200|201) ;; *) die "could not write the registry credential into $ns (status $code)" ;; esac
-  # The default service account appears a moment after its namespace.
-  "$PY" -c 'import json; print(json.dumps({"imagePullSecrets": [{"name": "hatchyard-registry"}]}))' > "$OUT/sa-patch.json"
-  for i in 1 2 3 4 5 6 7 8 9 10; do
-    code=$(kube PATCH "/api/v1/namespaces/$ns/serviceaccounts/default" "$OUT/sa-patch.json" application/strategic-merge-patch+json)
-    [ "$code" = 200 ] && break
-    sleep 2
-  done
-  [ "$code" = 200 ] || die "could not point the default service account of $ns at the credential (status $code)"
-  echo "build: namespace $ns can pull from $REGISTRY"
 }
 
 notify() {
@@ -342,8 +224,7 @@ for step in "$@"; do
     registry-token) shift; registry_token "${1:?actions}" "${2:?path}"; break ;;
     scan) scan ;;
     report) report ;;
-    pull-secret) pull_secret ;;
-    deploy) deploy ;;
+    candidate) report_candidate ;;
     notify) notify ;;
     pending) status pending "Hatchyard is building this version" ;;
     unposted-error) unposted_error ;;

@@ -27,7 +27,7 @@ setup:
   job: setup.yaml
   outputs: [api-token, ci-token]
 
-shares: [ci-token]
+# ci-token is the gateway's own (the change queue's releases); no other building block gets it.
 
 health:
   http: https://{{ .Host }}/healthz

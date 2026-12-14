@@ -62,16 +62,14 @@ controller:
       value: https://yard.{{ .Domain }}/api/scans
     - name: HATCHYARD_REGISTRY_TOKEN_URL
       value: https://yard.{{ .Domain }}/api/registry/build-tokens
+    - name: HATCHYARD_CANDIDATES_URL
+      value: https://yard.{{ .Domain }}/api/changes/candidates
     - name: HATCHYARD_SCANS_KEY
       valueFrom: { secretKeyRef: { name: jenkins-env, key: scans-key } }
     - name: POLICY_BLOCK_ON
       value: {{ .Policy "scans.block_on" | quote }}
     - name: AUDIT_SKIP_ORGS
       value: {{ .Set "skip_orgs" "" | quote }}
-    - name: ARGOCD_URL
-      value: https://argocd.{{ .Domain }}
-    - name: ARGOCD_TOKEN
-      valueFrom: { secretKeyRef: { name: jenkins-env, key: argocd-token } }
     - name: KUBERNETES_NAMESPACE
       value: jenkins
     {{- if $signin.On }}

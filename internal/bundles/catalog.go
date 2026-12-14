@@ -14,6 +14,7 @@ import (
 	"text/template"
 	"text/template/parse"
 
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/listing"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"gopkg.in/yaml.v3"
@@ -478,7 +479,8 @@ func (c *Catalog) Index() []byte {
 }
 
 // checkGrants checks every grant of the bundle's grants secrets. A grant is
-// scans:report, or <b>:<scope> where b is a bundle this one requires and
+// scans:report, changes:report (a pipeline that builds outside the gateway
+// hands its images to the change queue), or <b>:<scope> where b is a bundle this one requires and
 // scope is one of b's scopes. A bundle's own scopes cannot be granted: they
 // are registered only after its secrets are made.
 func (c *Catalog) checkGrants(n, manifestFile string, root *yaml.Node) Violations {
@@ -489,7 +491,7 @@ func (c *Catalog) checkGrants(n, manifestFile string, root *yaml.Node) Violation
 			reason := ""
 			b, scope, _ := strings.Cut(g, ":")
 			switch {
-			case g == "scans:report":
+			case g == "scans:report" || g == model.ChangesReportGrant:
 				continue
 			case b == "scans":
 				reason = "the only scans grant a bundle may hold is scans:report"

@@ -95,26 +95,15 @@ pipeline {
                 }
             }
         }
+        // Report, then hand the image to its change, blocked or not: a
+        // blocked image fails its change, so the change never waits for a
+        // build that stopped here. Nothing here deploys: the change does,
+        // once approved (Jenkins holds no ArgoCD token).
         stage('Report') {
             steps {
-                withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
-                    sh 'bash "$BUILD/build.sh" report'
-                }
-            }
-        }
-        stage('Pull secret') {
-            steps {
-                withCredentials([string(credentialsId: 'argocd', variable: 'ARGOCD_TOKEN'),
-                                 usernamePassword(credentialsId: 'registry-pull', usernameVariable: 'REGISTRY_PULL_USER', passwordVariable: 'REGISTRY_PULL_TOKEN')]) {
-                    sh 'bash "$BUILD/build.sh" pull-secret'
-                }
-            }
-        }
-        stage('Deploy') {
-            steps {
-                withCredentials([string(credentialsId: 'argocd', variable: 'ARGOCD_TOKEN'),
-                                 usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN')]) {
-                    sh 'bash "$BUILD/build.sh" deploy'
+                withCredentials([usernamePassword(credentialsId: 'gitea', usernameVariable: 'GITEA_USER', passwordVariable: 'GITEA_TOKEN'),
+                                 string(credentialsId: 'hatchyard-scans', variable: 'HATCHYARD_SCANS_KEY')]) {
+                    sh 'rc=0; bash "$BUILD/build.sh" report || rc=$?; bash "$BUILD/build.sh" candidate; exit $rc'
                 }
             }
         }

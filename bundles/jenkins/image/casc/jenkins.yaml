@@ -9,7 +9,6 @@
 #   POLICY_BLOCK_ON                               none (default) | critical | high, from the install's policy
 #   AUDIT_SKIP_ORGS                               organisations this install does not audit
 #   AUTO_BUILD_BRANCHES                           branches whose pushes build and deploy after a passing audit (default main,master; set as a container env var)
-#   ARGOCD_URL / ARGOCD_TOKEN                     where the build pipeline hands an image to ArgoCD
 #   REGISTRY                                      the in-cluster registry the build pushes to
 #   HATCHYARD_REGISTRY_TOKEN_URL                  where the build gets its token for its own image (the registry:push grant)
 #   KUBERNETES_NAMESPACE                          where the build agents run
@@ -63,13 +62,8 @@ credentials:
           - string:
               scope: GLOBAL
               id: "hatchyard-scans"
-              description: "The gateway key with the scans:report and registry:push grants: posts scan results, gets a build token for the build's own image"
+              description: "The gateway key with the scans:report, registry:push and changes:report grants: posts scan results, gets a build token for the build's own image, hands the image to its change"
               secret: "${HATCHYARD_SCANS_KEY:-}"
-          - string:
-              scope: GLOBAL
-              id: "argocd"
-              description: "The ArgoCD account token the build pipeline uses to set an image and sync"
-              secret: "${ARGOCD_TOKEN:-}"
           - usernamePassword:
               scope: GLOBAL
               id: "registry-pull"
