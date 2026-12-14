@@ -72,12 +72,29 @@ func TestKeyOwnerBackfill(t *testing.T) {
 	if n := strings.Count(f.e.log.String(), "a key has no owner and the console did not make it"); n != 1 {
 		t.Fatalf("logged %d times", n)
 	}
+	// The audit was read once in full; a later sweep reads only newer
+	// rows, and still finds a maker written since.
+	f.e.srv.keyMakersMemo.mu.Lock()
+	read := f.e.srv.keyMakersMemo.byIn[f.adminIn]
+	f.e.srv.keyMakersMemo.mu.Unlock()
+	if read.upTo == 0 || len(read.makers) < 600 {
+		t.Fatalf("memo upTo %d, %d makers", read.upTo, len(read.makers))
+	}
+	if got, _, err := f.e.store.keyMakers(settingsTeam(t, f), installOf(t, f), read.upTo); err != nil || len(got) != 0 {
+		t.Fatalf("nothing new: %v %v", got, err)
+	}
 	page := html.UnescapeString(f.admin.do("GET", "/installs/"+f.adminIn+"/keys", nil).Body.String())
 	if cell := between(page, `data-key-changes="box-made"`, `</td>`); !strings.Contains(cell, changeOwnerUnknown) {
 		t.Errorf("box-made: %s", cell)
 	}
 	if cell := between(page, `data-key-changes="left-laptop"`, `</td>`); !strings.Contains(cell, changeOwnerGone) {
 		t.Errorf("left-laptop: %s", cell)
+	}
+	// A maker written after the full read is found by the next sweep.
+	f.e.srv.audit(f.adminID, "key_created", "install "+f.adminIn+" key box-made")
+	f.e.srv.syncChangePolicies(context.Background())
+	if ps := f.g.keyPatches(); len(ps) != 3 || ps[2].Name != "box-made" || *ps[2].Patch.Owner != subjectOf(f.adminID) {
+		t.Fatalf("patches %+v", ps)
 	}
 }
 
@@ -105,6 +122,14 @@ func TestKeyOwnerSet(t *testing.T) {
 	ps := f.g.keyPatches()
 	if len(ps) != 1 || ps[0].Patch.Owner == nil || *ps[0].Patch.Owner != subjectOf(f.devID) {
 		t.Fatalf("patches %+v", ps)
+	}
+	var detail string
+	f.e.store.db.QueryRow(`SELECT detail FROM audit WHERE action = 'key_changes_set'`).Scan(&detail)
+	if !strings.HasSuffix(detail, " owner "+subjectOf(f.devID)) {
+		t.Fatalf("audit %q", detail)
+	}
+	if n := f.auditCount("key_changes_set", detail); n != 1 {
+		t.Fatalf("%d audit rows with the owner", n)
 	}
 }
 

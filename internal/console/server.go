@@ -495,6 +495,8 @@ type Server struct {
 	// ownerUnknown are the keys logged once as having no known owner
 	// (changequeue_keys.go), by "<install row> <key name>".
 	ownerUnknown teamSettingsUnoffered
+	// keyMakersMemo is what the key owner backfill read of the audit.
+	keyMakersMemo keyMakersMemo
 	// checkins is the servers' check-ins and console links (checkin.go).
 	checkins checkinState
 	// sshCA is the console's SSH certificate key and its limits

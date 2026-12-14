@@ -20,6 +20,9 @@ func TestChangeLinesOnAppAndOverview(t *testing.T) {
 		RequestedBy: model.ChangeActor{Member: "424242"}, ApproverSet: model.ChangeApproversAny})
 	f.g.addChange(model.Change{Number: 2, Kind: model.ChangeKindInstall, State: model.ChangeScheduled, AppName: "stats", Summary: "y",
 		GoesLiveAt: at, RequestedBy: model.ChangeActor{Member: "424242"}, ApproverSet: model.ChangeApproversAny})
+	// Listed first (newest), with no time yet: it must not hide the next.
+	f.g.addChange(model.Change{Number: 4, Kind: model.ChangeKindCode, State: model.ChangeScheduled, AppName: "shop", Summary: "w",
+		RequestedBy: model.ChangeActor{Member: "424242"}, ApproverSet: model.ChangeApproversAny})
 	f.g.addChange(model.Change{Number: 3, Kind: model.ChangeKindCode, State: model.ChangeLive, AppName: "blog", Summary: "z",
 		RequestedBy: model.ChangeActor{Member: "424242"}, ApproverSet: model.ChangeApproversAny})
 
@@ -33,7 +36,7 @@ func TestChangeLinesOnAppAndOverview(t *testing.T) {
 	}
 	over := f.dev.do("GET", "/installs/"+f.devIn, nil).Body.String()
 	line := between(over, "data-open-changes", "</p>")
-	for _, want := range []string{"1 change waits for approval", "1 approved change goes live, the next Mon 4 Jan 09:00", `href="/installs/` + f.devIn + `/changes"`} {
+	for _, want := range []string{"1 change waits for approval", "2 approved changes go live, the next Mon 4 Jan 09:00", `href="/installs/` + f.devIn + `/changes"`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("the rail line lacks %q: %s", want, line)
 		}

@@ -41,7 +41,9 @@ func (s *Server) railChangesLine(in *Install, open []model.Change) *changesLine 
 		case model.ChangeWaitingApproval:
 			waiting++
 		case model.ChangeScheduled:
-			if scheduled == 0 || (!ch.GoesLiveAt.IsZero() && ch.GoesLiveAt.Before(next.GoesLiveAt)) {
+			// The next is the earliest one with a time; one without a
+			// time (none known yet) never hides a dated one.
+			if !ch.GoesLiveAt.IsZero() && (next.GoesLiveAt.IsZero() || ch.GoesLiveAt.Before(next.GoesLiveAt)) {
 				next = ch
 			}
 			scheduled++

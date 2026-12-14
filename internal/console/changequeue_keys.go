@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
@@ -139,29 +140,30 @@ const keyMakersPage = 500
 // keyMakers maps each key name made through the console for workspace in
 // (any of the team's rows for the same server) to the account that made
 // it, the newest maker of a name first. It reads every key_created row of
-// those workspaces, whoever made it: a member who left the team made it
-// all the same, and their key then asks for approval (they are not in the
-// policy). It pages through the audit, so no row is too old.
-func (s *Store) keyMakers(teamID int64, in *Install) (map[string]int64, error) {
+// those workspaces after audit row id after, whoever made it: a member who
+// left the team made it all the same, and their key then asks for
+// approval (they are not in the policy). It pages through the audit, so no
+// row is too old. upTo is the newest row read (after when none).
+func (s *Store) keyMakers(teamID int64, in *Install, after int64) (out map[string]int64, upTo int64, err error) {
 	rows := []string{in.ID}
 	ins, err := s.ListInstalls(teamID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	for _, o := range ins {
 		if o.ID != in.ID && o.InstallID != "" && o.InstallID == in.InstallID {
 			rows = append(rows, o.ID)
 		}
 	}
-	out := map[string]int64{}
+	out, upTo = map[string]int64{}, after
 	for _, row := range rows {
 		prefix := "install " + row + " key "
 		before := int64(1) << 62
 		for {
-			rs, err := s.db.Query(`SELECT id, account_id, detail FROM audit WHERE action = 'key_created' AND substr(detail, 1, ?) = ? AND id < ?
-				ORDER BY id DESC LIMIT ?`, len(prefix), prefix, before, keyMakersPage)
+			rs, err := s.db.Query(`SELECT id, account_id, detail FROM audit WHERE action = 'key_created' AND substr(detail, 1, ?) = ? AND id < ? AND id > ?
+				ORDER BY id DESC LIMIT ?`, len(prefix), prefix, before, after, keyMakersPage)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			n := 0
 			for rs.Next() {
@@ -171,9 +173,9 @@ func (s *Store) keyMakers(teamID int64, in *Install) (map[string]int64, error) {
 				)
 				if err := rs.Scan(&id, &acct, &detail); err != nil {
 					rs.Close()
-					return nil, err
+					return nil, 0, err
 				}
-				n, before = n+1, id
+				n, before, upTo = n+1, id, max(upTo, id)
 				if name := detail[len(prefix):]; name != "" {
 					if _, seen := out[name]; !seen {
 						out[name] = acct
@@ -181,17 +183,53 @@ func (s *Store) keyMakers(teamID int64, in *Install) (map[string]int64, error) {
 				}
 			}
 			if err := rs.Close(); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			if err := rs.Err(); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			if n < keyMakersPage {
 				break
 			}
 		}
 	}
-	return out, nil
+	return out, upTo, nil
+}
+
+// keyMakersMemo keeps what keyMakers read per workspace row, so a sweep
+// reads only the audit rows written since the last one: a key with no row
+// (made on the server) costs one full read, not one every sweep.
+type keyMakersMemo struct {
+	mu   sync.Mutex
+	byIn map[string]keyMakersRead
+}
+
+type keyMakersRead struct {
+	makers map[string]int64
+	upTo   int64
+}
+
+// keyMakersOf is keyMakers for in, reading only the rows since the last
+// call for in; a newer maker of a name replaces an older one.
+func (s *Server) keyMakersOf(in *Install) (map[string]int64, error) {
+	m := &s.keyMakersMemo
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	had := m.byIn[in.ID]
+	got, upTo, err := s.store.keyMakers(in.TeamID, in, had.upTo)
+	if err != nil {
+		return nil, err
+	}
+	if had.makers == nil {
+		had.makers = map[string]int64{}
+	}
+	maps.Copy(had.makers, got)
+	had.upTo = upTo
+	if m.byIn == nil {
+		m.byIn = map[string]keyMakersRead{}
+	}
+	m.byIn[in.ID] = had
+	return maps.Clone(had.makers), nil
 }
 
 // backfillKeyOwners gives every live client key of in that has no owner
@@ -219,7 +257,7 @@ func (s *Server) backfillKeyOwners(ctx context.Context, in *Install) {
 			continue
 		}
 		if makers == nil {
-			if makers, err = s.store.keyMakers(in.TeamID, in); err != nil {
+			if makers, err = s.keyMakersOf(in); err != nil {
 				s.log.ErrorContext(ctx, "the key makers could not be read from the audit", "install", in.ID, "err", err)
 				return
 			}
@@ -339,6 +377,11 @@ func (s *Server) keyChangeSubmit(w http.ResponseWriter, r *http.Request, in *Ins
 		}
 		return
 	}
-	s.audit(st.account.ID, "key_changes_set", "install "+in.ID+" key "+name+" mode "+mode+" approvers "+set+" may_approve "+onOff(may)+" apps "+strconv.Itoa(len(chosen)))
+	detail := "install " + in.ID + " key " + name + " mode " + mode + " approvers " + set + " may_approve " + onOff(may) + " apps " + strconv.Itoa(len(chosen))
+	if p.Owner != nil {
+		// Who acts for the key: its changes count as theirs.
+		detail += " owner " + *p.Owner
+	}
+	s.audit(st.account.ID, "key_changes_set", detail)
 	s.renderKeys(w, r, in, http.StatusOK, "", "Saved. "+name+" "+strings.ToLower(changeModeWords[mode][:1])+changeModeWords[mode][1:]+".", "", nil)
 }
