@@ -92,7 +92,7 @@ func newNetHarness(t *testing.T) *netHarness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	h.g, err = New(s, Options{Now: func() time.Time { h.nowMu.Lock(); defer h.nowMu.Unlock(); return h.now }})
+	h.g, err = New(s, Options{Domain: "team-a.example.test", Now: func() time.Time { h.nowMu.Lock(); defer h.nowMu.Unlock(); return h.now }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestAddConnectorAndJoin(t *testing.T) {
 	}
 	var ans JoinAnswer
 	_ = json.Unmarshal([]byte(raw), &ans)
-	if ans.ServerPublicKey != h.server.Public().String() || ans.Address != "100.96.5.1" || ans.Endpoint != "connect.team-a.example.test" {
+	if ans.ServerPublicKey != h.server.Public().String() || ans.Address != "100.96.5.1" || ans.Endpoint != "connect.team-a.example.test" || ans.Names != ".team-a.example.test" {
 		t.Fatalf("answer %+v", ans)
 	}
 	if code, raw := h.join(t, map[string]any{"code": j.JoinCode, "public_key": newPub(t)}); code != http.StatusGone || !strings.Contains(raw, "already used") {
@@ -660,5 +660,15 @@ func TestTunnelModeRefusals(t *testing.T) {
 	_, err = h.g.planAllow(context.Background(), "op", app.ID, AllowTunnel, nil)
 	if err == nil || !strings.Contains(err.Error(), "Docker") {
 		t.Fatalf("docker: %v", err)
+	}
+}
+
+// Without a domain for its apps there are no names to give a connector.
+func TestJoinNeedsTheAppDomain(t *testing.T) {
+	h := newNetHarness(t)
+	j := h.addConnector(t, "Front office")
+	h.g.opts.Domain = ""
+	if code, raw := h.join(t, map[string]any{"code": j.JoinCode, "public_key": newPub(t)}); code != http.StatusServiceUnavailable {
+		t.Fatalf("%d %s", code, raw)
 	}
 }

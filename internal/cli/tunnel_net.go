@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,35 +29,72 @@ var tunnelSignalContext = func() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
-// connectorConfig reads the connector's settings from the environment. With
-// createKey, a missing key file is made.
-func connectorConfig(getenv func(string) string, createKey bool) (connector.Config, error) {
+// connectorConfig reads the connector's settings: from its saved join in
+// its data directory (HATCHYARD_DATA, default /data) when there is one;
+// else it joins with HATCHYARD_JOIN at HATCHYARD_ENDPOINT, saves the
+// answer there and uses it; else from the manual variables
+// (HATCHYARD_SERVER_KEY, HATCHYARD_ADDR, HATCHYARD_KEY_FILE), for tests and
+// hand setups.
+//
+// Once a join is saved it wins: HATCHYARD_JOIN, HATCHYARD_SERVER_KEY,
+// HATCHYARD_ADDR and HATCHYARD_ENDPOINT are ignored. HATCHYARD_ALLOW_NAMES
+// only adds names to the team's; HATCHYARD_ALLOW and HATCHYARD_TRANSPORT
+// apply in every case. The key is HATCHYARD_KEY_FILE when set, else
+// <data>/key. With createKey a missing key file is made (joining always
+// may). joinHTTP nil means a plain HTTPS client.
+func connectorConfig(ctx context.Context, getenv func(string) string, createKey bool, joinHTTP *http.Client) (connector.Config, error) {
 	var cfg connector.Config
-	serverKey := strings.TrimSpace(getenv("HATCHYARD_SERVER_KEY"))
-	if serverKey == "" {
-		return cfg, errors.New("HATCHYARD_SERVER_KEY is not set: it is the server key shown when this connector joined")
+	dataDir := strings.TrimSpace(getenv("HATCHYARD_DATA"))
+	if dataDir == "" {
+		dataDir = connector.DefaultDataDir
 	}
-	pub, err := tunnel.ParsePublicKey(serverKey)
-	if err != nil {
-		return cfg, fmt.Errorf("HATCHYARD_SERVER_KEY is not a server key: %w", err)
-	}
-	cfg.ServerKey = pub
-	cfg.Endpoint = strings.TrimSpace(getenv("HATCHYARD_ENDPOINT"))
-
 	keyFile := strings.TrimSpace(getenv("HATCHYARD_KEY_FILE"))
 	if keyFile == "" {
-		return cfg, errors.New("HATCHYARD_KEY_FILE is not set: it is where this connector keeps its own key, on a volume that survives restarts")
+		keyFile = filepath.Join(dataDir, connector.KeyFileName)
 	}
-	if cfg.PrivateKey, err = tunnel.LoadKey(keyFile, createKey); err != nil {
+	st, joined, err := connector.LoadState(dataDir)
+	if err != nil {
 		return cfg, err
 	}
-
-	addr := strings.TrimSpace(getenv("HATCHYARD_ADDR"))
-	if addr == "" {
-		return cfg, errors.New("HATCHYARD_ADDR is not set: it is this connector's private address, shown when it joined")
+	if code := strings.TrimSpace(getenv("HATCHYARD_JOIN")); !joined && code != "" {
+		endpoint := strings.TrimSpace(getenv("HATCHYARD_ENDPOINT"))
+		if endpoint == "" {
+			return cfg, errors.New("HATCHYARD_ENDPOINT is not set: it is the server's name, in the command Hatchyard showed for this connector")
+		}
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			return cfg, fmt.Errorf("the connector's data directory %s could not be made: %w", dataDir, err)
+		}
+		key, err := tunnel.LoadKey(keyFile, true)
+		if err != nil {
+			return cfg, err
+		}
+		st, err = connector.Join(ctx, joinHTTP, endpoint, connector.JoinRequest{
+			Code: code, PublicKey: key.Public().String(), Version: Version,
+			LANAddress: connector.LANAddress(getenv("HATCHYARD_LAN_ADDR")),
+		})
+		if err != nil {
+			return cfg, err
+		}
+		if err := connector.SaveState(dataDir, st); err != nil {
+			return cfg, err
+		}
+		joined = true
 	}
-	if cfg.Addr, err = netip.ParseAddr(addr); err != nil {
-		return cfg, fmt.Errorf("HATCHYARD_ADDR %q is not an address", addr)
+	switch {
+	case joined:
+		cfg.ServerKey, _ = tunnel.ParsePublicKey(st.ServerPublicKey)
+		cfg.Addr, _ = netip.ParseAddr(st.Address)
+		cfg.Endpoint = st.Endpoint
+		cfg.AllowSuffixes = []string{st.Names}
+		if cfg.PrivateKey, err = tunnel.LoadKey(keyFile, false); err != nil {
+			return cfg, fmt.Errorf("%w; the key this connector joined with is gone, so make a new connector in Hatchyard, run its new command, and remove the old connector", err)
+		}
+	case strings.TrimSpace(getenv("HATCHYARD_SERVER_KEY")) == "":
+		return cfg, fmt.Errorf(connector.NotJoinedWords+" (For a setup by hand, set HATCHYARD_SERVER_KEY, HATCHYARD_ADDR and HATCHYARD_KEY_FILE instead.)", dataDir)
+	default:
+		if err := manualConnectorConfig(getenv, createKey, &cfg); err != nil {
+			return cfg, err
+		}
 	}
 	for _, n := range strings.Split(getenv("HATCHYARD_ALLOW_NAMES"), ",") {
 		if n = strings.TrimSpace(n); n != "" {
@@ -75,8 +113,33 @@ func connectorConfig(getenv func(string) string, createKey bool) (connector.Conf
 	return cfg, nil
 }
 
-// runConnector runs the connector until it is stopped. Joining, which
-// writes the key file and gives the other settings, is a separate step.
+// manualConnectorConfig reads the hand-set variables.
+func manualConnectorConfig(getenv func(string) string, createKey bool, cfg *connector.Config) error {
+	pub, err := tunnel.ParsePublicKey(strings.TrimSpace(getenv("HATCHYARD_SERVER_KEY")))
+	if err != nil {
+		return fmt.Errorf("HATCHYARD_SERVER_KEY is not a server key: %w", err)
+	}
+	cfg.ServerKey = pub
+	cfg.Endpoint = strings.TrimSpace(getenv("HATCHYARD_ENDPOINT"))
+	keyFile := strings.TrimSpace(getenv("HATCHYARD_KEY_FILE"))
+	if keyFile == "" {
+		return errors.New("HATCHYARD_KEY_FILE is not set: it is where this connector keeps its own key, on a volume that survives restarts")
+	}
+	if cfg.PrivateKey, err = tunnel.LoadKey(keyFile, createKey); err != nil {
+		return err
+	}
+	addr := strings.TrimSpace(getenv("HATCHYARD_ADDR"))
+	if addr == "" {
+		return errors.New("HATCHYARD_ADDR is not set: it is this connector's private address, shown when it joined")
+	}
+	if cfg.Addr, err = netip.ParseAddr(addr); err != nil {
+		return fmt.Errorf("HATCHYARD_ADDR %q is not an address", addr)
+	}
+	return nil
+}
+
+// runConnector runs the connector until it is stopped, joining first when
+// it has a code and no saved join (connectorConfig).
 func runConnector(args []string, io IO) int {
 	fs := newFlagSet("connector", io)
 	httpsListen := fs.String("https-listen", ":443", "where office browsers reach private apps")
@@ -85,7 +148,9 @@ func runConnector(args []string, io IO) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	cfg, err := connectorConfig(os.Getenv, *createKey)
+	ctx, stop := tunnelSignalContext()
+	defer stop()
+	cfg, err := connectorConfig(ctx, os.Getenv, *createKey, nil)
 	if err != nil {
 		return fail(io, err)
 	}
@@ -95,9 +160,7 @@ func runConnector(args []string, io IO) int {
 	if err != nil {
 		return fail(io, err)
 	}
-	ctx, stop := tunnelSignalContext()
-	defer stop()
-	cfg.Logger.Info("connector started", "public_key", cfg.PrivateKey.Public().String(), "office_https", c.HTTPSAddr().String(), "names", strings.Join(cfg.AllowNames, ","), "office_systems", strings.Join(c.AllowedTargets(), ","), "transport", string(cfg.Mode))
+	cfg.Logger.Info("connector started", "public_key", cfg.PrivateKey.Public().String(), "office_https", c.HTTPSAddr().String(), "names", strings.Join(append(append([]string{}, cfg.AllowSuffixes...), cfg.AllowNames...), ","), "office_systems", strings.Join(c.AllowedTargets(), ","), "transport", string(cfg.Mode))
 	if err := c.Run(ctx); err != nil {
 		return fail(io, err)
 	}

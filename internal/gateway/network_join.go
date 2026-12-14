@@ -54,6 +54,10 @@ type JoinAnswer struct {
 	ServerPublicKey string `json:"server_public_key"`
 	Address         string `json:"address"`
 	Endpoint        string `json:"endpoint"`
+	// Names is the suffix of the team's app names (".<slug>.<domain>",
+	// from the gateway's own domain): the connector forwards visitors
+	// asking for names under it, and refuses the rest.
+	Names string `json:"names"`
 }
 
 var versionRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
@@ -128,6 +132,11 @@ func (g *Gateway) serveJoin(w http.ResponseWriter, r *http.Request) {
 		writeQueueError(w, err)
 		return
 	}
+	names, ok := g.appNameSuffix()
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "the private network isn't ready on this server yet: it has no domain for its apps")
+		return
+	}
 	p, err := g.store.JoinConnector(store.JoinInput{
 		CodeHash:   joinCodeHash(strings.TrimSpace(in.Code)),
 		PublicKey:  key.String(),
@@ -160,7 +169,7 @@ func (g *Gateway) serveJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.audit(r.Context(), "", "network.join", `{"connector":"`+p.ID+`"}`, StatusOK, "")
-	writeJSON(w, http.StatusOK, JoinAnswer{ServerPublicKey: serverKey.String(), Address: p.Address, Endpoint: info.Endpoint})
+	writeJSON(w, http.StatusOK, JoinAnswer{ServerPublicKey: serverKey.String(), Address: p.Address, Endpoint: info.Endpoint, Names: names})
 }
 
 const joinUnknownText = "this join code is not one this server gave. Check you copied the whole line, or get a new code in the console (Private network, Add connector)"
@@ -169,4 +178,14 @@ const joinUnknownText = "this join code is not one this server gave. Check you c
 // (recordAnon), with why: never the code or the key.
 func (g *Gateway) joinRefused(r *http.Request, why string) {
 	g.recordAnon(r, StatusRefused, "network join refused: "+why)
+}
+
+// appNameSuffix is "." + the domain the team's app names are under
+// (Options.Domain: every app host ends with it, apphosts.go).
+func (g *Gateway) appNameSuffix() (string, bool) {
+	d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(g.opts.Domain), "."))
+	if d == "" || !endpointRe.MatchString(d) {
+		return "", false
+	}
+	return "." + d, true
 }

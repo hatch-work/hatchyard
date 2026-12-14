@@ -115,6 +115,9 @@ type Config struct {
 	Addr       netip.Addr        // this connector's address on the private network
 	Mode       Mode
 	AllowNames []string // the app names it forwards; everything else is refused
+	// AllowSuffixes are name suffixes (".team.example.com", from the join)
+	// whose names it forwards too.
+	AllowSuffixes []string
 
 	// Allow lists the office systems (host:port) the server may reach
 	// through this connector (HATCHYARD_ALLOW). Nothing else is reachable.
@@ -209,8 +212,8 @@ func New(cfg Config) (*Connector, error) {
 		d := &net.Dialer{Timeout: tunnel.OfficeDialTimeout}
 		cfg.dialTarget = d.DialContext
 	}
-	names := newNameSet(cfg.AllowNames)
-	if len(names) == 0 {
+	names := newNameSet(cfg.AllowNames, cfg.AllowSuffixes)
+	if names.empty() {
 		return nil, errors.New("no app names are allowed (HATCHYARD_ALLOW_NAMES), so the connector would refuse every visitor")
 	}
 	if cfg.Mode == "" {

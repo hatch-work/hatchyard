@@ -52,22 +52,44 @@ func (readOnly) SetDeadline(time.Time) error        { return nil }
 func (readOnly) SetReadDeadline(time.Time) error    { return nil }
 func (readOnly) SetWriteDeadline(t time.Time) error { return nil }
 
-// nameSet is the list of names the connector forwards.
-type nameSet map[string]bool
+// nameSet is the list of names the connector forwards: exact names, and
+// suffixes (".team.example.com") whose names under them it forwards.
+type nameSet struct {
+	exact    map[string]bool
+	suffixes []string
+}
 
-func newNameSet(names []string) nameSet {
-	s := nameSet{}
+func newNameSet(names, suffixes []string) nameSet {
+	s := nameSet{exact: map[string]bool{}}
 	for _, n := range names {
 		if n = normalName(n); n != "" {
-			s[n] = true
+			s.exact[n] = true
+		}
+	}
+	for _, x := range suffixes {
+		if x = normalName(x); len(x) > 1 && strings.HasPrefix(x, ".") {
+			s.suffixes = append(s.suffixes, x)
 		}
 	}
 	return s
 }
 
+func (s nameSet) empty() bool { return len(s.exact) == 0 && len(s.suffixes) == 0 }
+
 func (s nameSet) allows(name string) bool {
 	n := normalName(name)
-	return n != "" && s[n]
+	if n == "" {
+		return false
+	}
+	if s.exact[n] {
+		return true
+	}
+	for _, x := range s.suffixes {
+		if len(n) > len(x) && strings.HasSuffix(n, x) && !strings.HasPrefix(n, ".") {
+			return true
+		}
+	}
+	return false
 }
 
 func normalName(n string) string {

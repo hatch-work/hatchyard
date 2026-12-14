@@ -129,7 +129,7 @@ func TestPortTakenSaysSo(t *testing.T) {
 }
 
 func TestNameSet(t *testing.T) {
-	s := newNameSet([]string{"App.Example.com.", " other.example.com "})
+	s := newNameSet([]string{"App.Example.com.", " other.example.com "}, nil)
 	for _, ok := range []string{"app.example.com", "APP.EXAMPLE.COM", "other.example.com."} {
 		if !s.allows(ok) {
 			t.Errorf("%q refused", ok)
@@ -139,5 +139,24 @@ func TestNameSet(t *testing.T) {
 		if s.allows(no) {
 			t.Errorf("%q allowed", no)
 		}
+	}
+}
+
+// The join's suffix lets the team's names through, and nothing that only
+// looks like them.
+func TestNameSetSuffix(t *testing.T) {
+	s := newNameSet(nil, []string{".Team.Example.com", "nodot.example.com", "."})
+	for _, ok := range []string{"wiki.team.example.com", "WIKI.team.example.com.", "a.b.team.example.com"} {
+		if !s.allows(ok) {
+			t.Errorf("%q refused", ok)
+		}
+	}
+	for _, no := range []string{"team.example.com", ".team.example.com", "wikiteam.example.com", "wiki.team.example.com.evil.test", "x.nodot.example.com", "example.com"} {
+		if s.allows(no) {
+			t.Errorf("%q allowed", no)
+		}
+	}
+	if newNameSet(nil, []string{"."}).empty() != true {
+		t.Error("a bare dot counts as a suffix")
 	}
 }

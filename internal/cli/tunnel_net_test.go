@@ -26,11 +26,12 @@ func TestConnectorConfigFromEnv(t *testing.T) {
 		"HATCHYARD_ALLOW_NAMES": "app.example.com, wiki.example.com ,",
 		"HATCHYARD_TRANSPORT":   "tcp",
 		"HATCHYARD_ALLOW":       "192.0.2.5:1433, erp.example.com:8080",
+		"HATCHYARD_DATA":        t.TempDir(),
 	}
-	if _, err := connectorConfig(envMap(env), false); err == nil || !strings.Contains(err.Error(), keyFile) {
+	if _, err := connectorConfig(context.Background(), envMap(env), false, nil); err == nil || !strings.Contains(err.Error(), keyFile) {
 		t.Fatalf("missing key file without create: %v", err)
 	}
-	cfg, err := connectorConfig(envMap(env), true)
+	cfg, err := connectorConfig(context.Background(), envMap(env), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +40,7 @@ func TestConnectorConfigFromEnv(t *testing.T) {
 		strings.Join(cfg.Allow, "|") != "192.0.2.5:1433|erp.example.com:8080" {
 		t.Fatalf("cfg %+v", cfg)
 	}
-	again, err := connectorConfig(envMap(env), false)
+	again, err := connectorConfig(context.Background(), envMap(env), false, nil)
 	if err != nil || again.PrivateKey != cfg.PrivateKey {
 		t.Fatalf("key not kept: %v", err)
 	}
@@ -50,12 +51,12 @@ func TestConnectorConfigFromEnv(t *testing.T) {
 			bad[kk] = v
 		}
 		delete(bad, k)
-		if _, err := connectorConfig(envMap(bad), true); err == nil || !strings.Contains(err.Error(), k) {
+		if _, err := connectorConfig(context.Background(), envMap(bad), true, nil); err == nil || !strings.Contains(err.Error(), k) {
 			t.Errorf("without %s: %v", k, err)
 		}
 	}
 	env["HATCHYARD_TRANSPORT"] = "carrier-pigeon"
-	if _, err := connectorConfig(envMap(env), true); err == nil {
+	if _, err := connectorConfig(context.Background(), envMap(env), true, nil); err == nil {
 		t.Error("bad transport accepted")
 	}
 }
