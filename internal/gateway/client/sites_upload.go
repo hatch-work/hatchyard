@@ -84,7 +84,7 @@ func (c *Client) StartTemplateInstallFiles(ctx context.Context, in gateway.Templ
 		if ctx, err = withActingHeader(ctx, a); err != nil {
 			return out, err
 		}
-		dest = &heldInto{out: &out, held: &a.Held}
+		dest = &heldInto{out: &out, acting: a, path: gateway.TemplatesInstallFilesPath}
 	}
 	ignored, err := c.sendUpload(ctx, gateway.TemplatesInstallFilesPath+"?"+q.Encode(), fields, next, dest)
 	if out.Upload != nil {

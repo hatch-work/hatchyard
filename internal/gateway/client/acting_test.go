@@ -58,8 +58,8 @@ func TestActing(t *testing.T) {
 	if err := c.PutAppCredential(ctx, "app1", "db.password", []byte("s3cret")); err != nil {
 		t.Fatal(err)
 	}
-	if !a.Held.Waiting() || a.Held.Change != 7 || a.Held.StateWords != "waiting for approval" {
-		t.Fatalf("held %+v", a.Held)
+	if h := a.Held(); !h.Waiting() || h.Change != 7 || h.StateWords != "waiting for approval" {
+		t.Fatalf("held %+v", h)
 	}
 	if err := c.DeleteApp(ctx, "app1"); err != nil {
 		t.Fatal(err)
@@ -70,7 +70,7 @@ func TestActing(t *testing.T) {
 	if err := c.RestartApp(ctx, "app1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.PutAppCredential(context.Background(), "app1", "db.password", []byte("s3cret")); err != nil {
+	if err := c.PutAppCredential(WithoutActing(ctx), "app1", "db.password", []byte("s3cret")); err != nil {
 		t.Fatal(err)
 	}
 	s := got()
@@ -102,7 +102,7 @@ func TestActingNotHeld(t *testing.T) {
 	if err := c.PutAppCredential(WithActing(context.Background(), a), "app1", "x.y", []byte("v")); err != nil {
 		t.Fatal(err)
 	}
-	if a.Held.Waiting() {
-		t.Fatalf("held %+v", a.Held)
+	if a.Held().Waiting() {
+		t.Fatalf("held %+v", a.Held())
 	}
 }

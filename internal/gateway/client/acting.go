@@ -6,12 +6,14 @@ package client
 // on the call's context with WithActing; only the methods for the routes
 // that take it read it (doActing), so it never reaches any other call made
 // with the same context. A held call answers with the change's fields and
-// done:false; doActing puts them in Acting.Held.
+// done:false; doActing keeps them in the Acting (Acting.Held).
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
@@ -25,8 +27,31 @@ const ActingHeader = "X-Hatchyard-Acting"
 // Acting is who a call is made for, and, after the call, the change it
 // was held as.
 type Acting struct {
-	Who  gateway.ChangeActing
-	Held Held
+	Who gateway.ChangeActing
+	// mu guards held: calls made at once with one context may each
+	// answer with a change.
+	mu   sync.Mutex
+	held Held
+}
+
+// Held is the change the last held call made with a became, the zero
+// Held when none was held.
+func (a *Acting) Held() Held {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.held
+}
+
+// ActingFrom is the Acting on ctx, nil when none.
+func ActingFrom(ctx context.Context) *Acting { return actingIn(ctx) }
+
+// WithoutActing is ctx without an Acting: for a call the caller makes on
+// its own behalf, inside a person's request (an undo, a backup).
+func WithoutActing(ctx context.Context) context.Context {
+	if actingIn(ctx) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, actingKey{}, (*Acting)(nil))
 }
 
 // Held is the change fields of an answer: the change the call became,
@@ -39,6 +64,9 @@ type Held struct {
 	StateWords string            `json:"state_words"`
 	GoesLiveAt time.Time         `json:"goes_live_at,omitzero"`
 	Done       *bool             `json:"done"`
+	// Path is the route of the call that was held, such as
+	// /api/apps/{id}/secrets/{name}; the client fills it in.
+	Path string `json:"-"`
 }
 
 // Waiting reports whether the call was held as a change that has not
@@ -66,8 +94,9 @@ func actingIn(ctx context.Context) *Acting {
 // heldInto decodes an answer into out and, as well, its change fields
 // into held.
 type heldInto struct {
-	out  any
-	held *Held
+	out    any
+	acting *Acting
+	path   string
 }
 
 func (h *heldInto) UnmarshalJSON(data []byte) error {
@@ -77,15 +106,18 @@ func (h *heldInto) UnmarshalJSON(data []byte) error {
 		}
 	}
 	var held Held
-	if json.Unmarshal(data, &held) == nil {
-		*h.held = held
+	if json.Unmarshal(data, &held) == nil && held.Change > 0 {
+		held.Path = h.path
+		h.acting.mu.Lock()
+		h.acting.held = held
+		h.acting.mu.Unlock()
 	}
 	return nil
 }
 
 // doActing is do for a route that takes acting: with an Acting on ctx, in
 // gets an "acting" field (or, with a nil in, the ActingHeader), and the
-// answer's change fields go in Acting.Held.
+// answer's change fields go in the Acting (Held).
 func (c *Client) doActing(ctx context.Context, h *http.Client, method, path string, in, out any) (int, error) {
 	a := actingIn(ctx)
 	if a == nil {
@@ -103,7 +135,8 @@ func (c *Client) doActing(ctx context.Context, h *http.Client, method, path stri
 		}
 		in = body
 	}
-	return c.doWith(ctx, h, method, path, in, &heldInto{out: out, held: &a.Held})
+	route, _, _ := strings.Cut(path, "?")
+	return c.doWith(ctx, h, method, path, in, &heldInto{out: out, acting: a, path: route})
 }
 
 // withActingHeader is ctx with a's JSON for send to put in ActingHeader.
