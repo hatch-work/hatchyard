@@ -29,6 +29,7 @@ import (
 	hb "github.com/hatch-work/hatchyard/internal/bundles"
 	"github.com/hatch-work/hatchyard/internal/catalog"
 	"github.com/hatch-work/hatchyard/internal/console/credtypes"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
 	"github.com/hatch-work/hatchyard/internal/mail"
 	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/oidc"
@@ -1221,9 +1222,18 @@ type logWriter struct {
 	aborted bool
 	// view is the read-only view's banner (viewas.go), nil outside one.
 	view *viewAsBanner
+	// acting is who an install page's calls are made for (acting.go),
+	// and held the line a page shows for a change one of them, or the
+	// ?held= the page was sent to, was held as; nil when none.
+	acting *client.Acting
+	heldOf func(client.Held) *heldLine
+	held   *heldLine
 }
 
 func (lw *logWriter) WriteHeader(code int) {
+	if lw.status == 0 && code >= 300 && code < 400 {
+		lw.heldRedirect()
+	}
 	if lw.status == 0 && code >= 200 {
 		lw.status = code
 	}
@@ -1579,6 +1589,9 @@ type page struct {
 	Message  string
 	Email    string
 	Notice   string
+	// Held is the line about a change what the person saved was held as
+	// (acting.go); it takes the place of Notice.
+	Held *heldLine
 	// ContactEmail is the public contact address (contactEmail); render
 	// sets it on every page.
 	ContactEmail string
@@ -1805,6 +1818,11 @@ func (s *Server) render(w http.ResponseWriter, status int, name string, p page) 
 	p.ContactEmail = s.contactEmail
 	if lw, ok := w.(*logWriter); ok && lw.view != nil {
 		p.ViewAs = lw.view
+	}
+	if lw, ok := w.(*logWriter); ok {
+		if p.Held = lw.heldNow(); p.Held != nil {
+			p.Notice = ""
+		}
 	}
 	if p.Install != nil {
 		if sus, err := s.store.InstallSuspended(p.Install.ID); err != nil {

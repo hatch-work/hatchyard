@@ -202,7 +202,7 @@ func (s *Server) withInstall(h installHandler) http.HandlerFunc {
 		if !passive(r) && stateOf(r).viewAs == nil {
 			s.noteLastInstall(stateOf(r).account.ID, &in)
 		}
-		h(w, r, &in)
+		h(w, s.withActing(w, r, &in), &in)
 	})
 	return s.requireSignedIn(func(w http.ResponseWriter, r *http.Request) {
 		if stateOf(r).member == nil {

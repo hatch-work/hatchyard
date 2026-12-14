@@ -566,6 +566,12 @@ func (s *Server) loadOurApp(w http.ResponseWriter, r *http.Request, in *Install)
 		s.deployRefused(w)
 		return nil, gateway.App{}, false
 	}
+	return s.ourApp(w, r, in)
+}
+
+// ourApp is loadOurApp after its role check: the app, when the member's
+// team owns it and it was made through this connection.
+func (s *Server) ourApp(w http.ResponseWriter, r *http.Request, in *Install) (*client.Client, gateway.App, bool) {
 	c, a, ok := s.loadApp(w, r, in)
 	if !ok {
 		return nil, gateway.App{}, false

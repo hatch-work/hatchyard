@@ -513,7 +513,9 @@ func credRows(chosen map[string]string, by int64, at time.Time) []appCred {
 // undoCreate takes back a failed install on a context of its own, so a
 // request that ran out of time is still cleaned up. It says what is left.
 func (s *Server) undoCreate(r *http.Request, in *Install, c *client.Client, a gateway.App, bound []string) string {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), undoTimeout)
+	// Taking back an app that never went live is the console's own
+	// undo, not a change to hold: it goes without acting.
+	ctx, cancel := context.WithTimeout(client.WithoutActing(context.WithoutCancel(r.Context())), undoTimeout)
 	defer cancel()
 	m := member(r)
 	ref := appRef(in.InstallID, a.ID)
@@ -1056,9 +1058,14 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 		s.renderCredentials(w, r, http.StatusOK, notice+" "+a.Name+" is not installed now, so nothing was redeployed.")
 		return
 	}
-	if _, err := cl.QueueInstall(ctx, appInput("upgrade", appID, false, stateOf(r).account.Email)); err != nil {
+	// The redeploy is the owner's change to what runs: it goes as theirs
+	// (acting.go), and may wait for approval.
+	acting := s.actingFor(r, in)
+	if _, err := cl.QueueInstall(client.WithActing(ctx, acting), appInput("upgrade", appID, false, stateOf(r).account.Email)); err != nil {
 		log.Warn("the redeploy after a revoked credential was not queued", "gateway_status", client.StatusCode(err), "err", errText(err))
 		notice += " " + a.Name + " now needs a credential: it keeps the old value only until it restarts, and someone on the team must pick another."
+	} else if acting != nil && acting.Held().Waiting() {
+		notice += " Redeploying " + a.Name + " without it is a change that waits for approval; until it goes live, " + a.Name + " keeps the old value until it restarts."
 	} else {
 		notice += " " + a.Name + " is being redeployed without it."
 	}

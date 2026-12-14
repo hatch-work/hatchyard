@@ -25,6 +25,8 @@ import (
 // fakeGateway is an httptest gateway with the routes the console reads. It
 // accepts only its own operator key.
 type fakeGateway struct {
+	// act records acting and answers held calls (acting_test.go).
+	act       fakeActing
 	t         *testing.T
 	srv       *httptest.Server
 	key       string
@@ -1074,7 +1076,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 				return
 			}
 		}
-		mux.ServeHTTP(w, r)
+		g.serveActing(mux, w, r)
 	}))
 	t.Cleanup(g.srv.Close)
 	return g

@@ -420,11 +420,12 @@ func (s *Server) renderEnv(w http.ResponseWriter, r *http.Request, in *Install, 
 	st := stateOf(r)
 	row := rowOf(*in)
 	ar := s.appRowOf(r, in, a)
-	canEdit := s.canDeploy(r) && ar.Ours
+	canEdit := (s.canDeploy(r) || s.contributorMayChangeEnv(r)) && ar.Ours
+	canDeploy := s.canDeploy(r) && ar.Ours
 	v := &envView{Action: "/installs/" + in.ID + "/apps/" + a.ID + "/env", AppHref: "/installs/" + in.ID + "/apps/" + a.ID,
 		// The gateway state, not shownStateOf: an app whose address is not
 		// answering still runs, and a restart is often what fixes it.
-		CanEdit: canEdit, CanRestart: canEdit && shownState(a.State) == shownRunning, Note: envNote,
+		CanEdit: canEdit, CanRestart: canDeploy && shownState(a.State) == shownRunning, Note: envNote,
 		Words: strings.Join(gateway.SecretKeyWords, " "), Prefixes: strings.Join(gateway.EnvReservedPrefixes, " "), NamePattern: gateway.EnvNamePattern, WireNote: envWireNote,
 		MaxVars: gateway.EnvMaxVars, MaxName: gateway.EnvMaxNameLen,
 		NameTexts: envNameTextsJSON, ShownLen: gateway.EnvShownNameLen}
@@ -451,6 +452,8 @@ func (s *Server) renderEnv(w http.ResponseWriter, r *http.Request, in *Install, 
 		} else {
 			card = s.envCardOf(envs[i], a, canEdit, envPrefillOf(r.URL.Query(), comps, comp))
 			card.Component = comp
+			// Add it back commits to the deploy file: not a contributor's.
+			card.State.Wire = card.State.Wire && canDeploy
 			if canEdit && kept != nil && kept.Component == comp {
 				s.keepRows(&card, envs[i], a, *kept)
 			}
@@ -473,15 +476,25 @@ func (s *Server) renderEnv(w http.ResponseWriter, r *http.Request, in *Install, 
 		v.Cards = append(v.Cards, card)
 	}
 	p := page{Title: "Environment of " + ar.Name, Account: st.account, CSRF: st.session.CSRF, Install: &row, App: &ar, Error: errMsg, Notice: notice,
-		CanDeploy: canEdit, Env: v}
+		CanDeploy: canDeploy, Env: v}
 	s.render(w, status, "app_env", p)
 }
 
 // loadEnvChange loads the app and the component named in the form for a
 // change: a member who may change the app, of an app the team owns, and a
 // component of its plan.
-func (s *Server) loadEnvChange(w http.ResponseWriter, r *http.Request, in *Install) (*client.Client, gateway.App, string, bool) {
-	c, a, ok := s.loadOurApp(w, r, in)
+func (s *Server) loadEnvChange(w http.ResponseWriter, r *http.Request, in *Install, contributors bool) (*client.Client, gateway.App, string, bool) {
+	switch {
+	case s.canDeploy(r):
+	case contributors && s.contributorMayChangeEnv(r):
+	case contributors && isContributor(s, r):
+		s.message(w, http.StatusForbidden, "Not yet for contributors", envContributorWaitText)
+		return nil, gateway.App{}, "", false
+	default:
+		s.deployRefused(w)
+		return nil, gateway.App{}, "", false
+	}
+	c, a, ok := s.ourApp(w, r, in)
 	if !ok {
 		return nil, gateway.App{}, "", false
 	}
@@ -579,7 +592,7 @@ func (s *Server) envChangeFailed(w http.ResponseWriter, r *http.Request, in *Ins
 // from the list read now is sent, and a secret's value only when one was
 // typed. A refusal draws the page again with the rows kept.
 func (s *Server) appEnvSave(w http.ResponseWriter, r *http.Request, in *Install) {
-	c, a, comp, ok := s.loadEnvChange(w, r, in)
+	c, a, comp, ok := s.loadEnvChange(w, r, in, true)
 	if !ok {
 		return
 	}
@@ -770,7 +783,9 @@ func envPatchOf(rows []envPosted, cur gateway.AppEnv) (gateway.EnvPatch, string)
 // appEnvWire is POST /installs/{id}/apps/{app}/env/wire: Add it back,
 // the line in the component's deploy file that loads its settings.
 func (s *Server) appEnvWire(w http.ResponseWriter, r *http.Request, in *Install) {
-	c, a, comp, ok := s.loadEnvChange(w, r, in)
+	// A commit to the deploy file, which the change queue does not hold:
+	// admins and developers only.
+	c, a, comp, ok := s.loadEnvChange(w, r, in, false)
 	if !ok {
 		return
 	}
@@ -787,7 +802,7 @@ func (s *Server) appEnvWire(w http.ResponseWriter, r *http.Request, in *Install)
 // appEnvUse is POST /installs/{id}/apps/{app}/env/use: Use this version,
 // an earlier version's content saved again as a new version.
 func (s *Server) appEnvUse(w http.ResponseWriter, r *http.Request, in *Install) {
-	c, a, comp, ok := s.loadEnvChange(w, r, in)
+	c, a, comp, ok := s.loadEnvChange(w, r, in, true)
 	if !ok {
 		return
 	}
@@ -811,4 +826,23 @@ func (s *Server) appEnvUse(w http.ResponseWriter, r *http.Request, in *Install) 
 	s.audit(stateOf(r).account.ID, "app_env_used", "stack "+in.InstallID+" app "+a.ID+" component "+comp+
 		" version "+strconv.Itoa(version)+" saved as "+strconv.Itoa(saved.SavedVersion))
 	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"/env?done=used", http.StatusSeeOther)
+}
+
+// envContributorWaitText refuses a contributor's environment change on a
+// workspace whose Hatchyard does not hold changes for approval yet.
+const envContributorWaitText = "A contributor's change to an app's environment waits for approval, and this workspace's Hatchyard doesn't hold changes for approval yet. Ask an admin or a developer to make it, or to upgrade the workspace."
+
+// contributorMayChangeEnv reports whether r's member is a contributor
+// whose environment change goes to the gateway as theirs (acting), so it
+// waits for approval there. On an older gateway a contributor's save
+// would go through as the operator's: refused.
+func (s *Server) contributorMayChangeEnv(r *http.Request) bool {
+	return isContributor(s, r) && client.ActingFrom(r.Context()) != nil
+}
+
+// isContributor reports whether r's member is a contributor whose access
+// has not ended. Any other role, such as an observer, is not.
+func isContributor(s *Server, r *http.Request) bool {
+	m := stateOf(r).member
+	return m != nil && !m.Expired(s.now()) && m.Role == RoleContributor
 }

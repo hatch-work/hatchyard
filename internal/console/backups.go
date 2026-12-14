@@ -322,7 +322,9 @@ func (s *Server) queueBackup(w http.ResponseWriter, r *http.Request, in *Install
 		s.message(w, http.StatusBadGateway, "This workspace is setting up", s.keyUnreadableText(r, in))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	// A backup or a restore is no change to what runs: it is not held,
+	// so it goes without acting (acting.go).
+	ctx, cancel := context.WithTimeout(client.WithoutActing(r.Context()), gatewayTimeout)
 	defer cancel()
 	q, err := c.QueueInstall(ctx, req)
 	if err != nil {

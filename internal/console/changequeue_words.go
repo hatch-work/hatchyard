@@ -91,6 +91,12 @@ const (
 	changeOwnerGone = "Its owner left the team, so it asks for approval"
 	// changeContributorText refuses the approver mark to a contributor.
 	changeContributorText = "Contributors can't approve changes. Make them a developer first."
+	// changeWaitsText and changeGoesLiveText are what a page says when
+	// what someone saved was held as a change (acting.go).
+	changeWaitsText    = "Your change waits for approval."
+	changeGoesLiveText = "Your change goes live at "
+	// changeSecretWaitsText is the same for a new secret value.
+	changeSecretWaitsText = "The new value waits for approval; the app keeps the current one until then."
 	// changeZoneText refuses a time zone the console doesn't know.
 	changeZoneText = "Choose a time zone such as Europe/Amsterdam or America/New_York."
 )
