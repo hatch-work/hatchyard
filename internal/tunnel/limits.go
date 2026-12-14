@@ -35,6 +35,10 @@ const (
 	MaxWebSocketConns          = 4096
 	MaxWebSocketConnsPerSource = 32
 
+	// SourceBitsIPv6: IPv6 clients are counted per network of this size
+	// for the per-source cap.
+	SourceBitsIPv6 = 64
+
 	// FallbackHandshakeDeadline: a fallback connection the server has not
 	// answered (that is, with no valid handshake) within this is closed.
 	FallbackHandshakeDeadline = 10 * time.Second

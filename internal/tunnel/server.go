@@ -11,6 +11,13 @@
 // protocol handling still answers on that address: ICMP echo, a TCP reset
 // on other ports and an ICMP unreachable for UDP. None of it reaches
 // anything else.
+//
+// Deployment requirement: the fallback's plain HTTP listener (default
+// :8080) must be reachable only by Traefik. A NetworkPolicy in kube-system
+// admits that port from Traefik's pods alone, the same way as for
+// Traefik's :8444 tunnel entrypoint. Only then may the pod network be
+// passed as a trusted proxy: without the policy, any pod could set
+// X-Forwarded-For and use up another office's fallback connections.
 package tunnel
 
 import (
@@ -270,6 +277,11 @@ func (s *Server) closeStreams(match func(netip.Addr) bool) {
 func (s *Server) track(addr netip.Addr, st *stream) bool {
 	s.smu.Lock()
 	defer s.smu.Unlock()
+	// Checked again under smu: RemovePeer and Close sweep streams under
+	// smu after their change, so a stream is either refused here or swept.
+	if s.closing.Load() || !s.peerAddr(addr) {
+		return false
+	}
 	if s.nstreams >= MaxStreams || len(s.streams[addr]) >= s.cfg.perDevice {
 		return false
 	}

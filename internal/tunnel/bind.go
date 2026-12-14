@@ -69,6 +69,9 @@ func (e *wsEndpoint) write(b []byte) error {
 	if err := e.c.WriteMessage(websocket.BinaryMessage, b); err != nil {
 		return err
 	}
+	if !genuineReply(b) {
+		return nil
+	}
 	e.lastAuth.Store(time.Now().UnixNano())
 	if !e.authed.Swap(true) {
 		select {
@@ -77,6 +80,15 @@ func (e *wsEndpoint) write(b []byte) error {
 		}
 	}
 	return nil
+}
+
+// genuineReply reports whether a datagram the device sends proves it
+// authenticated the other side: a handshake response (type 2) or
+// transport data (type 4). A cookie reply (type 3) is sent under load to
+// anyone with a valid MAC1, before anything is authenticated, so it
+// proves nothing.
+func genuineReply(b []byte) bool {
+	return len(b) >= 4 && (b[0] == 2 || b[0] == 4) && b[1] == 0 && b[2] == 0 && b[3] == 0
 }
 
 type wsPacket struct {
@@ -296,6 +308,9 @@ func (b *serverBind) clientSource(r *http.Request) netip.Addr {
 		return netip.Addr{}
 	}
 	remote := ap.Addr().Unmap()
+	if len(b.trusted) == 0 {
+		return remote // nothing trusted: X-Forwarded-For is ignored
+	}
 	for _, p := range b.trusted {
 		if !p.Contains(remote) {
 			continue
@@ -313,6 +328,16 @@ func (b *serverBind) clientSource(r *http.Request) netip.Addr {
 	return remote
 }
 
+// sourceKey groups addresses for the per-source cap: an IPv4 address is
+// itself, and IPv6 addresses count per /SourceBitsIPv6, since one client
+// usually holds a whole /64.
+func sourceKey(a netip.Addr) netip.Addr {
+	if a.Is6() && !a.Is4In6() {
+		return netip.PrefixFrom(a, SourceBitsIPv6).Masked().Addr()
+	}
+	return a.Unmap()
+}
+
 // ServeHTTP upgrades a fallback connection and feeds its datagrams to the
 // device until it closes. Before the device has answered on it, only
 // handshake initiations with a valid MAC1 pass; a connection the device
@@ -323,7 +348,7 @@ func (b *serverBind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This address is for Hatchyard connectors only.", http.StatusBadRequest)
 		return
 	}
-	source := b.clientSource(r)
+	source := sourceKey(b.clientSource(r))
 	if status, msg := b.admit(source); status != 0 {
 		http.Error(w, msg, status)
 		return

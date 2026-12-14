@@ -146,6 +146,17 @@ func TestDeviceCantSendFromAnotherDevicesAddress(t *testing.T) {
 	// B, with its own key, claims A's address: a known address, so only
 	// the device layer's /32 can stop it.
 	b := testDevice(t, s, kb, addrA)
+	// B's handshake completes (keepalives start it), so a refusal below is
+	// the /32 at work, not a broken B.
+	waitUntil(t, "B's handshake", 5*time.Second, func() bool {
+		peers, _ := s.Peers()
+		for _, p := range peers {
+			if p.PublicKey == kb.Public() && !p.LastHandshake.IsZero() {
+				return true
+			}
+		}
+		return false
+	})
 	if c, err := dialServer(b, 2*time.Second); err == nil {
 		c.Close()
 		t.Fatal("B reached the server from A's address")
@@ -364,6 +375,76 @@ func TestOneSourceCantFillTheFallback(t *testing.T) {
 	}
 	if _, code := dialFallback(t, url, from("203.0.113.5")); code != http.StatusSwitchingProtocols {
 		t.Fatalf("another source refused: %d", code)
+	}
+}
+
+func TestClientSourceIgnoresForwardedForWithNoTrustedProxy(t *testing.T) {
+	b := newServerBind("127.0.0.1:0", PublicKey{}, nil)
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("X-Forwarded-For", "192.0.2.9")
+	r.RemoteAddr = "10.1.2.3:5000"
+	if got := b.clientSource(r); got.String() != "10.1.2.3" {
+		t.Fatalf("X-Forwarded-For believed with nothing trusted: %s", got)
+	}
+}
+
+func TestSourceKeyGroupsIPv6By64(t *testing.T) {
+	a := sourceKey(netip.MustParseAddr("2001:db8:1:2:aaaa::1"))
+	b := sourceKey(netip.MustParseAddr("2001:db8:1:2:bbbb::9"))
+	c := sourceKey(netip.MustParseAddr("2001:db8:1:3::1"))
+	if a != b || a == c {
+		t.Fatalf("keys %s %s %s", a, b, c)
+	}
+	if v4 := sourceKey(netip.MustParseAddr("::ffff:192.0.2.1")); v4.String() != "192.0.2.1" {
+		t.Fatalf("mapped IPv4 keyed as %s", v4)
+	}
+}
+
+func TestCookieReplyDoesNotOpenTheGate(t *testing.T) {
+	s, _ := testServer(t, Config{handshakeDue: 500 * time.Millisecond})
+	ts := httptest.NewServer(s.WebSocketHandler())
+	defer ts.Close()
+	ws, _ := dialFallback(t, "ws"+strings.TrimPrefix(ts.URL, "http"), nil)
+	var ep *wsEndpoint
+	waitUntil(t, "the connection to register", 2*time.Second, func() bool {
+		s.bind.mu.Lock()
+		defer s.bind.mu.Unlock()
+		for e := range s.bind.wsConns {
+			ep = e
+		}
+		return ep != nil
+	})
+	// What the device sends under load to a MAC1-valid initiation.
+	cookie := make([]byte, 64)
+	cookie[0] = 3
+	start := time.Now()
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(50 * time.Millisecond):
+				_ = s.bind.Send([][]byte{cookie}, ep)
+			}
+		}
+	}()
+	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		if _, _, err := ws.ReadMessage(); err != nil {
+			break
+		}
+	}
+	if ep.authed.Load() {
+		t.Fatal("a cookie reply marked the connection genuine")
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("closed after %s, want about the handshake deadline", took)
+	}
+	// A handshake response or transport data does mark it.
+	if !genuineReply([]byte{2, 0, 0, 0}) || !genuineReply([]byte{4, 0, 0, 0, 1}) || genuineReply([]byte{3, 0, 0, 0}) || genuineReply([]byte{1, 0, 0, 0}) {
+		t.Fatal("genuineReply types wrong")
 	}
 }
 
