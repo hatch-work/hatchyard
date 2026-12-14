@@ -776,3 +776,34 @@ func TestJoinSource(t *testing.T) {
 		}
 	}
 }
+
+// The memory of refused joins' sources is bounded: old entries go first,
+// then the oldest.
+func TestJoinRefusalSamplerIsBounded(t *testing.T) {
+	g := newTestGateway(t)
+	t0 := time.Unix(1_800_000_000, 0)
+	if !g.joinRefusalSampled("a", t0) || g.joinRefusalSampled("a", t0.Add(time.Second)) {
+		t.Fatal("not sampled once per window")
+	}
+	if !g.joinRefusalSampled("a", t0.Add(anonWindow)) {
+		t.Fatal("not audited again after the window")
+	}
+	for i := range joinSeenMax + 100 {
+		g.joinRefusalSampled("src-"+strconv.Itoa(i), t0.Add(anonWindow+time.Duration(i)*time.Millisecond))
+	}
+	if n := len(g.net.joinSeen); n > joinSeenMax {
+		t.Fatalf("%d sources kept", n)
+	}
+	// The newest is kept, the oldest went.
+	if _, ok := g.net.joinSeen["src-"+strconv.Itoa(joinSeenMax+99)]; !ok {
+		t.Fatal("the newest source was dropped")
+	}
+	if _, ok := g.net.joinSeen["src-0"]; ok {
+		t.Fatal("the oldest source was kept")
+	}
+	// Once the window has passed for everyone, a new source clears them.
+	g.joinRefusalSampled("late", t0.Add(time.Hour))
+	if n := len(g.net.joinSeen); n != 1 {
+		t.Fatalf("%d sources kept after they all aged out", n)
+	}
+}

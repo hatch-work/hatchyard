@@ -38,6 +38,9 @@ const (
 	joinLimiters = 4096
 	// maxJoinBody is the largest join request.
 	maxJoinBody = 4 << 10
+	// joinSeenMax is the most sources whose refused joins are remembered
+	// for sampling; past it, the oldest is forgotten.
+	joinSeenMax = 4096
 	// maxConnectorVersion is the longest version a connector may report.
 	maxConnectorVersion = 64
 )
@@ -198,12 +201,43 @@ const joinUnknownText = "this join code is not one this server gave. Check you c
 // the key.
 func (g *Gateway) joinRefused(r *http.Request, why string) {
 	src := joinSource(clientAddr(r))
-	now := time.Now()
-	if last, ok := g.anonSeen.Load("join|" + src); ok && now.Sub(last.(time.Time)) < anonWindow {
+	if !g.joinRefusalSampled(src, time.Now()) {
 		return
 	}
-	g.anonSeen.Store("join|"+src, now)
 	_ = g.Record(r.Context(), Call{Tool: r.URL.Path, Status: StatusRefused, Error: "network join refused from " + src + ": " + why})
+}
+
+// joinRefusalSampled reports whether a refused join from src at now is
+// audited: once per source per anonWindow. The memory of sources is
+// bounded: entries older than anonWindow go first, then the oldest.
+func (g *Gateway) joinRefusalSampled(src string, now time.Time) bool {
+	n := &g.net
+	n.joinMu.Lock()
+	defer n.joinMu.Unlock()
+	if last, ok := n.joinSeen[src]; ok && now.Sub(last) < anonWindow {
+		return false
+	}
+	if n.joinSeen == nil {
+		n.joinSeen = map[string]time.Time{}
+	}
+	if _, ok := n.joinSeen[src]; !ok && len(n.joinSeen) >= joinSeenMax {
+		var oldest string
+		var oldestAt time.Time
+		for k, at := range n.joinSeen {
+			if now.Sub(at) >= anonWindow {
+				delete(n.joinSeen, k)
+				continue
+			}
+			if oldest == "" || at.Before(oldestAt) {
+				oldest, oldestAt = k, at
+			}
+		}
+		if len(n.joinSeen) >= joinSeenMax {
+			delete(n.joinSeen, oldest)
+		}
+	}
+	n.joinSeen[src] = now
+	return true
 }
 
 // joinSource is the key a source address is limited and audited by: the

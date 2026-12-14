@@ -126,6 +126,8 @@ type networkState struct {
 
 	joinMu  sync.Mutex
 	joinLim map[string]*rate.Limiter
+	// joinSeen is when each source's refused join was last audited.
+	joinSeen map[string]time.Time
 
 	// block is the workspace's block as the tunnel last said
 	// (network_entry.go).
