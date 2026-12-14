@@ -243,6 +243,11 @@ func liveTimeOf(k model.ChangeKind, p model.ChangePolicy, now time.Time) (time.T
 	return NextLiveTime(p, now)
 }
 
+// CheckChangePolicy checks a policy as PUT /api/change-policy will: the
+// console checks with it before it saves, so it never keeps a policy a
+// server would refuse.
+func CheckChangePolicy(p model.ChangePolicy) error { return checkChangePolicy(p) }
+
 // checkChangePolicy checks a policy the console sends.
 func checkChangePolicy(p model.ChangePolicy) error {
 	switch {

@@ -306,8 +306,10 @@ func (s *Server) SweepIssuers(ctx context.Context) {
 		}
 		// People who left a team come off its private apps (door_members.go).
 		s.dropLeftMembers(ctx)
-		// Every server gets its team's settings again (teamsettings.go).
+		// Every server gets its team's settings again (teamsettings.go),
+		// and its change policy (changequeue_policy.go).
 		s.syncTeamSettings(ctx)
+		s.syncChangePolicies(ctx)
 	}()
 	ins, err := s.store.signInInstalls()
 	if err != nil {

@@ -58,3 +58,28 @@ func (c *Client) DecideChange(ctx context.Context, n int64, d ChangeDecision, ac
 	err := c.do(ctx, http.MethodPost, "/api/changes/"+strconv.FormatInt(n, 10)+"/"+string(d), body, &out)
 	return out, err
 }
+
+// PutChangePolicy sends the team's change policy, whole, with PUT
+// /api/change-policy. A version below the gateway's, or the same version
+// with other content, is refused as stale (StaleHave). A gateway older
+// than the change queue answers 404 (ErrNotFound).
+func (c *Client) PutChangePolicy(ctx context.Context, p model.ChangePolicy) (model.ChangePolicy, error) {
+	var out model.ChangePolicy
+	err := c.do(ctx, http.MethodPut, "/api/change-policy", p, &out)
+	return out, err
+}
+
+// GetChangePolicy reads the change policy the gateway holds.
+func (c *Client) GetChangePolicy(ctx context.Context) (model.ChangePolicy, error) {
+	var out model.ChangePolicy
+	err := c.do(ctx, http.MethodGet, "/api/change-policy", nil, &out)
+	return out, err
+}
+
+// SetKeyChange changes how key name's changes are decided (PATCH
+// /api/keys/{name}); a field of p left nil stays as it is.
+func (c *Client) SetKeyChange(ctx context.Context, name string, p gateway.KeyChangePatch) (gateway.Key, error) {
+	var out gateway.Key
+	err := c.do(ctx, http.MethodPatch, "/api/keys/"+url.PathEscape(name), p, &out)
+	return out, err
+}

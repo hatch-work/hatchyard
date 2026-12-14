@@ -3,9 +3,15 @@
 <section class="card">
   <div class="card-head"><h2>Members</h2><span class="pill pill-neutral pill-plain">{{len .Members}} {{if eq (len .Members) 1}}person{{else}}people{{end}}</span></div>
   <div class="table-wrap"><table>
-    <tr><th>Email</th><th>Role</th><th>Access ends</th>{{if .TeamAdmin}}<th>Change</th>{{end}}</tr>
+    <tr><th>Email</th><th>Role</th><th>Access ends</th><th>Changes</th>{{if .TeamAdmin}}<th>Change</th>{{end}}</tr>
     {{range .Members}}<tr>
       <td><span class="person">{{template "avatar" .Avatar}}<span><strong>{{.Email}}</strong>{{if .Self}} <span class="pill pill-info pill-plain">you</span>{{end}}</span></span></td><td><span class="pill pill-neutral pill-plain">{{.Role}}</span></td><td>{{.Expires}}</td>
+      <td data-approver="{{.ID}}">{{if .Admin}}<span class="muted">{{.AdminNote}}</span>{{else if $.TeamAdmin}}<form method="post" action="/team/members/{{.ID}}/approver" class="form">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="approver" value="{{if .Approver}}off{{else}}on{{end}}">
+          <span class="pill pill-{{if .Approver}}ok{{else}}neutral{{end}} pill-plain">{{.ApproverLabel}}: {{if .Approver}}yes{{else}}no{{end}}</span>
+          <button type="submit" class="secondary">{{if .Approver}}Stop approving{{else}}Let approve{{end}}</button>
+        </form>{{else if .Approver}}<span class="pill pill-ok pill-plain">{{.ApproverLabel}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
       {{if $.TeamAdmin}}<td>
         <form method="post" action="/team/members/{{.ID}}/role" class="row-form">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -43,7 +49,48 @@
     {{end}}<button type="submit" class="secondary">Save team settings</button>
   </form>
 </section>
-<section class="card">
+{{with .TeamChanges}}<section class="card" aria-labelledby="h-team-changes">
+  <div class="card-head"><div><h2 id="h-team-changes">Changes</h2><p class="card-sub">Changes from members wait for approval. Admins and the members you let approve decide. Approved changes, admins' too, go live in the windows you set here, never during a freeze.</p></div></div>
+  {{if .StepUp}}<p class="callout callout-warn">{{.StepUp}} <a href="{{.StepUpHref}}">Sign in again</a></p>{{end}}
+  <form method="post" action="/team/changes" class="form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <div class="field">
+      <label for="chg-zone">Time zone</label>
+      <input id="chg-zone" name="time_zone" type="text" value="{{.Zone}}" maxlength="64" autocomplete="off" spellcheck="false" data-tz-default aria-describedby="chg-zone-help">
+      <p class="help" id="chg-zone-help">Such as Europe/Amsterdam. Windows and freezes follow it.</p>
+    </div>
+    <fieldset>
+      <legend>Changes go live</legend>
+      <label class="check"><input type="radio" name="go_live" value="any"{{if .AnyTime}} checked{{end}}> Any time, once approved</label>
+      <label class="check"><input type="radio" name="go_live" value="windows"{{if not .AnyTime}} checked{{end}}> In these windows</label>
+    </fieldset>
+    <fieldset>
+      <legend>Windows</legend>
+      <input type="hidden" name="windows" value="{{len .Windows}}">
+      {{range .Windows}}{{$w := .}}<div class="compact-form" data-window="{{.Index}}">
+        <div class="field"><span class="help">{{if .New}}Add a window{{else}}Window {{.N}}{{end}}</span>
+          <div class="checks">{{range $.TeamChanges.Weekdays}}<label class="check"><input type="checkbox" name="w{{$w.Index}}-day" value="{{.Day}}"{{if index $w.Days .Day}} checked{{end}}> {{.Short}}</label>{{end}}</div>
+        </div>
+        <div class="field"><label for="w{{.Index}}-start">From</label><input id="w{{.Index}}-start" name="w{{.Index}}-start" type="time" value="{{.Start}}"></div>
+        <div class="field"><label for="w{{.Index}}-end">To</label><input id="w{{.Index}}-end" name="w{{.Index}}-end" type="time" value="{{.End}}">{{if not .New}}<label class="check"><input type="checkbox" name="w{{.Index}}-remove" value="on"> Remove</label>{{end}}</div>
+      </div>
+      {{end}}<p class="help">A window that ends before it starts, such as 22:00 to 02:00, ends the next day. Up to {{.MaxWindows}} windows.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Freezes</legend>
+      <input type="hidden" name="freezes" value="{{len .Freezes}}">
+      {{range .Freezes}}<div class="compact-form" data-freeze="{{.Index}}">
+        <input type="hidden" name="f{{.Index}}-id" value="{{.ID}}">
+        <div class="field"><label for="f{{.Index}}-from">{{if .New}}Add a freeze: first day{{else}}First day{{end}}</label><input id="f{{.Index}}-from" name="f{{.Index}}-from" type="date" value="{{.From}}"></div>
+        <div class="field"><label for="f{{.Index}}-to">Last day</label><input id="f{{.Index}}-to" name="f{{.Index}}-to" type="date" value="{{.To}}"></div>
+        <div class="field"><label for="f{{.Index}}-reason">Reason</label><input id="f{{.Index}}-reason" name="f{{.Index}}-reason" type="text" maxlength="200" value="{{.Reason}}">{{if not .New}}<label class="check"><input type="checkbox" name="f{{.Index}}-remove" value="on"> Remove</label>{{end}}</div>
+      </div>
+      {{end}}<p class="help">Nothing goes live on these days, whole days in your time zone. Tighter access still goes live.</p>
+    </fieldset>
+    <button type="submit" class="secondary"{{if .StepUp}} disabled{{end}}>Save changes settings</button>
+  </form>
+</section>
+{{end}}<section class="card">
   <h2>Invite someone to the team</h2>
   <form method="post" action="/team/invites" class="form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">

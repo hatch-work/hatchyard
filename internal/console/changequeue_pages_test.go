@@ -1,0 +1,292 @@
+package console
+
+import (
+	"html"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
+)
+
+// queueTeam is an app team with three changes on its workspace's queue:
+// #1 asked by the developer and waiting, #2 asked by the contributor and
+// waiting, #3 approved and scheduled, #4 declined.
+func queueTeam(t *testing.T) *appTeam {
+	t.Helper()
+	f := newAppTeam(t)
+	at := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	dev := model.ChangeActor{Member: subjectOf(f.devID), Email: "dev@example.test", Role: model.RoleDeveloper, Key: "member:" + subjectOf(f.devID), Client: "dyn-hatch"}
+	f.g.addChange(model.Change{Number: 1, Kind: model.ChangeKindCode, State: model.ChangeWaitingApproval, AppName: "crm", Summary: "New pricing page",
+		Risk: model.ChangeRiskDesign, Repo: "yard/crm", Commit: strings.Repeat("a", 40), PreviewURL: "https://preview.example.com/1", RequestedBy: dev,
+		ApprovalNeeded: true, ApproverSet: model.ChangeApproversAny, OpenedAt: at},
+		model.ChangeEvent{Seq: 1, Change: 1, At: at, What: model.ChangeEventOpened, Actor: &dev})
+	con := model.ChangeActor{Member: "999999", Email: "con@example.test", Role: model.RoleContributor}
+	f.g.addChange(model.Change{Number: 2, Kind: model.ChangeKindSettings, State: model.ChangeWaitingApproval, AppName: "crm", Summary: "Turn on sign-up",
+		Risk: model.ChangeRiskFeature, RequestedBy: con, ApprovalNeeded: true, ApproverSet: model.ChangeApproversAny, OpenedAt: at})
+	boss := model.ChangeActor{Member: subjectOf(f.adminID), Email: "boss@example.test", Role: model.RoleAdmin}
+	f.g.addChange(model.Change{Number: 3, Kind: model.ChangeKindCode, State: model.ChangeScheduled, AppName: "shop", Summary: "Footer links",
+		Risk: model.ChangeRiskContent, RequestedBy: boss, DecidedBy: &boss, GoesLiveAt: at.Add(24 * time.Hour), OpenedAt: at})
+	f.g.addChange(model.Change{Number: 4, Kind: model.ChangeKindRemove, State: model.ChangeDeclined, AppName: "old", Summary: "Remove old",
+		Risk: model.ChangeRiskData, RequestedBy: dev, DecidedBy: &boss, DecisionNote: "Still in use", OpenedAt: at})
+	return f
+}
+
+// assertChangePage is assertCustomerPage for the change queue's pages,
+// which say "live" and "failed" in the gateway model's own state words
+// (model.ChangeStateWords): every other banned word still fails.
+func assertChangePage(t *testing.T, name, body string, must ...string) {
+	t.Helper()
+	for _, p := range customerPageProblems(body, must...) {
+		if l := strings.ToLower(p); strings.HasPrefix(l, `says "live"`) || strings.HasPrefix(l, `says "failed"`) {
+			continue
+		}
+		t.Errorf("%s: %s", name, p)
+	}
+}
+
+// assertHas fails for each part body lacks.
+func assertHas(t *testing.T, name, body string, parts ...string) {
+	t.Helper()
+	for _, p := range parts {
+		if !strings.Contains(body, p) {
+			t.Errorf("%s lacks %s", name, p)
+		}
+	}
+}
+
+// changePath is change n's page on f's workspace.
+func changePath(f *appTeam, n int) string {
+	return "/installs/" + f.adminIn + "/changes/" + strconv.Itoa(n)
+}
+
+// decide posts decision d on change n as b.
+func decide(b *browser, f *appTeam, n int, d model.ChangeDecision, form url.Values) *httpResult {
+	if form == nil {
+		form = url.Values{}
+	}
+	form.Set("csrf", b.csrf(changePath(f, n)))
+	rec := b.do("POST", changePath(f, n)+"/"+string(d), form)
+	return &httpResult{code: rec.Code, body: rec.Body.String()}
+}
+
+// Every kind, risk and event has its words.
+func TestChangeWordsCoverEverything(t *testing.T) {
+	for k := range model.ChangeKindRules {
+		if changeKindWords[k] == "" {
+			t.Errorf("kind %s has no words", k)
+		}
+	}
+	for _, r := range model.ChangeRisks {
+		if changeRiskWords[r] == "" {
+			t.Errorf("risk %s has no words", r)
+		}
+	}
+	for _, e := range []model.ChangeEventWhat{model.ChangeEventOpened, model.ChangeEventCandidates, model.ChangeEventReady, model.ChangeEventApproved,
+		model.ChangeEventAutoApproved, model.ChangeEventDeclined, model.ChangeEventCancelled, model.ChangeEventSuperseded, model.ChangeEventExpired,
+		model.ChangeEventApprovalLost, model.ChangeEventGoLiveNow, model.ChangeEventGoingLive, model.ChangeEventLive, model.ChangeEventFailed, model.ChangeEventRolledBack} {
+		if changeEventWords[e] == "" {
+			t.Errorf("event %s has no words", e)
+		}
+	}
+	for _, d := range model.ChangeDecisions {
+		if w := changeDecisionWords[d]; w.Button == "" || w.Done == "" {
+			t.Errorf("decision %s has no words", d)
+		}
+	}
+	for _, p := range []stepUpPurpose{stepUpSecrets, stepUpChanges, stepUpChangeRules} {
+		if w := stepUpWords[p]; w.Text == "" || w.Needs == "" {
+			t.Errorf("step-up %s has no words", p)
+		}
+	}
+}
+
+// The Changes page lists what waits (for an admin, "Waiting for you"),
+// what is scheduled and what ended, each in the model's own state words,
+// with who asked.
+func TestChangesPageLists(t *testing.T) {
+	f := queueTeam(t)
+	page := f.admin.do("GET", "/installs/"+f.adminIn+"/changes", nil).Body.String()
+	assertChangePage(t, "changes", page, "Waiting for you", "Scheduled", "Recent", "New pricing page", "Footer links", "Remove old",
+		model.ChangeWaitingApproval.Words(), model.ChangeScheduled.Words(), model.ChangeDeclined.Words(), personName("dev@example.test"),
+		"through an AI app", changeRiskWords[model.ChangeRiskDesign])
+	assertHas(t, "changes", page, `href="`+changePath(f, 1)+`"`, `aria-current="page">`)
+	waiting := between(page, `id="h-chg-waiting"`, `id="h-chg-scheduled"`)
+	if !strings.Contains(waiting, `data-change="1"`) || !strings.Contains(waiting, `data-change="2"`) || strings.Contains(waiting, `data-change="3"`) {
+		t.Error("the waiting list is wrong")
+	}
+	if recent := between(page, `id="h-chg-recent"`, `</section>`); !strings.Contains(recent, `data-change="4"`) || strings.Contains(recent, `data-change="1"`) {
+		t.Error("the recent list is wrong")
+	}
+	// A developer who may not approve reads "Waiting for approval"; a
+	// contributor reads the page too.
+	if page := f.dev.do("GET", "/installs/"+f.adminIn+"/changes", nil).Body.String(); !strings.Contains(page, "Waiting for approval") || strings.Contains(page, "Waiting for you") {
+		t.Error("a developer who may not approve is asked")
+	}
+	if rec := f.con.do("GET", "/installs/"+f.adminIn+"/changes", nil); rec.Code != http.StatusOK {
+		t.Fatalf("contributor: %d", rec.Code)
+	}
+}
+
+// An admin approves a member's change after a recent sign-in: the gateway
+// gets the decision with the admin acting, and it is audited.
+func TestChangeAdminApproves(t *testing.T) {
+	f := queueTeam(t)
+	page := f.admin.do("GET", changePath(f, 1), nil).Body.String()
+	assertChangePage(t, "change", page, "New pricing page", "yard/crm", changePreviewLabel, "https://preview.example.com/1",
+		changeEventWords[model.ChangeEventOpened], "Why you decline it")
+	assertHas(t, "change", page, `action="`+changePath(f, 1)+`/approve"`)
+	if strings.Contains(between(page, `/approve"`, `</form>`), "disabled") {
+		t.Fatal("approve is off for an admin")
+	}
+	res := decide(f.admin, f, 1, model.ChangeApprove, nil)
+	if res.code != http.StatusOK || !strings.Contains(res.body, html.EscapeString(changeDecisionWords[model.ChangeApprove].Done)) {
+		t.Fatalf("approve: %d %s", res.code, between(res.body, "<main", "</main>"))
+	}
+	ds, bodies := f.g.changeDecisions()
+	if len(ds) != 1 || ds[0] != "1 approve" {
+		t.Fatalf("decisions %v", ds)
+	}
+	acting, _ := bodies[0]["acting"].(map[string]any)
+	if acting["member"] != subjectOf(f.adminID) || acting["role"] != model.RoleAdmin || acting["email"] != "boss@example.test" {
+		t.Fatalf("acting %v", acting)
+	}
+	if n := f.auditCount("change_decided", "install "+f.adminIn+" change 1 approve"); n != 1 {
+		t.Fatalf("%d audit rows", n)
+	}
+}
+
+// The requester's own change: the buttons are off with the line saying
+// why, and a forged post is refused before the gateway.
+func TestChangeOwnIsOff(t *testing.T) {
+	f := queueTeam(t)
+	if _, err := f.e.store.SetChangeApprover(settingsTeam(t, f), f.devID, f.adminID, true, f.e.srv.now()); err != nil {
+		t.Fatal(err)
+	}
+	page := f.dev.do("GET", changePath(f, 1), nil).Body.String()
+	assertChangePage(t, "own change", page, changeOwnText)
+	if !strings.Contains(between(page, `/approve"`, `</form>`), "disabled") {
+		t.Fatal("approve is on for the requester")
+	}
+	if res := decide(f.dev, f, 1, model.ChangeApprove, nil); res.code != http.StatusForbidden || !strings.Contains(res.body, html.EscapeString(changeOwnText)) {
+		t.Fatalf("forged approve: %d", res.code)
+	}
+	if ds, _ := f.g.changeDecisions(); len(ds) != 0 {
+		t.Fatalf("reached the gateway: %v", ds)
+	}
+}
+
+// A developer an admin did not mark may not approve; once marked, they
+// approve someone else's change as themselves.
+func TestChangeApproverRight(t *testing.T) {
+	f := queueTeam(t)
+	if res := decide(f.dev, f, 2, model.ChangeApprove, nil); res.code != http.StatusForbidden || !strings.Contains(res.body, html.EscapeString(changeNotApproverText)) {
+		t.Fatalf("unmarked: %d", res.code)
+	}
+	if _, err := f.e.store.SetChangeApprover(settingsTeam(t, f), f.devID, f.adminID, true, f.e.srv.now()); err != nil {
+		t.Fatal(err)
+	}
+	if res := decide(f.dev, f, 2, model.ChangeApprove, nil); res.code != http.StatusOK {
+		t.Fatalf("marked: %d %s", res.code, between(res.body, "<main", "</main>"))
+	}
+	ds, bodies := f.g.changeDecisions()
+	if len(ds) != 1 || ds[0] != "2 approve" {
+		t.Fatalf("decisions %v", ds)
+	}
+	if acting, _ := bodies[0]["acting"].(map[string]any); acting["member"] != subjectOf(f.devID) || acting["role"] != model.RoleDeveloper {
+		t.Fatalf("acting %v", acting)
+	}
+	// A contributor never decides.
+	if res := decide(f.con, f, 1, model.ChangeDecline, url.Values{"reason": {"no"}}); res.code != http.StatusForbidden {
+		t.Fatalf("contributor: %d", res.code)
+	}
+}
+
+// A change that asks for an admin is off for an approver who is not one.
+func TestChangeAdminsOnly(t *testing.T) {
+	f := newAppTeam(t)
+	f.g.addChange(model.Change{Number: 7, Kind: model.ChangeKindCode, State: model.ChangeWaitingApproval, AppName: "crm", Summary: "x",
+		RequestedBy: model.ChangeActor{Member: "424242"}, ApproverSet: model.ChangeApproversAdmins})
+	if _, err := f.e.store.SetChangeApprover(settingsTeam(t, f), f.devID, f.adminID, true, f.e.srv.now()); err != nil {
+		t.Fatal(err)
+	}
+	if res := decide(f.dev, f, 7, model.ChangeApprove, nil); res.code != http.StatusForbidden || !strings.Contains(res.body, changeAdminsOnlyText) {
+		t.Fatalf("admins only: %d", res.code)
+	}
+}
+
+// Declining needs a reason, and the gateway gets it.
+func TestChangeDeclineNeedsReason(t *testing.T) {
+	f := queueTeam(t)
+	if res := decide(f.admin, f, 1, model.ChangeDecline, url.Values{"reason": {"  "}}); res.code != http.StatusBadRequest || !strings.Contains(res.body, changeReasonText) {
+		t.Fatalf("no reason: %d", res.code)
+	}
+	if res := decide(f.admin, f, 1, model.ChangeDecline, url.Values{"reason": {"The copy is not final"}}); res.code != http.StatusOK {
+		t.Fatalf("decline: %d", res.code)
+	}
+	ds, bodies := f.g.changeDecisions()
+	if len(ds) != 1 || ds[0] != "1 decline" || bodies[0]["reason"] != "The copy is not final" {
+		t.Fatalf("decisions %v %v", ds, bodies)
+	}
+}
+
+// Fifteen minutes after sign-in, deciding needs Confirm it's you for
+// approving changes: the page says so and links there, and a post is
+// refused before the gateway.
+func TestChangeNeedsStepUp(t *testing.T) {
+	f := queueTeam(t)
+	f.e.clock.Advance(time.Hour)
+	page := f.admin.do("GET", changePath(f, 1), nil).Body.String()
+	href := stepUpHrefFor(changePath(f, 1), stepUpChanges)
+	assertChangePage(t, "stale change", page, "Confirm it's you to approve changes.")
+	assertHas(t, "stale change", page, `href="`+html.EscapeString(href)+`"`)
+	if res := decide(f.admin, f, 1, model.ChangeApprove, nil); res.code != http.StatusForbidden {
+		t.Fatalf("stale approve: %d", res.code)
+	}
+	if ds, _ := f.g.changeDecisions(); len(ds) != 0 {
+		t.Fatalf("reached the gateway: %v", ds)
+	}
+	confirm := f.admin.do("GET", href, nil).Body.String()
+	if !strings.Contains(confirm, "Approving or declining changes needs your password") || !strings.Contains(confirm, `name="for" value="changes"`) {
+		t.Fatalf("the confirm page: %s", between(confirm, "<main", "</main>"))
+	}
+	// Cancelling needs no step-up: it only stops a change.
+	if res := decide(f.admin, f, 1, model.ChangeCancel, nil); res.code != http.StatusOK {
+		t.Fatalf("cancel: %d", res.code)
+	}
+}
+
+// Go live now is an admin's, on an approved change; a gateway refusal
+// (a freeze) is shown in its words.
+func TestChangeGoLiveNow(t *testing.T) {
+	f := queueTeam(t)
+	if page := f.dev.do("GET", changePath(f, 3), nil).Body.String(); strings.Contains(page, "/go-live-now") {
+		t.Fatal("a developer is offered Go live now")
+	}
+	if res := decide(f.dev, f, 3, model.ChangeGoLiveNow, nil); res.code != http.StatusForbidden {
+		t.Fatalf("developer: %d", res.code)
+	}
+	f.g.mu.Lock()
+	f.g.chg.refuse = "A freeze is on until 2026-12-27: nothing goes live, not even now."
+	f.g.mu.Unlock()
+	if res := decide(f.admin, f, 3, model.ChangeGoLiveNow, nil); res.code != http.StatusConflict || !strings.Contains(res.body, "A freeze is on until 2026-12-27") {
+		t.Fatalf("frozen: %d %s", res.code, between(res.body, "<main", "</main>"))
+	}
+}
+
+// An unknown change, a bad number and an unknown decision are the same
+// plain 404.
+func TestChangeNotFound(t *testing.T) {
+	f := queueTeam(t)
+	for _, p := range []string{changePath(f, 99), "/installs/" + f.adminIn + "/changes/x", "/installs/" + f.adminIn + "/changes/0"} {
+		if rec := f.admin.do("GET", p, nil); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "Change not found") {
+			t.Errorf("%s: %d", p, rec.Code)
+		}
+	}
+	if res := decide(f.admin, f, 1, "merge", nil); res.code != http.StatusNotFound {
+		t.Fatalf("unknown decision: %d", res.code)
+	}
+}

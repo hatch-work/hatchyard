@@ -34,6 +34,8 @@
 // <name>.example.com, and shows it with the name typed (lower case), or
 // the pattern itself while the field is empty. Without this script the
 // address the page was drawn with stays, beside the pattern.
+// [data-tz-default] is a time zone field: left empty, it takes the
+// browser's own zone (the Team page's Changes section).
 (function () {
   "use strict";
 
@@ -781,5 +783,24 @@
   var names = document.querySelectorAll("[data-addresses]");
   for (var n = 0; n < names.length; n++) {
     bindAddresses(names[n]);
+  }
+})();
+
+(function () {
+  "use strict";
+
+  // A [data-tz-default] field left empty takes the browser's own time
+  // zone, such as Europe/Amsterdam; the person can still change it.
+  var zone = "";
+  try {
+    zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch (e) {
+    zone = "";
+  }
+  var fields = document.querySelectorAll("[data-tz-default]");
+  for (var i = 0; i < fields.length && zone; i++) {
+    if (!fields[i].value) {
+      fields[i].value = zone;
+    }
   }
 })();

@@ -489,6 +489,9 @@ type Server struct {
 	// settingsUnoffered are the servers that take no team settings yet
 	// (teamsettings.go).
 	settingsUnoffered teamSettingsUnoffered
+	// policyUnoffered are the servers that take no change policy yet
+	// (changequeue_policy.go).
+	policyUnoffered teamSettingsUnoffered
 	// checkins is the servers' check-ins and console links (checkin.go).
 	checkins checkinState
 	// sshCA is the console's SSH certificate key and its limits
@@ -756,7 +759,7 @@ func New(cfg Config) (*Server, error) {
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains", "app_env", "confirm",
 		"template_new", "template_run", "templates", "upload_result", "overview", "backups",
 		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing",
-		"domains", "domains_buy", "domain", "suggest", "admin_testruns", "admin_testrun", "access"} {
+		"domains", "domains_buy", "domain", "suggest", "admin_testruns", "admin_testrun", "access", "changes", "change"} {
 		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -1078,6 +1081,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	handle("GET /team", s.requireRole(s.teamPage, RoleAdmin, RoleDeveloper))
 	handle("POST /team/invites", s.requireRole(s.teamInvite, RoleAdmin))
 	handle("POST /team/settings", s.requireRole(s.teamSettingsSubmit, RoleAdmin))
+	handle("POST "+teamChangesPath, s.requireRole(s.teamChangesSubmit, RoleAdmin))
 	handle("POST /team/invites/{id}/withdraw", s.requireRole(s.withdrawInvite, RoleAdmin))
 	handle("GET /search", s.requireSession(s.searchPage))
 	// Feature suggestions (suggest.go): any signed-in account.
@@ -1736,6 +1740,13 @@ type page struct {
 	// Next is where sign-in goes afterwards: a path on this console,
 	// checked by safeNext.
 	Next string
+	// StepUpFor is what Confirm it's you is for (stepup.go).
+	StepUpFor string
+	// ChangeQ is the change queue's pages: the list, one change, and the
+	// Team page's Changes section (changequeue_*.go).
+	ChangeQ *changeQueueView
+	// TeamChanges is the Team page's Changes section, for team admins.
+	TeamChanges *teamChangesView
 	// Client is the sign-in client a sign-up started from, nil for a plain
 	// sign-up; TeamName is the sign-up form's team name (signup.go).
 	Client   *signUpClient

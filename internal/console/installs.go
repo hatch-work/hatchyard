@@ -112,7 +112,7 @@ type installRoute struct {
 // them only through withInstall, and the isolation test walks this same list,
 // so a new install route cannot skip the account check.
 func installRoutes(s *Server) []installRoute {
-	return []installRoute{
+	return append([]installRoute{
 		{"GET /installs/{id}", s.installOverview},
 		{"GET /installs/{id}/fresh", s.freshVersion},
 		{"GET /installs/{id}/edit", s.installEditPage},
@@ -181,7 +181,7 @@ func installRoutes(s *Server) []installRoute {
 		{"POST /installs/{id}/stop", s.serverStop},
 		{"GET /installs/{id}/start", s.serverStartPage},
 		{"POST /installs/{id}/start", s.serverStart},
-	}
+	}, changeRoutes(s)...)
 }
 
 // withInstall signs the request in and loads the install named by {id} for

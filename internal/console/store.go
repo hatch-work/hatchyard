@@ -1132,6 +1132,7 @@ CREATE TABLE ops_tokens (
 	teamSettingsMigration,
 	diskArchiveMigration,
 	acmeMigration,
+	changeQueueMigration,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

@@ -26,6 +26,32 @@ const (
 	stepUpText = "Confirm it's you to change secret values."
 )
 
+// stepUpPurpose is what a Confirm it's you is for: the page and the
+// refusal say so (the for= of the confirm page's address).
+type stepUpPurpose string
+
+const (
+	stepUpSecrets     stepUpPurpose = "secrets"
+	stepUpChanges     stepUpPurpose = "changes"
+	stepUpChangeRules stepUpPurpose = "change-rules"
+)
+
+// stepUpWords are each purpose's line (what a stale session is told) and
+// what the confirm page says needs the password.
+var stepUpWords = map[stepUpPurpose]struct{ Text, Needs string }{
+	stepUpSecrets:     {stepUpText, "Changing secret values"},
+	stepUpChanges:     {"Confirm it's you to approve changes.", "Approving or declining changes"},
+	stepUpChangeRules: {"Confirm it's you to change who approves changes and when they go live.", "Changing who approves changes and when they go live"},
+}
+
+// purposeOf is raw as a known purpose, else stepUpSecrets.
+func purposeOf(raw string) stepUpPurpose {
+	if _, ok := stepUpWords[stepUpPurpose(raw)]; ok {
+		return stepUpPurpose(raw)
+	}
+	return stepUpSecrets
+}
+
 // recentlyConfirmed says the request's session signed in or confirmed its
 // password within SecretStepUpWindow. A site admin viewing an account
 // never is.
@@ -37,9 +63,19 @@ func (s *Server) recentlyConfirmed(r *http.Request) bool {
 	return s.now().Sub(st.session.CreatedAt) <= SecretStepUpWindow
 }
 
-// stepUpHref is the Confirm it's you page, coming back to next.
+// stepUpHref is the Confirm it's you page for secret values, coming back
+// to next.
 func stepUpHref(next string) string {
 	return stepUpPath + "?next=" + url.QueryEscape(next)
+}
+
+// stepUpHrefFor is the Confirm it's you page for purpose, coming back to
+// next.
+func stepUpHrefFor(next string, purpose stepUpPurpose) string {
+	if purpose == stepUpSecrets {
+		return stepUpHref(next)
+	}
+	return stepUpHref(next) + "&for=" + url.QueryEscape(string(purpose))
 }
 
 // needsStepUp says p touches a secret, so it needs a recent sign-in: it
@@ -65,13 +101,14 @@ func needsStepUp(cur gateway.AppEnv, p gateway.EnvPatch) bool {
 
 // confirmPage is GET /account/confirm.
 func (s *Server) confirmPage(w http.ResponseWriter, r *http.Request) {
-	s.renderConfirm(w, r, http.StatusOK, safeNext(r.URL.Query().Get("next")), "")
+	q := r.URL.Query()
+	s.renderConfirm(w, r, http.StatusOK, safeNext(q.Get("next")), purposeOf(q.Get("for")), "")
 }
 
-func (s *Server) renderConfirm(w http.ResponseWriter, r *http.Request, status int, next, errMsg string) {
+func (s *Server) renderConfirm(w http.ResponseWriter, r *http.Request, status int, next string, purpose stepUpPurpose, errMsg string) {
 	st := stateOf(r)
-	s.render(w, status, "confirm", page{Title: "Confirm it's you", Account: st.account, CSRF: st.session.CSRF, Next: next, Error: errMsg,
-		Message: "Changing secret values needs your password from the last " + strconv.Itoa(int(SecretStepUpWindow/time.Minute)) + " minutes. Enter it again to go on."})
+	s.render(w, status, "confirm", page{Title: "Confirm it's you", Account: st.account, CSRF: st.session.CSRF, Next: next, Error: errMsg, StepUpFor: string(purpose),
+		Message: stepUpWords[purpose].Needs + " needs your password from the last " + strconv.Itoa(int(SecretStepUpWindow/time.Minute)) + " minutes. Enter it again to go on."})
 }
 
 // confirmSubmit is POST /account/confirm: the password again, counted
@@ -80,8 +117,9 @@ func (s *Server) confirmSubmit(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	acct := st.account
 	next := safeNext(r.PostForm.Get("next"))
+	purpose := purposeOf(r.PostForm.Get("for"))
 	if st.viewAs != nil {
-		s.renderConfirm(w, r, http.StatusForbidden, next, "You are viewing this account, so you can't confirm it.")
+		s.renderConfirm(w, r, http.StatusForbidden, next, purpose, "You are viewing this account, so you can't confirm it.")
 		return
 	}
 	ip := clientIP(r, s.proxyHops)
@@ -90,7 +128,7 @@ func (s *Server) confirmSubmit(w http.ResponseWriter, r *http.Request) {
 		if auditIt {
 			s.audit(acct.ID, "session_confirm_limited", "")
 		}
-		s.renderConfirm(w, r, http.StatusTooManyRequests, next, "Too many tries. "+limitLiftsText)
+		s.renderConfirm(w, r, http.StatusTooManyRequests, next, purpose, "Too many tries. "+limitLiftsText)
 		return
 	}
 	password := r.PostForm.Get("password")
@@ -102,7 +140,7 @@ func (s *Server) confirmSubmit(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, ErrBusy) {
 		s.limits.release(res)
 		w.Header().Set("Retry-After", "10")
-		s.renderConfirm(w, r, http.StatusServiceUnavailable, next, "The console is busy right now. Please try again in a moment.")
+		s.renderConfirm(w, r, http.StatusServiceUnavailable, next, purpose, "The console is busy right now. Please try again in a moment.")
 		return
 	}
 	if err != nil {
@@ -111,7 +149,7 @@ func (s *Server) confirmSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	if !good {
 		s.audit(acct.ID, "session_confirm_failed", "")
-		s.renderConfirm(w, r, http.StatusForbidden, next, "That password is wrong. Try again.")
+		s.renderConfirm(w, r, http.StatusForbidden, next, purpose, "That password is wrong. Try again.")
 		return
 	}
 	s.limits.release(res)

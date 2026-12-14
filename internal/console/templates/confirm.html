@@ -1,9 +1,10 @@
-{{/* Confirm it's you (stepup.go): the password again before secret values can be changed. */}}
+{{/* Confirm it's you (stepup.go): the password again before secret values, change approvals or the change policy can be changed. */}}
 {{define "content"}}<p class="lead">{{.Message}}</p>
 <section class="card card-narrow">
   <form method="post" action="/account/confirm" class="form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
+    {{if .StepUpFor}}<input type="hidden" name="for" value="{{.StepUpFor}}">{{end}}
     <input type="text" name="username" autocomplete="username" value="{{.Account.Email}}" hidden>
     <div class="field">
       <label for="password">Password</label>

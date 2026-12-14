@@ -106,6 +106,8 @@ var pageSections = map[string]string{
 	"key_created":       "connect",
 	"key_revoke":        "connect",
 	"calls":             "activity",
+	"changes":           "changes",
+	"change":            "changes",
 	"scans":             "builds",
 	"servers":           "hosting",
 	"server_new":        "hosting",
@@ -132,7 +134,7 @@ var pageSections = map[string]string{
 // the same section when they change workspace.
 var sectionSubs = map[string]string{
 	"apps": "/apps", "marketplace": "/market", "builds": "/scans",
-	"backups": "/backups", "activity": "/calls", "connect": "/keys",
+	"backups": "/backups", "activity": "/calls", "connect": "/keys", "changes": "/changes",
 }
 
 // sectionRoot is the label and address of a section's own page, the first
@@ -141,10 +143,10 @@ func (n navInfo) sectionRoot() crumb {
 	label := map[string]string{"apps": "Apps", "marketplace": "Add apps", "builds": "Code & builds",
 		"backups": "Backups", "activity": "Activity", "connect": "Connect your AI", "credentials": "Credentials",
 		"hosting": "Hosting", "team": "Team & invites", "admin": "People & invites", "overview": "Overview",
-		"billing": "Billing", "domains": "Domains"}[n.Section]
+		"billing": "Billing", "domains": "Domains", "changes": "Changes"}[n.Section]
 	href := map[string]string{"marketplace": "/marketplace", "connect": "/connect", "builds": "/builds", "activity": "/activity",
 		"credentials": "/credentials", "hosting": "/servers", "team": "/team", "admin": "/admin", "overview": "/workspaces",
-		"billing": "/billing", "domains": "/domains"}[n.Section]
+		"billing": "/billing", "domains": "/domains", "changes": "/changes"}[n.Section]
 	if sub, ok := sectionSubs[n.Section]; ok {
 		if n.Base != "" {
 			href = n.Base + sub
@@ -239,7 +241,7 @@ func (s *Server) crumbsFor(name string, p *page, n navInfo) []crumb {
 	root := n.sectionRoot()
 	here := crumb{Label: p.Title}
 	switch name {
-	case "app", "apps_cleanup", "templates", "key_created", "key_revoke", "domains_buy", "domain",
+	case "app", "apps_cleanup", "templates", "key_created", "key_revoke", "domains_buy", "domain", "change",
 		"credential_new", "credential_edit", "credential_delete", "server", "server_new", "admin_servers":
 		return []crumb{root, here}
 	case "admin_server":
@@ -405,6 +407,7 @@ var hubRoutes = []hubRoute{
 	{"/apps", "Apps", hubInfo{"apps", "/apps", "Each workspace runs its own apps. Pick one to see what is installed and what it is doing."}},
 	{"/connect", "Connect your AI", hubInfo{"connect", "/keys", "Connect an MCP client with this workspace's MCP address and an API key. Pick the workspace."}},
 	{"/activity", "Activity", hubInfo{"activity", "/calls", "Every MCP tool call is recorded. Pick a workspace to see its calls."}},
+	{"/changes", "Changes", hubInfo{"changes", "/changes", "Changes wait for approval, then go live in your team's windows. Pick a workspace to see its changes."}},
 	{"/builds", "Code & builds", hubInfo{"builds", "/scans", "Every push is scanned before it deploys. Pick a workspace to see its repositories."}},
 	{"/backups", "Backups", hubInfo{"backups", "/backups", "Each workspace backs up its own apps and data. Pick a workspace to see its backups."}},
 }

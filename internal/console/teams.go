@@ -74,6 +74,7 @@ func memberRoutes(s *Server) []memberRoute {
 	return []memberRoute{
 		{"POST /team/members/{id}/remove", s.removeMember},
 		{"POST /team/members/{id}/role", s.changeRole},
+		{"POST /team/members/{id}/approver", s.setApprover},
 	}
 }
 
@@ -111,6 +112,12 @@ type memberRow struct {
 	Expires string
 	Self    bool
 	Avatar  Avatar
+	// Approver: an admin marked them "Can approve changes"; Admin: they
+	// approve by their role. ApproverLabel and AdminNote are the words
+	// (changequeue_words.go).
+	Approver                 bool
+	Admin                    bool
+	ApproverLabel, AdminNote string
 }
 
 func (s *Server) teamPage(w http.ResponseWriter, r *http.Request) {
@@ -118,6 +125,12 @@ func (s *Server) teamPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) renderTeam(w http.ResponseWriter, r *http.Request, status int, errMsg, notice, link string) {
+	s.renderTeamWith(w, r, status, errMsg, notice, link, nil)
+}
+
+// renderTeamWith is renderTeam with the Changes section as changes, when
+// set: what an admin sent, drawn again with its refusal.
+func (s *Server) renderTeamWith(w http.ResponseWriter, r *http.Request, status int, errMsg, notice, link string, changes *teamChangesView) {
 	st := stateOf(r)
 	me := st.member
 	members, err := s.store.TeamMembers(me.TeamID)
@@ -126,8 +139,13 @@ func (s *Server) renderTeam(w http.ResponseWriter, r *http.Request, status int, 
 	}
 	p := page{Title: "Team", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Notice: notice, NewLink: link,
 		TeamAdmin: me.Role == RoleAdmin, MaxDays: maxContributorDays}
+	approvers, err := s.store.ChangeApprovers(me.TeamID)
+	if err != nil {
+		panic(err)
+	}
 	for _, m := range members {
-		row := memberRow{ID: m.AccountID, Email: m.Email, Role: string(m.Role), Expires: "no end", Self: m.AccountID == me.AccountID, Avatar: avatarOf(m.AccountID, m.Email, m.AvatarStyle, m.AvatarColour, m.AvatarPhoto)}
+		row := memberRow{ID: m.AccountID, Email: m.Email, Role: string(m.Role), Expires: "no end", Self: m.AccountID == me.AccountID, Avatar: avatarOf(m.AccountID, m.Email, m.AvatarStyle, m.AvatarColour, m.AvatarPhoto),
+			Admin: m.Role == RoleAdmin, Approver: m.Role != RoleAdmin && approvers[m.AccountID], ApproverLabel: changeApproverLabel, AdminNote: changeAdminApproves}
 		if !m.Expires.IsZero() {
 			row.Expires = day(m.Expires)
 			if m.Expired(s.now()) {
@@ -144,6 +162,11 @@ func (s *Server) renderTeam(w http.ResponseWriter, r *http.Request, status int, 
 		p.PlanLine = fmt.Sprintf("Plan: %s · tool call history shown %d days", planName(plan), visibleDaysFor(plan))
 		if p.TeamSettings, err = s.teamSettingRows(me.TeamID); err != nil {
 			panic(err)
+		}
+		if p.TeamChanges = changes; changes == nil {
+			if p.TeamChanges, err = s.teamChangesOf(r, me.TeamID); err != nil {
+				panic(err)
+			}
 		}
 		invs, err := s.store.ListTeamInvites(me.TeamID, 50)
 		if err != nil {
@@ -264,6 +287,11 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, m *Members
 		panic(err)
 	}
 	s.audit(st.account.ID, "member_removed", fmt.Sprintf("team %d account %d orphaned %d", m.TeamID, m.AccountID, n))
+	// They approve nothing more: every server hears now, not at the sweep.
+	if err := s.store.dropChangeApprover(m.TeamID, m.AccountID); err != nil {
+		panic(err)
+	}
+	s.pushChangePolicyAll(r.Context(), m.TeamID)
 	notice := m.Email + " was removed from the team and signed out."
 	if n > 0 {
 		notice += fmt.Sprintf(" %d personal credential(s) of theirs are kept sealed and can no longer be used. Delete them on the Credentials page, and revoke them at the provider: Hatchyard cannot do that.", n)
@@ -294,6 +322,9 @@ func (s *Server) changeRole(w http.ResponseWriter, r *http.Request, m *Membershi
 		panic(err)
 	}
 	s.audit(st.account.ID, "member_role_changed", fmt.Sprintf("team %d account %d role %s", m.TeamID, m.AccountID, role))
+	// A role decides who approves and whose AI has free rein: every
+	// server hears now, not at the sweep.
+	s.pushChangePolicyAll(r.Context(), m.TeamID)
 	if m.AccountID == st.account.ID && role != RoleAdmin {
 		http.Redirect(w, r, "/credentials", http.StatusSeeOther)
 		return

@@ -1,0 +1,22 @@
+{{/* A workspace's change queue (changequeue_pages.go): what waits for approval, what is approved and waits to go live, and what ended lately. */}}
+{{define "changerows"}}<div class="table-wrap"><table>
+    <tr><th>Change</th><th>App</th><th>Asked by</th><th>Risk</th><th>State</th><th>Goes live</th></tr>
+    {{range .}}<tr data-change="{{.Number}}"><td><a href="{{.Href}}"><strong>#{{.Number}}</strong></a> {{.Summary}}<span class="sub">{{.Kind}}{{if .Opened}} · {{.Opened}}{{end}}</span></td><td>{{.App}}</td>
+      <td><span class="person">{{if .By.Known}}{{template "avatar" .By.Avatar}}{{end}}<span>{{.By.Name}}{{with .By.Via}}<span class="sub">through {{.}}</span>{{end}}</span></span></td>
+      <td>{{.Risk}}</td><td><span class="pill pill-{{.StateTone}}">{{.State}}</span>{{with .Because}}<span class="sub">{{.}}</span>{{end}}</td><td>{{if .GoesLive}}{{.GoesLive}}{{else}}<span class="muted">—</span>{{end}}</td></tr>
+    {{end}}
+  </table></div>{{end}}
+{{define "content"}}{{with .ChangeQ}}<p class="lead">Every change that puts new code or settings live on {{$.Install.Name}} waits here for approval, then goes live in your team's next window. Times are in {{.Zone}}.</p>
+{{if .Read}}{{if or .NextWindow .FreezeNow}}<p class="hint">{{with .FreezeNow}}<strong>{{.}}.</strong> Nothing goes live until it ends. {{end}}{{with .NextWindow}}An approved change would go live at {{.}}.{{end}}</p>{{end}}
+<section class="card" aria-labelledby="h-chg-waiting">
+  <div class="card-head"><h2 id="h-chg-waiting">{{.WaitingTitle}}</h2><span class="pill pill-neutral pill-plain">{{len .Waiting}}</span></div>
+  {{if .Waiting}}{{template "changerows" .Waiting}}{{else}}<div class="empty"><p>Nothing waits for approval.</p></div>{{end}}
+</section>
+<section class="card" aria-labelledby="h-chg-scheduled">
+  <div class="card-head"><h2 id="h-chg-scheduled">Scheduled</h2><span class="pill pill-neutral pill-plain">{{len .Scheduled}}</span></div>
+  {{if .Scheduled}}{{template "changerows" .Scheduled}}{{else}}<div class="empty"><p>No approved change waits to go live.</p></div>{{end}}
+</section>
+<section class="card" aria-labelledby="h-chg-recent">
+  <h2 id="h-chg-recent">Recent</h2>
+  {{if .Recent}}{{template "changerows" .Recent}}{{else}}<div class="empty"><p>No changes yet.</p></div>{{end}}
+</section>{{end}}{{end}}{{end}}
