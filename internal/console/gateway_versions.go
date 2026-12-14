@@ -7,12 +7,14 @@ import (
 
 // The first gateway release each console feature needs. Each is a
 // placeholder until that release ships: the gateway owner sets the real
-// release in its merge commit. minActingGatewayVersion (acting.go on
-// c1-acting) joins this file when that branch merges.
+// release in its merge commit.
 const (
 	// minNetworkGatewayVersion is the first release with the private
 	// network's routes (network.go).
 	minNetworkGatewayVersion = "v9.0.0"
+	// minActingGatewayVersion is the first release that takes acting (the
+	// change queue, acting.go). Until a server runs it, no acting goes.
+	minActingGatewayVersion = "v9.0.0"
 )
 
 // errNetworkTooOld is a read of a server whose release has no private

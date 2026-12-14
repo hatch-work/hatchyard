@@ -44,3 +44,25 @@ func TestAsOperatorSendsActingOnActingRoutes(t *testing.T) {
 		}
 	}
 }
+
+// The private network's changes take acting; its read does not.
+func TestNetworkActingRoutes(t *testing.T) {
+	for _, r := range []struct {
+		method, path string
+		acting       bool
+	}{
+		{"GET", "/api/network", false},
+		{"PUT", "/api/network", true},
+		{"POST", "/api/network/connectors", true},
+		{"DELETE", "/api/network/connectors/c1", true},
+		{"POST", "/api/network/people", true},
+		{"DELETE", "/api/network/people/p1", true},
+		{"DELETE", "/api/network/people?member=7", true},
+		{"PUT", "/api/network/office-targets/c1/192.0.2.10:5432", true},
+		{"GET", "/api/network/people", false},
+	} {
+		if got := actingRoute(r.method, r.path); got != r.acting {
+			t.Errorf("%s %s: acting route %v, want %v", r.method, r.path, got, r.acting)
+		}
+	}
+}

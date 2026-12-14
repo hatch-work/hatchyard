@@ -15,16 +15,13 @@ import (
 // fakeNetRoutes is the fake gateway's private network (/api/network...),
 // under the gateway's mu, keeping the agreed contract (design §11): off by
 // default, the join and the VPN setup answered once, the setup's owner
-// from the caller (who), never from a field.
+// from the call's acting member, never from a field.
 type fakeNetRoutes struct {
 	// none leaves the routes out, as a gateway older than them.
 	none bool
 	n    client.Network
 	// calls are every call as "METHOD path?query body".
 	calls []string
-	// who is the member the next VPN setup is made for: the gateway takes
-	// it from acting, which the console sends once c1-acting merges.
-	who string
 	// refuse, when set, refuses every change with 403 and this sentence.
 	refuse string
 	// seq numbers new devices.
@@ -165,9 +162,14 @@ func (g *fakeGateway) netRoutes(mux *http.ServeMux, authed func(http.HandlerFunc
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The member comes from acting, never a field."})
 			return
 		}
+		who := actingOfCall(r)
+		if who == nil || who.Member == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A VPN device is made for the member the call acts for."})
+			return
+		}
 		g.net.seq++
 		id := "vpn" + strconv.Itoa(g.net.seq)
-		g.net.n.People = append(g.net.n.People, client.Device{ID: id, Name: name(body), Kind: client.DevicePerson, Member: g.net.who, CreatedAt: time.Now()})
+		g.net.n.People = append(g.net.n.People, client.Device{ID: id, Name: name(body), Kind: client.DevicePerson, Member: who.Member, CreatedAt: time.Now()})
 		created()
 		writeJSON(w, http.StatusCreated, client.VPNSetup{ID: id, Config: fakeVPNConfig})
 	})

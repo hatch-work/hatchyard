@@ -596,3 +596,18 @@ func TestActingTemplateForgetAppsWaitsForItsChange(t *testing.T) {
 		t.Fatal("the record outlived its live change")
 	}
 }
+
+// The change queue's console migrations follow the private network's
+// (60), in order, with none between: 61 acting, 62 held access, 63 held
+// forgets.
+func TestActingMigrationsFollowTheNetwork(t *testing.T) {
+	want := []string{networkMigration, actingMigration, accessHeldMigration, heldForgetMigration}
+	if len(migrations) < 63 {
+		t.Fatalf("%d migrations, want at least 63", len(migrations))
+	}
+	for i, m := range want {
+		if migrations[59+i] != m {
+			t.Errorf("migration %d is not the one expected", 60+i)
+		}
+	}
+}

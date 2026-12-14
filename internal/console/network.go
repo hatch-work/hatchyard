@@ -27,7 +27,7 @@ package console
 // console's side to be taken. Reloading that answer asks the browser to
 // send the form again, which makes another device, never shows this one.
 //
-// Acting (change queue 1b, c1-acting): the person's calls go as the
+// Acting (the change queue): the person's calls go as the
 // signed-in member ("acting: member"); the console's own work goes as the
 // operator ("acting: operator"). The gateway takes the VPN device's owner
 // from acting, never from a field.
@@ -263,7 +263,7 @@ func (s *Server) readNetwork(ctx context.Context, in *Install, cached bool) (cli
 	}
 	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	defer cancel()
-	n, err := c.Network(ctx) // acting: member (a read: observers may too)
+	n, err := c.Network(ctx) // a read: no acting (observers may too)
 	if err == nil {
 		n = s.revokeLeavers(ctx, in, c, n)
 	}
@@ -365,9 +365,22 @@ func (b *leaverBudget) refund(server string, n int) {
 }
 
 // consoleOwn marks ctx as the console's own call, not a member's: the
-// leaver revoke never goes out as whoever's read found it.
-// acting: operator (c1-acting: return client.WithOperator(ctx))
-func consoleOwn(ctx context.Context) context.Context { return ctx }
+// leaver revoke never goes out as whoever's read found it. A server with
+// the network takes acting (minNetworkGatewayVersion), so always the
+// operator.
+func consoleOwn(ctx context.Context) context.Context { return client.WithOperator(ctx) }
+
+// netAsMember is r's context for a private network change on in, as the
+// signed-in member, bounded by gatewayTimeout. Their acting is always sent
+// (a server with the network takes it); a request with no member (a site
+// admin viewing) sends none, and the gateway refuses the change.
+func netAsMember(r *http.Request) (context.Context, context.CancelFunc) {
+	ctx := client.WithoutActing(r.Context())
+	if who, ok := signedInWho(r); ok {
+		ctx = client.WithActing(ctx, &client.Acting{Who: who})
+	}
+	return context.WithTimeout(ctx, gatewayTimeout)
+}
 
 // revokeLeavers revokes, as the console's own call, the VPN devices on in
 // of people who left, and returns n without those it revoked. It acts only
@@ -963,7 +976,7 @@ func (s *Server) networkSwitch(w http.ResponseWriter, r *http.Request, in *Insta
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	ctx, cancel := netAsMember(r)
 	defer cancel()
 	if !on && r.PostForm.Get("confirm") != "yes" {
 		if cf := s.netOffConfirmOf(ctx, in, c); cf != nil {
@@ -1011,7 +1024,7 @@ func (s *Server) networkAddConnector(w http.ResponseWriter, r *http.Request, in 
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	ctx, cancel := netAsMember(r)
 	defer cancel()
 	j, err := c.AddConnector(ctx, name) // acting: member
 	if err != nil {
@@ -1045,7 +1058,7 @@ func (s *Server) networkRemoveConnector(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	ctx, cancel := netAsMember(r)
 	defer cancel()
 	if err := c.RemoveConnector(ctx, id); err != nil && client.StatusCode(err) != http.StatusNotFound { // acting: member
 		status, msg := netChangeProblem(err)
@@ -1077,7 +1090,7 @@ func (s *Server) networkAddVPN(w http.ResponseWriter, r *http.Request, in *Insta
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	ctx, cancel := netAsMember(r)
 	defer cancel()
 	setup, err := c.AddVPN(ctx, name) // acting: member (the gateway takes the owner from acting)
 	if err != nil {
@@ -1131,7 +1144,7 @@ func (s *Server) networkRevokeVPN(w http.ResponseWriter, r *http.Request, in *In
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	ctx, cancel := netAsMember(r)
 	defer cancel()
 	if err := c.RemoveVPN(ctx, id); err != nil && client.StatusCode(err) != http.StatusNotFound { // acting: member
 		status, msg := netChangeProblem(err)
@@ -1168,7 +1181,7 @@ func (s *Server) networkNameOffice(w http.ResponseWriter, r *http.Request, in *I
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	ctx, cancel := netAsMember(r)
 	defer cancel()
 	if err := c.NameOfficeTarget(ctx, conn, target, name); err != nil { // acting: member
 		status, msg := netChangeProblem(err)

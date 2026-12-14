@@ -7,12 +7,13 @@ package client
 // may only read. Everything here applies at once; only an app's
 // allow_mode (SetAppAllow with AllowTunnel) is a change-queue item.
 //
-// Acting (change queue 1b) plugs in at the call sites: a person's own
-// VPN device goes as that member (the gateway takes acting.member, never
-// a member field), the console's own work as the operator.
+// Every change goes through act (actingRoutes): a member's as that member
+// (a VPN device is made for acting.member, never a member field), the
+// console's own work as the operator (WithOperator).
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -108,6 +109,9 @@ func (v VPNSetup) String() string { return "VPN device " + v.ID + " (setup hidde
 // LogValue is String for slog.
 func (v VPNSetup) LogValue() slog.Value { return slog.StringValue(v.String()) }
 
+// errVPNNeedsMember is AddVPN without a person to make the device for.
+var errVPNNeedsMember = errors.New("client: a VPN device is made for a member: the call carries no person's acting")
+
 // Network reads the team's private network with GET /api/network. A
 // gateway older than the route answers 404 (ErrNotFound).
 func (c *Client) Network(ctx context.Context) (Network, error) {
@@ -120,7 +124,7 @@ func (c *Client) Network(ctx context.Context) (Network, error) {
 // /api/network (team admins). Off refuses every device of the team
 // without revoking any.
 func (c *Client) SetNetwork(ctx context.Context, enabled bool) error {
-	return c.do(ctx, http.MethodPut, "/api/network", struct {
+	return c.act(ctx, http.MethodPut, "/api/network", struct {
 		Enabled bool `json:"enabled"`
 	}{enabled}, nil)
 }
@@ -129,7 +133,7 @@ func (c *Client) SetNetwork(ctx context.Context, enabled bool) error {
 // /api/network/connectors (team admins) and returns its join.
 func (c *Client) AddConnector(ctx context.Context, name string) (ConnectorJoin, error) {
 	var out ConnectorJoin
-	err := c.do(ctx, http.MethodPost, "/api/network/connectors", struct {
+	err := c.act(ctx, http.MethodPost, "/api/network/connectors", struct {
 		Name string `json:"name"`
 	}{name}, &out)
 	return out, err
@@ -138,15 +142,26 @@ func (c *Client) AddConnector(ctx context.Context, name string) (ConnectorJoin, 
 // RemoveConnector removes connector id with DELETE
 // /api/network/connectors/{id} (team admins).
 func (c *Client) RemoveConnector(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/api/network/connectors/"+url.PathEscape(id), nil, nil)
+	return c.act(ctx, http.MethodDelete, "/api/network/connectors/"+url.PathEscape(id), nil, nil)
 }
 
 // AddVPN makes a VPN device named name for the member the call is made
 // for (acting), with POST /api/network/people. Its setup is answered
 // once: show it, never keep it.
+//
+// The device is made for acting's member, so ctx must carry a person's
+// Acting: it is always sent (never only on request), and without one no
+// call is made.
 func (c *Client) AddVPN(ctx context.Context, name string) (VPNSetup, error) {
 	var out VPNSetup
-	err := c.do(ctx, http.MethodPost, "/api/network/people", struct {
+	a := actingIn(ctx)
+	if a == nil || a.Who.Member == "" {
+		return out, errVPNNeedsMember
+	}
+	if a.OnRequest {
+		a = &Acting{Who: a.Who}
+	}
+	err := c.act(WithActing(ctx, a), http.MethodPost, "/api/network/people", struct {
 		Name string `json:"name"`
 	}{name}, &out)
 	return out, err
@@ -155,20 +170,20 @@ func (c *Client) AddVPN(ctx context.Context, name string) (VPNSetup, error) {
 // RemoveVPN revokes VPN device id with DELETE /api/network/people/{id}:
 // its owner's own, or any for a team admin.
 func (c *Client) RemoveVPN(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/api/network/people/"+url.PathEscape(id), nil, nil)
+	return c.act(ctx, http.MethodDelete, "/api/network/people/"+url.PathEscape(id), nil, nil)
 }
 
 // RemoveMemberVPNs revokes every VPN device of member (the console's
 // subject for the account) with DELETE /api/network/people?member=: the
 // console's own call when a member leaves the team.
 func (c *Client) RemoveMemberVPNs(ctx context.Context, member string) error {
-	return c.do(ctx, http.MethodDelete, "/api/network/people?member="+url.QueryEscape(member), nil, nil)
+	return c.act(ctx, http.MethodDelete, "/api/network/people?member="+url.QueryEscape(member), nil, nil)
 }
 
 // NameOfficeTarget names an office system with PUT
 // /api/network/office-targets/{connector}/{target} (team admins).
 func (c *Client) NameOfficeTarget(ctx context.Context, connector, target, name string) error {
-	return c.do(ctx, http.MethodPut, "/api/network/office-targets/"+url.PathEscape(connector)+"/"+url.PathEscape(target), struct {
+	return c.act(ctx, http.MethodPut, "/api/network/office-targets/"+url.PathEscape(connector)+"/"+url.PathEscape(target), struct {
 		Name string `json:"name"`
 	}{name}, nil)
 }

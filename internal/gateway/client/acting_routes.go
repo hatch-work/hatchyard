@@ -9,7 +9,8 @@ import (
 // actingRoutes are the gateway's routes that take acting (the gateway's
 // withActing), by method: the path, its query left out. They are the
 // routes that change what is released: an app's or a building block's
-// settings, secrets, code and installs. Stop, start, restart and wake are
+// settings, secrets, code and installs, and the private network's
+// changes (its reads, GET, take none). Stop, start, restart and wake are
 // deliberately not among them: they change no released version, and a
 // start runs only released values, so no change is held for them.
 var actingRoutes = map[string][]*regexp.Regexp{
@@ -20,11 +21,16 @@ var actingRoutes = map[string][]*regexp.Regexp{
 		regexp.MustCompile(`^/api/apps/[^/]+/env/wire$`),
 		regexp.MustCompile(`^` + regexp.QuoteMeta(gateway.TemplatesInstallPath) + `$`),
 		regexp.MustCompile(`^` + regexp.QuoteMeta(gateway.TemplatesInstallFilesPath) + `$`),
+		regexp.MustCompile(`^/api/network/connectors$`),
+		regexp.MustCompile(`^/api/network/people$`),
 	},
 	"DELETE": {
 		regexp.MustCompile(`^/api/apps/[^/]+$`),
 		regexp.MustCompile(`^/api/apps/[^/]+/secrets/[^/]+$`),
 		regexp.MustCompile(`^/api/secrets/[^/]+/[^/]+$`),
+		regexp.MustCompile(`^/api/network/connectors/[^/]+$`),
+		regexp.MustCompile(`^/api/network/people/[^/]+$`),
+		regexp.MustCompile(`^/api/network/people$`), // ?member=: a leaver's devices
 	},
 	"PATCH": {
 		regexp.MustCompile(`^/api/apps/[^/]+$`),
@@ -35,6 +41,8 @@ var actingRoutes = map[string][]*regexp.Regexp{
 		regexp.MustCompile(`^/api/apps/[^/]+/secrets/[^/]+$`),
 		regexp.MustCompile(`^/api/apps/[^/]+/extra-hosts$`),
 		regexp.MustCompile(`^/api/secrets/[^/]+/[^/]+$`),
+		regexp.MustCompile(`^/api/network$`),
+		regexp.MustCompile(`^/api/network/office-targets/[^/]+/[^/]+$`),
 	},
 }
 

@@ -19,7 +19,9 @@ var actingMethods = []string{"QueueInstall", "PatchAppEnv", "UseAppEnvVersion", 
 	"SetAppExtraHosts", "DeleteAppCredential", "PutSecret", "DeleteSecret", "SetBundleRoles",
 	// Requests of other kinds through POST /api/installs.
 	"QueueCookieZone", "QueueHold", "QueueMaxSize", "QueuePark", "QueuePolicy", "QueuePolicySettings", "QueueRetainDays",
-	"QueueUpgrade", "QueueVisibleDays"}
+	"QueueUpgrade", "QueueVisibleDays",
+	// The private network's changes.
+	"SetNetwork", "AddConnector", "RemoveConnector", "AddVPN", "RemoveVPN", "RemoveMemberVPNs", "NameOfficeTarget"}
 
 // actingSites is every console function that calls one of
 // actingMethods, by "file func", and for whom it sends acting:
@@ -51,6 +53,14 @@ var actingSites = map[string]string{
 	"appenv.go appEnvWire":             "person",
 	"toolsignin.go toolRoles":          "person",
 	"backups.go queueBackup":           "person for a restore (an admin, after Confirm it's you); own for a backup",
+	// The private network's pages are the team's, not an install page's:
+	// each change attaches the signed-in member itself (netAsMember).
+	"network.go networkSwitch":          "person",
+	"network.go networkAddConnector":    "person",
+	"network.go networkRemoveConnector": "person",
+	"network.go networkAddVPN":          "person (the device's owner is acting's member)",
+	"network.go networkRevokeVPN":       "person",
+	"network.go networkNameOffice":      "person",
 
 	"domains.go redeployFor": "member: who chose the bought domain's app (pointBought), or the person on the domain pages",
 	// The template runner's steps act for the run's person
@@ -70,6 +80,8 @@ var actingSites = map[string]string{
 	"stopstart.go serverStop":          "own: parking a server changes no released version; the admin is audited",
 	"upgrade_button.go installUpgrade": "own: the server's Hatchyard upgrade; the admin is audited",
 	"upgrade.go sendUpgrade":           "own: the console's upgrade of a server's Hatchyard",
+	"network.go revokeLeavers":         "own: VPN devices of people no longer on the team, found by a read (consoleOwn)",
+	"network.go revokeMemberVPNs":      "own: a member removed from the team loses their VPN devices at once (consoleOwn)",
 }
 
 // Every call of an acting method is in actingSites: a new one fails here

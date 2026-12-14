@@ -317,12 +317,12 @@ func TestNetworkConnectorJoinShownOnce(t *testing.T) {
 func TestNetworkVPNSetupShownOnce(t *testing.T) {
 	f := netTeam(t)
 	turnOn(t, f)
-	f.g.mu.Lock()
-	f.g.net.who = subjectOf(f.conID(t))
-	f.g.mu.Unlock()
 	code, body := netPost(f.con, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"Con laptop"}})
 	if code != http.StatusCreated {
 		t.Fatalf("setup: %d %s", code, body)
+	}
+	if p := f.g.netNow().People; len(p) == 0 || p[len(p)-1].Name != "Con laptop" || p[len(p)-1].Member != subjectOf(f.conID(t)) {
+		t.Fatalf("the device is not the member's who asked: %+v", p)
 	}
 	b64 := base64.StdEncoding.EncodeToString([]byte(fakeVPNConfig))
 	if !strings.Contains(body, `href="data:application/octet-stream;base64,`+b64+`"`) || !strings.Contains(body, `download="`+netDownloadName+`"`) {

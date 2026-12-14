@@ -37,12 +37,6 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
-// minActingGatewayVersion is the first gateway release that takes acting.
-// A placeholder until the gateway's change queue 1b is released: the
-// gateway owner sets the real release then. Until then no server gets
-// acting, exactly as before.
-const minActingGatewayVersion = "v9.0.0"
-
 // actingMigration: a bought domain's pointed_by is the account that chose
 // its app last (domainSetApp), NULL until one does: its app's deploy goes
 // as theirs (pointedBy), else as the buyer's.
@@ -94,11 +88,21 @@ func (s *Server) personActing(in Install, who gateway.ChangeActing) *client.Acti
 // actingFor is the Acting for the signed-in member's calls to in: nil for
 // a site admin viewing someone's account, and as personActing.
 func (s *Server) actingFor(r *http.Request, in *Install) *client.Acting {
-	st := stateOf(r)
-	if st.account == nil || st.member == nil || st.viewAs != nil {
+	who, ok := signedInWho(r)
+	if !ok {
 		return nil
 	}
-	return s.personActing(*in, gateway.ChangeActing{Member: subjectOf(st.account.ID), Email: st.account.Email, Role: string(st.member.Role)})
+	return s.personActing(*in, who)
+}
+
+// signedInWho is the signed-in member as acting says them; ok is false
+// for a site admin viewing someone's account, or no member.
+func signedInWho(r *http.Request) (gateway.ChangeActing, bool) {
+	st := stateOf(r)
+	if st.account == nil || st.member == nil || st.viewAs != nil {
+		return gateway.ChangeActing{}, false
+	}
+	return gateway.ChangeActing{Member: subjectOf(st.account.ID), Email: st.account.Email, Role: string(st.member.Role)}, true
 }
 
 // memberActing is the Acting for work the console does outside a request
