@@ -33,6 +33,12 @@ type placement struct {
 	pending, publish bool
 }
 
+// tunnelOf is where app is routed when it is reached only through the
+// private network, as the gateway said on its read.
+func tunnelOf(app gateway.App) generate.Tunnel {
+	return generate.Tunnel{Workspace: app.TunnelWorkspace, Block: app.TunnelBlock}
+}
+
 // placeKube places p on the cluster.
 func (e *Engine) placeKube(ctx context.Context, r *run, p placement) (_ Result, retErr error) {
 	all, rec, app, secrets, nodes, top, pending, publish := p.all, p.rec, p.app, p.secrets, p.nodes, p.top, p.pending, p.publish
@@ -105,7 +111,7 @@ func (e *Engine) placeKube(ctx context.Context, r *run, p placement) (_ Result, 
 	// Who can reach and open it: the allow list and the door
 	// (generate.DoorRouting) on every Ingress of the app and its
 	// dependencies, the Middlewares in the first set applied.
-	if sets, err = generate.Reach(app.Namespace, app.Name, app.AllowMode, app.AllowCIDRs(), app.Access, sets); err != nil {
+	if sets, err = generate.Reach(app.Namespace, app.Name, app.AllowMode, app.AllowCIDRs(), app.Access, tunnelOf(app), sets); err != nil {
 		return Result{}, err
 	}
 	for i, n := range nodes {

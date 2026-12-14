@@ -223,7 +223,7 @@ func TestLiveDoor(t *testing.T) {
 				"backend": map[string]any{"service": map[string]any{"name": "whoami", "port": map[string]any{"number": int64(80)}}},
 			}}}}}},
 		}}
-		sets, err := generate.Reach(ns, strings.TrimPrefix(ns, "app-"), model.AllowAnyone, nil, access, [][]generate.Object{{ing}})
+		sets, err := generate.Reach(ns, strings.TrimPrefix(ns, "app-"), model.AllowAnyone, nil, access, generate.Tunnel{}, [][]generate.Object{{ing}})
 		if err != nil {
 			t.Fatal(err)
 		}

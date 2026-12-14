@@ -542,6 +542,14 @@ type App struct {
 	// an empty AllowFrom means nobody can reach the app yet.
 	AllowMode string       `json:"allow_mode"`
 	AllowFrom []AllowEntry `json:"allow_from"`
+	// TunnelWorkspace and TunnelBlock, set by the gateway on a read of one
+	// app reached only through the private network and never stored, are
+	// the workspace's key in the tunnel and its block there ("100.96.7.0/24"),
+	// once the tunnel has said it. The engine then routes the app on the
+	// tunnel's entry point behind that block; while they are empty the app
+	// is reachable by nobody (generate.Reach).
+	TunnelWorkspace string `json:"tunnel_workspace,omitempty"`
+	TunnelBlock     string `json:"tunnel_block,omitempty"`
 	// Access says who may open the app (access.go): "anyone", or
 	// "members" for the team's members only, after a Hatchyard sign-in.
 	// The gateway always answers one of the two, so a client that reads ""

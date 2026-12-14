@@ -199,18 +199,24 @@ func (g *Gateway) pruneUnjoinedConnectors(ctx context.Context) {
 
 // RunNetwork checks the members at start and every networkPruneEvery
 // until ctx ends; while the list has not been read since start, every
-// networkRetryEvery.
+// networkRetryEvery. The tunnel-only apps' routes are looked at every
+// networkRetryEvery (NetworkRoutesTick).
 func (g *Gateway) RunNetwork(ctx context.Context) {
+	var next time.Time
 	for {
-		obs.Safely(ctx, "the private network's member check", func() { g.NetworkTick(ctx) })
-		wait := networkPruneEvery
-		if !g.peopleReady() {
-			wait = networkRetryEvery
+		if now := time.Now(); !now.Before(next) {
+			obs.Safely(ctx, "the private network's member check", func() { g.NetworkTick(ctx) })
+			wait := networkPruneEvery
+			if !g.peopleReady() {
+				wait = networkRetryEvery
+			}
+			next = now.Add(wait)
 		}
+		obs.Safely(ctx, "the private network's app routes", func() { g.NetworkRoutesTick(ctx) })
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-time.After(networkRetryEvery):
 		}
 	}
 }

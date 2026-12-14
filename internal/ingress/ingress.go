@@ -31,10 +31,19 @@ const (
 	WildcardResolver = "letsencrypt-dns"
 )
 
+// EntrypointsAnnotation names the Traefik entry points an Ingress's router
+// listens on. Every public host is on PublicEntryPoint; an app reached only
+// through the private network is moved to the tunnel's entry point
+// instead (internal/engine/generate), never both.
+const (
+	EntrypointsAnnotation = "traefik.ingress.kubernetes.io/router.entrypoints"
+	PublicEntryPoint      = "websecure"
+)
+
 // Traefik's Ingress annotations.
 const (
 	annResolver    = "traefik.ingress.kubernetes.io/router.tls.certresolver"
-	annEntrypoints = "traefik.ingress.kubernetes.io/router.entrypoints"
+	annEntrypoints = EntrypointsAnnotation
 	annMain        = "traefik.ingress.kubernetes.io/router.tls.domains.0.main"
 	annSANs        = "traefik.ingress.kubernetes.io/router.tls.domains.0.sans"
 )
@@ -67,7 +76,7 @@ func Covered(host, zone string) bool {
 // reads them as the names an Ingress takes (cluster.IngressHosts), and
 // Traefik takes the certificate's names from these annotations.
 func TLSAnnotations(zone string, hosts ...string) map[string]string {
-	out := map[string]string{annEntrypoints: "websecure", annResolver: Resolver}
+	out := map[string]string{annEntrypoints: PublicEntryPoint, annResolver: Resolver}
 	if zone == "" || len(hosts) == 0 {
 		return out
 	}

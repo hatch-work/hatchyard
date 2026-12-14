@@ -790,4 +790,11 @@ CREATE TABLE network_join_codes (
   used_at    INTEGER NOT NULL DEFAULT 0
 );
 `,
+	`
+-- The private network's app routes (gateway/network_routes.go): the
+-- workspace key and block the tunnel-only apps were last deployed again
+-- for, "<workspace> <block>", so they are deployed again once per change
+-- of it, not on every start.
+ALTER TABLE network_settings ADD COLUMN routed TEXT NOT NULL DEFAULT '';
+`,
 }

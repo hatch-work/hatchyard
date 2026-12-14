@@ -143,3 +143,71 @@ func TestTemplatePutsTheAllowListOnEveryAddress(t *testing.T) {
 		t.Fatalf("kept %v", h.c.kept)
 	}
 }
+
+// tunnelDocs checks the applied objects of a tunnel-only app with its
+// block known: the tunnel allow list in the app's namespace before any
+// Ingress, every Ingress on the tunnel entry point alone and naming it
+// first, and no public allow list.
+func tunnelDocs(t *testing.T, applies []applyCall, ns string) {
+	t.Helper()
+	ref := ns + "-tunnel-only-hatchyard@kubernetescrd"
+	var seenMW bool
+	var ingresses int
+	for _, a := range applies {
+		for _, d := range a.docs {
+			md := d["metadata"].(map[string]any)
+			switch d["kind"] {
+			case "Middleware":
+				if md["name"] == generate.AllowListName {
+					t.Fatal("the public allow list was applied for a tunnel app")
+				}
+				if md["name"] != "tunnel-only-hatchyard" {
+					continue
+				}
+				seenMW = true
+				ranges := d["spec"].(map[string]any)["ipAllowList"].(map[string]any)["sourceRange"].([]any)
+				if len(ranges) != 1 || ranges[0] != "100.96.7.0/24" || md["namespace"] != ns {
+					t.Fatalf("tunnel allow list %v in %v", ranges, md["namespace"])
+				}
+			case "Ingress":
+				ingresses++
+				if !seenMW {
+					t.Fatal("an Ingress was applied before the tunnel allow list")
+				}
+				ann := md["annotations"].(map[string]any)
+				if ann["traefik.ingress.kubernetes.io/router.entrypoints"] != "tunnel" {
+					t.Fatalf("%v on %v", md["name"], ann["traefik.ingress.kubernetes.io/router.entrypoints"])
+				}
+				if mws, _ := ann[generate.MiddlewaresAnnotation].(string); !strings.HasPrefix(mws, ref) {
+					t.Fatalf("%v: middlewares %q", md["name"], mws)
+				}
+			}
+		}
+	}
+	if !seenMW || ingresses == 0 {
+		t.Fatalf("middleware %v, %d ingresses", seenMW, ingresses)
+	}
+}
+
+// A tunnel-only app whose read carries the workspace's block is routed on
+// the tunnel entry point, on a recipe deploy and a template install alike.
+func TestDeployRoutesATunnelAppOnTheTunnel(t *testing.T) {
+	app := testApp(t, "status", "uptime-kuma")
+	app.AllowMode = gateway.AllowTunnel
+	app.TunnelWorkspace, app.TunnelBlock = "hatchyard", "100.96.7.0/24"
+	h := newHarness(t, app)
+	h.g.secrets.Generated["status."+recipes.SetupConfirmed] = "2026-12-04T00:00:00Z"
+	if _, err := h.e.Run(context.Background(), request("upgrade", app)); err != nil {
+		t.Fatalf("run: %v\nlogs:\n%s", err, h.logs)
+	}
+	tunnelDocs(t, h.c.applies, "app-status")
+
+	th, _, req := templateHarness(t, "web-app-postgres", "guests")
+	a := th.g.apps[appID]
+	a.AllowMode, a.TunnelWorkspace, a.TunnelBlock = gateway.AllowTunnel, "hatchyard", "100.96.7.0/24"
+	th.g.apps[appID] = a
+	if _, err := th.e.RunTemplate(context.Background(), req, templatesfs.FS); err != nil {
+		t.Fatalf("run: %v\nlogs:\n%s", err, th.logs)
+	}
+	tunnelDocs(t, th.c.applies, "app-guests")
+}

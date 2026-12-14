@@ -64,6 +64,21 @@ func (s *Store) NetworkSettings() (enabled bool, rev int64, err error) {
 	return on == 1, rev, err
 }
 
+// NetworkRouted is what the tunnel-only apps were last deployed again for
+// (gateway/network_routes.go); "" before the first time.
+func (s *Store) NetworkRouted() (string, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT routed FROM network_settings WHERE one = 1`).Scan(&v)
+	return v, err
+}
+
+// SetNetworkRouted records what the tunnel-only apps were deployed again
+// for. It is not a change to the network: rev stays.
+func (s *Store) SetNetworkRouted(v string) error {
+	_, err := s.db.Exec(`UPDATE network_settings SET routed = ? WHERE one = 1`, v)
+	return err
+}
+
 // bumpNetwork moves rev on inside tx.
 func bumpNetwork(tx *sql.Tx) error {
 	_, err := tx.Exec(`UPDATE network_settings SET rev = rev + 1 WHERE one = 1`)

@@ -61,8 +61,31 @@ const (
 // that carry it and come from the workspace's own block.
 const (
 	EntryHeader = "X-Hatchyard-Entry"
-	EntryTunnel = "tunnel"
+	EntryTunnel = TunnelEntryPoint
 )
+
+// TunnelEntryPoint is Traefik's entry point for streams from the tunnel
+// (internal/cluster sets it up). An app reached only through the private
+// network is routed on it alone (internal/engine/generate).
+const TunnelEntryPoint = "tunnel"
+
+// tunnelAllowListPrefix starts the name of a workspace's tunnel allow
+// list Middleware.
+const tunnelAllowListPrefix = "tunnel-only-"
+
+// TunnelAllowListName is the name of a workspace's tunnel allow list
+// Middleware: "tunnel-only-<workspace>", or a shortened name with a hash
+// when that would pass the 63 characters a name may have. The cluster
+// makes one in the workspace's namespace; the engine makes a copy in each
+// tunnel-only app's namespace under the same name.
+func TunnelAllowListName(workspace string) string {
+	name := tunnelAllowListPrefix + workspace
+	if len(name) <= 63 {
+		return name
+	}
+	sum := sha256.Sum256([]byte(workspace))
+	return name[:54] + "-" + hex.EncodeToString(sum[:4])
+}
 
 // MaxBody is the most any answer here may be. A workspace has at most 254
 // devices, so this is far above any real answer.

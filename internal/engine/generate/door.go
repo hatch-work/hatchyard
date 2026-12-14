@@ -84,19 +84,30 @@ func DoorRouting(ns, app, access string) ([]Object, []string, error) {
 
 // Reach puts who can reach and open an app on a set of its objects: the
 // allow list when mode is restricted (model.Restricted: "networks" with
-// its list, "tunnel" with none, so nobody reaches it on the public
-// entrypoint), the door when access is "members".
+// its list), the door when access is "members". An app reached only
+// through the private network ("tunnel") is moved onto the tunnel entry
+// point behind its workspace's tunnel allow list once tun is known
+// (tunnel.go); until then it gets the allow list with nobody on it, so
+// nobody reaches it on the public entry point.
 // Their Middlewares go first in the first set (so they exist before any
 // Ingress names them), and every Ingress of every set names them in this
 // order: ipAllowList, forwardAuth, strip, then any it named before. sets
 // is changed in place.
-func Reach(ns, app, mode string, cidrs []string, access string, sets [][]Object) ([][]Object, error) {
+func Reach(ns, app, mode string, cidrs []string, access string, tun Tunnel, sets [][]Object) ([][]Object, error) {
 	if len(sets) == 0 {
 		return sets, nil
 	}
 	var objs []Object
 	var refs []string
-	if model.Restricted(mode) {
+	tunnel := mode == model.AllowTunnel && tun.known()
+	switch {
+	case tunnel:
+		mw, ref, err := TunnelAllowList(ns, app, tun)
+		if err != nil {
+			return nil, err
+		}
+		objs, refs = append(objs, mw), append(refs, ref)
+	case model.Restricted(mode):
 		if mode == model.AllowTunnel {
 			cidrs = nil
 		}
@@ -116,6 +127,9 @@ func Reach(ns, app, mode string, cidrs []string, access string, sets [][]Object)
 	}
 	for i := range sets {
 		setMiddlewares(sets[i], refs)
+		if tunnel {
+			onTunnelEntryPoint(sets[i])
+		}
 	}
 	sets[0] = append(objs, sets[0]...)
 	return sets, nil

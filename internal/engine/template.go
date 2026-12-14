@@ -269,7 +269,7 @@ func (e *Engine) template(ctx context.Context, r *run, pc ProjectCluster, app ga
 	// Who can reach and open it: the allow list and the door on every
 	// Ingress, the Middlewares with the guards, which go first.
 	every := append(append([][]generate.Object{guards}, sets...), envs, ings)
-	if every, err = generate.Reach(ns, app.Name, app.AllowMode, app.AllowCIDRs(), app.Access, every); err != nil {
+	if every, err = generate.Reach(ns, app.Name, app.AllowMode, app.AllowCIDRs(), app.Access, tunnelOf(app), every); err != nil {
 		return Result{}, err
 	}
 	guards, envs, ings = every[0], every[len(every)-2], every[len(every)-1]

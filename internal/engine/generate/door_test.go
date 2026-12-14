@@ -56,7 +56,7 @@ func TestDoorRoutingForwardAuth(t *testing.T) {
 // The order is explicit: ipAllowList, forwardAuth, strip, then any other.
 func TestReachOrdersTheMiddlewares(t *testing.T) {
 	sets := [][]Object{{doorIngress("web", "app-wiki-other@kubernetescrd")}, {doorIngress("api", "")}}
-	sets, err := Reach("app-wiki", "wiki", model.AllowNetworks, []string{"203.0.113.0/24"}, model.AccessMembers, sets)
+	sets, err := Reach("app-wiki", "wiki", model.AllowNetworks, []string{"203.0.113.0/24"}, model.AccessMembers, Tunnel{}, sets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,12 +76,12 @@ func TestReachOrdersTheMiddlewares(t *testing.T) {
 		t.Fatalf("again: %s", got)
 	}
 	// The door alone.
-	only, err := Reach("app-wiki", "wiki", model.AllowAnyone, nil, model.AccessMembers, [][]Object{{doorIngress("web", "")}})
+	only, err := Reach("app-wiki", "wiki", model.AllowAnyone, nil, model.AccessMembers, Tunnel{}, [][]Object{{doorIngress("web", "")}})
 	if err != nil || only[0][2].GetAnnotations()[MiddlewaresAnnotation] != "app-wiki-hatchyard-door@kubernetescrd,app-wiki-hatchyard-door-strip@kubernetescrd" {
 		t.Fatalf("door only: %v", err)
 	}
 	// Neither: nothing changes.
-	none, err := Reach("app-wiki", "wiki", model.AllowAnyone, nil, model.AccessAnyone, [][]Object{{doorIngress("web", "")}})
+	none, err := Reach("app-wiki", "wiki", model.AllowAnyone, nil, model.AccessAnyone, Tunnel{}, [][]Object{{doorIngress("web", "")}})
 	if err != nil || len(none[0]) != 1 || none[0][0].GetAnnotations()[MiddlewaresAnnotation] != "" {
 		t.Fatalf("anyone: %v", none)
 	}

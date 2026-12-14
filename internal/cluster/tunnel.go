@@ -83,7 +83,7 @@ const (
 	TunnelName = "hatchyard-tunnel"
 	// TunnelEntryPoint is Traefik's entry point for streams from the
 	// tunnel, and TunnelEntryPort its port in Traefik's pods.
-	TunnelEntryPoint = "tunnel"
+	TunnelEntryPoint = netpeers.TunnelEntryPoint
 	TunnelEntryPort  = 8444
 	// TunnelUDPPort is WireGuard's port, on the node (hostPort) and in the
 	// pod.
@@ -399,16 +399,8 @@ func tunnelEntryObject() *unstructured.Unstructured {
 }
 
 // TunnelAllowListName is the name of a workspace's tunnel allow list
-// Middleware: "tunnel-only-<workspace>", or a shortened name with a hash
-// when that would pass the 63 characters a name may have.
-func TunnelAllowListName(workspace string) string {
-	name := "tunnel-only-" + workspace
-	if len(name) <= 63 {
-		return name
-	}
-	sum := sha256.Sum256([]byte(workspace))
-	return name[:54] + "-" + hex.EncodeToString(sum[:4])
-}
+// Middleware (netpeers.TunnelAllowListName, the one definition).
+func TunnelAllowListName(workspace string) string { return netpeers.TunnelAllowListName(workspace) }
 
 // TunnelAllowList is a workspace's tunnel allow list: a Middleware in
 // namespace that lets in only addresses in the workspace's own block. It

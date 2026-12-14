@@ -135,6 +135,9 @@ type networkState struct {
 	// block is the workspace's block as the tunnel last said
 	// (network_entry.go).
 	block rangeCache
+
+	// routes is what NetworkRoutesTick keeps (network_routes.go).
+	routes networkRoutes
 }
 
 // SetNetworkTunnel gives the gateway the machine's tunnel and its own

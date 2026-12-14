@@ -383,6 +383,7 @@ func (g *Gateway) GetApp(ctx context.Context, id string) (App, error) {
 	}
 	g.markWithdrawn(&a)
 	g.fillDependencies(&a)
+	g.fillTunnel(ctx, &a)
 	return g.peeredWithSleep(a)
 }
 
