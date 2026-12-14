@@ -44,6 +44,16 @@ const (
 	TokenHashFile = "/etc/hatchyard/tunnel-read/hash"
 )
 
+// The entry a request came in by. Traefik's tunnel entrypoint sets
+// EntryHeader to EntryTunnel on every request it passes on; every other
+// entrypoint (websecure) deletes the header, so a visitor can't set it.
+// The gateway lets a tunnel-only app's waker and door answer only requests
+// that carry it and come from the workspace's own block.
+const (
+	EntryHeader = "X-Hatchyard-Entry"
+	EntryTunnel = "tunnel"
+)
+
 // MaxBody is the most any answer here may be. A workspace has at most 254
 // devices, so this is far above any real answer.
 const MaxBody = 4 << 20
