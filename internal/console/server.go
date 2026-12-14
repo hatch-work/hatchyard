@@ -390,6 +390,8 @@ type Server struct {
 	overviewFlights map[string]<-chan struct{}
 	overviewFlight  singleflight.Group
 	overviewSem     chan struct{}
+	// sweep is the overview sweep's slots and back-off (overview_sweep.go).
+	sweep sweepState
 	// diskAccess is whether the DigitalOcean token may use block storage,
 	// so new servers get a data disk (datadisk.go).
 	diskAccess diskAccessState
@@ -602,6 +604,7 @@ func New(cfg Config) (*Server, error) {
 		orderGatewayURL: orderGatewayURL,
 		overviewTimeout: overviewStackTimeout,
 		overviewSem:     make(chan struct{}, overviewGlobal),
+		sweep:           newSweepState(),
 
 		health:          newHealthState(),
 		capture:         obs.CaptureKey,

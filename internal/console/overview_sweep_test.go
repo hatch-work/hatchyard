@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func bellLit(b *browser, path string) bool {
 // The sweep keeps every team's stored apps fresh without anyone opening
 // the team overview, so the bell, the team overview and search follow an
 // address that stops and starts answering within overviewSweepEvery. It
-// reads only the apps: one gateway call per stack, never a full read.
+// reads only the apps and blocks, never a full read.
 func TestOverviewSweepRefreshes(t *testing.T) {
 	e, a, g, id := sweepSetup(t)
 	ctx := context.Background()
@@ -65,8 +66,8 @@ func TestOverviewSweepRefreshes(t *testing.T) {
 	g.mu.Lock()
 	paths := strings.Join(g.paths, " ")
 	g.mu.Unlock()
-	if paths != "/api/apps" {
-		t.Errorf("the sweep asked the gateway for %q, want only the apps", paths)
+	if paths != "/api/apps /api/bundles" {
+		t.Errorf("the sweep asked the gateway for %q, want only the apps and blocks", paths)
 	}
 	if c, _ := e.store.OverviewCache(id); !c.TriedAt.Equal(tried) {
 		t.Error("the sweep made a full read")
@@ -137,7 +138,8 @@ func TestLiveAppsLightTheBell(t *testing.T) {
 }
 
 // Each sweep reads the apps of every stack whose apps are older than
-// overviewFresh (never read ones too), by team; fresh ones wait.
+// overviewFresh (never read ones too); fresh ones wait, and so do parked
+// servers.
 func TestOverviewSweepPick(t *testing.T) {
 	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
 	var ins []Install
@@ -152,14 +154,16 @@ func TestOverviewSweepPick(t *testing.T) {
 	at[fresh.ID] = now.Add(-time.Second)
 	never := Install{ID: "never", TeamID: 7}
 	ins = append(ins, never)
+	parked := Install{ID: "parked", TeamID: 8}
+	ins = append(ins, parked)
 
-	got := overviewSweepPick(ins, at, now)
+	got := overviewSweepPick(ins, at, map[string]bool{parked.ID: true}, now)
 	if len(got) != 301 {
 		t.Fatalf("%d stacks picked, want 301", len(got))
 	}
 	for _, in := range got {
-		if in.ID == fresh.ID {
-			t.Error("a stack whose apps are fresh was picked")
+		if in.ID == fresh.ID || in.ID == parked.ID {
+			t.Errorf("%s was picked", in.ID)
 		}
 	}
 }
@@ -175,9 +179,8 @@ func TestOverviewAppsNewestWins(t *testing.T) {
 		b, _ := json.Marshal(stackSnap{Apps: []snapApp{{Name: "shop", State: state}}, Repos: []snapRepo{{Name: "r-" + state}}, AppsAt: at.UnixNano()})
 		return string(b)
 	}
-	appsOf := func(state string) string {
-		b, _ := json.Marshal([]snapApp{{Name: "shop", State: state}})
-		return string(b)
+	appsOf := func(state string, at time.Time) overviewLive {
+		return overviewLive{Apps: []snapApp{{Name: "shop", State: state}}, At: at}
 	}
 	stored := func() *stackSnap {
 		c, err := st.OverviewCache(id)
@@ -190,7 +193,7 @@ func TestOverviewAppsNewestWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A page writes newer apps at t2.
-	if ok, err := st.PutOverviewApps(id, appsOf("stopped"), t0.Add(2*time.Second)); err != nil || !ok {
+	if ok, err := st.PutOverviewApps(id, appsOf("stopped", t0.Add(2*time.Second))); err != nil || !ok {
 		t.Fatalf("newer apps not written: %v %v", ok, err)
 	}
 	// A full read begun at t1 ends after: its apps are older.
@@ -201,7 +204,7 @@ func TestOverviewAppsNewestWins(t *testing.T) {
 		t.Errorf("an older full read replaced newer apps, or its other parts were dropped: %+v", sn)
 	}
 	// Older apps from a page are refused.
-	if ok, _ := st.PutOverviewApps(id, appsOf("running"), t0.Add(time.Second)); ok {
+	if ok, _ := st.PutOverviewApps(id, appsOf("running", t0.Add(time.Second))); ok {
 		t.Error("older apps replaced newer ones")
 	}
 	// A full read begun later wins.
@@ -210,5 +213,107 @@ func TestOverviewAppsNewestWins(t *testing.T) {
 	}
 	if sn := stored(); sn.Apps[0].State != "running" {
 		t.Errorf("a newer full read kept older apps: %+v", sn.Apps)
+	}
+
+	// Blocks the same way: the sweep's newer blocks outlive an older full
+	// read, and a full read that could not read them keeps them.
+	live := appsOf("running", t0.Add(7*time.Second))
+	live.Bundles, live.BundlesRead = []string{"gitea", "jenkins"}, true
+	if _, err := st.PutOverviewApps(id, live); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(stackSnap{Bundles: []string{"gitea"}, BundlesAt: t0.Add(6 * time.Second).UnixNano()})
+	if err := st.PutOverviewRead(id, string(b), t0.Add(8*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if sn := stored(); strings.Join(sn.Bundles, ",") != "gitea,jenkins" {
+		t.Errorf("an older full read replaced newer blocks: %v", sn.Bundles)
+	}
+}
+
+// A stack that does not answer the sweep is tried again after 1, 2, 4, ...
+// sweeps, up to overviewSweepBackoffMax; a good read resets the gap.
+func TestOverviewSweepBacksOff(t *testing.T) {
+	e, _, g, _ := sweepSetup(t)
+	ctx := context.Background()
+	round := func() bool {
+		e.clock.Advance(overviewSweepEvery)
+		before := g.hits.Load()
+		e.srv.SweepOverview(ctx)
+		return g.hits.Load() != before
+	}
+	down := func(status int) {
+		g.mu.Lock()
+		g.down = status
+		g.mu.Unlock()
+	}
+	down(http.StatusBadGateway)
+	var got []bool
+	for range 8 {
+		got = append(got, round())
+	}
+	if want := []bool{true, true, false, true, false, false, false, true}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("tries over 8 sweeps: %v, want %v", got, want)
+	}
+	down(0)
+	n := 0
+	for !round() {
+		n++
+	}
+	if n != overviewSweepGap(4)-1 {
+		t.Errorf("waited %d sweeps after the fourth failure, want %d", n, overviewSweepGap(4)-1)
+	}
+	// The good read reset the gap.
+	down(http.StatusBadGateway)
+	if first, second := round(), round(); !first || !second {
+		t.Error("after a good read, a stack that fails is not tried the next sweep")
+	}
+	if most := int(overviewSweepBackoffMax / overviewSweepEvery); overviewSweepGap(30) != most || overviewSweepGap(1) != 1 {
+		t.Errorf("gaps: %d after 1, %d after 30, want 1 and %d", overviewSweepGap(1), overviewSweepGap(30), most)
+	}
+}
+
+// The sweep has slots of its own: with all of them taken, the team
+// overview still reads its stacks.
+func TestOverviewSweepOwnSlots(t *testing.T) {
+	e, a, _, id := sweepSetup(t)
+	for range overviewSweepParallel {
+		e.srv.sweep.slots <- struct{}{}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	e.clock.Advance(overviewSweepEvery)
+	go func() {
+		defer close(done)
+		e.srv.SweepOverview(ctx) // waits for a slot
+	}()
+	a.do("GET", "/workspaces", nil)
+	if c, _ := e.store.OverviewCache(id); !c.ReadAt.Equal(e.clock.Now()) {
+		t.Errorf("the team overview did not read the stack while the sweep was full: read %v, now %v", c.ReadAt, e.clock.Now())
+	}
+	cancel()
+	<-done
+	for range overviewSweepParallel {
+		<-e.srv.sweep.slots
+	}
+}
+
+// A block installed with nobody opening the team overview reaches the
+// go-live strip within one sweep.
+func TestOverviewSweepReadsBlocks(t *testing.T) {
+	e, a, g, id := sweepSetup(t)
+	e.clock.Advance(overviewSweepEvery)
+	a.do("GET", "/workspaces", nil) // a full read: gitea and plane
+	page := "/installs/" + id
+	if !strings.Contains(a.do("GET", page, nil).Body.String(), "/market#tool-jenkins") {
+		t.Fatal("the strip does not offer to add Jenkins before it is installed")
+	}
+	g.mu.Lock()
+	g.bundles = append(g.bundles, gateway.Bundle{Name: "jenkins", Revision: 1})
+	g.mu.Unlock()
+	e.clock.Advance(overviewSweepEvery)
+	e.srv.SweepOverview(context.Background())
+	if strings.Contains(a.do("GET", page, nil).Body.String(), "/market#tool-jenkins") {
+		t.Error("after a sweep, the strip still offers to add Jenkins")
 	}
 }

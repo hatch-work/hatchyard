@@ -77,10 +77,12 @@ type stackSnap struct {
 	// Scans are the newest scan of each repository, for the overview's
 	// Latest scan card. Reads stored before it existed have none.
 	Scans []snapScan `json:"scans,omitempty"`
-	// AppsAt is when Apps were read (Unix nanoseconds; 0 in reads stored
-	// before it existed). Pages and the sweep write the apps on their own
-	// (PutOverviewApps): the newest apps win, whichever wrote them.
-	AppsAt int64 `json:"apps_at,omitempty"`
+	// AppsAt and BundlesAt are when Apps and Bundles were read (Unix
+	// nanoseconds; 0 in reads stored before they existed). Pages and the
+	// sweep write them on their own (PutOverviewApps): the newest win,
+	// whichever wrote them.
+	AppsAt    int64 `json:"apps_at,omitempty"`
+	BundlesAt int64 `json:"bundles_at,omitempty"`
 }
 
 // snapScan is one repository's newest scan: its counts, never its list.
@@ -224,17 +226,22 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 	lock := s.stackLock(in.ID)
 	lock.Lock()
 	defer lock.Unlock()
+	// Stamped once the lock is held, before anything is read: apps and
+	// blocks a page or the sweep wrote later than this stay
+	// (PutOverviewRead).
+	begun := s.now().UnixNano()
 	plain, k, rc, err := s.freshReader(ctx, in)
 	if err != nil {
 		return nil, err
 	}
-	snap := &stackSnap{}
+	snap := &stackSnap{AppsAt: begun, BundlesAt: begun}
 	if bs, err := rc.ListBundles(ctx); err == nil {
 		for _, b := range bs {
 			snap.Bundles = append(snap.Bundles, b.Name)
 		}
 	} else {
 		snap.Missing = append(snap.Missing, "platform tool links")
+		snap.BundlesAt = 0 // not read: blocks stored before stay
 	}
 	scans, err := rc.LatestScans(ctx)
 	if err != nil {

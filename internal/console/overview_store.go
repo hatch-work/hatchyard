@@ -2,6 +2,7 @@ package console
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -122,30 +123,62 @@ func (s *Store) OverviewCache(installID string) (overviewCached, error) {
 	return c, nil
 }
 
-// PutOverviewRead stores a good read. Apps written since the read began
-// (a newer apps_at, see stackSnap.AppsAt) stay, with the rest of the read
-// around them.
+// PutOverviewRead stores a good read (a stackSnap). Apps or blocks
+// written since the read began (a newer AppsAt or BundlesAt) stay, with
+// the rest of the read around them.
 func (s *Store) PutOverviewRead(installID, body string, at time.Time) error {
-	_, err := s.db.Exec(`INSERT INTO overview_cache (install_id, tried_at, read_at, body, problem) VALUES (?, ?, ?, ?, '')
-		ON CONFLICT (install_id) DO UPDATE SET tried_at = excluded.tried_at, read_at = excluded.read_at, problem = '',
-		body = CASE
-			WHEN overview_cache.body <> '' AND json_valid(overview_cache.body) AND json_valid(excluded.body)
-				AND coalesce(json_extract(overview_cache.body, '$.apps_at'), 0) > coalesce(json_extract(excluded.body, '$.apps_at'), 0)
-			THEN json_set(excluded.body,
-				'$.apps', json(coalesce(json_extract(overview_cache.body, '$.apps'), 'null')),
-				'$.apps_at', json_extract(overview_cache.body, '$.apps_at'))
-			ELSE excluded.body END`,
-		installID, ts(at), ts(at), body)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var old string
+	err = tx.QueryRow(`SELECT body FROM overview_cache WHERE install_id = ?`, installID).Scan(&old)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var o, n stackSnap
+	if old != "" && json.Unmarshal([]byte(old), &o) == nil && json.Unmarshal([]byte(body), &n) == nil {
+		kept := false
+		if o.AppsAt > n.AppsAt {
+			n.Apps, n.AppsAt, kept = o.Apps, o.AppsAt, true
+		}
+		if o.BundlesAt > n.BundlesAt {
+			n.Bundles, n.BundlesAt, kept = o.Bundles, o.BundlesAt, true
+		}
+		if kept {
+			b, err := json.Marshal(n)
+			if err != nil {
+				return err
+			}
+			body = string(b)
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO overview_cache (install_id, tried_at, read_at, body, problem) VALUES (?, ?, ?, ?, '')
+		ON CONFLICT (install_id) DO UPDATE SET tried_at = excluded.tried_at, read_at = excluded.read_at, body = excluded.body, problem = ''`,
+		installID, ts(at), ts(at), body); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// PutOverviewApps writes apps (JSON), read at at, into a stack's stored
+// overviewLive is a stack's apps, and maybe its building blocks, read live
+// by a page or the sweep from At on.
+type overviewLive struct {
+	Apps []snapApp
+	// Bundles are the names of its building blocks, when BundlesRead.
+	Bundles     []string
+	BundlesRead bool
+	At          time.Time
+}
+
+// PutOverviewApps writes live apps (and blocks) into a stack's stored
 // read, leaving the rest of it and when it was read as they are; for a
-// stack never read it stores the apps alone, still due a full read. Apps
-// older than those stored are dropped (at the same time, the later write
-// wins: its read ended later). It reports whether the stored apps
-// changed.
-func (s *Store) PutOverviewApps(installID, apps string, at time.Time) (bool, error) {
+// stack never read it stores them alone, still due a full read
+// (tried_at zero). Apps or blocks older than those stored are dropped (at
+// the same time, the later write wins: its read ended later). It reports
+// whether the stored apps changed.
+func (s *Store) PutOverviewApps(installID string, live overviewLive) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, err
@@ -153,31 +186,34 @@ func (s *Store) PutOverviewApps(installID, apps string, at time.Time) (bool, err
 	defer tx.Rollback()
 	var body string
 	err = tx.QueryRow(`SELECT body FROM overview_cache WHERE install_id = ?`, installID).Scan(&body)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		// tried_at zero: the team overview still reads it in full.
-		if _, err := tx.Exec(`INSERT INTO overview_cache (install_id, tried_at, body) VALUES (?, ?, json_object('apps', json(?), 'apps_at', ?))`,
-			installID, ts(time.Time{}), apps, at.UnixNano()); err != nil {
-			return false, err
-		}
-		return true, tx.Commit()
-	case err != nil:
+	fresh := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !fresh {
 		return false, err
 	}
-	var same bool
-	var storedAt int64
-	if err := tx.QueryRow(`SELECT coalesce(json(json_extract(b, '$.apps')), 'null') = json(?), coalesce(json_extract(b, '$.apps_at'), 0)
-		FROM (SELECT CASE WHEN json_valid(?) THEN ? ELSE '{}' END AS b)`, apps, body, body).Scan(&same, &storedAt); err != nil {
+	var sn stackSnap
+	if body != "" && json.Unmarshal([]byte(body), &sn) != nil {
+		sn = stackSnap{}
+	}
+	at := live.At.UnixNano()
+	changed := false
+	if sn.AppsAt <= at {
+		was, _ := json.Marshal(sn.Apps)
+		now, _ := json.Marshal(live.Apps)
+		changed = fresh || string(was) != string(now)
+		sn.Apps, sn.AppsAt = live.Apps, at
+	}
+	if live.BundlesRead && sn.BundlesAt <= at {
+		sn.Bundles, sn.BundlesAt = live.Bundles, at
+	}
+	b, err := json.Marshal(sn)
+	if err != nil {
 		return false, err
 	}
-	if storedAt > at.UnixNano() {
-		return false, nil
-	}
-	if _, err := tx.Exec(`UPDATE overview_cache SET body = json_set(CASE WHEN json_valid(body) AND body <> '' THEN body ELSE '{}' END, '$.apps', json(?), '$.apps_at', ?)
-		WHERE install_id = ?`, apps, at.UnixNano(), installID); err != nil {
+	if _, err := tx.Exec(`INSERT INTO overview_cache (install_id, tried_at, body) VALUES (?, ?, ?)
+		ON CONFLICT (install_id) DO UPDATE SET body = excluded.body`, installID, ts(time.Time{}), string(b)); err != nil {
 		return false, err
 	}
-	return !same, tx.Commit()
+	return changed, tx.Commit()
 }
 
 // overviewAppsAt is when each install's stored apps were read: zero for
