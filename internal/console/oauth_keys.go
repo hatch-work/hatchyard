@@ -180,12 +180,17 @@ WHERE retired_at IS NOT NULL AND (unpublish_at IS NULL OR unpublish_at <= ?) AND
 	})
 }
 
+// writeLocked is Store.writeLocked.
+func (k keyTable) writeLocked(ctx context.Context, f func(conn *sql.Conn) error) error {
+	return k.st.writeLocked(ctx, f)
+}
+
 // writeLocked runs f inside BEGIN IMMEDIATE on one connection, so the
 // write lock is taken before anything is read: a second writer waits (the
 // busy timeout) rather than reading a row that is about to change. f's
 // error rolls everything back.
-func (k keyTable) writeLocked(ctx context.Context, f func(conn *sql.Conn) error) (err error) {
-	conn, err := k.st.db.Conn(ctx)
+func (s *Store) writeLocked(ctx context.Context, f func(conn *sql.Conn) error) (err error) {
+	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return err
 	}

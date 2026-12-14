@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"fmt"
 	"html"
 	"net/http"
 	"net/url"
@@ -359,5 +360,103 @@ func TestAndMoreChanges(t *testing.T) {
 	}
 	if got := andMoreChanges(4, 2); !strings.Contains(got, "2 more changes") {
 		t.Error(got)
+	}
+}
+
+// countSets is how many of the fake's member changes were set.
+func countSets(f *accessFix, set string) int {
+	n := 0
+	for _, s := range f.accessSets() {
+		if s == set {
+			n++
+		}
+	}
+	return n
+}
+
+// A held 7-day approval whose time ends before its change goes live,
+// while a later approval lets the person in: when the old change goes
+// live they stay, and nobody is emailed "approved" for the ended one.
+func TestActingAccessHeldExpiredKeepsALaterApproval(t *testing.T) {
+	f := newAccessFix(t)
+	a, _ := heldApproval(t, f, 8, "7")
+	f.e.clock.Advance(7*24*time.Hour + time.Minute)
+	f.e.srv.SweepAccess(t.Context())
+	if ended, err := f.e.store.accessRequestOf(f.team, a); err != nil || ended.State != reqEnded || ended.HeldChange != 8 {
+		t.Fatalf("not ended while waiting: %+v %v", ended, err)
+	}
+	// C: asked again, approved for good, live at once.
+	f.g.changeApp(f.appID, func(ap *gateway.App) { ap.Members = nil })
+	cr, err := f.e.store.createAccessRequest(accessRequest{TeamID: f.team, StackID: gwInstallID, AppID: f.appID, AppName: "crm", AccountID: f.devID}, f.e.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cr.ID
+	f.admin.mustSignIn("boss@example.test", "a long test password") // the 7 days ended the session
+	if r := f.decide(c, url.Values{"decision": {"approve"}, "for": {"good"}}); r.code != http.StatusOK || !strings.Contains(r.body, "Approved. They can open") {
+		t.Fatalf("approve C: %d", r.code)
+	}
+	removes := countSets(f, "remove="+itoa(f.devID))
+	// The old change goes live: they stay.
+	f.g.setChangeState(8, model.ChangeLive)
+	f.e.srv.SweepAccess(t.Context())
+	f.e.srv.SweepAccess(t.Context())
+	if n := countSets(f, "remove="+itoa(f.devID)); n != removes {
+		t.Fatalf("taken off although C lets them in: %v", f.accessSets())
+	}
+	if old, _ := f.e.store.accessRequestOf(f.team, a); old.HeldChange != 0 {
+		t.Fatalf("still waiting: %+v", old)
+	}
+	if n := f.mails("access-decided:" + a); n != 0 {
+		t.Fatalf("%d approved mails for an approval that had ended", n)
+	}
+}
+
+// A held approval whose time ended is taken off when its change goes
+// live, once; a live one is mailed once, however often it is settled.
+func TestActingAccessHeldSettlesOnce(t *testing.T) {
+	f := newAccessFix(t)
+	id, _ := heldApproval(t, f, 8, "30")
+	f.g.setChangeState(8, model.ChangeLive)
+	for range 3 {
+		f.e.srv.SweepAccess(t.Context())
+		f.admin.do("GET", "/access/requests/"+id, nil)
+	}
+	if n := f.mails("access-decided:" + id); n != 1 {
+		t.Fatalf("%d mails, want 1", n)
+	}
+	if n := f.auditCount("access_approval_live", "stack "+gwInstallID+" app "+f.appID+" account "+subjectOf(f.devID)); n != 1 {
+		t.Fatalf("%d audits, want 1", n)
+	}
+}
+
+// A change the gateway no longer has counts as not gone live: the
+// request opens again.
+func TestActingAccessHeldChangeGoneReopens(t *testing.T) {
+	f := newAccessFix(t)
+	id, _ := heldApproval(t, f, 9, "7")
+	f.g.mu.Lock()
+	f.g.chg.changes = nil
+	f.g.mu.Unlock()
+	f.admin.do("GET", "/access/requests/"+id, nil)
+	if open := f.requests(reqOpen); len(open) != 1 || open[0].ID != id {
+		t.Fatalf("not open again: %+v", f.requests(reqApproved))
+	}
+}
+
+// The sweep settles every waiting approval, past one batch.
+func TestActingAccessHeldSweepPages(t *testing.T) {
+	f := newAccessFix(t)
+	for i := range accessSweepBatch + 5 {
+		_, err := f.e.store.db.Exec(`INSERT INTO access_requests (id, team_id, stack_id, app_id, app_name, account_id, state, decided_at, created_at, held_change)
+			VALUES (?, ?, 'gone', ?, 'x', ?, 'approved', ?, ?, 3)`, fmt.Sprintf("%024d", i), f.team, fmt.Sprintf("app%d", i), f.devID, ts(f.e.clock.Now()), ts(f.e.clock.Now()))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.e.srv.SweepAccess(t.Context())
+	var n int
+	if err := f.e.store.db.QueryRow(`SELECT count(*) FROM access_requests WHERE held_change IS NOT NULL`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d still waiting (%v)", n, err)
 	}
 }

@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -183,21 +184,54 @@ func (s *Store) holdAccess(id string, n int64) error {
 	return oneRow(s.db.Exec(`UPDATE access_requests SET held_change = ? WHERE id = ? AND state = ?`, n, id, reqApproved))
 }
 
-// heldAccess are the approvals, running or ended, still marked as
-// waiting for a change, at most limit.
-func (s *Store) heldAccess(limit int) ([]accessRequest, error) {
-	return s.accessList(`WHERE held_change IS NOT NULL AND state IN (?, ?) ORDER BY decided_at LIMIT ?`, reqApproved, reqEnded, limit)
+// heldAccessAfter are the approvals, running or ended, still marked as
+// waiting for a change, with an id after after, in id order, at most
+// limit: a sweep pages through them all.
+func (s *Store) heldAccessAfter(after string, limit int) ([]accessRequest, error) {
+	return s.accessList(`WHERE held_change IS NOT NULL AND state IN (?, ?) AND id > ? ORDER BY id LIMIT ?`, reqApproved, reqEnded, after, limit)
 }
 
-// accessChangeLive records that approval id's change went live: it no
-// longer waits. False when it was not waiting.
-func (s *Store) accessChangeLive(id string) (bool, error) {
-	res, err := s.db.Exec(`UPDATE access_requests SET held_change = NULL WHERE id = ? AND held_change IS NOT NULL`, id)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+// accessEntitled reports whether account may still open the app by
+// another way than approval except: another approval whose change is
+// live and whose time has not ended (or that lasts for good, as a team
+// admin's adding them makes it).
+func (s *Store) accessEntitled(teamID int64, stackID, appID string, account int64, except string, now time.Time) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM access_requests WHERE team_id = ? AND stack_id = ? AND app_id = ? AND account_id = ?
+		AND id != ? AND state = ? AND held_change IS NULL AND (ends_at IS NULL OR ends_at > ?)`,
+		teamID, stackID, appID, account, except, reqApproved, ts(now)).Scan(&n)
+	return n > 0, err
+}
+
+// keepHeldAfterAdmin records that a team admin put account on the app's
+// people for good: an ended approval still waiting for its change no
+// longer waits, so that change going live takes nothing away.
+func (s *Store) keepHeldAfterAdmin(teamID int64, stackID, appID string, account int64) error {
+	_, err := s.db.Exec(`UPDATE access_requests SET held_change = NULL WHERE team_id = ? AND stack_id = ? AND app_id = ? AND account_id = ?
+		AND state = ? AND held_change IS NOT NULL`, teamID, stackID, appID, account, reqEnded)
+	return err
+}
+
+// settleHeldLive records that approval id's change went live, deciding
+// from its row as it is under the write lock: done is false when it no
+// longer waited (another settle got there first) or is no longer in
+// state. cur is the row as it
+// was, so the caller mails or audits only once, and only for access that
+// has not ended.
+func (s *Store) settleHeldLive(ctx context.Context, id, state string) (cur accessRequest, done bool, err error) {
+	err = s.writeLocked(ctx, func(conn *sql.Conn) error {
+		var err error
+		cur, err = scanAccess(conn.QueryRowContext(ctx, `SELECT `+accessCols+` FROM access_requests WHERE id = ?`, id))
+		if err != nil || cur.HeldChange == 0 || cur.State != state {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE access_requests SET held_change = NULL WHERE id = ?`, id); err != nil {
+			return err
+		}
+		done = true
+		return nil
+	})
+	return cur, done, err
 }
 
 // cancelHeldAccess undoes approval id, whose change will not go live:
@@ -205,39 +239,40 @@ func (s *Store) accessChangeLive(id string) (bool, error) {
 // team admin to decide, with no grant. When the person has another open
 // request for the app by now, it is closed as declined with note
 // instead. False when it was not waiting.
-func (s *Store) cancelHeldAccess(id, note string) (accessRequest, bool, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return accessRequest{}, false, err
-	}
-	defer tx.Rollback()
-	a, err := scanAccess(tx.QueryRow(`SELECT `+accessCols+` FROM access_requests WHERE id = ?`, id))
-	if err != nil {
-		return accessRequest{}, false, err
-	}
-	if a.HeldChange == 0 || (a.State != reqApproved && a.State != reqEnded) {
-		return a, false, nil
-	}
-	if _, err := tx.Exec(`UPDATE access_requests SET state = ?, replaced_by = NULL WHERE replaced_by = ? AND state = ?`, reqApproved, id, reqReplaced); err != nil {
-		return accessRequest{}, false, err
-	}
-	var open int
-	if err := tx.QueryRow(`SELECT count(*) FROM access_requests WHERE team_id = ? AND stack_id = ? AND app_id = ? AND account_id = ? AND state = ?`,
-		a.TeamID, a.StackID, a.AppID, a.AccountID, reqOpen).Scan(&open); err != nil {
-		return accessRequest{}, false, err
-	}
-	if open == 0 {
-		_, err = tx.Exec(`UPDATE access_requests SET state = ?, decided_by = NULL, decided_at = NULL, ends_at = NULL, ended_at = NULL, held_change = NULL WHERE id = ?`, reqOpen, id)
-		a.State, a.DecidedBy, a.DecidedAt, a.EndsAt, a.EndedAt = reqOpen, 0, time.Time{}, time.Time{}, time.Time{}
-	} else {
-		_, err = tx.Exec(`UPDATE access_requests SET state = ?, note = ?, ends_at = NULL, held_change = NULL WHERE id = ?`, reqDenied, note, id)
-		a.State, a.Note, a.EndsAt = reqDenied, note, time.Time{}
-	}
-	if err != nil {
-		return accessRequest{}, false, err
-	}
-	a.HeldChange = 0
-	return a, true, tx.Commit()
+func (s *Store) cancelHeldAccess(ctx context.Context, id, note string) (accessRequest, bool, error) {
+	var a accessRequest
+	done := false
+	err := s.writeLocked(ctx, func(conn *sql.Conn) error {
+		var err error
+		a, err = scanAccess(conn.QueryRowContext(ctx, `SELECT `+accessCols+` FROM access_requests WHERE id = ?`, id))
+		if err != nil {
+			return err
+		}
+		if a.HeldChange == 0 || (a.State != reqApproved && a.State != reqEnded) {
+			return nil
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE access_requests SET state = ?, replaced_by = NULL WHERE replaced_by = ? AND state = ?`, reqApproved, id, reqReplaced); err != nil {
+			return err
+		}
+		var open int
+		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM access_requests WHERE team_id = ? AND stack_id = ? AND app_id = ? AND account_id = ? AND state = ?`,
+			a.TeamID, a.StackID, a.AppID, a.AccountID, reqOpen).Scan(&open); err != nil {
+			return err
+		}
+		if open == 0 {
+			_, err = conn.ExecContext(ctx, `UPDATE access_requests SET state = ?, decided_by = NULL, decided_at = NULL, ends_at = NULL, ended_at = NULL, held_change = NULL WHERE id = ?`, reqOpen, id)
+			a.State, a.DecidedBy, a.DecidedAt, a.EndsAt, a.EndedAt = reqOpen, 0, time.Time{}, time.Time{}, time.Time{}
+		} else {
+			_, err = conn.ExecContext(ctx, `UPDATE access_requests SET state = ?, note = ?, ends_at = NULL, held_change = NULL WHERE id = ?`, reqDenied, note, id)
+			a.State, a.Note, a.EndsAt = reqDenied, note, time.Time{}
+		}
+		if err != nil {
+			return err
+		}
+		a.HeldChange, done = 0, true
+		return nil
+	})
+	return a, done, err
 }
 
 // dueAccessGrants are the approvals for a time that have ended by now,

@@ -350,6 +350,13 @@ func (s *Server) reachPeople(w http.ResponseWriter, r *http.Request, in *Install
 // of its people: a person added keeps their place for good (their grant
 // no longer ends it), a person removed has their grant recorded as ended.
 func (s *Server) grantsAfterSave(ctx context.Context, in *Install, appID string, added, removed []int64) {
+	for _, id := range added {
+		// Added for good: an ended approval's change going live later
+		// takes nothing away.
+		if err := s.store.keepHeldAfterAdmin(in.TeamID, in.InstallID, appID, id); err != nil {
+			s.log.ErrorContext(ctx, "an app's waiting approvals could not be kept", "err", err)
+		}
+	}
 	gs, err := s.store.runningAccessGrants(in.TeamID, in.InstallID, appID)
 	if err != nil {
 		s.log.ErrorContext(ctx, "an app's grants for a time could not be read", "err", err)
