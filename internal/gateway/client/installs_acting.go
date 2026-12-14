@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 )
@@ -24,4 +25,11 @@ func (c *Client) QueueInstallActing(ctx context.Context, in gateway.InstallInput
 	var out gateway.InstallRequest
 	err = c.do(ctx, "POST", "/api/installs", body, &out)
 	return out, err
+}
+
+// DeleteAppActing forgets an app's record (DELETE /api/apps/{id}) for a
+// person: the gateway treats it as theirs (acting). Forgetting an app
+// already removed is made at once; any other is held under a change.
+func (c *Client) DeleteAppActing(ctx context.Context, id string, acting gateway.ChangeActing) error {
+	return c.do(ctx, "DELETE", "/api/apps/"+url.PathEscape(id), map[string]any{"acting": acting}, nil)
 }

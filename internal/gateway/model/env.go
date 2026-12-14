@@ -169,6 +169,8 @@ type AppEnv struct {
 	// Waiting, on a save that went live at once, says a change to the
 	// settings still waits for approval and the save doesn't include it.
 	Waiting string `json:"waiting,omitempty"`
+	// WaitingChange is the number of the change Waiting names.
+	WaitingChange int64 `json:"waiting_change,omitempty"`
 }
 
 // EnvWaitingWords is AppEnv.Waiting for change n.

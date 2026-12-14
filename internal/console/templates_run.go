@@ -365,9 +365,13 @@ func plainErr(err error) string {
 }
 
 func (s *Server) runStep(ctx context.Context, in *Install, ti *templateInstall, ops templateOps, p *templates.Plan, steps []templateStep, sp templateStep) stepResult {
-	if a, err := s.runActing(ti); err == nil {
-		ctx = withRunActing(ctx, a)
+	// Every step acts for the run's person; once their access has ended
+	// the step stops in plain words and nothing goes out.
+	a, err := s.runActing(ti)
+	if err != nil {
+		return stepResult{state: "failed", ref: sp.Ref, detail: sentence(err.Error())}
 	}
+	ctx = withRunActing(ctx, a)
 	switch sp.Kind {
 	case runBlock:
 		// The Platform section's request, with the operator key: no tool
@@ -678,8 +682,11 @@ func (s *Server) stepForget(ctx context.Context, ti *templateInstall, ops templa
 			purged = true
 		}
 	}
+	if runActingOf(ctx) == nil {
+		return stepResult{state: "failed", detail: sentence(errNoRunMember.Error())}
+	}
 	kept := false
-	if err := ops.DeleteApp(ctx, ti.AppID); err != nil && client.StatusCode(err) != 404 {
+	if err := deleteAsMember(ctx, ops, ti.AppID); err != nil && client.StatusCode(err) != 404 {
 		if purged || client.StatusCode(err) != 409 {
 			return toolProblem("The workspace did not forget the install", err)
 		}

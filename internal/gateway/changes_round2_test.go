@@ -317,7 +317,7 @@ func TestEnvSaveOnTheReleasedVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env.Change != nil || env.Waiting != model.EnvWaitingWords(waiting) || env.ReleasedVersion != 2 {
+	if env.Change != nil || env.Waiting != model.EnvWaitingWords(waiting) || env.WaitingChange != waiting || env.ReleasedVersion != 2 {
 		t.Fatalf("answer: change %+v waiting %q released %d", env.Change, env.Waiting, env.ReleasedVersion)
 	}
 	got := h.agentWrites(t, true)

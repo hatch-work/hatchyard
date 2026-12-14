@@ -11,6 +11,33 @@ import (
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
+// A person's forget of an app already removed (its removal went through
+// its own change) is made at once; of one never removed it is held.
+func TestForgetOfARemovedAppIsMadeAtOnce(t *testing.T) {
+	h := newAppsHarness(t)
+	putPolicy(t, h.apiHarness, 1, func(p *model.ChangePolicy) {
+		p.AnyTime = true
+		p.Members = append(p.Members, model.ChangeMember{Account: "3", Role: model.RoleDeveloper})
+	})
+	now := time.Now().UTC()
+	for _, a := range []App{
+		{ID: randomHex(16), Name: "gone", Namespace: AppNamespace("gone"), State: "removed", CreatedAt: now, UpdatedAt: now},
+		{ID: randomHex(16), Name: "fresh", Namespace: AppNamespace("fresh"), State: "new", CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := h.g.store.InsertApp(a, "k"); err != nil {
+			t.Fatal(err)
+		}
+		code, _, raw := h.do(t, h.operator, "DELETE", "/api/apps/"+a.ID, map[string]any{"acting": dev3})
+		want := http.StatusAccepted
+		if a.State == "removed" {
+			want = http.StatusNoContent
+		}
+		if code != want {
+			t.Fatalf("forget %s: %d %s", a.Name, code, raw)
+		}
+	}
+}
+
 // A person's write of a building block's secret is held as a settings
 // change, its value kept sealed and never in the change; it is written
 // when the change goes live, and the kept copy goes. The operator's write

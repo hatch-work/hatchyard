@@ -261,6 +261,11 @@ func (f *fakeTools) QueueInstallActing(ctx context.Context, in gateway.InstallIn
 	return f.templateOps.(actingInstallOps).QueueInstallActing(ctx, in, acting)
 }
 
+// DeleteAppActing is the workspace's.
+func (f *fakeTools) DeleteAppActing(ctx context.Context, id string, acting gateway.ChangeActing) error {
+	return f.templateOps.(actingDeleteOps).DeleteAppActing(ctx, id, acting)
+}
+
 // CreateKeyFor is the workspace's: the run's key is made there.
 func (f *fakeTools) CreateKeyFor(ctx context.Context, name string, grants []string, ttl time.Duration, owner, mode string) (string, gateway.Key, error) {
 	return f.templateOps.(ownedKeyOps).CreateKeyFor(ctx, name, grants, ttl, owner, mode)
@@ -365,6 +370,26 @@ func TestTemplateHostsUnderTheGatewaysDomain(t *testing.T) {
 		if !strings.HasSuffix(h, ".example.test") {
 			t.Errorf("host %s is not under the gateway's domain", h)
 		}
+	}
+}
+
+// When the person who started an install no longer has access (here, a
+// contributor whose access ended), its next step stops in plain words and
+// nothing goes out for them.
+func TestTemplateStepStopsWhenItsPersonsAccessEnded(t *testing.T) {
+	e, a, g, f, id := templateSetup(t)
+	loc := installGuests(t, e, a, id)
+	f.calls = nil
+	if _, err := e.store.db.Exec(`UPDATE memberships SET expires_at = ?`, ts(e.clock.Now().Add(-time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.AdvanceTemplates(context.Background())
+	if len(g.queued) != 0 || len(f.calls) != 0 {
+		t.Fatalf("a call went out: queued %v calls %v", g.queued, f.calls)
+	}
+	steps := stepsOf(t, e, loc)
+	if len(steps) == 0 || steps[0].State != "failed" || steps[0].Detail != "The person who started this install no longer has access; ask an admin to retry it." {
+		t.Fatalf("steps %+v", steps)
 	}
 }
 

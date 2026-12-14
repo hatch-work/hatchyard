@@ -602,6 +602,11 @@ func blockPatchHold(_ *http.Request, body []byte, a App) (model.ChangeKind, stri
 }
 
 // deleteHold is the change a person's DELETE /api/apps/{id} is held as.
+// Forgetting an app already removed is made at once: its removal went
+// through its own change, and the record is all that is left.
 func deleteHold(_ *http.Request, _ []byte, a App) (model.ChangeKind, string) {
+	if a.State == "removed" {
+		return "", ""
+	}
 	return model.ChangeKindRemove, "Forget " + a.Name + " and its values."
 }

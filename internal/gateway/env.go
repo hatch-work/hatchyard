@@ -270,7 +270,7 @@ func (g *Gateway) withWaiting(ctx context.Context, t envTarget, env AppEnv) AppE
 		return env
 	}
 	if w := g.envWaitingChange(t); w != nil {
-		env.Waiting = model.EnvWaitingWords(w.Change)
+		env.Waiting, env.WaitingChange = model.EnvWaitingWords(w.Change), w.Change
 	}
 	return env
 }

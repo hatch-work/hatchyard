@@ -22,13 +22,15 @@ type actingInstallOps interface {
 
 type runActingKey struct{}
 
-// errNoRunMember is the refusal when the run's person left the team.
-var errNoRunMember = errors.New("the person who started this is no longer a member of the team, so no one can ask for its change; remove or retry it as a member")
+// errNoRunMember is the refusal when the run's person no longer has
+// access: they left the team, were turned off, or were a contributor
+// whose access ended. No request goes out for them.
+var errNoRunMember = errors.New("the person who started this install no longer has access; ask an admin to retry it")
 
-// runActing is who template run ti acts for.
+// runActing is who template run ti acts for, while they have access.
 func (s *Server) runActing(ti *templateInstall) (*gateway.ChangeActing, error) {
 	m, err := s.store.TeamMember(ti.TeamID, ti.AccountID)
-	if err != nil {
+	if err != nil || m.Expired(s.now()) {
 		return nil, errNoRunMember
 	}
 	return &gateway.ChangeActing{Member: strconv.FormatInt(m.AccountID, 10), Email: m.Email, Role: string(m.Role)}, nil
@@ -57,6 +59,25 @@ func queueAsMember(ctx context.Context, ops templateOps, in gateway.InstallInput
 		return gateway.InstallRequest{}, errors.New("this console can't ask the workspace for a change as a person; update the console")
 	}
 	return q.QueueInstallActing(ctx, in, *a)
+}
+
+// actingDeleteOps forgets an app's record for a person.
+type actingDeleteOps interface {
+	DeleteAppActing(ctx context.Context, id string, acting gateway.ChangeActing) error
+}
+
+// deleteAsMember forgets app id's record as the run's person. Without one
+// nothing goes out: no request of a run goes out as the console itself.
+func deleteAsMember(ctx context.Context, ops templateOps, id string) error {
+	a := runActingOf(ctx)
+	if a == nil {
+		return errNoRunMember
+	}
+	d, ok := ops.(actingDeleteOps)
+	if !ok {
+		return errors.New("this console can't ask the workspace for a change as a person; update the console")
+	}
+	return d.DeleteAppActing(ctx, id, *a)
 }
 
 // keyOwnerMark is in the name of a run's key made for account id: a key
