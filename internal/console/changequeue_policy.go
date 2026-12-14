@@ -232,6 +232,16 @@ func (s *Store) SetChangeApprover(teamID, accountID, byID int64, on bool, at tim
 	return true, tx.Commit()
 }
 
+// approverRole is the one role an admin may mark "Can approve changes":
+// admins approve by their role, and contributors (the team's outside,
+// time-limited people) never approve.
+const approverRole = RoleDeveloper
+
+// countsAsApprover reports whether a member with role and an approver
+// mark (marked) may approve as one: the mark counts for approverRole only,
+// wherever it is read (the policy, the console's own check, the Team page).
+func countsAsApprover(role Role, marked bool) bool { return role == approverRole && marked }
+
 // dropChangeApprover forgets that a member who left team teamID could
 // approve, so they would not again were they to come back.
 func (s *Store) dropChangeApprover(teamID, accountID int64) error {
@@ -261,7 +271,7 @@ func changePolicyMembers(tx *sql.Tx, teamID int64, now time.Time) ([]model.Chang
 			continue
 		}
 		out = append(out, model.ChangeMember{Account: subjectOf(m.AccountID), Email: m.Email, Role: string(m.Role),
-			Approver: m.Role != RoleAdmin && approvers[m.AccountID]})
+			Approver: countsAsApprover(m.Role, approvers[m.AccountID])})
 	}
 	return out, rows.Err()
 }

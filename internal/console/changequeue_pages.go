@@ -203,7 +203,7 @@ func (t changeTeam) mayApprove(me *Membership, ch model.Change) (bool, string) {
 		return false, changeOwnText
 	case ch.ApproverSet == model.ChangeApproversAdmins:
 		return false, changeAdminsOnlyText
-	case !t.approvers[me.AccountID]:
+	case !countsAsApprover(me.Role, t.approvers[me.AccountID]):
 		return false, changeNotApproverText
 	}
 	return true, ""
@@ -212,7 +212,7 @@ func (t changeTeam) mayApprove(me *Membership, ch model.Change) (bool, string) {
 // mayCancel reports whether me may cancel ch: its requester, an approver
 // or an admin, while it may still be cancelled.
 func (t changeTeam) mayCancel(me *Membership, ch model.Change) bool {
-	return ch.State.Cancellable() && (me.Role == RoleAdmin || t.approvers[me.AccountID] || ch.RequestedBy.Member == subjectOf(me.AccountID))
+	return ch.State.Cancellable() && (me.Role == RoleAdmin || countsAsApprover(me.Role, t.approvers[me.AccountID]) || ch.RequestedBy.Member == subjectOf(me.AccountID))
 }
 
 // changesPage is GET /installs/{id}/changes.

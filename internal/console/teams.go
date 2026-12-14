@@ -115,8 +115,10 @@ type memberRow struct {
 	// Approver: an admin marked them "Can approve changes"; Admin: they
 	// approve by their role. ApproverLabel and AdminNote are the words
 	// (changequeue_words.go).
-	Approver                 bool
-	Admin                    bool
+	Approver bool
+	Admin    bool
+	// MayApprove: their role may take the mark (developers only).
+	MayApprove               bool
 	ApproverLabel, AdminNote string
 }
 
@@ -145,7 +147,7 @@ func (s *Server) renderTeamWith(w http.ResponseWriter, r *http.Request, status i
 	}
 	for _, m := range members {
 		row := memberRow{ID: m.AccountID, Email: m.Email, Role: string(m.Role), Expires: "no end", Self: m.AccountID == me.AccountID, Avatar: avatarOf(m.AccountID, m.Email, m.AvatarStyle, m.AvatarColour, m.AvatarPhoto),
-			Admin: m.Role == RoleAdmin, Approver: m.Role != RoleAdmin && approvers[m.AccountID], ApproverLabel: changeApproverLabel, AdminNote: changeAdminApproves}
+			Admin: m.Role == RoleAdmin, Approver: countsAsApprover(m.Role, approvers[m.AccountID]), MayApprove: m.Role == approverRole, ApproverLabel: changeApproverLabel, AdminNote: changeAdminApproves}
 		if !m.Expires.IsZero() {
 			row.Expires = day(m.Expires)
 			if m.Expired(s.now()) {
@@ -322,8 +324,14 @@ func (s *Server) changeRole(w http.ResponseWriter, r *http.Request, m *Membershi
 		panic(err)
 	}
 	s.audit(st.account.ID, "member_role_changed", fmt.Sprintf("team %d account %d role %s", m.TeamID, m.AccountID, role))
-	// A role decides who approves and whose AI has free rein: every
-	// server hears now, not at the sweep.
+	// A role decides who approves and whose AI has free rein: a new role
+	// drops the approver mark (an admin sets it again for a developer),
+	// and every server hears now, not at the sweep.
+	if role != m.Role {
+		if err := s.store.dropChangeApprover(m.TeamID, m.AccountID); err != nil {
+			panic(err)
+		}
+	}
 	s.pushChangePolicyAll(r.Context(), m.TeamID)
 	if m.AccountID == st.account.ID && role != RoleAdmin {
 		http.Redirect(w, r, "/credentials", http.StatusSeeOther)

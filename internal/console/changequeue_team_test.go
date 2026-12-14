@@ -1,12 +1,15 @@
 package console
 
 import (
+	"context"
 	"html"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // saveTeamChanges posts the Team page's Changes section as b.
@@ -169,5 +172,65 @@ func TestTeamApproverSwitch(t *testing.T) {
 	}
 	if ap, _ := f.e.store.ChangeApprovers(settingsTeam(t, f)); ap[f.devID] {
 		t.Fatal("kept")
+	}
+}
+
+// Approvers are developers only: a contributor can't be marked; a mark a
+// contributor somehow holds counts nowhere (the policy sent, the console's
+// own check); and any role change drops the mark.
+func TestApproversAreDevelopersOnly(t *testing.T) {
+	f := newAppTeam(t)
+	team := settingsTeam(t, f)
+	con, err := f.e.store.db.Query(`SELECT m.account_id FROM memberships m JOIN accounts a ON a.id = m.account_id WHERE a.email = 'con@example.test'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conID int64
+	for con.Next() {
+		con.Scan(&conID)
+	}
+	con.Close()
+	rec := f.admin.do("POST", "/team/members/"+itoa(conID)+"/approver", url.Values{"csrf": {f.admin.csrf("/team")}, "approver": {"on"}})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), html.EscapeString(changeContributorText)) {
+		t.Fatalf("contributor marked: %d", rec.Code)
+	}
+	if ap, _ := f.e.store.ChangeApprovers(team); ap[conID] {
+		t.Fatal("the mark was kept")
+	}
+	if page := f.admin.do("GET", "/team", nil).Body.String(); strings.Contains(page, `/team/members/`+itoa(conID)+`/approver`) {
+		t.Fatal("the switch is offered on a contributor")
+	}
+	// A mark a contributor holds anyway (set before this rule) counts
+	// nowhere.
+	if _, err := f.e.store.SetChangeApprover(team, conID, f.adminID, true, f.e.srv.now()); err != nil {
+		t.Fatal(err)
+	}
+	f.e.srv.syncChangePolicies(context.Background())
+	puts := f.g.policyPuts()
+	if m, _ := memberOf(puts[len(puts)-1], "con@example.test"); m.Approver {
+		t.Fatal("the policy lists a contributor as an approver")
+	}
+	f.g.addChange(model.Change{Number: 5, Kind: model.ChangeKindCode, State: model.ChangeWaitingApproval, AppName: "crm", Summary: "x",
+		RequestedBy: model.ChangeActor{Member: "424242"}, ApproverSet: model.ChangeApproversAny})
+	form := url.Values{"csrf": {f.con.csrf("/installs/" + f.adminIn + "/changes/5")}}
+	if rec := f.con.do("POST", "/installs/"+f.adminIn+"/changes/5/approve", form); rec.Code != http.StatusForbidden {
+		t.Fatalf("marked contributor approved: %d", rec.Code)
+	}
+	// A developer's mark goes with a role change, both ways.
+	if _, err := f.e.store.SetChangeApprover(team, f.devID, f.adminID, true, f.e.srv.now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"contributor", "developer"} {
+		rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {f.admin.csrf("/team")}, "role": {role}})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("role %s: %d", role, rec.Code)
+		}
+		if ap, _ := f.e.store.ChangeApprovers(team); ap[f.devID] {
+			t.Fatalf("after becoming %s the mark is kept", role)
+		}
+	}
+	puts = f.g.policyPuts()
+	if m, _ := memberOf(puts[len(puts)-1], "dev@example.test"); m.Approver || m.Role != model.RoleDeveloper {
+		t.Fatalf("after the round trip: %+v", m)
 	}
 }

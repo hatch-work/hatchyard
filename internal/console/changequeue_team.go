@@ -270,8 +270,13 @@ func (s *Server) setApprover(w http.ResponseWriter, r *http.Request, m *Membersh
 		s.renderTeam(w, r, http.StatusForbidden, stepUpWords[stepUpChangeRules].Text, "", "")
 		return
 	}
-	if m.Role == RoleAdmin {
+	switch m.Role {
+	case RoleAdmin:
 		s.renderTeam(w, r, http.StatusBadRequest, m.Email+" is an admin, and admins always approve changes.", "", "")
+		return
+	case approverRole:
+	default:
+		s.renderTeam(w, r, http.StatusBadRequest, changeContributorText, "", "")
 		return
 	}
 	on := r.PostForm.Get("approver") == "on"

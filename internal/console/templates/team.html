@@ -6,7 +6,7 @@
     <tr><th>Email</th><th>Role</th><th>Access ends</th><th>Changes</th>{{if .TeamAdmin}}<th>Change</th>{{end}}</tr>
     {{range .Members}}<tr>
       <td><span class="person">{{template "avatar" .Avatar}}<span><strong>{{.Email}}</strong>{{if .Self}} <span class="pill pill-info pill-plain">you</span>{{end}}</span></span></td><td><span class="pill pill-neutral pill-plain">{{.Role}}</span></td><td>{{.Expires}}</td>
-      <td data-approver="{{.ID}}">{{if .Admin}}<span class="muted">{{.AdminNote}}</span>{{else if $.TeamAdmin}}<form method="post" action="/team/members/{{.ID}}/approver" class="form">
+      <td data-approver="{{.ID}}">{{if .Admin}}<span class="muted">{{.AdminNote}}</span>{{else if and $.TeamAdmin .MayApprove}}<form method="post" action="/team/members/{{.ID}}/approver" class="row-form">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="hidden" name="approver" value="{{if .Approver}}off{{else}}on{{end}}">
           <span class="pill pill-{{if .Approver}}ok{{else}}neutral{{end}} pill-plain">{{.ApproverLabel}}: {{if .Approver}}yes{{else}}no{{end}}</span>

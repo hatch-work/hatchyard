@@ -88,6 +88,8 @@ const (
 	changeOwnerUnknown = "Owner unknown — set who acts for this key"
 	// changeOwnerGone is an AI key whose owner left the team.
 	changeOwnerGone = "Its owner left the team, so it asks for approval"
+	// changeContributorText refuses the approver mark to a contributor.
+	changeContributorText = "Contributors can't approve changes. Make them a developer first."
 	// changeZoneText refuses a time zone the console doesn't know.
 	changeZoneText = "Choose a time zone such as Europe/Amsterdam or America/New_York."
 )
