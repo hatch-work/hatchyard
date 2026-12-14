@@ -71,10 +71,13 @@ func approvalRight(a model.ChangeActor, ch model.Change, p model.ChangePolicy) e
 	case a.Client != "":
 		return refuse(http.StatusForbidden, "An AI client can't approve changes: a person approves them in the console.")
 	case a.AI():
-		if admin && a.Mode == model.ChangeModeAdmin && a.MayApprove {
-			return nil
+		if !admin || a.Mode != model.ChangeModeAdmin || !a.MayApprove {
+			return refuse(http.StatusForbidden, "This AI key may not approve changes. An admin can allow it for an admin's key on the Keys page (May approve changes).")
 		}
-		return refuse(http.StatusForbidden, "This AI key may not approve changes. An admin can allow it for an admin's key on the Keys page (May approve changes).")
+		if !a.MayDoKind(ch.Kind) {
+			return refuse(http.StatusForbidden, "This AI key may not approve a %s change: that needs %s, which it doesn't hold.", ch.Kind, model.KindGrantWords(ch.Kind))
+		}
+		return nil
 	case admin:
 		return nil
 	case p.Version < 1:
@@ -92,7 +95,7 @@ func approvalRight(a model.ChangeActor, ch model.Change, p model.ChangePolicy) e
 // mayApprove says whether a may approve (or decline) ch now under p.
 func mayApprove(a model.ChangeActor, ch model.Change, p model.ChangePolicy) error {
 	if ch.State != model.ChangeWaitingApproval {
-		return refuse(http.StatusConflict, "Change #%d isn't waiting for approval: it is %s.", ch.Number, stateWords(ch.State))
+		return refuse(http.StatusConflict, "Change #%d isn't waiting for approval: it is %s.", ch.Number, ch.State.Words())
 	}
 	return approvalRight(a, ch, p)
 }
@@ -102,6 +105,11 @@ func mayApprove(a model.ChangeActor, ch model.Change, p model.ChangePolicy) erro
 // must still have the right.
 func stillApproved(ch model.Change, decider model.ChangeActor, p model.ChangePolicy) error {
 	if !ch.ApprovalNeeded {
+		// A key is read again at go-live, so its grants are as they are
+		// now; a token's are as it asked.
+		if decider.AI() && decider.Client == "" && !decider.MayDoKind(ch.Kind) {
+			return refuse(http.StatusForbidden, "the key that asked for it no longer holds %s", model.KindGrantWords(ch.Kind))
+		}
 		if freeRein(decider, p) {
 			return nil
 		}
@@ -113,18 +121,31 @@ func stillApproved(ch model.Change, decider model.ChangeActor, p model.ChangePol
 	return nil
 }
 
-// mayCancel says whether a may cancel ch: its requester (the same member,
-// or the same key or client for one with no member), or an admin or an
-// approver.
+// sameKey reports whether a and r are one hy_ key: the same row, so a new
+// key given an old key's name is another.
+func sameKey(a, r model.ChangeActor) bool {
+	return a.Client == "" && a.KeyID != 0 && a.KeyID == r.KeyID
+}
+
+// mayCancel says whether a may cancel ch: its requester, or an admin or an
+// approver. A key in request mode or a narrowed token cancels only its own
+// changes: a key only what it asked for, a token what its member asked
+// for.
 func mayCancel(a model.ChangeActor, ch model.Change, p model.ChangePolicy) error {
 	if !ch.State.Cancellable() {
-		return refuse(http.StatusConflict, "Change #%d can't be cancelled: it is %s.", ch.Number, stateWords(ch.State))
+		return refuse(http.StatusConflict, "Change #%d can't be cancelled: it is %s.", ch.Number, ch.State.Words())
 	}
 	r := ch.RequestedBy
+	if a.AI() && a.Mode != model.ChangeModeAdmin {
+		if sameKey(a, r) || a.Client != "" && a.Member != "" && a.Member == r.Member {
+			return nil
+		}
+		return refuse(http.StatusForbidden, "This AI may cancel only the changes it asked for.")
+	}
 	switch {
 	case a.Member != "" && a.Member == r.Member:
 		return nil
-	case a.Member == "" && r.Member == "" && a.Key != "" && a.Key == r.Key:
+	case a.Member == "" && r.Member == "" && sameKey(a, r):
 		return nil
 	case isAdmin(a, p), isApprover(a, p) && !a.AI():
 		return nil
@@ -140,7 +161,7 @@ func mayGoLiveNow(a model.ChangeActor, ch model.Change, p model.ChangePolicy, fr
 	case a.AI() || !isAdmin(a, p):
 		return refuse(http.StatusForbidden, "Only an admin may put a change live now.")
 	case ch.State != model.ChangeScheduled:
-		return refuse(http.StatusConflict, "Change #%d isn't approved and waiting to go live: it is %s.", ch.Number, stateWords(ch.State))
+		return refuse(http.StatusConflict, "Change #%d isn't approved and waiting to go live: it is %s.", ch.Number, ch.State.Words())
 	case frozen != nil && !model.ChangeKindRules[ch.Kind].SkipsFreezes:
 		return refuse(http.StatusConflict, "Nothing goes live during a freeze (%s, %s to %s).", freezeWords(*frozen), frozen.From, frozen.To)
 	}
@@ -155,28 +176,6 @@ func freezeWords(f model.ChangeFreeze) string {
 	return "a freeze"
 }
 
-// stateWords is a change's state in plain words.
-func stateWords(s model.ChangeState) string {
-	if w, ok := changeStateWords[s]; ok {
-		return w
-	}
-	return "in an unknown state"
-}
-
-var changeStateWords = map[model.ChangeState]string{
-	model.ChangeBuilding:        "waiting for its build",
-	model.ChangeWaitingApproval: "waiting for approval",
-	model.ChangeScheduled:       "approved and waiting to go live",
-	model.ChangeGoingLive:       "going live",
-	model.ChangeLive:            "live",
-	model.ChangeDeclined:        "declined",
-	model.ChangeFailed:          "failed",
-	model.ChangeCancelled:       "cancelled",
-	model.ChangeSuperseded:      "replaced by a newer change",
-	model.ChangeExpired:         "expired",
-	model.ChangeRolledBack:      "rolled back",
-}
-
 // keyActor is the actor of a key or a token acting on app (a name; "" for
 // none), under p. A key's role is its owner's in the policy, or admin for
 // a key made on the box; its admin mode covers only its ChangeApps when it
@@ -187,9 +186,9 @@ func keyActor(k Key, app string, p model.ChangePolicy) model.ChangeActor {
 		if k.ChangeMode == model.ChangeModeAdmin {
 			mode = model.ChangeModeAdmin
 		}
-		return model.ChangeActor{Member: k.Member, Role: k.Role, Key: k.Name, Client: k.ClientID, Mode: mode}
+		return model.ChangeActor{Member: k.Member, Role: k.Role, Key: k.Name, Client: k.ClientID, Mode: mode, Grants: k.Grants}
 	}
-	a := model.ChangeActor{Member: k.Owner, Key: k.Name, Mode: model.ChangeModeRequest, MayApprove: k.MayApprove}
+	a := model.ChangeActor{Member: k.Owner, Key: k.Name, KeyID: k.ID, Mode: model.ChangeModeRequest, MayApprove: k.MayApprove, Grants: k.Grants}
 	if k.ChangeMode == model.ChangeModeAdmin && (len(k.ChangeApps) == 0 || slices.Contains(k.ChangeApps, app)) {
 		a.Mode = model.ChangeModeAdmin
 	}

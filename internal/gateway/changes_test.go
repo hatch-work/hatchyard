@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,8 +39,10 @@ func newChangesHarness(t *testing.T) changesHarness {
 	h := newAPIHarness(t)
 	clk := &fakeClock{t: time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)}
 	h.g.opts.Now = clk.Now
-	if err := h.g.RegisterBundle(context.Background(), ChangesBundle(h.g)); err != nil {
-		t.Fatal(err)
+	for _, b := range []Bundle{ChangesBundle(h.g), AppsBundle(h.g), EnvBundle(h.g)} {
+		if err := h.g.RegisterBundle(context.Background(), b); err != nil {
+			t.Fatal(err)
+		}
 	}
 	now := clk.Now()
 	for _, a := range []App{
@@ -414,6 +418,10 @@ func TestChangeClientRef(t *testing.T) {
 	if code, _, raw := h.change(t, "POST", "/api/changes", map[string]any{"acting": dev3, "kind": "remove", "app": "shop", "summary": "x", "client_ref": "hatch-42"}); code != http.StatusConflict {
 		t.Fatalf("the ref for another kind: %d %s", code, raw)
 	}
+	// Another member of the same client has refs of their own.
+	if other := h.request(t, appr2, "remove", "shop", map[string]any{"client_ref": "hatch-42"}); other.Number == first.Number {
+		t.Fatalf("another member's ref gives the first member's change: %+v", other)
+	}
 	for name, body := range map[string]map[string]any{
 		"long summary": {"summary": strings.Repeat("x", model.MaxChangeSummary+1)},
 		"http link":    {"preview_url": "http://example.com"},
@@ -505,8 +513,13 @@ func TestChangesObserver(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"/api/changes", "/api/changes/" + strconv.FormatInt(ch.Number, 10)} {
-		if code, _, raw := h.do(t, obs, "GET", p, nil); code != http.StatusOK {
+		code, _, raw := h.do(t, obs, "GET", p, nil)
+		if code != http.StatusOK || strings.Contains(raw, "@") || strings.Contains(raw, `"email"`) || !strings.Contains(raw, `"member":"3"`) || !strings.Contains(raw, `"role":"developer"`) {
 			t.Fatalf("observer %s: %d %s", p, code, raw)
+		}
+		// The operator sees who asked in full.
+		if code, _, raw := h.do(t, h.operator, "GET", p, nil); code != http.StatusOK || !strings.Contains(raw, "dev@example.com") {
+			t.Fatalf("operator %s: %d %s", p, code, raw)
 		}
 	}
 	if code, _, _ := h.do(t, obs, "POST", "/api/changes/"+strconv.FormatInt(ch.Number, 10)+"/approve", map[string]any{"acting": admin1}); code != http.StatusForbidden {
@@ -584,7 +597,16 @@ func TestChangesTools(t *testing.T) {
 	if _, text, isErr := reader(model.ChangesRequestTool, map[string]any{"kind": "settings", "app": "shop", "summary": "x"}); !isErr || !strings.Contains(text, "no grant") {
 		t.Fatalf("read requests: %s", text)
 	}
-	box := session("box-ai", "changes:propose")
+	// changes:propose alone asks for nothing: each kind needs the grant
+	// that does its work.
+	only := session("propose-only-ai", "changes:propose")
+	if _, text, isErr := only(model.ChangesRequestTool, map[string]any{"kind": "remove", "app": "shop", "summary": "Take it down"}); !isErr || !strings.Contains(text, "needs the grant apps:admin") {
+		t.Fatalf("propose only asks for a removal: %s", text)
+	}
+	box := session("box-ai", "changes:propose", "env:write")
+	if _, text, isErr := box(model.ChangesRequestTool, map[string]any{"kind": "remove", "app": "shop", "summary": "Take it down"}); !isErr || !strings.Contains(text, "apps:admin") {
+		t.Fatalf("env:write asks for a removal: %s", text)
+	}
 	m, text, isErr := box(model.ChangesRequestTool, map[string]any{"kind": "settings", "app": "shop", "summary": "Raise the upload limit", "client_ref": "r1"})
 	if isErr || m["change"].(map[string]any)["state"] != "scheduled" || !strings.Contains(m["message"].(string), "not enforced yet") {
 		t.Fatalf("box key requests: %s", text)
@@ -592,7 +614,7 @@ func TestChangesTools(t *testing.T) {
 	if m["change"].(map[string]any)["client_id"] != "key:box-ai" {
 		t.Fatalf("client: %s", text)
 	}
-	asker := session("asker-ai", "changes:propose")
+	asker := session("asker-ai", "changes:propose", "apps:admin", "env:write")
 	if _, err := h.g.SetKeyChange(ctx, "asker-ai", KeyChangePatch{ChangeMode: ptr(model.ChangeModeRequest)}); err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +624,7 @@ func TestChangesTools(t *testing.T) {
 		t.Fatalf("request-mode key: %s", text)
 	}
 	n := ch["number"]
-	approver := session("approver-ai", "changes:approve")
+	approver := session("approver-ai", "changes:approve", "apps:admin", "env:write")
 	if _, text, isErr := approver(model.ChangesApproveTool, map[string]any{"number": n}); !isErr || !strings.Contains(text, "may not approve") {
 		t.Fatalf("approve without may_approve: %s", text)
 	}
@@ -703,5 +725,179 @@ func TestChangeLiveTimeout(t *testing.T) {
 	}
 	if v := h.get(t, ch.Number); v.Change.State != model.ChangeFailed || !strings.Contains(v.Change.Error, "what ran before still runs") {
 		t.Fatalf("after the timeout: %+v", v.Change)
+	}
+}
+
+// When a change goes live, the older changes of its app and group still
+// waiting are superseded: an approved change scheduled for a window never
+// puts back what a newer one, put live now, replaced.
+func TestChangeLiveSupersedesOlder(t *testing.T) {
+	h := newChangesHarness(t)
+	older := h.request(t, dev3, "settings", "shop", nil)
+	if code, ch, raw := h.decide(t, older.Number, "approve", map[string]any{"acting": appr2}); code != http.StatusOK || ch.State != model.ChangeScheduled {
+		t.Fatalf("approve: %d %s", code, raw)
+	}
+	waits := h.request(t, dev3, "lockdown", "shop", nil) // another group: untouched
+	newer := h.request(t, admin1, "settings", "shop", nil)
+	if v := h.get(t, older.Number); v.Change.State != model.ChangeScheduled {
+		t.Fatalf("asking for a newer change supersedes an approved one: %+v", v.Change)
+	}
+	if code, _, raw := h.decide(t, newer.Number, "go-live-now", map[string]any{"acting": admin1}); code != http.StatusOK {
+		t.Fatalf("go live now: %d %s", code, raw)
+	}
+	h.tick(t)
+	h.clk.Add(time.Hour) // the window opens
+	h.tick(t)
+	if v := h.get(t, older.Number); v.Change.State != model.ChangeSuperseded || v.Change.SupersededBy != newer.Number {
+		t.Fatalf("the older change: %+v", v.Change)
+	}
+	if v := h.get(t, newer.Number); v.Change.State != model.ChangeLive {
+		t.Fatalf("the newer change: %+v", v.Change)
+	}
+	if v := h.get(t, waits.Number); v.Change.State != model.ChangeWaitingApproval {
+		t.Fatalf("a change of another group: %+v", v.Change)
+	}
+	if rr := h.g.chg.releaser.(*recordingReleaser); len(rr.released) != 1 || rr.released[0] != newer.Number {
+		t.Fatalf("released %v", rr.released)
+	}
+}
+
+// countingReleaser holds every release until release is closed, and counts
+// them.
+type countingReleaser struct {
+	release chan struct{}
+	calls   *atomic.Int32
+}
+
+func (c countingReleaser) Release(ctx context.Context, _ model.Change) error {
+	c.calls.Add(1)
+	select {
+	case <-c.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// After a restart a change going live is released again, and fails only
+// model.ChangeLiveTimeout after the restart.
+func TestChangeReleasedAgainAfterRestart(t *testing.T) {
+	h := newChangesHarness(t)
+	r := countingReleaser{release: make(chan struct{}), calls: &atomic.Int32{}}
+	h.g.SetReleaser(r)
+	h.clk.Add(time.Hour)
+	ch := h.request(t, admin1, "settings", "shop", nil)
+	ctx, stop := context.WithCancel(context.Background())
+	h.g.changesTick(ctx)
+	if v := h.get(t, ch.Number); v.Change.State != model.ChangeGoingLive {
+		t.Fatalf("going live: %+v", v.Change)
+	}
+	// The process stops while the release runs, and starts again much later.
+	stop()
+	if !h.g.WaitBackground(context.Background()) {
+		t.Fatal("the release did not end")
+	}
+	h.g.chg.init()
+	h.g.SetReleaser(r)
+	h.clk.Add(model.ChangeLiveTimeout + time.Minute)
+	h.g.changesTick(context.Background())
+	if v := h.get(t, ch.Number); v.Change.State != model.ChangeGoingLive || r.calls.Load() != 2 {
+		t.Fatalf("after the restart: %+v, %d releases", v.Change, r.calls.Load())
+	}
+	h.clk.Add(model.ChangeLiveTimeout - time.Minute)
+	h.g.changesTick(context.Background())
+	if v := h.get(t, ch.Number); v.Change.State != model.ChangeGoingLive || r.calls.Load() != 2 {
+		t.Fatalf("within the time out of the restart: %+v, %d releases", v.Change, r.calls.Load())
+	}
+	h.clk.Add(2 * time.Minute)
+	h.g.changesTick(context.Background())
+	close(r.release)
+	if !h.g.WaitBackground(context.Background()) {
+		t.Fatal("the release did not end")
+	}
+	if v := h.get(t, ch.Number); v.Change.State != model.ChangeFailed {
+		t.Fatalf("after the time out of the restart: %+v", v.Change)
+	}
+}
+
+// The tools' enums are the model's lists.
+func TestChangesToolEnums(t *testing.T) {
+	h := newChangesHarness(t)
+	enums := map[string]map[string][]string{}
+	for _, tool := range ChangesBundle(h.g).Tools {
+		var s struct {
+			Properties map[string]struct {
+				Enum []string `json:"enum"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(tool.InputSchema, &s); err != nil {
+			t.Fatalf("%s: %v", tool.Name, err)
+		}
+		enums[tool.Name] = map[string][]string{}
+		for name, p := range s.Properties {
+			if p.Enum != nil {
+				enums[tool.Name][name] = p.Enum
+			}
+		}
+	}
+	strs := func(xs any) []string {
+		b, _ := json.Marshal(xs)
+		var out []string
+		json.Unmarshal(b, &out)
+		return out
+	}
+	for _, tc := range []struct {
+		tool, prop string
+		want       []string
+	}{
+		{model.ChangesRequestTool, "kind", strs(model.RequestableChangeKinds)},
+		{model.ChangesRequestTool, "risk", strs(model.ChangeRisks)},
+		{model.ChangesListTool, "state", model.ChangeListStates},
+	} {
+		if got := enums[tc.tool][tc.prop]; !slices.Equal(got, tc.want) {
+			t.Errorf("%s %s: %v, want %v", tc.tool, tc.prop, got, tc.want)
+		}
+	}
+	for _, k := range model.RequestableChangeKinds {
+		if len(model.ChangeKindGrants[k]) == 0 {
+			t.Errorf("kind %s has no grant", k)
+		}
+	}
+}
+
+// A decision remembers the key's row: a new key given a revoked key's name
+// does not keep its approval.
+func TestChangeDeciderKeyByID(t *testing.T) {
+	h := newChangesHarness(t)
+	ctx := context.Background()
+	grants := []string{"changes:approve", "env:write"}
+	if _, _, err := h.g.CreateKey(ctx, "approver", grants); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.SetKeyChange(ctx, "approver", KeyChangePatch{MayApprove: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	old, err := h.g.store.ActiveKey("approver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, _ := h.g.ChangePolicy()
+	ch := h.request(t, dev3, "settings", "shop", nil)
+	if _, err := h.g.ApproveChange(ctx, keyActor(old, "shop", pol), ch.Number, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.RevokeKey(ctx, "approver"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.g.CreateKey(ctx, "approver", grants); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.SetKeyChange(ctx, "approver", KeyChangePatch{MayApprove: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	h.clk.Add(time.Hour)
+	h.tick(t)
+	if v := h.get(t, ch.Number); v.Change.State != model.ChangeWaitingApproval || !strings.Contains(v.Change.StateReason, "revoked") {
+		t.Fatalf("approved by a key of the same name: %+v", v.Change)
 	}
 }

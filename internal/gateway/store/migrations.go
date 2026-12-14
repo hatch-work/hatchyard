@@ -653,7 +653,7 @@ CREATE TABLE changes (
   rolled_back_at   TEXT,
   error            TEXT NOT NULL DEFAULT ''
 );
-CREATE UNIQUE INDEX changes_client_ref ON changes (client_id, client_ref) WHERE client_ref <> '';
+CREATE UNIQUE INDEX changes_client_ref ON changes (client_id, coalesce(json_extract(requested_json, '$.member'), ''), client_ref) WHERE client_ref <> '';
 CREATE INDEX changes_open ON changes (state, app_id);
 CREATE INDEX changes_commit ON changes (repo, commit_sha);
 CREATE TABLE change_candidates (

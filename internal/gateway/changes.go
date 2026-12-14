@@ -38,6 +38,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 // Releaser puts an approved change live. It is called once a change is
@@ -69,15 +70,18 @@ type changeState struct {
 	// kick wakes the scheduler early.
 	kick chan struct{}
 	// releaser puts changes live; releasing are the changes whose release
-	// runs now.
+	// runs now, started when this process first started each one's
+	// release (the live time out counts from it).
 	releaser  Releaser
 	releasing map[int64]bool
+	started   map[int64]time.Time
 }
 
 func (c *changeState) init() {
 	c.kick = make(chan struct{}, 1)
 	c.releaser = &recordingReleaser{}
 	c.releasing = map[int64]bool{}
+	c.started = map[int64]time.Time{}
 }
 
 // SetReleaser sets what puts changes live. Call it before serving.
@@ -173,13 +177,10 @@ func (g *Gateway) PutChangePolicy(ctx context.Context, keyName string, in model.
 	}
 	summary, _ := json.Marshal(map[string]any{"version": in.Version, "time_zone": in.TimeZone, "any_time": in.AnyTime,
 		"windows": len(in.Windows), "freezes": len(in.Freezes), "members": len(in.Members)})
-	g.audit(ctx, keyName, changePolicyAudit, string(summary), StatusOK, "")
+	g.audit(ctx, keyName, model.ChangePolicyAudit, string(summary), StatusOK, "")
 	g.kickChanges()
 	return in, nil
 }
-
-// changePolicyAudit is the audit row's tool for a policy the console sent.
-const changePolicyAudit = "change-policy.put"
 
 // --- reading ---
 
@@ -323,11 +324,7 @@ func checkChangeURL(what, s string) error {
 func checkChangeRequest(in *ChangeRequest) error {
 	rule, ok := model.ChangeKindRules[in.Kind]
 	if !ok || !rule.Requestable {
-		kinds := make([]string, len(model.RequestableChangeKinds))
-		for i, k := range model.RequestableChangeKinds {
-			kinds[i] = string(k)
-		}
-		return refuse(http.StatusBadRequest, "kind must be one of %s.", strings.Join(kinds, ", "))
+		return refuse(http.StatusBadRequest, "kind must be %s.", model.OrWords(model.RequestableChangeKinds))
 	}
 	if strings.TrimSpace(in.App) == "" {
 		return refuse(http.StatusBadRequest, "app is required: the app's name, from apps.list.")
@@ -342,7 +339,7 @@ func checkChangeRequest(in *ChangeRequest) error {
 		in.Risk = model.ChangeRiskUnknown
 	}
 	if !slices.Contains(model.ChangeRisks, in.Risk) {
-		return refuse(http.StatusBadRequest, "risk must be content, design, feature, data or unknown.")
+		return refuse(http.StatusBadRequest, "risk must be %s.", model.OrWords(model.ChangeRisks))
 	}
 	if in.EstimateMinutes < 0 || in.EstimateMinutes > model.MaxChangeEstimate {
 		return refuse(http.StatusBadRequest, "estimate_minutes must be 0 to %d.", model.MaxChangeEstimate)
@@ -410,6 +407,9 @@ func (g *Gateway) RequestChange(ctx context.Context, actor model.ChangeActor, ap
 	if err := checkChangeRequest(&in); err != nil {
 		return model.Change{}, false, err
 	}
+	if !actor.MayDoKind(in.Kind) {
+		return model.Change{}, false, refuse(http.StatusForbidden, "This AI may not ask for a %s change: that needs %s, which it doesn't hold. An admin can add it on the Keys page.", in.Kind, model.KindGrantWords(in.Kind))
+	}
 	a, err := g.siteApp(ctx, in.App)
 	if err != nil {
 		return model.Change{}, false, err
@@ -432,7 +432,7 @@ func (g *Gateway) RequestChange(ctx context.Context, actor model.ChangeActor, ap
 		return model.Change{}, false, err
 	}
 	if in.ClientRef != "" {
-		old, err := g.store.ChangeByClientRef(clientID, in.ClientRef)
+		old, err := g.store.ChangeByClientRef(clientID, actor.Member, in.ClientRef)
 		switch {
 		case err == nil && old.Kind == in.Kind && old.AppID == a.ID:
 			return old, true, nil
@@ -699,7 +699,13 @@ func (g *Gateway) decide(n int64, actor model.ChangeActor, check func(model.Chan
 		if err := tx.Update(ch, from); err != nil {
 			return err
 		}
-		return tx.Event(ev)
+		if err := tx.Event(ev); err != nil {
+			return err
+		}
+		if ch.State == model.ChangeGoingLive {
+			return supersedeOlder(tx, ch, now)
+		}
+		return nil
 	})
 	if errors.Is(err, store.ErrChangeMoved) {
 		return model.Change{}, refuse(http.StatusConflict, "Change #%d moved on meanwhile; read it again.", n)
@@ -801,8 +807,8 @@ func goingLive(ch *model.Change, now time.Time) {
 }
 
 // currentDecider is whoever approved ch (its requester, for free rein), as
-// they stand now under pol: a key is read again, and a key that was
-// revoked or expired no longer approves anything.
+// they stand now under pol: a key is read again by its row, so one that
+// was revoked or expired (or a new key given its name) approves nothing.
 func (g *Gateway) currentDecider(ch model.Change, pol model.ChangePolicy) (model.ChangeActor, error) {
 	if ch.DecidedBy == nil {
 		return model.ChangeActor{}, errors.New("no one approved it")
@@ -812,7 +818,7 @@ func (g *Gateway) currentDecider(ch model.Change, pol model.ChangePolicy) (model
 		return d, nil
 	}
 	k, err := g.store.ActiveKey(d.Key)
-	if errors.Is(err, store.ErrNotFound) || err == nil && !k.ExpiresAt.IsZero() && !g.now().Before(k.ExpiresAt) {
+	if errors.Is(err, store.ErrNotFound) || err == nil && (k.ID != d.KeyID || !k.ExpiresAt.IsZero() && !g.now().Before(k.ExpiresAt)) {
 		return model.ChangeActor{}, fmt.Errorf("the key %s that approved it was revoked", d.Key)
 	}
 	if err != nil {
@@ -827,20 +833,28 @@ func (g *Gateway) currentDecider(ch model.Change, pol model.ChangePolicy) (model
 // approval check at go-live, and the releases of changes going live. A
 // policy that cannot be read moves nothing.
 func (g *Gateway) changesTick(ctx context.Context) {
+	for _, ch := range g.advanceUnderLock(ctx) {
+		g.goBackground(func() {
+			obs.Safely(ctx, "the release of a change", func() { g.release(ctx, ch) })
+		})
+	}
+}
+
+// advanceUnderLock reads the policy and moves the queue on, under the
+// queue's lock; it returns the changes whose release must start.
+func (g *Gateway) advanceUnderLock(ctx context.Context) []model.Change {
+	g.chg.mu.Lock()
+	defer g.chg.mu.Unlock()
 	pol, err := g.ChangePolicy()
 	if err != nil {
 		g.changeLog().WarnContext(ctx, "changes: the change policy could not be read; nothing moves until it can", "err", err.Error())
-		return
+		return nil
 	}
-	g.chg.mu.Lock()
 	release, err := g.advanceChanges(pol, g.now())
-	g.chg.mu.Unlock()
 	if err != nil {
 		g.changeLog().WarnContext(ctx, "changes: the queue could not be moved on", "err", err.Error())
 	}
-	for _, ch := range release {
-		g.goBackground(func() { g.release(ctx, ch) })
-	}
+	return release
 }
 
 // advanceChanges is one pass over the open changes, under the queue's
@@ -871,8 +885,14 @@ func (g *Gateway) advanceChanges(pol model.ChangePolicy, now time.Time) ([]model
 				steps = append(steps, func(tx *store.ChangeTx) error { return expire(tx, ch, now, "No one approved it in time.") })
 			}
 		case model.ChangeGoingLive:
+			// The time out counts from when this process started its
+			// release: after a restart, a change going live is released
+			// again (the Releaser is idempotent) before it can fail.
+			started, ok := g.chg.started[ch.Number]
 			switch {
-			case now.Sub(ch.GoingLiveAt) > model.ChangeLiveTimeout:
+			case !ok:
+				release = append(release, ch)
+			case now.Sub(started) > model.ChangeLiveTimeout:
 				why := fmt.Sprintf("It didn't go live within %d minutes; what ran before still runs.", int(model.ChangeLiveTimeout.Minutes()))
 				steps = append(steps, func(tx *store.ChangeTx) error { return fail(tx, ch, now, why) })
 			case !g.chg.releasing[ch.Number]:
@@ -918,6 +938,9 @@ func (g *Gateway) advanceChanges(pol model.ChangePolicy, now time.Time) ([]model
 	release = append(release, going...)
 	for _, ch := range release {
 		g.chg.releasing[ch.Number] = true
+		if _, ok := g.chg.started[ch.Number]; !ok {
+			g.chg.started[ch.Number] = now
+		}
 	}
 	return release, nil
 }
@@ -959,16 +982,29 @@ func dueToGo(tx *store.ChangeTx, due []model.Change, lost map[int64]error, now t
 				continue
 			}
 		}
-		goingLive(&ch, now)
-		if err := tx.Update(ch, model.ChangeScheduled); err != nil {
-			return nil, err
-		}
-		if err := tx.Event(model.ChangeEvent{Change: ch.Number, At: now, What: model.ChangeEventGoingLive}); err != nil {
-			return nil, err
-		}
 		going = append(going, ch)
 	}
+	for i := range going {
+		if err := startGoingLive(tx, &going[i], model.ChangeEvent{What: model.ChangeEventGoingLive}, now); err != nil {
+			return nil, err
+		}
+	}
 	return going, nil
+}
+
+// startGoingLive marks a scheduled ch going live with event ev, and
+// supersedes the older changes still waiting in its group, so none of them
+// goes live after it.
+func startGoingLive(tx *store.ChangeTx, ch *model.Change, ev model.ChangeEvent, now time.Time) error {
+	goingLive(ch, now)
+	if err := tx.Update(*ch, model.ChangeScheduled); err != nil {
+		return err
+	}
+	ev.Change, ev.At = ch.Number, now
+	if err := tx.Event(ev); err != nil {
+		return err
+	}
+	return supersedeOlder(tx, *ch, now)
 }
 
 // expire ends ch as expired.
@@ -994,13 +1030,7 @@ func (g *Gateway) release(ctx context.Context, ch model.Change) {
 	if rerr != nil && ctx.Err() != nil {
 		return // shutting down: the next start releases it again
 	}
-	var later []model.Change
-	if rerr == nil && ch.Kind == model.ChangeKindRollback {
-		var err error
-		if later, err = g.store.ListChanges(store.ChangeFilter{AppID: ch.AppID, States: []model.ChangeState{model.ChangeLive}}); err != nil {
-			g.changeLog().WarnContext(ctx, "changes: the releases a rollback replaced could not be read", "change", ch.Number, "err", err.Error())
-		}
-	}
+	delete(g.chg.started, ch.Number)
 	now := g.now()
 	err := g.store.Changes(func(tx *store.ChangeTx) error {
 		cur, err := tx.Get(ch.Number)
@@ -1010,16 +1040,39 @@ func (g *Gateway) release(ctx context.Context, ch model.Change) {
 		if rerr != nil {
 			return fail(tx, cur, now, "It didn't go live: "+strings.TrimSuffix(sentenceOf(rerr), ".")+".")
 		}
-		return wentLive(tx, cur, later, now)
+		return wentLive(tx, cur, now)
 	})
 	if err != nil {
 		g.changeLog().WarnContext(ctx, "changes: how a release went could not be saved", "change", ch.Number, "err", err.Error())
 	}
 }
 
-// wentLive records cur live; for a rollback, the live releases in later
-// after the one it put back are rolled back.
-func wentLive(tx *store.ChangeTx, cur model.Change, later []model.Change, now time.Time) error {
+// supersedeOlder ends the changes of cur's app and supersede group with a
+// lower number that are still waiting (for a build, for approval or for a
+// window): cur goes live, so they would put back what it replaces.
+func supersedeOlder(tx *store.ChangeTx, cur model.Change, now time.Time) error {
+	group := model.ChangeKindRules[cur.Kind].Group
+	if group == "" {
+		return nil
+	}
+	open, err := tx.List(store.ChangeFilter{AppID: cur.AppID, States: []model.ChangeState{model.ChangeBuilding, model.ChangeWaitingApproval, model.ChangeScheduled}})
+	if err != nil {
+		return err
+	}
+	for _, o := range open {
+		if o.Number < cur.Number && model.ChangeKindRules[o.Kind].Group == group {
+			if err := supersede(tx, o, cur.Number, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// wentLive records cur live, and supersedes the older changes still
+// waiting in its group; for a rollback, the live releases after the one it
+// put back are rolled back.
+func wentLive(tx *store.ChangeTx, cur model.Change, now time.Time) error {
 	cur.State, cur.LiveAt, cur.StateReason = model.ChangeLive, now, "Live."
 	if err := tx.Update(cur, model.ChangeGoingLive); err != nil {
 		return err
@@ -1027,10 +1080,17 @@ func wentLive(tx *store.ChangeTx, cur model.Change, later []model.Change, now ti
 	if err := tx.Event(model.ChangeEvent{Change: cur.Number, At: now, What: model.ChangeEventLive, Detail: model.ChangeNotEnforcedNote}); err != nil {
 		return err
 	}
+	if err := supersedeOlder(tx, cur, now); err != nil {
+		return err
+	}
 	if cur.Kind != model.ChangeKindRollback {
 		return nil
 	}
 	group := model.ChangeKindRules[cur.Kind].Group
+	later, err := tx.List(store.ChangeFilter{AppID: cur.AppID, States: []model.ChangeState{model.ChangeLive}})
+	if err != nil {
+		return err
+	}
 	for _, l := range later {
 		if l.Number <= cur.RollbackOf || l.Number >= cur.Number || model.ChangeKindRules[l.Kind].Group != group {
 			continue

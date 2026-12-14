@@ -24,7 +24,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
@@ -33,10 +32,9 @@ func (g *Gateway) registerChangeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/changes", g.apiListChanges)
 	mux.HandleFunc("GET /api/changes/{n}", g.apiGetChange)
 	mux.HandleFunc("POST /api/changes", g.apiRequestChange)
-	mux.HandleFunc("POST /api/changes/{n}/approve", g.apiChangeDecision(changeApprove))
-	mux.HandleFunc("POST /api/changes/{n}/decline", g.apiChangeDecision(changeDecline))
-	mux.HandleFunc("POST /api/changes/{n}/cancel", g.apiChangeDecision(changeCancel))
-	mux.HandleFunc("POST /api/changes/{n}/go-live-now", g.apiChangeDecision(changeGoLiveNow))
+	for _, d := range model.ChangeDecisions {
+		mux.HandleFunc("POST /api/changes/{n}/"+string(d), g.apiChangeDecision(d))
+	}
 	mux.HandleFunc("PUT /api/change-policy", g.apiPutChangePolicy)
 	mux.HandleFunc("GET /api/change-policy", g.apiGetChangePolicy)
 	mux.HandleFunc("PATCH /api/keys/{name}", g.apiPatchKey)
@@ -101,11 +99,11 @@ func (g *Gateway) apiListChanges(w http.ResponseWriter, r *http.Request) {
 	v := r.URL.Query()
 	q := ChangeQuery{App: v.Get("app"), Member: v.Get("member")}
 	switch v.Get("state") {
-	case "", "open":
-	case "all":
+	case "", model.ChangeListOpen:
+	case model.ChangeListAll:
 		q.All = true
 	default:
-		writeError(w, http.StatusBadRequest, "state must be open or all")
+		writeError(w, http.StatusBadRequest, "state must be "+model.OrWords(model.ChangeListStates))
 		return
 	}
 	if s := v.Get("since"); s != "" {
@@ -129,7 +127,20 @@ func (g *Gateway) apiListChanges(w http.ResponseWriter, r *http.Request) {
 		writeQueueError(w, err)
 		return
 	}
+	if !operatorCaller(r) {
+		for i, ch := range list.Changes {
+			list.Changes[i] = ch.ForObserver()
+		}
+	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+// operatorCaller reports whether the request comes with the operator key.
+// Anyone else who may read changes (an observer key) sees actors only by
+// role and member id: no emails, keys or clients.
+func operatorCaller(r *http.Request) bool {
+	k, ok := keyFrom(r.Context())
+	return ok && k.IsOperator()
 }
 
 func (g *Gateway) apiGetChange(w http.ResponseWriter, r *http.Request) {
@@ -141,6 +152,12 @@ func (g *Gateway) apiGetChange(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeQueueError(w, err)
 		return
+	}
+	if !operatorCaller(r) {
+		v.Change = v.Change.ForObserver()
+		for i, e := range v.Events {
+			v.Events[i] = e.ForObserver()
+		}
 	}
 	writeJSON(w, http.StatusOK, v)
 }
@@ -158,7 +175,7 @@ func (g *Gateway) apiRequestChange(w http.ResponseWriter, r *http.Request) {
 		var ch model.Change
 		var existing bool
 		ch, existing, err = g.RequestChange(r.Context(), actor, model.ChangeApproversAny, model.ChangeOperatorClient, in.ChangeRequest)
-		g.auditChange(r, "changes.request", nameSummary("app", in.App, "kind", string(in.Kind), "number", strconv.FormatInt(ch.Number, 10)), err)
+		g.auditChange(r, model.ChangesRequestTool, nameSummary("app", in.App, "kind", string(in.Kind), "number", strconv.FormatInt(ch.Number, 10)), err)
 		if err == nil {
 			status := http.StatusCreated
 			if existing {
@@ -171,18 +188,8 @@ func (g *Gateway) apiRequestChange(w http.ResponseWriter, r *http.Request) {
 	writeQueueError(w, err)
 }
 
-// changeDecision is one of the decisions on a change.
-type changeDecision string
-
-const (
-	changeApprove   changeDecision = "approve"
-	changeDecline   changeDecision = "decline"
-	changeCancel    changeDecision = "cancel"
-	changeGoLiveNow changeDecision = "go-live-now"
-)
-
 // apiChangeDecision is the route of one decision.
-func (g *Gateway) apiChangeDecision(d changeDecision) http.HandlerFunc {
+func (g *Gateway) apiChangeDecision(d model.ChangeDecision) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		n := changeNumber(w, r)
 		if n == 0 {
@@ -193,14 +200,14 @@ func (g *Gateway) apiChangeDecision(d changeDecision) http.HandlerFunc {
 			Note   string        `json:"note,omitempty"`
 			Reason string        `json:"reason,omitempty"`
 		}
-		fields := map[changeDecision]string{changeApprove: "acting and note", changeDecline: "acting and reason"}[d]
+		fields := map[model.ChangeDecision]string{model.ChangeApprove: "acting and note", model.ChangeDecline: "acting and reason"}[d]
 		if fields == "" {
 			fields = "acting"
 		}
 		if !decodeStrict(w, r, &in, fields) {
 			return
 		}
-		if (in.Note != "" && d != changeApprove) || (in.Reason != "" && d != changeDecline) {
+		if (in.Note != "" && d != model.ChangeApprove) || (in.Reason != "" && d != model.ChangeDecline) {
 			writeError(w, http.StatusBadRequest, "the body takes "+fields)
 			return
 		}
@@ -209,16 +216,16 @@ func (g *Gateway) apiChangeDecision(d changeDecision) http.HandlerFunc {
 		if err == nil {
 			ctx := r.Context()
 			switch d {
-			case changeApprove:
+			case model.ChangeApprove:
 				ch, err = g.ApproveChange(ctx, actor, n, in.Note)
-			case changeDecline:
+			case model.ChangeDecline:
 				ch, err = g.DeclineChange(ctx, actor, n, in.Reason)
-			case changeCancel:
+			case model.ChangeCancel:
 				ch, err = g.CancelChange(ctx, actor, n)
-			case changeGoLiveNow:
+			case model.ChangeGoLiveNow:
 				ch, err = g.GoLiveNow(ctx, actor, n)
 			}
-			g.auditChange(r, "changes."+strings.ReplaceAll(string(d), "-", "_"), nameSummary("number", strconv.FormatInt(n, 10), "member", actor.Member), err)
+			g.auditChange(r, model.ChangeDecisionAudit[d], nameSummary("number", strconv.FormatInt(n, 10), "member", actor.Member), err)
 		}
 		if err != nil {
 			writeQueueError(w, err)
@@ -258,7 +265,7 @@ func (g *Gateway) apiPatchKey(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("name")
 	k, err := g.SetKeyChange(r.Context(), name, in)
-	g.auditChange(r, "keys.change", nameSummary("name", name), err)
+	g.auditChange(r, model.KeysChangeAudit, nameSummary("name", name), err)
 	if err != nil {
 		writeQueueError(w, err)
 		return

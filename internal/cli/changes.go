@@ -159,9 +159,9 @@ func changesDecide(d client.ChangeDecision, args []string, io IO) int {
 	gf.bind(fs)
 	var text *string
 	switch d {
-	case client.ChangeApprove:
+	case model.ChangeApprove:
 		text = fs.String("note", "", "why, for the history")
-	case client.ChangeDecline:
+	case model.ChangeDecline:
 		text = fs.String("reason", "", "why, for whoever asked (required)")
 	}
 	if err := fs.Parse(args); err != nil {
@@ -171,7 +171,7 @@ func changesDecide(d client.ChangeDecision, args []string, io IO) int {
 	if !ok {
 		return fail2(io, "changes "+string(d)+" needs the change's number")
 	}
-	if d == client.ChangeDecline && strings.TrimSpace(*text) == "" {
+	if d == model.ChangeDecline && strings.TrimSpace(*text) == "" {
 		return fail2(io, "changes decline needs --reason: whoever asked reads it")
 	}
 	c, err := gf.client()

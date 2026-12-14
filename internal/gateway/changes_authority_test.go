@@ -21,7 +21,7 @@ func person(member, role string) model.ChangeActor {
 }
 
 func waiting(requester model.ChangeActor, set string) model.Change {
-	return model.Change{Number: 9, State: model.ChangeWaitingApproval, RequestedBy: requester, ApprovalNeeded: true, ApproverSet: set}
+	return model.Change{Number: 9, Kind: model.ChangeKindSettings, State: model.ChangeWaitingApproval, RequestedBy: requester, ApprovalNeeded: true, ApproverSet: set}
 }
 
 func TestMayApprove(t *testing.T) {
@@ -30,10 +30,12 @@ func TestMayApprove(t *testing.T) {
 	byDev := waiting(dev3, model.ChangeApproversAny)
 	byApprover := waiting(person("2", model.RoleDeveloper), model.ChangeApproversAny)
 	adminsOnly := waiting(dev3, model.ChangeApproversAdmins)
-	adminKey := model.ChangeActor{Member: "1", Role: model.RoleAdmin, Key: "claude", Mode: model.ChangeModeAdmin}
+	adminKey := model.ChangeActor{Member: "1", Role: model.RoleAdmin, Key: "claude", Mode: model.ChangeModeAdmin, Grants: []string{"env:write"}}
 	adminKeyMay := adminKey
 	adminKeyMay.MayApprove = true
-	boxKeyMay := model.ChangeActor{Role: model.RoleAdmin, Key: "ci", Mode: model.ChangeModeAdmin, MayApprove: true}
+	boxKeyMay := model.ChangeActor{Role: model.RoleAdmin, Key: "ci", Mode: model.ChangeModeAdmin, MayApprove: true, Grants: []string{"apps:deploy"}}
+	removal := byDev
+	removal.Kind = model.ChangeKindRemove
 	requestKeyMay := adminKeyMay
 	requestKeyMay.Mode = model.ChangeModeRequest
 	devKeyMay := model.ChangeActor{Member: "2", Role: model.RoleDeveloper, Key: "dev", Mode: model.ChangeModeAdmin, MayApprove: true}
@@ -61,6 +63,7 @@ func TestMayApprove(t *testing.T) {
 		{"an admin's key without may_approve", adminKey, byDev, testPolicy, "may not approve"},
 		{"an admin's key with may_approve", adminKeyMay, byDev, testPolicy, ""},
 		{"a box key with may_approve", boxKeyMay, byDev, none, ""},
+		{"a key without the grant for the kind", adminKeyMay, removal, testPolicy, "needs the grant apps:admin"},
 		{"a request-mode key with may_approve", requestKeyMay, byDev, testPolicy, "may not approve"},
 		{"an approver's key with may_approve", devKeyMay, byDev, testPolicy, "may not approve"},
 		{"an admin's key whose owner was demoted", adminKeyMay, byDev, model.ChangePolicy{Version: 4, ContentHash: "h", Members: []model.ChangeMember{{Account: "1", Role: model.RoleDeveloper, Approver: true}}}, "may not approve"},
@@ -126,7 +129,12 @@ func TestKeyActor(t *testing.T) {
 
 func TestMayCancel(t *testing.T) {
 	ch := waiting(person("3", model.RoleDeveloper), model.ChangeApproversAny)
-	keyCh := waiting(model.ChangeActor{Key: "ci", Role: model.RoleAdmin}, model.ChangeApproversAny)
+	keyCh := waiting(model.ChangeActor{Key: "ci", KeyID: 5, Role: model.RoleAdmin}, model.ChangeApproversAny)
+	devKey := model.ChangeActor{Member: "3", Role: model.RoleDeveloper, Key: "dev", KeyID: 6, Mode: model.ChangeModeRequest}
+	devKeyCh := waiting(devKey, model.ChangeApproversAny)
+	adminRequestKey := model.ChangeActor{Member: "1", Role: model.RoleAdmin, Key: "claude", KeyID: 7, Mode: model.ChangeModeRequest}
+	adminKey := adminRequestKey
+	adminKey.Mode = model.ChangeModeAdmin
 	for _, tc := range []struct {
 		name  string
 		actor model.ChangeActor
@@ -139,7 +147,14 @@ func TestMayCancel(t *testing.T) {
 		{"an admin", person("1", model.RoleAdmin), ch, true},
 		{"another developer", person("9", model.RoleDeveloper), ch, false},
 		{"an approver's AI", model.ChangeActor{Member: "2", Key: "member:2", Client: "hatch", Role: model.RoleDeveloper}, ch, false},
-		{"the same box key", model.ChangeActor{Key: "ci"}, keyCh, true},
+		{"the same box key", model.ChangeActor{Key: "ci", KeyID: 5, Role: model.RoleAdmin, Mode: model.ChangeModeAdmin}, keyCh, true},
+		{"a new key given the old key's name", model.ChangeActor{Key: "ci", KeyID: 8, Mode: model.ChangeModeRequest}, keyCh, false},
+		{"a request-mode key, its own", devKey, devKeyCh, true},
+		{"a request-mode key, its owner's other change", devKey, ch, false},
+		{"an admin's request-mode key, another's change", adminRequestKey, ch, false},
+		{"an admin's admin-mode key, another's change", adminKey, ch, true},
+		{"an admin's narrowed token, another's change", model.ChangeActor{Member: "1", Role: model.RoleAdmin, Key: "member:1", Client: "hatch", Mode: model.ChangeModeRequest}, ch, false},
+		{"an admin's narrowed token, its member's change", model.ChangeActor{Member: "1", Role: model.RoleAdmin, Key: "member:1", Client: "hatch", Mode: model.ChangeModeRequest}, waiting(person("1", model.RoleAdmin), model.ChangeApproversAny), true},
 		{"once going live", person("3", model.RoleDeveloper), model.Change{State: model.ChangeGoingLive, RequestedBy: person("3", "")}, false},
 	} {
 		if err := mayCancel(tc.actor, tc.ch, testPolicy); (err == nil) != tc.ok {
@@ -190,5 +205,15 @@ func TestStillApproved(t *testing.T) {
 	}
 	if err := stillApproved(auto, person("1", model.RoleAdmin), demoted); err == nil {
 		t.Fatal("a demoted admin's own change holds")
+	}
+	// A box key's own change holds while the key holds the kind's grant.
+	byKey := model.Change{State: model.ChangeScheduled, Kind: model.ChangeKindRemove}
+	key := model.ChangeActor{Role: model.RoleAdmin, Key: "ci", KeyID: 3, Mode: model.ChangeModeAdmin, Grants: []string{"apps:admin"}}
+	if err := stillApproved(byKey, key, testPolicy); err != nil {
+		t.Fatal(err)
+	}
+	key.Grants = []string{"apps:deploy"}
+	if err := stillApproved(byKey, key, testPolicy); err == nil || !strings.Contains(err.Error(), "apps:admin") {
+		t.Fatalf("a key that lost the grant: %v", err)
 	}
 }

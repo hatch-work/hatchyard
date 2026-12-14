@@ -18,7 +18,7 @@ func (c *Client) ListChanges(ctx context.Context, app string, all bool, limit in
 		q.Set("app", app)
 	}
 	if all {
-		q.Set("state", "all")
+		q.Set("state", model.ChangeListAll)
 	}
 	if limit > 0 {
 		q.Set("limit", strconv.Itoa(limit))
@@ -39,26 +39,19 @@ func (c *Client) GetChange(ctx context.Context, n int64) (gateway.ChangeView, er
 	return out, err
 }
 
-// ChangeDecision is one of approve, decline, cancel and go-live-now.
-type ChangeDecision string
-
-const (
-	ChangeApprove   ChangeDecision = "approve"
-	ChangeDecline   ChangeDecision = "decline"
-	ChangeCancel    ChangeDecision = "cancel"
-	ChangeGoLiveNow ChangeDecision = "go-live-now"
-)
+// ChangeDecision is one of model.ChangeDecisions.
+type ChangeDecision = model.ChangeDecision
 
 // DecideChange makes decision d on change n, acting as acting; text is
 // the note of an approval or the reason of a decline.
 func (c *Client) DecideChange(ctx context.Context, n int64, d ChangeDecision, acting gateway.ChangeActing, text string) (model.Change, error) {
 	body := map[string]any{"acting": acting}
 	switch d {
-	case ChangeApprove:
+	case model.ChangeApprove:
 		if text != "" {
 			body["note"] = text
 		}
-	case ChangeDecline:
+	case model.ChangeDecline:
 		body["reason"] = text
 	}
 	var out model.Change

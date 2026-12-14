@@ -30,12 +30,30 @@ func TestChangesRoundTrip(t *testing.T) {
 	if err != nil || got.Summary != ch.Summary || got.Pages[0] != "/" || len(got.Candidates) != 1 || got.RequestedBy.Member != "3" || !got.OpenedAt.Equal(now) || got.DecidedBy != nil {
 		t.Fatalf("read: %+v %v", got, err)
 	}
-	if byRef, err := s.ChangeByClientRef("hatch", "r1"); err != nil || byRef.Number != 1 {
+	if byRef, err := s.ChangeByClientRef("hatch", "3", "r1"); err != nil || byRef.Number != 1 {
 		t.Fatalf("by ref: %+v %v", byRef, err)
+	}
+	if _, err := s.ChangeByClientRef("hatch", "4", "r1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another member's ref: %v", err)
 	}
 	dup := ch
 	if err := s.Changes(func(tx *ChangeTx) error { return tx.Insert(&dup) }); !errors.Is(err, ErrChangeRefTaken) {
 		t.Fatalf("the same ref twice: %v", err)
+	}
+	// Another member of the same client may use the same ref.
+	other := ch
+	other.RequestedBy, other.Commit = model.ChangeActor{Member: "4", Role: model.RoleDeveloper}, "c2"
+	if err := s.Changes(func(tx *ChangeTx) error { return tx.Insert(&other) }); err != nil || other.Number != 2 {
+		t.Fatalf("another member, the same ref: %d %v", other.Number, err)
+	}
+	if err := s.Changes(func(tx *ChangeTx) error {
+		l, err := tx.List(ChangeFilter{Member: "4"})
+		if err == nil && (len(l) != 1 || l[0].Number != 2) {
+			t.Errorf("list in a transaction: %+v", l)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 	// An update is made only from the state it was read in.
 	got.State = model.ChangeWaitingApproval

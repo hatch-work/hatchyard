@@ -12,6 +12,8 @@ package model
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -68,6 +70,28 @@ var ChangeKindRules = map[ChangeKind]ChangeKindRule{
 // RequestableChangeKinds lists, in order, the kinds changes.request takes.
 var RequestableChangeKinds = []ChangeKind{ChangeKindCode, ChangeKindSettings, ChangeKindRemove, ChangeKindLockdown, ChangeKindRollback}
 
+// ChangeKindGrants are, for each kind, the grants that do that work
+// without the queue: an AI asks for (or approves) a change of a kind only
+// while it holds one of them, so the queue never lets it do more than its
+// grants. A kind not listed needs a grant no key holds.
+var ChangeKindGrants = map[ChangeKind][]string{
+	ChangeKindCode:     {"sites:publish", "templates:deploy", "builds:build"},
+	ChangeKindSettings: {"env:write", "apps:deploy"},
+	ChangeKindRemove:   {"apps:admin"},
+	ChangeKindLockdown: {"apps:admin"},
+	ChangeKindRollback: {"argocd:deploy", "apps:deploy"},
+	ChangeKindInstall:  {"templates:deploy", "apps:deploy"},
+}
+
+// What changes.list and GET /api/changes list.
+const (
+	ChangeListOpen = "open" // changes still waiting or going live (the default)
+	ChangeListAll  = "all"  // every change
+)
+
+// ChangeListStates are the values of a list's state, in order.
+var ChangeListStates = []string{ChangeListOpen, ChangeListAll}
+
 // ChangeState is where a change stands.
 type ChangeState string
 
@@ -98,6 +122,29 @@ func (s ChangeState) Open() bool {
 		}
 	}
 	return false
+}
+
+// ChangeStateWords are the states in plain words.
+var ChangeStateWords = map[ChangeState]string{
+	ChangeBuilding:        "waiting for its build",
+	ChangeWaitingApproval: "waiting for approval",
+	ChangeScheduled:       "approved and waiting to go live",
+	ChangeGoingLive:       "going live",
+	ChangeLive:            "live",
+	ChangeDeclined:        "declined",
+	ChangeFailed:          "failed",
+	ChangeCancelled:       "cancelled",
+	ChangeSuperseded:      "replaced by a newer change",
+	ChangeExpired:         "expired",
+	ChangeRolledBack:      "rolled back",
+}
+
+// Words is s in plain words.
+func (s ChangeState) Words() string {
+	if w, ok := ChangeStateWords[s]; ok {
+		return w
+	}
+	return "in an unknown state"
 }
 
 // Cancellable reports whether a change in s may still be cancelled: not
@@ -225,8 +272,11 @@ type ChangeActor struct {
 	// Role is the member's role as the token, the acting body or the
 	// policy said when it acted.
 	Role string `json:"role,omitempty"`
-	// Key is the hy_ key's name, or a token's member:<sub> principal.
-	Key string `json:"key,omitempty"`
+	// Key is the hy_ key's name, or a token's member:<sub> principal;
+	// KeyID is a hy_ key's row id, so a new key given a revoked key's name
+	// never counts as it.
+	Key   string `json:"key,omitempty"`
+	KeyID int64  `json:"key_id,omitempty"`
 	// Client is a token's OAuth client; "" for a key or a person.
 	Client string `json:"client,omitempty"`
 	// Operator is the box's operator (the operator key, the CLI).
@@ -236,10 +286,82 @@ type ChangeActor struct {
 	Mode string `json:"mode,omitempty"`
 	// MayApprove is the key's may_approve switch.
 	MayApprove bool `json:"may_approve,omitempty"`
+	// Grants are a key's or a token's grants as they are now; never
+	// stored, so a key is read again (and a token is as it asked).
+	Grants []string `json:"-"`
 }
 
 // AI reports whether the actor is a key or a token, not a person.
 func (a ChangeActor) AI() bool { return a.Key != "" || a.Client != "" }
+
+// MayDoKind reports whether an AI actor holds a grant that does a change
+// of kind without the queue (ChangeKindGrants). A person always may: their
+// role decides.
+func (a ChangeActor) MayDoKind(kind ChangeKind) bool {
+	if !a.AI() {
+		return true
+	}
+	for _, g := range ChangeKindGrants[kind] {
+		if slices.Contains(a.Grants, g) {
+			return true
+		}
+	}
+	return false
+}
+
+// KindGrantWords lists the grants that do kind's work, in plain words.
+func KindGrantWords(kind ChangeKind) string {
+	switch gs := ChangeKindGrants[kind]; len(gs) {
+	case 0:
+		return "a grant no key holds"
+	case 1:
+		return "the grant " + gs[0]
+	default:
+		return "one of the grants " + OrWords(gs)
+	}
+}
+
+// OrWords is xs as "a, b or c".
+func OrWords[T ~string](xs []T) string {
+	ss := make([]string, len(xs))
+	for i, x := range xs {
+		ss[i] = string(x)
+	}
+	if len(ss) < 2 {
+		return strings.Join(ss, "")
+	}
+	return strings.Join(ss[:len(ss)-1], ", ") + " or " + ss[len(ss)-1]
+}
+
+// ForObserver is the actor as an observer key sees it: role and member id
+// only, never an email, a key or a client.
+func (a ChangeActor) ForObserver() ChangeActor {
+	return ChangeActor{Member: a.Member, Role: a.Role, Operator: a.Operator}
+}
+
+// forObserver is p's actor for an observer, or nil.
+func forObserver(p *ChangeActor) *ChangeActor {
+	if p == nil {
+		return nil
+	}
+	a := p.ForObserver()
+	return &a
+}
+
+// ForObserver is c as an observer key sees it: its actors without
+// emails, keys or clients, and without its client's own id for it.
+func (c Change) ForObserver() Change {
+	c.RequestedBy, c.DecidedBy = c.RequestedBy.ForObserver(), forObserver(c.DecidedBy)
+	c.ClientID, c.ClientRef = "", ""
+	return c
+}
+
+// ForObserver is e as an observer key sees it: its actor without an
+// email, a key or a client.
+func (e ChangeEvent) ForObserver() ChangeEvent {
+	e.Actor = forObserver(e.Actor)
+	return e
+}
 
 // ChangeCandidate is one built and scanned component of a code change.
 type ChangeCandidate struct {
@@ -403,4 +525,35 @@ const (
 	ChangesApproveTool = "changes.approve"
 	ChangesDeclineTool = "changes.decline"
 	ChangesCancelTool  = "changes.cancel"
+
+	// ChangesGoLiveNowAudit names "Go live now" in the audit log (an
+	// operator route, no tool).
+	ChangesGoLiveNowAudit = "changes.go_live_now"
+	// ChangePolicyAudit names a policy the console sent.
+	ChangePolicyAudit = "change-policy.put"
+	// KeysChangeAudit names a change to how a key's changes are decided.
+	KeysChangeAudit = "keys.change"
 )
+
+// ChangeDecision is a decision on a change, as the last part of its route
+// (POST /api/changes/{n}/<decision>).
+type ChangeDecision string
+
+const (
+	ChangeApprove   ChangeDecision = "approve"
+	ChangeDecline   ChangeDecision = "decline"
+	ChangeCancel    ChangeDecision = "cancel"
+	ChangeGoLiveNow ChangeDecision = "go-live-now"
+)
+
+// ChangeDecisions lists the decisions, in order.
+var ChangeDecisions = []ChangeDecision{ChangeApprove, ChangeDecline, ChangeCancel, ChangeGoLiveNow}
+
+// ChangeDecisionAudit names each decision in the audit log: its tool's
+// name, or ChangesGoLiveNowAudit.
+var ChangeDecisionAudit = map[ChangeDecision]string{
+	ChangeApprove:   ChangesApproveTool,
+	ChangeDecline:   ChangesDeclineTool,
+	ChangeCancel:    ChangesCancelTool,
+	ChangeGoLiveNow: ChangesGoLiveNowAudit,
+}

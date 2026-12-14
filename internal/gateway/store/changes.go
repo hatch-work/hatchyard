@@ -147,10 +147,15 @@ func changeCandidates(q querier, n int64) ([]model.ChangeCandidate, error) {
 // Change reads change n with its candidates.
 func (s *Store) Change(n int64) (model.Change, error) { return changeByNumber(s.db, n) }
 
-// ChangeByClientRef reads the change a client asked for with ref.
-func (s *Store) ChangeByClientRef(client, ref string) (model.Change, error) {
+// clientRefWhere picks the change one member asked for through one client
+// with one client reference: two members of one client never share refs.
+const clientRefWhere = `client_id = ? AND coalesce(json_extract(requested_json, '$.member'), '') = ? AND client_ref = ? AND client_ref <> ''`
+
+// ChangeByClientRef reads the change member asked for through client with
+// ref.
+func (s *Store) ChangeByClientRef(client, member, ref string) (model.Change, error) {
 	var n int64
-	err := s.db.QueryRow(`SELECT id FROM changes WHERE client_id = ? AND client_ref = ? AND client_ref <> ''`, client, ref).Scan(&n)
+	err := s.db.QueryRow(`SELECT id FROM changes WHERE `+clientRefWhere, client, member, ref).Scan(&n)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Change{}, ErrNotFound
 	}
@@ -178,7 +183,12 @@ type ChangeFilter struct {
 }
 
 // ListChanges lists changes, newest first, without candidates.
-func (s *Store) ListChanges(f ChangeFilter) ([]model.Change, error) {
+func (s *Store) ListChanges(f ChangeFilter) ([]model.Change, error) { return listChanges(s.db, f) }
+
+// List lists changes as ListChanges does, inside the transaction.
+func (t *ChangeTx) List(f ChangeFilter) ([]model.Change, error) { return listChanges(t.tx, f) }
+
+func listChanges(db querier, f ChangeFilter) ([]model.Change, error) {
 	var where []string
 	var args []any
 	if f.AppID != "" {
@@ -215,7 +225,7 @@ func (s *Store) ListChanges(f ChangeFilter) ([]model.Change, error) {
 	if f.Limit > 0 {
 		q += fmt.Sprintf(" LIMIT %d", f.Limit)
 	}
-	rows, err := s.db.Query(q, args...)
+	rows, err := db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +300,7 @@ func (t *ChangeTx) Get(n int64) (model.Change, error) { return changeByNumber(t.
 func (t *ChangeTx) Insert(c *model.Change) error {
 	if c.ClientRef != "" {
 		var n int
-		if err := t.tx.QueryRow(`SELECT count(*) FROM changes WHERE client_id = ? AND client_ref = ?`, c.ClientID, c.ClientRef).Scan(&n); err != nil {
+		if err := t.tx.QueryRow(`SELECT count(*) FROM changes WHERE `+clientRefWhere, c.ClientID, c.RequestedBy.Member, c.ClientRef).Scan(&n); err != nil {
 			return err
 		}
 		if n > 0 {

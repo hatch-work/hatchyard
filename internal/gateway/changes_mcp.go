@@ -17,6 +17,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
@@ -29,7 +31,7 @@ func ChangesBundle(g *Gateway) Bundle {
 	numberProp := `"number":{"type":"integer","minimum":1,"description":"The change's number, from changes.list"}`
 	listSchema := json.RawMessage(`{"type":"object","properties":{` +
 		`"app":{"type":"string","description":"Only this app's changes (its name, from apps.list)"},` +
-		`"state":{"type":"string","enum":["open","all"],"description":"open (the default): changes still waiting or going live; all: every change"},` +
+		fmt.Sprintf(`"state":{"type":"string","enum":%s,"description":"%s (the default): changes still waiting or going live; %s: every change"},`, enumJSON(model.ChangeListStates), model.ChangeListOpen, model.ChangeListAll) +
 		`"mine":{"type":"boolean","description":"Only the changes you asked for"},` +
 		`"since":{"type":"integer","minimum":0,"description":"Only changes that moved since this seq, from an earlier list"},` +
 		fmt.Sprintf(`"limit":{"type":"integer","minimum":1,"maximum":%d,"description":"How many, newest first (default %d)"}`, model.MaxChangeList, model.DefaultChangeList) +
@@ -38,13 +40,13 @@ func ChangesBundle(g *Gateway) Bundle {
 	approveSchema := json.RawMessage(`{"type":"object","properties":{` + numberProp + `,"note":{"type":"string","description":"Why, for the history"}},"required":["number"],"additionalProperties":false}`)
 	declineSchema := json.RawMessage(`{"type":"object","properties":{` + numberProp + `,"reason":{"type":"string","description":"Why, for whoever asked"}},"required":["number","reason"],"additionalProperties":false}`)
 	requestSchema := json.RawMessage(`{"type":"object","properties":{` +
-		`"kind":{"type":"string","enum":["code","settings","remove","lockdown","rollback"],"description":"code: a new commit of a site; settings: new settings; remove: take the app down; lockdown: tighten who may reach it; rollback: put an earlier live change back"},` +
+		fmt.Sprintf(`"kind":{"type":"string","enum":%s,"description":"code: a new commit of a site; settings: new settings; remove: take the app down; lockdown: tighten who may reach it; rollback: put an earlier live change back. Each needs the grant that does that work: %s"},`, enumJSON(model.RequestableChangeKinds), kindGrantsWords()) +
 		`"app":{"type":"string","description":"The app's name, from apps.list"},` +
 		`"commit":{"type":"string","description":"For code: the full 40-character commit to put live"},` +
 		`"ref":{"type":"string","description":"For code: the branch or tag the commit is on, for people to read"},` +
 		`"rollback_to":{"type":"integer","minimum":1,"description":"For rollback: the number of the live change to put back"},` +
 		fmt.Sprintf(`"summary":{"type":"string","maxLength":%d,"description":"What changes, in plain words, for whoever approves it"},`, model.MaxChangeSummary) +
-		`"risk":{"type":"string","enum":["content","design","feature","data","unknown"],"description":"What it could break: content, design, feature, data, or unknown (the default)"},` +
+		fmt.Sprintf(`"risk":{"type":"string","enum":%s,"description":"What it could break: %s (%s is the default)"},`, enumJSON(model.ChangeRisks), model.OrWords(model.ChangeRisks), model.ChangeRiskUnknown) +
 		`"estimate_minutes":{"type":"integer","minimum":0,"description":"How long going live takes, in minutes"},` +
 		`"pages":{"type":"array","items":{"type":"string"},"description":"The pages it changes"},` +
 		`"checks":{"type":"array","items":{"type":"string"},"description":"The checks you ran"},` +
@@ -66,11 +68,11 @@ func ChangesBundle(g *Gateway) Bundle {
 						Since int64  `json:"since"`
 						Limit int    `json:"limit"`
 					}
-					if err := strictJSON(args, &in); err != nil || (in.State != "" && in.State != "open" && in.State != "all") {
-						return nil, errors.New("the arguments are app, state (open or all), mine, since and limit")
+					if err := strictJSON(args, &in); err != nil || (in.State != "" && !slices.Contains(model.ChangeListStates, in.State)) {
+						return nil, errors.New("the arguments are app, state (" + model.OrWords(model.ChangeListStates) + "), mine, since and limit")
 					}
 					c := ctxOf(ctx)
-					q := ChangeQuery{App: in.App, All: in.State == "all", Since: in.Since, Limit: in.Limit}
+					q := ChangeQuery{App: in.App, All: in.State == model.ChangeListAll, Since: in.Since, Limit: in.Limit}
 					if in.Mine {
 						key, _ := keyFrom(c)
 						if key.Member != "" {
@@ -130,13 +132,13 @@ func ChangesBundle(g *Gateway) Bundle {
 				}},
 			{Name: model.ChangesApproveTool, InputSchema: approveSchema,
 				Description: "Approve a change that waits for approval: it goes live in the next change window. Only an admin's key that may approve changes can; people approve in the console.",
-				Handler:     g.changeDecisionTool(changeApprove)},
+				Handler:     g.changeDecisionTool(model.ChangeApprove)},
 			{Name: model.ChangesDeclineTool, InputSchema: declineSchema,
 				Description: "Decline a change that waits for approval, with the reason whoever asked reads. Only an admin's key that may approve changes can.",
-				Handler:     g.changeDecisionTool(changeDecline)},
+				Handler:     g.changeDecisionTool(model.ChangeDecline)},
 			{Name: model.ChangesCancelTool, InputSchema: numberSchema,
 				Description: "Withdraw a change you asked for, before it goes live. Admins and approvers may cancel any.",
-				Handler:     g.changeDecisionTool(changeCancel)},
+				Handler:     g.changeDecisionTool(model.ChangeCancel)},
 		},
 		Scopes: map[string][]string{
 			model.ChangesReadScope:    read,
@@ -149,18 +151,18 @@ func ChangesBundle(g *Gateway) Bundle {
 }
 
 // changeDecisionTool is the tool of one decision, by the caller's key.
-func (g *Gateway) changeDecisionTool(d changeDecision) func(HandlerContext, json.RawMessage) (json.RawMessage, error) {
+func (g *Gateway) changeDecisionTool(d model.ChangeDecision) func(HandlerContext, json.RawMessage) (json.RawMessage, error) {
 	return func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 		var in struct {
 			Number int64  `json:"number"`
 			Note   string `json:"note"`
 			Reason string `json:"reason"`
 		}
-		if err := strictJSON(args, &in); err != nil || (in.Note != "" && d != changeApprove) || (in.Reason != "" && d != changeDecline) {
-			return nil, errors.New(map[changeDecision]string{
-				changeApprove: "the arguments are number and note",
-				changeDecline: "the arguments are number and reason",
-				changeCancel:  "the only argument is number",
+		if err := strictJSON(args, &in); err != nil || (in.Note != "" && d != model.ChangeApprove) || (in.Reason != "" && d != model.ChangeDecline) {
+			return nil, errors.New(map[model.ChangeDecision]string{
+				model.ChangeApprove: "the arguments are number and note",
+				model.ChangeDecline: "the arguments are number and reason",
+				model.ChangeCancel:  "the only argument is number",
 			}[d])
 		}
 		c := ctxOf(ctx)
@@ -176,11 +178,11 @@ func (g *Gateway) changeDecisionTool(d changeDecision) func(HandlerContext, json
 		actor := keyActor(key, cur.Change.AppName, pol)
 		var ch model.Change
 		switch d {
-		case changeApprove:
+		case model.ChangeApprove:
 			ch, err = g.ApproveChange(c, actor, in.Number, in.Note)
-		case changeDecline:
+		case model.ChangeDecline:
 			ch, err = g.DeclineChange(c, actor, in.Number, in.Reason)
-		case changeCancel:
+		case model.ChangeCancel:
 			ch, err = g.CancelChange(c, actor, in.Number)
 		}
 		if err != nil {
@@ -202,4 +204,20 @@ func requestMessage(ch model.Change, existing bool) string {
 // changeAnswer is a tool's answer: the change and a sentence.
 func changeAnswer(ch model.Change, msg string) (json.RawMessage, error) {
 	return json.Marshal(map[string]any{"change": ch, "message": msg})
+}
+
+// enumJSON is a list as a JSON schema enum.
+func enumJSON[T ~string](xs []T) string {
+	b, _ := json.Marshal(xs)
+	return string(b)
+}
+
+// kindGrantsWords says, for each kind changes.request takes, the grants
+// that do its work (model.ChangeKindGrants).
+func kindGrantsWords() string {
+	parts := make([]string, len(model.RequestableChangeKinds))
+	for i, k := range model.RequestableChangeKinds {
+		parts[i] = string(k) + " needs " + model.KindGrantWords(k)
+	}
+	return strings.Join(parts, "; ")
 }
