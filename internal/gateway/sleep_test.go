@@ -24,8 +24,10 @@ type fakeSleepCluster struct {
 	// autoReady makes a workload ready as soon as it is scaled up.
 	autoReady bool
 	wakerErr  error
-	scales    []string
-	restarts  []string
+	// servicesErr makes IngressServices fail.
+	servicesErr error
+	scales      []string
+	restarts    []string
 }
 
 func newFakeSleepCluster() *fakeSleepCluster {
@@ -67,6 +69,9 @@ func (f *fakeSleepCluster) Restart(_ context.Context, ns, _, kind, name string) 
 func (f *fakeSleepCluster) IngressServices(_ context.Context, ns, _ string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.servicesErr != nil {
+		return nil, f.servicesErr
+	}
 	return slices.Clone(f.services[ns]), nil
 }
 

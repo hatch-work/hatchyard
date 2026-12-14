@@ -2,14 +2,34 @@ package gateway
 
 // Each app's bytes in and out per UTC day, kept in the store
 // (app_traffic_days) so the month to date survives restarts; it feeds
-// usage pricing. Each minute's traffic (traffic.go) is mapped from
-// Traefik's services to apps the way the reads map them
-// (SleepCluster.IngressServices), added up in memory per app and day, and
-// written at most once a minute in one transaction. A failed write keeps
-// the sums for the next one, up to model.TrafficMaxPendingDays (app, day)
-// pairs. A service of no app is not kept. Days older than
-// model.TrafficKeepDays go in the prune sweep (Prune), a removed app's
-// too; removing an app does not delete them.
+// usage pricing. Each read's traffic (traffic.go) waits per service until
+// the sleeper's tick, which reads every app's Traefik services
+// (SleepCluster.IngressServices) for sleep anyway, maps it to apps with
+// the same answers; it is added up in memory per app and day and written
+// in one transaction about once a minute (each tick; a tick a little early
+// still writes), and once more when the sleeper stops. A failed write
+// keeps the sums for the next one, up to model.TrafficMaxPendingDays
+// (app, day) pairs. A service of no app is not kept; a service whose app's
+// services could not be read waits for the next tick, with a warning at
+// most every trafficWarnEvery. Days older than model.TrafficKeepDays go in
+// the prune sweep (Prune), a removed app's too; removing an app does not
+// delete them.
+//
+// What is still lost, and why:
+//   - What waits when the gateway stops, if the write at stop fails (the
+//     store cannot be written): at most a minute or two of every app.
+//   - What Traefik served after the gateway's last read before it stopped,
+//     up to its first read after it starts (a baseline: the counters of a
+//     process seen first are not known to be new), unless the Traefik
+//     process itself started after the gateway did.
+//   - What a Traefik process served since its last read when it restarts
+//     or goes away before the next read reaches it; and with no process
+//     start time exported, what a reset of the counters hides.
+//   - What a Traefik process served while no read reached it for an hour of
+//     reads (trafficBaseReads): its baseline is then forgotten.
+//   - Every read past model.TrafficMaxServices services counts nothing
+//     until the services are fewer; the baselines stay, so the next whole
+//     read counts the growth since.
 
 import (
 	"context"
@@ -25,8 +45,16 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 )
 
-// trafficFlushEvery is the shortest time between two writes.
-const trafficFlushEvery = time.Minute
+// trafficFlushEvery is about the time between two writes; a write comes
+// up to trafficFlushSlack early, so the ticker's jitter never skips one.
+// trafficWarnEvery spaces the warnings of services not matched to apps;
+// trafficStopWrite bounds the write when the sleeper stops.
+const (
+	trafficFlushEvery = time.Minute
+	trafficFlushSlack = 5 * time.Second
+	trafficWarnEvery  = 10 * time.Minute
+	trafficStopWrite  = 5 * time.Second
+)
 
 // trafficDay is t's UTC day, 2006-01-02: the one place days of traffic
 // turn.
@@ -44,17 +72,25 @@ type trafficDayKey struct{ app, day string }
 type trafficDays struct {
 	mu      sync.Mutex
 	pending map[trafficDayKey]trafficPoint
-	lastTry time.Time
+	// inflight are the sums being written, without the lock: back into
+	// pending if the write fails.
+	inflight map[trafficDayKey]trafficPoint
+	lastTry  time.Time
+	// warnedAt is the last warning of services not matched to apps.
+	warnedAt time.Time
 }
 
 // add adds an app's traffic at t to its day.
 func (d *trafficDays) add(app string, t time.Time, p trafficPoint) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.addLocked(trafficDayKey{app, trafficDay(t)}, p)
+}
+
+func (d *trafficDays) addLocked(k trafficDayKey, p trafficPoint) {
 	if d.pending == nil {
 		d.pending = map[trafficDayKey]trafficPoint{}
 	}
-	k := trafficDayKey{app, trafficDay(t)}
 	s := d.pending[k]
 	s.requests += p.requests
 	s.bytesIn += p.bytesIn
@@ -62,21 +98,25 @@ func (d *trafficDays) add(app string, t time.Time, p trafficPoint) {
 	d.pending[k] = s
 }
 
-// flush writes the sums with write, unless the last try was less than
-// trafficFlushEvery ago. A failed write keeps them, unless more than
-// model.TrafficMaxPendingDays are waiting.
+// flush writes the sums with write, unless a write is under way or the
+// last try was less than trafficFlushEvery (less trafficFlushSlack) ago.
+// The lock is not held while writing: the month and new minutes go on. A
+// failed write puts the sums back, unless more than
+// model.TrafficMaxPendingDays would then wait.
 func (d *trafficDays) flush(ctx context.Context, now time.Time, write func(context.Context, []store.AppTrafficDay) error, log *slog.Logger) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if len(d.pending) == 0 || (!d.lastTry.IsZero() && now.Sub(d.lastTry) < trafficFlushEvery) {
+	if d.inflight != nil || len(d.pending) == 0 || (!d.lastTry.IsZero() && now.Sub(d.lastTry) < trafficFlushEvery-trafficFlushSlack) {
+		d.mu.Unlock()
 		return
 	}
 	d.lastTry = now
-	rows := make([]store.AppTrafficDay, 0, len(d.pending))
-	for k, p := range d.pending {
+	d.inflight, d.pending = d.pending, nil
+	rows := make([]store.AppTrafficDay, 0, len(d.inflight))
+	for k, p := range d.inflight {
 		rows = append(rows, store.AppTrafficDay{AppID: k.app, Day: k.day,
 			BytesIn: int64(math.Round(p.bytesIn)), BytesOut: int64(math.Round(p.bytesOut)), Requests: int64(math.Round(p.requests))})
 	}
+	d.mu.Unlock()
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].AppID != rows[j].AppID {
 			return rows[i].AppID < rows[j].AppID
@@ -84,12 +124,18 @@ func (d *trafficDays) flush(ctx context.Context, now time.Time, write func(conte
 		return rows[i].Day < rows[j].Day
 	})
 	err := write(ctx, rows)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	written := d.inflight
+	d.inflight = nil
 	if err == nil {
-		d.pending = nil
 		return
 	}
 	if log == nil {
 		log = slog.Default()
+	}
+	for k, p := range written {
+		d.addLocked(k, p)
 	}
 	if len(d.pending) > model.TrafficMaxPendingDays {
 		log.Warn(fmt.Sprintf("traffic: %d days of app traffic could not be written and were dropped: %v", len(d.pending), err), "kind", "traffic")
@@ -99,85 +145,113 @@ func (d *trafficDays) flush(ctx context.Context, now time.Time, write func(conte
 	log.Warn("traffic: the apps' traffic could not be written; it is tried again in a minute: "+err.Error(), "kind", "traffic")
 }
 
-// pendingFor sums the app's waiting traffic from day from on, with the
-// first such day ("" when none).
+// flushNow writes what waits whenever the last write was (the sleeper
+// stops), with a context of its own.
+func (d *trafficDays) flushNow(write func(context.Context, []store.AppTrafficDay) error, log *slog.Logger) {
+	d.mu.Lock()
+	d.lastTry = time.Time{}
+	d.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), trafficStopWrite)
+	defer cancel()
+	d.flush(ctx, time.Now(), write, log)
+}
+
+// pendingFor sums the app's waiting traffic (being written included)
+// from day from on, with the first such day ("" when none).
 func (d *trafficDays) pendingFor(app, from string) (sum trafficPoint, first string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for k, p := range d.pending {
-		if k.app != app || k.day < from {
-			continue
-		}
-		sum.requests += p.requests
-		sum.bytesIn += p.bytesIn
-		sum.bytesOut += p.bytesOut
-		if first == "" || k.day < first {
-			first = k.day
+	for _, m := range []map[trafficDayKey]trafficPoint{d.pending, d.inflight} {
+		for k, p := range m {
+			if k.app != app || k.day < from {
+				continue
+			}
+			sum.requests += p.requests
+			sum.bytesIn += p.bytesIn
+			sum.bytesOut += p.bytesOut
+			if first == "" || k.day < first {
+				first = k.day
+			}
 		}
 	}
 	return sum, first
 }
 
-// keepTrafficDays adds a minute's traffic, by service, to its apps' days
-// and writes what waits.
-func (g *Gateway) keepTrafficDays(ctx context.Context, now time.Time, moved map[string]trafficPoint) {
+// keepTrafficDays adds what waits per service to its apps' days and
+// writes what waits. The sleeper's tick calls it with the apps it read
+// and the services it read for them (known, by app id); other apps are
+// asked only when their namespace names a service that waits.
+func (g *Gateway) keepTrafficDays(ctx context.Context, apps []App, known map[string][]string) {
 	if g.store == nil {
 		return
 	}
-	for app, p := range g.trafficByApp(ctx, moved) {
-		g.trafficDays.add(app, now, p)
+	if u := g.traffic.takeUnmapped(); len(u) > 0 {
+		g.traffic.putBackUnmapped(g.mapTraffic(ctx, apps, known, u))
 	}
-	g.trafficDays.flush(ctx, now, g.store.AddAppTrafficDays, g.sleepLog())
+	g.trafficDays.flush(ctx, g.now(), g.store.AddAppTrafficDays, g.sleepLog())
 }
 
-// trafficByApp sums the services' traffic per app. Only apps with a
-// namespace that names one of the services are asked for theirs.
-func (g *Gateway) trafficByApp(ctx context.Context, moved map[string]trafficPoint) map[string]trafficPoint {
-	if len(moved) == 0 {
-		return nil
-	}
+// mapTraffic adds each service's traffic in u to its app's day, and
+// returns what must wait: the services of apps whose services could not
+// be read. The rest maps to no app and is dropped.
+func (g *Gateway) mapTraffic(ctx context.Context, apps []App, known map[string][]string, u map[string]trafficPoint) map[string]trafficPoint {
 	g.traffic.mu.Lock()
 	cluster := g.traffic.cluster
 	g.traffic.mu.Unlock()
-	if cluster == nil {
-		return nil
-	}
-	apps, err := g.ListApps(ctx)
-	if err != nil {
-		g.sleepLog().Warn("traffic: the apps could not be read, so this minute's traffic is not kept: "+err.Error(), "kind", "traffic")
-		return nil
-	}
-	out := map[string]trafficPoint{}
+	var failed []string
+	var why error
 	for _, a := range apps {
-		if !a.Placed || a.Namespace == "" || !namesAny(moved, a.Namespace+"-") {
+		if !a.Placed || a.Namespace == "" {
 			continue
 		}
-		svcs, err := cluster.IngressServices(ctx, a.Namespace, a.ID)
-		if err != nil {
-			continue
-		}
-		seen := map[string]bool{}
-		var sum trafficPoint
-		for _, svc := range svcs {
-			p, ok := moved[svc]
-			if !ok || seen[svc] {
+		svcs, ok := known[a.ID]
+		if !ok {
+			if cluster == nil || !namesAny(u, a.Namespace+"-") {
 				continue
 			}
-			seen[svc] = true
-			sum.requests += p.requests
-			sum.bytesIn += p.bytesIn
-			sum.bytesOut += p.bytesOut
+			var err error
+			if svcs, err = cluster.IngressServices(ctx, a.Namespace, a.ID); err != nil {
+				failed, why = append(failed, a.Namespace+"-"), err
+				continue
+			}
 		}
-		if len(seen) > 0 {
-			out[a.ID] = sum
+		for _, svc := range svcs {
+			if p, ok := u[svc]; ok {
+				g.trafficDays.add(a.ID, p.t, p)
+				delete(u, svc)
+			}
 		}
 	}
-	return out
+	wait := map[string]trafficPoint{}
+	for svc, p := range u {
+		for _, prefix := range failed {
+			if strings.HasPrefix(svc, prefix) {
+				wait[svc] = p
+				break
+			}
+		}
+	}
+	if len(failed) > 0 && g.trafficDays.warnNow(g.now()) {
+		g.sleepLog().Warn(fmt.Sprintf("traffic: the traffic of %d apps could not be matched to their apps, so it waits for the next minute: %v", len(failed), why), "kind", "traffic")
+	}
+	return wait
 }
 
-// namesAny says a service in moved starts with prefix.
-func namesAny(moved map[string]trafficPoint, prefix string) bool {
-	for svc := range moved {
+// warnNow says a warning of unmatched services is due, at most every
+// trafficWarnEvery.
+func (d *trafficDays) warnNow(now time.Time) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.warnedAt.IsZero() && now.Sub(d.warnedAt) < trafficWarnEvery {
+		return false
+	}
+	d.warnedAt = now
+	return true
+}
+
+// namesAny says a service in u starts with prefix.
+func namesAny(u map[string]trafficPoint, prefix string) bool {
+	for svc := range u {
 		if strings.HasPrefix(svc, prefix) {
 			return true
 		}

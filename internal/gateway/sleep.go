@@ -214,6 +214,9 @@ func (g *Gateway) RunSleeper(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			// What waits of the apps' daily traffic is written now, not
+			// lost with the process (traffic_days.go).
+			g.trafficDays.flushNow(g.store.AddAppTrafficDays, g.sleepLog())
 			return
 		case <-t.C:
 			g.SleepTick(ctx)
@@ -427,6 +430,9 @@ func (g *Gateway) SleepTick(ctx context.Context) {
 		s.baseline = false
 		return
 	}
+	// known are the services read for each app, which the apps' daily
+	// traffic is mapped with too (traffic_days.go).
+	known := map[string][]string{}
 	for _, a := range apps {
 		if !a.Placed || (a.State != "running" && a.State != "sleeping") {
 			continue
@@ -436,6 +442,7 @@ func (g *Gateway) SleepTick(ctx context.Context) {
 			s.seen[a.ID] = now // cannot tell: count it as used
 			continue
 		}
+		known[a.ID] = svcs
 		var sum float64
 		for _, svc := range svcs {
 			sum += counts[svc]
@@ -468,6 +475,7 @@ func (g *Gateway) SleepTick(ctx context.Context) {
 			}
 		}
 	}
+	g.keepTrafficDays(ctx, apps, known)
 	first := !s.baseline
 	s.baseline = true
 	if first {

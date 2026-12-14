@@ -15,6 +15,12 @@ package gateway
 // service (data in) and sent for it (data out); an older Traefik has
 // neither, and the bytes stay 0.
 //
+// The read also takes process_start_time_seconds, which Traefik's
+// Prometheus registry exports with the Go process collector: it names the
+// Traefik process that answered (traffic.go keeps a baseline for each,
+// since the gateway reaches Traefik through a Service and several Traefik
+// pods may answer in turn).
+//
 // For sleep, requests are summed per service over everything but HEAD
 // and OPTIONS, which uptime checks and browsers' pre-flight requests use
 // and no person does. For traffic every request counts, and those
@@ -26,12 +32,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
@@ -43,6 +47,8 @@ const (
 	traefikDurationFamily = "traefik_service_request_duration_seconds_bucket"
 	traefikBytesInFamily  = "traefik_service_requests_bytes_total"
 	traefikBytesOutFamily = "traefik_service_responses_bytes_total"
+	// processStartFamily names the process; it has no labels.
+	processStartFamily = "process_start_time_seconds"
 )
 
 // traefikFamilies are the families read; every other line is skipped.
@@ -50,10 +56,6 @@ var traefikFamilies = map[string]bool{
 	traefikRequestsFamily: true, traefikDurationFamily: true,
 	traefikBytesInFamily: true, traefikBytesOutFamily: true,
 }
-
-// seriesCapWarned makes the warning of a read cut at
-// model.TrafficMaxSeries come once.
-var seriesCapWarned atomic.Bool
 
 // maxMetricsBody bounds one read of Traefik's metrics.
 const maxMetricsBody = 16 << 20
@@ -82,6 +84,22 @@ type ServiceMetrics struct {
 // name without the "@kubernetes" provider suffix.
 type TraefikMetrics map[string]*ServiceMetrics
 
+// TraefikRead is one read of Traefik's metrics.
+type TraefikRead struct {
+	Services TraefikMetrics
+	// Process names the Traefik process that answered, from its start
+	// time (processKey), and Started is that time; "" and zero when
+	// Traefik does not export it.
+	Process string
+	Started time.Time
+	// Capped says the read held more than model.TrafficMaxServices
+	// services: those past it were left out.
+	Capped bool
+}
+
+// processKey names a process by its start time in seconds.
+func processKey(start float64) string { return strconv.FormatFloat(start, 'f', -1, 64) }
+
 // Visits are the sleep counters: Visits per service.
 func (m TraefikMetrics) Visits() map[string]float64 {
 	out := make(map[string]float64, len(m))
@@ -93,38 +111,50 @@ func (m TraefikMetrics) Visits() map[string]float64 {
 
 // ParseTraefikMetrics reads the request counters, the request-duration
 // histogram and the byte counters per service from Prometheus text, each
-// summed over its series (codes, methods, entry points). It reads at most
-// model.TrafficMaxSeries series lines. Other families, comments
+// summed over its series (codes, methods, entry points), and the start
+// time of the process. It holds at most model.TrafficMaxServices
+// services: lines of a service past them are skipped and the read is
+// marked Capped, while the services held keep every family, so the read
+// still serves sleep. Other families, comments
 // and lines it cannot read are skipped. A body with no request counter
 // that names a service is an error: Traefik's per-service labels are off,
 // so traffic cannot be seen, and no app may be put to sleep. (On a box
 // the agent's own calls to the gateway pass Traefik every minute, so the
 // family is never empty there.)
-func ParseTraefikMetrics(r io.Reader) (TraefikMetrics, error) {
+func ParseTraefikMetrics(r io.Reader) (TraefikRead, error) {
 	out := TraefikMetrics{}
+	var read TraefikRead
+	// get is the service's counters; nil past the cap.
 	get := func(svc string) *ServiceMetrics {
 		s := out[svc]
 		if s == nil {
+			if len(out) >= model.TrafficMaxServices {
+				read.Capped = true
+				return nil
+			}
 			s = &ServiceMetrics{}
 			out[svc] = s
 		}
 		return s
 	}
 	seen := false
-	series := 0
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
 		line := sc.Text()
+		if v, ok := strings.CutPrefix(line, processStartFamily+" "); ok {
+			if f := strings.Fields(v); len(f) > 0 {
+				if start, err := strconv.ParseFloat(f[0], 64); err == nil && start > 0 && !math.IsInf(start, 0) {
+					read.Process = processKey(start)
+					sec, frac := math.Modf(start)
+					read.Started = time.Unix(int64(sec), int64(frac*1e9))
+				}
+			}
+			continue
+		}
 		family, rest, ok := strings.Cut(line, "{")
 		if !ok || !traefikFamilies[family] {
 			continue
-		}
-		if series++; series > model.TrafficMaxSeries {
-			if !seriesCapWarned.Swap(true) {
-				slog.Warn(fmt.Sprintf("Traefik's metrics hold more than %d series; the rest of each read is skipped", model.TrafficMaxSeries), "kind", "traffic")
-			}
-			break
 		}
 		end := strings.LastIndex(rest, "}")
 		if end < 0 {
@@ -146,12 +176,15 @@ func ParseTraefikMetrics(r io.Reader) (TraefikMetrics, error) {
 		if svc == "" {
 			continue
 		}
+		s := get(svc)
+		if s == nil {
+			continue // past the cap
+		}
 		if family == traefikDurationFamily {
 			le, err := strconv.ParseFloat(labels["le"], 64)
 			if err != nil || math.IsNaN(le) || le < 0 {
 				continue
 			}
-			s := get(svc)
 			if s.Buckets == nil {
 				s.Buckets = map[float64]float64{}
 			}
@@ -159,7 +192,6 @@ func ParseTraefikMetrics(r io.Reader) (TraefikMetrics, error) {
 			continue
 		}
 		if family == traefikBytesInFamily || family == traefikBytesOutFamily {
-			s := get(svc)
 			s.Bytes = true
 			if family == traefikBytesInFamily {
 				s.BytesIn += v
@@ -169,7 +201,6 @@ func ParseTraefikMetrics(r io.Reader) (TraefikMetrics, error) {
 			continue
 		}
 		seen = true
-		s := get(svc)
 		s.Requests += v
 		if strings.HasPrefix(labels["code"], "5") {
 			s.Errors += v
@@ -179,22 +210,24 @@ func ParseTraefikMetrics(r io.Reader) (TraefikMetrics, error) {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("Traefik's metrics could not be read: %v", err)
+		return TraefikRead{}, fmt.Errorf("Traefik's metrics could not be read: %v", err)
 	}
 	if !seen {
-		return nil, errors.New("Traefik's metrics count no requests per service; its service labels may be off (hatchyard upgrade turns them on)")
+		return TraefikRead{}, errors.New("Traefik's metrics count no requests per service; its service labels may be off (hatchyard upgrade turns them on)")
 	}
-	return out, nil
+	read.Services = out
+	return read, nil
 }
 
 // ParseServiceRequests sums traefik_service_requests_total per service,
 // leaving out HEAD and OPTIONS (ParseTraefikMetrics, Visits). A service
 // with no such request is listed at 0.
 func ParseServiceRequests(r io.Reader) (map[string]float64, error) {
-	m, err := ParseTraefikMetrics(r)
+	read, err := ParseTraefikMetrics(r)
 	if err != nil {
 		return nil, err
 	}
+	m := read.Services
 	out := m.Visits()
 	for svc, s := range m {
 		if s.Requests == 0 && s.Visits == 0 && (s.Buckets != nil || s.Bytes) {
@@ -246,7 +279,7 @@ func parseLabels(s string) (map[string]string, bool) {
 }
 
 // MetricsReader reads Traefik's metrics once.
-type MetricsReader func(ctx context.Context) (TraefikMetrics, error)
+type MetricsReader func(ctx context.Context) (TraefikRead, error)
 
 // TraefikScrape is a MetricsReader over Traefik's metrics at url
 // (http://traefik-metrics.kube-system.svc:9100/metrics on the box).
@@ -254,19 +287,19 @@ func TraefikScrape(url string, client *http.Client) MetricsReader {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
-	return func(ctx context.Context) (TraefikMetrics, error) {
+	return func(ctx context.Context) (TraefikRead, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			return nil, err
+			return TraefikRead{}, err
 		}
 		req.Header.Set("Accept", "text/plain")
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, errors.New("Traefik's metrics could not be reached")
+			return TraefikRead{}, errors.New("Traefik's metrics could not be reached")
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("Traefik's metrics answered %d", resp.StatusCode)
+			return TraefikRead{}, fmt.Errorf("Traefik's metrics answered %d", resp.StatusCode)
 		}
 		return ParseTraefikMetrics(io.LimitReader(resp.Body, maxMetricsBody))
 	}
@@ -280,6 +313,6 @@ func TraefikRequests(url string, client *http.Client) RequestCounter {
 		if err != nil {
 			return nil, err
 		}
-		return m.Visits(), nil
+		return m.Services.Visits(), nil
 	}
 }

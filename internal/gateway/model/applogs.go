@@ -111,9 +111,10 @@ type AppTrafficMonth struct {
 
 // The bounds of an app's traffic (gateway/traffic.go).
 const (
-	// TrafficMaxSeries is the most series lines one read of Traefik's
-	// metrics parses; past it the read stops and the gateway warns once.
-	TrafficMaxSeries = 50000
+	// TrafficMaxServices is the most Traefik services one read of its
+	// metrics holds; a read past it counts no traffic (its baselines
+	// stay) and the gateway warns once per start.
+	TrafficMaxServices = 10000
 	// TrafficMaxPendingDays is the most (app, day) sums waiting to be
 	// written; past it, after a failed write, they are dropped.
 	TrafficMaxPendingDays = 10000

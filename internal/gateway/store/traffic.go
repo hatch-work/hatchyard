@@ -47,23 +47,6 @@ FROM app_traffic_days WHERE app_id = ? AND day >= ?`, appID, from).Scan(&out.Byt
 	return out, err
 }
 
-// EachAppTrafficDay calls fn with every row, by app and day.
-func (s *Store) EachAppTrafficDay(ctx context.Context, fn func(AppTrafficDay)) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT app_id, day, bytes_in, bytes_out, requests FROM app_traffic_days ORDER BY app_id, day`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var d AppTrafficDay
-		if err := rows.Scan(&d.AppID, &d.Day, &d.BytesIn, &d.BytesOut, &d.Requests); err != nil {
-			return err
-		}
-		fn(d)
-	}
-	return rows.Err()
-}
-
 // PruneAppTrafficDays deletes the days before before (2006-01-02), of
 // every app, removed ones included, and says how many rows went.
 func (s *Store) PruneAppTrafficDays(ctx context.Context, before string) (int64, error) {

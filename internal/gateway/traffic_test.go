@@ -13,8 +13,8 @@ import (
 
 // metricsAt is one service's counters: requests, 5xx errors, and the
 // cumulative histogram.
-func metricsAt(svc string, requests, errs float64, buckets map[float64]float64) TraefikMetrics {
-	return TraefikMetrics{svc: {Visits: requests, Requests: requests, Errors: errs, Buckets: buckets}}
+func metricsAt(svc string, requests, errs float64, buckets map[float64]float64) TraefikRead {
+	return TraefikRead{Services: TraefikMetrics{svc: {Visits: requests, Requests: requests, Errors: errs, Buckets: buckets}}}
 }
 
 func TestHistogramQuantile(t *testing.T) {
@@ -203,9 +203,9 @@ func TestTrafficAfterRestartAndFailedRead(t *testing.T) {
 	g.opts.Now = clock.Now
 	counts := 100.0
 	fail := false
-	read := g.CountingRequests(func(context.Context) (TraefikMetrics, error) {
+	read := g.CountingRequests(func(context.Context) (TraefikRead, error) {
 		if fail {
-			return nil, errors.New("unreachable")
+			return TraefikRead{}, errors.New("unreachable")
 		}
 		return metricsAt("svc", counts, 0, nil), nil
 	})
@@ -248,7 +248,7 @@ traefik_service_request_duration_seconds_sum{code="200",method="GET",protocol="h
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := m["app-chat-chat-8080"]
+	s := m.Services["app-chat-chat-8080"]
 	if s == nil || s.Requests != 50 || s.Errors != 3 || s.Visits != 43 || s.Buckets[0.1] != 31 || s.Buckets[math.Inf(1)] != 47 || len(s.Buckets) != 2 {
 		t.Fatalf("parsed %+v", s)
 	}
@@ -258,11 +258,11 @@ func TestAppTrafficThroughTheAPI(t *testing.T) {
 	h := newSleepHarness(t)
 	inf := math.Inf(1)
 	n := 0.0
-	read := h.g.CountingRequests(func(context.Context) (TraefikMetrics, error) {
-		return TraefikMetrics{
+	read := h.g.CountingRequests(func(context.Context) (TraefikRead, error) {
+		return TraefikRead{Services: TraefikMetrics{
 			chatSvc:                          {Requests: n, Visits: n, Errors: n / 10, Buckets: map[float64]float64{0.05: n / 2, 0.1: n, inf: n}},
 			"hatchyard-hatchyard-gateway-80": {Requests: 5 * n, Visits: 5 * n},
-		}, nil
+		}}, nil
 	})
 	read(context.Background())
 	h.clock.add(time.Minute)
