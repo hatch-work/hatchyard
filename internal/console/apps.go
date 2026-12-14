@@ -1069,6 +1069,9 @@ func (s *Server) renderApp(w http.ResponseWriter, r *http.Request, in *Install, 
 // than what the page shows.
 func (s *Server) renderAppWith(w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App, status int, errMsg, notice string, login *shownLogin) {
 	st := stateOf(r)
+	// Settle this app's forget first, so the line never says it waits
+	// for a change already live or declined (a read error keeps it).
+	s.settleAppForget(r.Context(), st.member.TeamID, in.InstallID, a.ID)
 	if n, err := s.store.heldForget(st.member.TeamID, in.InstallID, a.ID); err == nil && n > 0 {
 		setHeldLine(w, s.heldLineFor(in, client.Held{Change: n}, appForgetWaitsText))
 	}

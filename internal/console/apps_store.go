@@ -63,7 +63,17 @@ type heldForgetRow struct {
 	TeamID         int64
 	StackID, AppID string
 	Change         int64
+	Kind           string
 }
+
+// forgetSettledHere is the SQL test of a held_forgets row the console
+// settles itself, by the access sweep or the app's page: every 'page'
+// row, and a 'template' row whose removal run is no longer stepped (no
+// console-run install on its stack is running or removing). A run still
+// stepped keeps its rows: its step settles them, and nothing races it.
+const forgetSettledHere = `(held_forgets.kind = 'page' OR (held_forgets.kind = 'template' AND NOT EXISTS (
+	SELECT 1 FROM template_installs t WHERE t.team_id = held_forgets.team_id AND t.stack_id = held_forgets.stack_id
+	AND t.made_by = '' AND t.state IN ('running', 'removing'))))`
 
 // heldForget is the change the forget of app appID waits for, 0 for none.
 func (s *Store) heldForget(teamID int64, stackID, appID string) (int64, error) {
@@ -73,6 +83,18 @@ func (s *Store) heldForget(teamID int64, stackID, appID string) (int64, error) {
 		return 0, nil
 	}
 	return n, err
+}
+
+// settledForgetOf is app appID's held forget when the console settles it
+// itself (forgetSettledHere); ok is false for none.
+func (s *Store) settledForgetOf(teamID int64, stackID, appID string) (h heldForgetRow, ok bool, err error) {
+	err = s.db.QueryRow(`SELECT rowid, team_id, stack_id, app_id, change, kind FROM held_forgets
+		WHERE team_id = ? AND stack_id = ? AND app_id = ? AND `+forgetSettledHere, teamID, stackID, appID).
+		Scan(&h.Seq, &h.TeamID, &h.StackID, &h.AppID, &h.Change, &h.Kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return h, false, nil
+	}
+	return h, err == nil, err
 }
 
 // setHeldForget records (n > 0) or drops (n == 0) the change the forget
@@ -87,11 +109,11 @@ func (s *Store) setHeldForget(teamID int64, stackID, appID string, n int64, kind
 	return err
 }
 
-// pageForgetsAfter is up to limit of the app page's held forgets past
-// seq after, in order.
-func (s *Store) pageForgetsAfter(after int64, limit int) ([]heldForgetRow, error) {
-	rows, err := s.db.Query(`SELECT rowid, team_id, stack_id, app_id, change FROM held_forgets
-		WHERE kind = ? AND rowid > ? ORDER BY rowid LIMIT ?`, forgetByPage, after, limit)
+// settledForgetsAfter is up to limit of the held forgets the console
+// settles itself (forgetSettledHere) past seq after, in order.
+func (s *Store) settledForgetsAfter(after int64, limit int) ([]heldForgetRow, error) {
+	rows, err := s.db.Query(`SELECT rowid, team_id, stack_id, app_id, change, kind FROM held_forgets
+		WHERE rowid > ? AND `+forgetSettledHere+` ORDER BY rowid LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +121,7 @@ func (s *Store) pageForgetsAfter(after int64, limit int) ([]heldForgetRow, error
 	var out []heldForgetRow
 	for rows.Next() {
 		var h heldForgetRow
-		if err := rows.Scan(&h.Seq, &h.TeamID, &h.StackID, &h.AppID, &h.Change); err != nil {
+		if err := rows.Scan(&h.Seq, &h.TeamID, &h.StackID, &h.AppID, &h.Change, &h.Kind); err != nil {
 			return nil, err
 		}
 		out = append(out, h)
@@ -107,12 +129,14 @@ func (s *Store) pageForgetsAfter(after int64, limit int) ([]heldForgetRow, error
 	return out, rows.Err()
 }
 
-// settleHeldForget drops h's row when it still waits for h's change, at
-// most once: done says this call dropped it.
+// settleHeldForget drops h's row when it still waits for h's change and
+// the console still settles it (a template run started again takes its
+// row back), at most once: done says this call dropped it.
 func (s *Store) settleHeldForget(ctx context.Context, h heldForgetRow) (done bool, err error) {
 	err = s.writeLocked(ctx, func(conn *sql.Conn) error {
 		res, err := conn.ExecContext(ctx, `DELETE FROM held_forgets
-			WHERE team_id = ? AND stack_id = ? AND app_id = ? AND change = ? AND kind = ?`, h.TeamID, h.StackID, h.AppID, h.Change, forgetByPage)
+			WHERE team_id = ? AND stack_id = ? AND app_id = ? AND change = ? AND kind = ? AND `+forgetSettledHere,
+			h.TeamID, h.StackID, h.AppID, h.Change, h.Kind)
 		if err != nil {
 			return err
 		}

@@ -35,6 +35,8 @@ type fakeChangeRoutes struct {
 	keyPatches []fakeKeyPatch
 	// listQs are the queries of GET /api/changes.
 	listQs []string
+	// failGet, when set, answers every GET /api/changes/{n} with 500.
+	failGet bool
 }
 
 // fakeKeyPatch is one PATCH /api/keys/{name} the fake got.
@@ -148,6 +150,10 @@ func (g *fakeGateway) changeRoutes(mux *http.ServeMux, authed func(http.HandlerF
 		writeJSON(w, http.StatusOK, out)
 	}))
 	mux.HandleFunc("GET /api/changes/{n}", locked(func(w http.ResponseWriter, r *http.Request) {
+		if g.chg.failGet {
+			refuse(w, http.StatusInternalServerError, "The change queue could not be read.")
+			return
+		}
 		ch := find(r)
 		if ch == nil {
 			refuse(w, http.StatusNotFound, "There is no such change.")

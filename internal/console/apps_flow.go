@@ -857,6 +857,9 @@ func (s *Server) appForget(w http.ResponseWriter, r *http.Request, in *Install) 
 		return
 	}
 	st := stateOf(r)
+	// A wait that already ended (live or declined) is settled first, so
+	// only a change that still waits refuses.
+	s.settleAppForget(r.Context(), st.member.TeamID, in.InstallID, a.ID)
 	if n, err := s.store.heldForget(st.member.TeamID, in.InstallID, a.ID); err != nil || n > 0 {
 		if err != nil {
 			panic(err)
@@ -1113,12 +1116,13 @@ func (s *Server) credentialRevoke(w http.ResponseWriter, r *http.Request, c *vau
 	s.renderCredentials(w, r, http.StatusOK, notice)
 }
 
-// settlePageForgets settles each forget from an app's page that waits for
-// its change (settlePageForget).
+// settlePageForgets settles each forget that waits for its change and that
+// the console settles itself (settlePageForget): every forget from an
+// app's page, and a template removal's whose run is no longer stepped.
 func (s *Server) settlePageForgets(ctx context.Context) {
 	var after int64
 	for {
-		held, err := s.store.pageForgetsAfter(after, accessSweepBatch)
+		held, err := s.store.settledForgetsAfter(after, accessSweepBatch)
 		if err != nil {
 			s.log.ErrorContext(ctx, "the access sweep could not read the app forgets that wait for a change", "err", err)
 			return
@@ -1134,6 +1138,18 @@ func (s *Server) settlePageForgets(ctx context.Context) {
 		}
 		after = held[len(held)-1].Seq
 	}
+}
+
+// settleAppForget settles app appID's held forget now, when the console
+// settles it itself, failing quiet: a change that cannot be read still
+// waits. The app's page and its forget call it, so neither says it waits
+// for a change already settled.
+func (s *Server) settleAppForget(ctx context.Context, teamID int64, stackID, appID string) {
+	h, ok, err := s.store.settledForgetOf(teamID, stackID, appID)
+	if err != nil || !ok {
+		return
+	}
+	s.settlePageForget(ctx, h)
 }
 
 // settlePageForget settles forget h by where its change stands: live
