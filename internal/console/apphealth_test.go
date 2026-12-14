@@ -1,6 +1,7 @@
 package console
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -121,5 +122,20 @@ func TestIncidentWords(t *testing.T) {
 	old := now.Add(-8 * 24 * time.Hour)
 	if got := recentIncidents([]gateway.Incident{{StartedAt: old.Add(-time.Hour), EndedAt: &old}, {StartedAt: old}}, now); len(got) != 1 || got[0].EndedAt != nil {
 		t.Errorf("an incident that ended 8 days ago is shown, or an open one is not: %+v", got)
+	}
+}
+
+// An app whose address is not answering still runs: MCP clients can call
+// its tools, so How it fits together keeps its MCP line.
+func TestFitKeepsMCPForNotAnswering(t *testing.T) {
+	a := fitOf("shop", "shop", "ghost", shownNeedsInput, true)
+	a.NotAnswering = true
+	setup := fitOf("blog", "blog", "ghost", shownNeedsInput, false)
+	v := buildFit(fitInput{Workspace: "Hatch", Apps: []fitApp{a, setup}})
+	if n := len(edgesOf(v, "mcp")); n != 1 {
+		t.Errorf("%d MCP lines, want 1 (to shop only)", n)
+	}
+	if !slices.Contains(v.Words, fitWordsMCP) {
+		t.Errorf("the words leave out MCP clients: %v", v.Words)
 	}
 }

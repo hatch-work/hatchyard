@@ -260,7 +260,8 @@ func addressName(host string) string {
 
 // appMapState is the state words for an app, the same as its own page
 // shows (stateLabelOf, through shownStateOf): Running, Setting up or Needs
-// your input, also when its address is not answering; never failed. An app a template will add is not deployed yet.
+// your input, also when its address is not answering; never failed. An
+// app a template will add is not deployed yet.
 func appMapState(a mapAppIn) (string, string) {
 	if a.App.State == "new" && !a.NeedsSetup {
 		return "not deployed yet", "neutral"

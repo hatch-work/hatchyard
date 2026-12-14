@@ -29,6 +29,11 @@
 // fields, then a path and a file part for each file. The answer's next page
 // is opened; a refusal's plain-text sentence is shown. Submitting the form
 // while its upload is the chosen start starts the upload instead.
+// [data-addresses] is a name field whose form shows the address the name
+// gets: each [data-address] in the form holds its pattern, such as
+// <name>.example.com, and shows it with the name typed (lower case), or
+// the pattern itself while the field is empty. Without this script the
+// address the page was drawn with stays, beside the pattern.
 (function () {
   "use strict";
 
@@ -752,5 +757,29 @@
   var boxes = document.querySelectorAll("[data-upload]");
   for (var b = 0; b < boxes.length; b++) {
     setup(boxes[b]);
+  }
+})();
+
+(function () {
+  "use strict";
+
+  function bindAddresses(field) {
+    var form = field.closest("form");
+    if (!form) {
+      return;
+    }
+    var shown = form.querySelectorAll("[data-address]");
+    field.addEventListener("input", function () {
+      var name = field.value.trim().toLowerCase();
+      for (var i = 0; i < shown.length; i++) {
+        var pattern = shown[i].getAttribute("data-address") || "";
+        shown[i].textContent = name ? pattern.replace("<name>", name) : pattern;
+      }
+    });
+  }
+
+  var names = document.querySelectorAll("[data-addresses]");
+  for (var n = 0; n < names.length; n++) {
+    bindAddresses(names[n]);
   }
 })();

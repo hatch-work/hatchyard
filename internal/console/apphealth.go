@@ -38,8 +38,11 @@ var healthCauseWords = map[string]healthWords{
 // healthCauseOther is the words for a cause this console does not know.
 var healthCauseOther = healthWords{"Its address isn't answering.", "Restart it from its page", "no answer"}
 
-// The Health card's words and limits.
+// The Uptime card's words and limits.
 const (
+	// uptimeTitle is the card's name: not "Health", which the App health
+	// ring beside it is.
+	uptimeTitle = "Uptime"
 	// healthIncidents is how many incidents the card lists at most.
 	healthIncidents = 5
 	// healthIncidentDays is how far back the card's incidents go.
@@ -120,14 +123,25 @@ func recentIncidents(all []gateway.Incident, now time.Time) []gateway.Incident {
 	return out[:min(len(out), healthIncidents)]
 }
 
-// healthCard is the Overview's Health card: each shown app with its state
+// healthCard is the Overview's Uptime card: the shown apps in Your apps'
+// order (at most wsApps; More says there are others), each with its state
 // word, how fast its address answered and when it was checked, and the
-// recent incidents. IncidentsRead is false when the gateway is older than
-// incidents (the part is hidden) or they could not be read.
+// recent incidents of the apps shown. IncidentsRead is false when the
+// gateway is older than incidents (the part is hidden) or they could not
+// be read.
 type healthCard struct {
 	Rows          []healthCardRow
+	More          bool
 	Incidents     []incidentRow
 	IncidentsRead bool
+}
+
+// incidentsRead is a workspace's incidents as kept in the read cache;
+// Unsupported is a gateway from before the uptime probe (404), kept like
+// an answer so it is not asked again on every view.
+type incidentsRead struct {
+	List        []gateway.Incident
+	Unsupported bool
 }
 
 // healthCardRow is one app on the Health card.
@@ -141,17 +155,27 @@ type healthCardRow struct {
 // incidentRow is one incident on the Health card.
 type incidentRow struct{ App, Href, Text string }
 
-// healthCardOf draws the Health card from the shown apps' tiles (in Your
-// apps' order), their health and the incidents read (nil with read false
-// when they were not).
+// healthCardOf draws the Uptime card from the shown apps' tiles (in Your
+// apps' order), their health and the incidents read (read false when they
+// were not). It is nil when no app has a health: a gateway from before the
+// probe has nothing to say that Your apps does not.
 func healthCardOf(tiles []appTile, apps []gateway.App, incidents []gateway.Incident, read bool, now time.Time) *healthCard {
 	byID := map[string]gateway.App{}
+	probed := false
 	for _, a := range apps {
 		byID[a.ID] = a
+		probed = probed || a.Health != nil
+	}
+	if !probed {
+		return nil
 	}
 	hrefs := map[string]string{}
-	card := &healthCard{IncidentsRead: read}
-	for _, t := range tiles {
+	card := &healthCard{IncidentsRead: read, More: len(tiles) > wsApps}
+	for i, t := range tiles {
+		hrefs[t.Name] = t.Href
+		if i >= wsApps {
+			continue
+		}
 		row := healthCardRow{Name: t.Name, Href: t.Href, State: t.State, Word: t.Word}
 		if h := byID[t.ID].Health; h != nil && h.CheckedAt != nil {
 			row.Checked = "Checked " + agoText(now, *h.CheckedAt)
@@ -160,9 +184,15 @@ func healthCardOf(tiles []appTile, apps []gateway.App, incidents []gateway.Incid
 			}
 		}
 		card.Rows = append(card.Rows, row)
-		hrefs[t.Name] = t.Href
 	}
-	for _, inc := range recentIncidents(incidents, now) {
+	// Only the apps shown: one removed is gone from every view.
+	var shown []gateway.Incident
+	for _, inc := range incidents {
+		if _, ok := hrefs[shorten(inc.App.Name)]; ok {
+			shown = append(shown, inc)
+		}
+	}
+	for _, inc := range recentIncidents(shown, now) {
 		name := shorten(inc.App.Name)
 		card.Incidents = append(card.Incidents, incidentRow{App: name, Href: hrefs[name], Text: incidentText(inc, now)})
 	}

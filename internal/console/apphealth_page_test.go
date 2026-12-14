@@ -139,35 +139,94 @@ func TestNotAnsweringTeamOverview(t *testing.T) {
 	}
 }
 
-// The Overview's Health card: each app with its state word, response time
-// and when it was checked, and the recent incidents; an older gateway
-// hides the incidents.
-func TestHealthCard(t *testing.T) {
+// The Overview's Uptime card: each app with its state word, response time
+// and when it was checked, and the recent incidents of the apps shown; an
+// older gateway has no card, and is asked for incidents once a minute at
+// most.
+func TestUptimeCard(t *testing.T) {
 	f := healthTeam(t)
+	gone := f.e.clock.Now().Add(-time.Hour)
+	f.g.incidents = append(f.g.incidents, gateway.Incident{ID: 3, App: model.IncidentApp{Name: "oldsite"}, StartedAt: gone.Add(-5 * time.Minute), EndedAt: &gone, Cause: model.ProbeCauseTimeout})
 	body := html.UnescapeString(f.con.do("GET", "/installs/"+f.conIn, nil).Body.String())
 	card := between(body, `id="h-uptime"`, "</section>")
-	for _, want := range []string{"Health", "crm", "120 ms", "Checked 2 minutes ago", "Needs your input", "Recent incidents",
+	for _, want := range []string{uptimeTitle, "crm", "120 ms", "Checked 2 minutes ago", "Needs your input", "Recent incidents",
 		"Not answering for 20 min so far — nothing deployed yet", "Not answering for 12 min, ended 2 h ago — page not found",
 		`href="/installs/` + f.conIn + `/apps/` + hex32("1") + `"`} {
 		if !strings.Contains(card, want) {
-			t.Errorf("the Health card lacks %q: %s", want, card)
+			t.Errorf("the Uptime card lacks %q: %s", want, card)
 		}
+	}
+	if strings.Contains(card, "oldsite") {
+		t.Error("the card lists an incident of an app that is gone")
 	}
 	assertOrder(t, card, "Not answering for 20 min so far", "Not answering for 12 min, ended")
 	if !strings.Contains(body, `data-live id="ws-uptime"`) {
-		t.Error("the Health card is not refreshed with the page")
+		t.Error("the Uptime card is not refreshed with the page")
+	}
+	if strings.Contains(body, `<h2 id="h-uptime">Health</h2>`) {
+		t.Error("the card is still called Health, beside App health")
 	}
 
-	// A gateway from before the probe: no incidents part, no error.
+	// As many apps as Your apps lists, then See all.
+	for i := range wsApps {
+		f.g.apps = append(f.g.apps, gateway.App{ID: hex32(string(rune('a' + i))), Name: "extra" + string(rune('a'+i)), Recipe: "twenty", State: "running",
+			Health: f.g.apps[0].Health})
+	}
+	card = between(f.con.do("GET", "/installs/"+f.conIn, nil).Body.String(), `id="h-uptime"`, "</section>")
+	if n := strings.Count(between(card, "<tbody>", "</tbody>"), "<tr>"); n != wsApps {
+		t.Errorf("the card lists %d apps, want %d", n, wsApps)
+	}
+	if !strings.Contains(card, "See all") {
+		t.Error("the card has no See all")
+	}
+
+	// A gateway from before the probe: no card, and incidents asked once
+	// while the answer is kept.
 	g := newAppTeam(t)
 	g.g.noIncidents = true
 	g.g.apps = []gateway.App{{ID: hex32("1"), Name: "crm", Recipe: "twenty", State: "running", Hosts: []string{"crm.example.com"}}}
-	old := html.UnescapeString(g.dev.do("GET", "/installs/"+g.devIn, nil).Body.String())
-	card = between(old, `id="h-uptime"`, "</section>")
-	if !strings.Contains(card, "crm") || strings.Contains(card, "Recent incidents") || strings.Contains(card, "Not known") || strings.Contains(card, " ms") {
-		t.Errorf("an older gateway's Health card: %s", card)
+	for range 3 {
+		if rec := g.dev.do("GET", "/installs/"+g.devIn, nil); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `id="h-uptime"`) {
+			t.Errorf("an older gateway: status %d, or an Uptime card with nothing to say", rec.Code)
+		}
 	}
-	if rec := g.dev.do("GET", "/installs/"+g.devIn, nil); rec.Code != http.StatusOK {
-		t.Errorf("status %d", rec.Code)
+	g.g.mu.Lock()
+	asked := 0
+	for _, p := range g.g.paths {
+		if p == "/api/incidents" {
+			asked++
+		}
+	}
+	g.g.mu.Unlock()
+	if asked != 1 {
+		t.Errorf("an older gateway was asked for incidents %d times", asked)
+	}
+}
+
+// The owner's case on Template installs: a website setup that finished,
+// whose site was never deployed, needs the customer's input there too.
+func TestNotAnsweringTemplateInstalls(t *testing.T) {
+	e, a, g, id, read := syncSetup(t)
+	addAIInstall(g, hex32("2"), "shop", "running")
+	read()
+	rows := templateRows(t, e)
+	if len(rows) != 1 || rows[0].State != "done" {
+		t.Fatalf("rows %+v", rows)
+	}
+	pill := func(page string) string {
+		return between(a.do("GET", page, nil).Body.String(), `class="pill`, "</span>")
+	}
+	list, run := "/installs/"+id+"/templates", "/installs/"+id+"/templates/"+rows[0].ID
+	if !strings.Contains(pill(list), "Running") || !strings.Contains(pill(run), "Running") {
+		t.Fatalf("a finished setup whose site answers: %q %q", pill(list), pill(run))
+	}
+	checked := e.clock.Now()
+	g.changeApp(hex32("2"), func(a *gateway.App) {
+		a.Health = &gateway.AppHealth{State: model.HealthDown, Cause: model.ProbeCauseNoDeploy, Status: 404, CheckedAt: &checked}
+	})
+	for _, page := range []string{list, run} {
+		if got := pill(page); !strings.Contains(got, "Needs your input") || !strings.Contains(got, "pill-warn") {
+			t.Errorf("%s: %q", page, got)
+		}
 	}
 }

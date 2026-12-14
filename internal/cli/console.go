@@ -615,6 +615,10 @@ their owner (chmod 600); a variable below overrides its default file.
 	// apps (one email per five minutes of them), and takes people off an
 	// app when access given for a time ends, every minute.
 	background(func() { srv.RunAccessSweep(ctx) })
+	// The overview sweep keeps each team's stored read fresh, so the bell,
+	// the team overview and search follow the apps without anyone opening
+	// the team overview.
+	background(func() { srv.RunOverviewSweep(ctx) })
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
 	select {

@@ -41,24 +41,13 @@ type donutSlice struct {
 	Count              int
 }
 
-// appHealth counts apps into the ring's parts, always in the same order,
-// as the customer sees them (shownState): running, setting up, and needing
-// their input, then stopped only when an app is: a member stopped it, so it
-// is neither a problem nor work in progress. There is no failing part: a
-// failure is ours to fix and shows as setting up. Apps being removed or
-// removed are left out.
-func appHealth(byState map[string]int) []donutSlice {
-	byShown := map[string]int{}
-	for state, n := range byState {
-		if !appGone(state) {
-			byShown[shownState(state)] += n
-		}
-	}
-	return appHealthShown(byShown)
-}
-
-// appHealthShown is appHealth from counts by shown state (shownStateOf),
-// so an app whose address is not answering counts as needing input.
+// appHealthShown counts apps, by shown state (shownStateOf: an app whose
+// address is not answering needs input), into the ring's parts, always in
+// the same order: running, setting up, and needing their input, then
+// stopped only when an app is: a member stopped it, so it is neither a
+// problem nor work in progress. There is no failing part: a failure is
+// ours to fix and shows as setting up. Removed apps are left out; callers
+// count no app being removed (shownApps, appGone).
 func appHealthShown(byShown map[string]int) []donutSlice {
 	out := []donutSlice{
 		{Label: "Running", Class: "seg-run", Icon: "ok"},
@@ -86,7 +75,7 @@ func appHealthShown(byShown map[string]int) []donutSlice {
 	return out
 }
 
-// stoppedSlice is appHealth's Stopped part, with no apps when it has none.
+// stoppedSlice is appHealthShown's Stopped part, with no apps when it has none.
 func stoppedSlice(segs []donutSlice) donutSlice {
 	if len(segs) > 3 {
 		return segs[3]

@@ -38,7 +38,9 @@ type goLiveStep struct {
 
 // goLiveOf is the strip of workspace in from its stored read sn, or nil
 // when the workspace builds no code: no repository, build or deploy to
-// tell of.
+// tell of. When the read holds no building blocks (never read, or they
+// could not be read this time), the steps are named with nothing said of
+// whether they are set up: no Not set up, no Add it, no Open.
 func (s *Server) goLiveOf(r *http.Request, in *Install, sn *stackSnap, buildsCode bool) []goLiveStep {
 	if !buildsCode {
 		return nil
@@ -49,6 +51,7 @@ func (s *Server) goLiveOf(r *http.Request, in *Install, sn *stackSnap, buildsCod
 			have[b] = true
 		}
 	}
+	known := len(have) > 0
 	base := "/installs/" + in.ID
 	urls := s.platformURLs(*in)
 	admin := s.canAdmin(r)
@@ -66,6 +69,8 @@ func (s *Server) goLiveOf(r *http.Request, in *Install, sn *stackSnap, buildsCod
 			if admin {
 				st.AddHref = base + "/edit"
 			}
+		case !known:
+			st.Product = platformTitle(d.Bundle)
 		case have[d.Bundle]:
 			st.Product = platformTitle(d.Bundle)
 			// Through the console's own link, which goes through personal

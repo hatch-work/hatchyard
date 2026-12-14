@@ -44,7 +44,8 @@ const (
 	aiCommitter = templates.GiteaAdmin
 	// overviewCalls is how many of a stack's newest AI calls are kept.
 	overviewCalls = 60
-	// overviewRepos is how many repositories one listing asks for.
+	// overviewRepos is how many repositories one listing asks for: one
+	// page of the organisation's, and one of the newest the search finds.
 	overviewRepos = 50
 )
 
@@ -245,17 +246,7 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 	if err != nil {
 		return nil, err
 	}
-	for _, a := range shownApps(apps) {
-		app := snapApp{Name: shorten(a.Name), Recipe: shorten(s.recipeTitle(a.Recipe)), Version: shorten(a.RecipeVersion), State: shorten(a.State), At: a.UpdatedAt, Health: snapHealth(a.Health)}
-		if isInstallID(a.ID) {
-			app.ID = a.ID
-		}
-		if a.State != "needs-setup" {
-			app.URL = shownURL(appURLs(a))
-			app.Open = app.URL == "" && appOpenable(a)
-		}
-		snap.Apps = append(snap.Apps, app)
-	}
+	snap.Apps = s.snapAppsOf(apps)
 	for _, c := range calls {
 		if !aiCall(c) {
 			continue
@@ -309,6 +300,23 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 		}
 	}
 	return snap, nil
+}
+
+// snapAppsOf is what the stored read keeps of the shown apps.
+func (s *Server) snapAppsOf(apps []gateway.App) []snapApp {
+	var out []snapApp
+	for _, a := range shownApps(apps) {
+		app := snapApp{Name: shorten(a.Name), Recipe: shorten(s.recipeTitle(a.Recipe)), Version: shorten(a.RecipeVersion), State: shorten(a.State), At: a.UpdatedAt, Health: snapHealth(a.Health)}
+		if isInstallID(a.ID) {
+			app.ID = a.ID
+		}
+		if a.State != "needs-setup" {
+			app.URL = shownURL(appURLs(a))
+			app.Open = app.URL == "" && appOpenable(a)
+		}
+		out = append(out, app)
+	}
+	return out
 }
 
 // snapHealth is what the stored read keeps of an app's health: its state,
@@ -504,11 +512,13 @@ type giteaRepo struct {
 	} `json:"owner"`
 }
 
-// readRepos lists the team's repositories, newest first, and the newest
-// commit of the first few: those of the templates' organisation, and
-// every other one the Git hosting's account can see, such as one an AI
-// made under that account (gitea.create_current_user_repo). A Gitea that
-// cannot search keeps the organisation's.
+// readRepos lists the repositories the platform made, newest first, and
+// the newest commit of the first few: those of the templates'
+// organisation, and those an AI made under the Git hosting's own account
+// (aiCommitter, through gitea.create_current_user_repo). That account is
+// Gitea's site admin, so its search also finds members' own repositories,
+// private ones too: only its own are kept, never anyone else's. A Gitea
+// that cannot search keeps the organisation's.
 func readRepos(ctx context.Context, sess *mcp.ClientSession, snap *stackSnap) error {
 	var repos []giteaRepo
 	if err := callTool(ctx, sess, "gitea.org_list_repos", map[string]any{"org": templates.DefaultOrg, "limit": overviewRepos}, &repos); err != nil {
@@ -517,8 +527,11 @@ func readRepos(ctx context.Context, sess *mcp.ClientSession, snap *stackSnap) er
 	var found struct {
 		Data []giteaRepo `json:"data"`
 	}
-	if callTool(ctx, sess, "gitea.repo_search", map[string]any{"limit": overviewRepos}, &found) == nil {
+	if callTool(ctx, sess, "gitea.repo_search", map[string]any{"sort": "updated", "order": "desc", "limit": overviewRepos}, &found) == nil {
 		for _, r := range found.Data {
+			if r.Owner.Login != aiCommitter {
+				continue
+			}
 			if !slices.ContainsFunc(repos, func(o giteaRepo) bool { return o.FullName == r.FullName }) {
 				repos = append(repos, r)
 			}

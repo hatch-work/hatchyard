@@ -8,6 +8,7 @@ package console
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
@@ -197,6 +198,17 @@ func templateLabel(state string) string {
 		return "Removed"
 	}
 	return "Setting up"
+}
+
+// templateShown is a template install's label and tone from its state and
+// its apps as just read: a finished one whose app's address is not
+// answering needs the customer's input (shownStateOf), as the app's own
+// page says. Without its apps (nil) it is templateLabel's.
+func templateShown(state string, apps []gateway.App) (label, tone string) {
+	if state == "done" && slices.ContainsFunc(apps, appNotAnswering) {
+		return shownLabel(shownNeedsInput), "warn"
+	}
+	return templateLabel(state), templateTone(state)
 }
 
 // templateTone is the pill tone of templateLabel: never the red of a

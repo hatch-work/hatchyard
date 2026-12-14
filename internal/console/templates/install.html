@@ -40,7 +40,7 @@
     </div>
   </section>
   {{with .Uptime}}{{if .Rows}}<section class="blk" aria-labelledby="h-uptime">
-    <div class="sh"><h2 id="h-uptime">Health</h2></div>
+    <div class="sh"><h2 id="h-uptime">{{uptimeTitle}}</h2>{{if .More}}<a class="lnk" href="/installs/{{$.Install.ID}}/apps">See all apps</a>{{end}}</div>
     <div data-live id="ws-uptime">
     <p class="sl">Whether each app's address answers visitors. It is checked every minute.</p>
     <table class="calls" aria-labelledby="h-uptime">

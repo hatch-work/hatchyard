@@ -104,7 +104,13 @@ func wireWordsIndex(ts map[string]*templates.Template) map[wireKey]templates.Wir
 type fitApp struct {
 	ID, Name, Kind, State, Word, Address, Href, Mark, Recipe string
 	Wires                                                    []gateway.AppWire
+	// NotAnswering is the tile's: it needs input, yet it runs.
+	NotAnswering bool
 }
+
+// live says the app runs, so MCP clients can call its tools: running,
+// or running while its address is not answering.
+func (a fitApp) live() bool { return a.State == shownRunning || a.NotAnswering }
 
 // fitInput is what the picture is drawn from: stored records only.
 type fitInput struct {
@@ -363,7 +369,7 @@ func buildFit(in fitInput) *fitView {
 			}
 		}
 	}
-	if slices.ContainsFunc(v.Nodes, func(n fitNode) bool { return n.State == shownRunning }) {
+	if slices.ContainsFunc(v.Nodes, func(n fitNode) bool { return n.live() }) {
 		// The count shows only when the keys were read: an unknown count
 		// is not "0 API keys".
 		name, word := "MCP clients", ""
@@ -373,7 +379,7 @@ func buildFit(in fitInput) *fitView {
 		}
 		e := entry("mcp", name, "MCP clients", word, "mcp")
 		for k, n := range v.Nodes {
-			if n.State == shownRunning {
+			if n.live() {
 				v.Nodes[k].MCPIn = n.Col > 2
 				v.Edges = append(v.Edges, fitBus("mcp", v.Entries[e], n))
 			}
@@ -410,7 +416,7 @@ func buildFit(in fitInput) *fitView {
 		if fitPublic(a) {
 			v.Words = append(v.Words, "Visitors reach "+a.Name+" at "+a.Address+".")
 		}
-		running = running || a.State == shownRunning
+		running = running || a.live()
 	}
 	if running {
 		v.Words = append(v.Words, fitWordsMCP)
@@ -644,7 +650,7 @@ func (s *Server) fitInputOf(in *Install, apps []gateway.App, rd fitReads) fitInp
 			t = s.appTileOf(in, a, now)
 		}
 		fi.Apps = append(fi.Apps, fitApp{ID: a.ID, Name: t.Name, Kind: t.Kind, State: t.State, Word: t.Word,
-			Address: t.Address, Href: t.Href, Mark: t.Mark, Recipe: a.Recipe, Wires: a.Wires})
+			Address: t.Address, Href: t.Href, Mark: t.Mark, Recipe: a.Recipe, Wires: a.Wires, NotAnswering: t.NotAnswering})
 		if r := s.buildRepoOf(a, fi.Repos); r != "" {
 			if fi.BuildsFrom == nil {
 				fi.BuildsFrom = map[string]string{}

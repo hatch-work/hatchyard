@@ -130,6 +130,38 @@ func (s *Store) PutOverviewRead(installID, body string, at time.Time) error {
 	return err
 }
 
+// PutOverviewApps replaces the apps of a stored read with apps (JSON),
+// leaving the rest of it and when it was read as they are. It reports
+// whether they changed; a stack never read is left alone.
+func (s *Store) PutOverviewApps(installID, apps string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE overview_cache SET body = json_set(body, '$.apps', json(?))
+		WHERE install_id = ? AND body <> '' AND json_valid(body) AND coalesce(json(json_extract(body, '$.apps')), 'null') <> json(?)`,
+		apps, installID, apps)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// overviewTried is when each install's read was last tried.
+func (s *Store) overviewTried() (map[string]time.Time, error) {
+	rows, err := s.db.Query(`SELECT install_id, tried_at FROM overview_cache`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var id, at string
+		if err := rows.Scan(&id, &at); err != nil {
+			return nil, err
+		}
+		out[id] = parseTS(at)
+	}
+	return out, rows.Err()
+}
+
 // PutOverviewProblem records a failed try and keeps the last good read.
 func (s *Store) PutOverviewProblem(installID, problem string, at time.Time) error {
 	_, err := s.db.Exec(`INSERT INTO overview_cache (install_id, tried_at, problem) VALUES (?, ?, ?)

@@ -1,4 +1,4 @@
-{{define "pill"}}<span class="pill pill-{{templateTone .Tmpl.State}}">{{templateLabel .Tmpl.State}}</span>{{end}}
+{{define "pill"}}<span class="pill pill-{{.Tmpl.Tone}}">{{.Tmpl.Label}}</span>{{end}}
 {{define "content"}}
 <section class="card card-narrow">
   <h2>{{if .Tmpl.Title}}{{.Tmpl.Title}}: {{end}}{{.Tmpl.InstallName}}</h2>

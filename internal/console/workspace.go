@@ -47,7 +47,7 @@ type wsView struct {
 	HealthRows []healthRow
 	// Input is Needs your input.
 	Input []inputItem
-	// Uptime is the Health card: whether each app's address answers, and
+	// Uptime is the Uptime card: whether each app's address answers, and
 	// the recent incidents (apphealth.go); nil when the apps are not known.
 	Uptime *healthCard
 	// GoLive is How your sites go online (golive.go); nil hides it.
@@ -291,7 +291,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		keys             []gateway.Key
 		calls, recent    []gateway.Call
 		usage            mcpUsage
-		incidents        []gateway.Incident
+		incidents        incidentsRead
 		errA, errK, errC error
 		errU, errR, errI error
 		wg               sync.WaitGroup
@@ -319,11 +319,15 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		defer cancel()
 		apps, errA = c.ListApps(ctx)
 	})
-	// The Health card's incidents, kept a minute like the page's other
-	// slower reads.
+	// The Uptime card's incidents, kept a minute like the page's other
+	// slower reads; so is a gateway's 404 from before the probe.
 	wg.Go(func() {
-		incidents, errI = cachedRead(s, r.Context(), in.ID, "incidents", func(ctx context.Context) ([]gateway.Incident, error) {
-			return c.Incidents(ctx, "", false)
+		incidents, errI = cachedRead(s, r.Context(), in.ID, "incidents", func(ctx context.Context) (incidentsRead, error) {
+			list, err := c.Incidents(ctx, "", false)
+			if client.StatusCode(err) == http.StatusNotFound {
+				return incidentsRead{Unsupported: true}, nil
+			}
+			return incidentsRead{List: list}, err
 		})
 	})
 	// The chart's numbers are read per API key, so after the keys.
@@ -371,6 +375,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 	}
 	var tiles []appTile
 	if errA == nil {
+		s.keepLiveApps(r.Context(), in, apps)
 		ws.AppsRead = true
 		now := s.now()
 		shown := shownApps(apps)
@@ -387,7 +392,7 @@ func (s *Server) installOverview(w http.ResponseWriter, r *http.Request, in *Ins
 		segs := appHealthShown(byShown)
 		// A gateway from before the uptime probe has no incidents (404):
 		// the card leaves them out, as it does when they could not be read.
-		ws.Uptime = healthCardOf(tiles, shown, incidents, errI == nil, now)
+		ws.Uptime = healthCardOf(tiles, shown, incidents.List, errI == nil && !incidents.Unsupported, now)
 		ws.Health = donutRing(segs)
 		for _, h := range []struct {
 			state string

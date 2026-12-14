@@ -128,7 +128,7 @@ func TestOverviewCountsSleepingAsRunning(t *testing.T) {
 	}
 	noHiddenWords(t, "the overview", body)
 	// The ring itself: three parts always, sleeping and waking in Running.
-	segs := appHealth(map[string]int{"running": 1, "sleeping": 1, "waking": 2, "installing": 1})
+	segs := appHealthShown(shownCounts(map[string]int{"running": 1, "sleeping": 1, "waking": 2, "installing": 1}))
 	if len(segs) != 3 || segs[0].Count != 4 || segs[1].Count != 1 {
 		t.Errorf("ring %+v", segs)
 	}

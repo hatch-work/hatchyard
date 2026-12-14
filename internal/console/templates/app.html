@@ -116,7 +116,7 @@ a member types into are outside them. */}}
     <header><h2 id="h-tools">MCP tools</h2><p>Tools MCP clients can call in {{.Name}}, with their calls in the last 7 days.</p></header>
     <div data-live id="ap-tools">
     {{if $v.Tools}}<table class="tools">
-      {{range $v.Tools}}<tr><td><code>{{.Name}}</code></td><td>{{.Line}}</td><td>{{if eq $v.Tile.State "running"}}{{.Calls}} {{if eq .Calls 1}}call{{else}}calls{{end}}{{end}}</td></tr>
+      {{range $v.Tools}}<tr><td><code>{{.Name}}</code></td><td>{{.Line}}</td><td>{{if or (eq $v.Tile.State "running") $v.Tile.NotAnswering}}{{.Calls}} {{if eq .Calls 1}}call{{else}}calls{{end}}{{end}}</td></tr>
       {{end}}</table>{{end}}
     {{if $v.ToolsWait}}<p class="calm">{{$v.ToolsWait}}</p>{{else if $v.Tools}}<div class="use">{{$v.ToolBars}}<p>{{$v.ToolsLine}}. <a class="lnk" href="{{$v.Base}}/calls">View all calls</a></p></div>{{else if $v.ToolsNone}}<p class="calm">{{$v.ToolsNone}}</p>{{else if not $v.ToolsRead}}<p class="calm">Not known right now.</p>{{end}}
     </div>

@@ -47,3 +47,36 @@ func TestGoLiveStrip(t *testing.T) {
 		t.Errorf("a developer's strip: %s", dev)
 	}
 }
+
+// When the workspace's building blocks are not known (never read, or not
+// read this time), the strip names the steps but says nothing it cannot
+// know: no Not set up, no Add it, no Open to a tool.
+func TestGoLiveStripUnknownBlocks(t *testing.T) {
+	e, a, g, id, read := syncSetup(t)
+	addAIInstall(g, hex32("2"), "site", "running")
+	read() // the website setup's row, so the workspace builds code
+	if _, err := e.store.db.Exec(`DELETE FROM overview_cache`); err != nil {
+		t.Fatal(err)
+	}
+	body := a.do("GET", "/installs/"+id, nil).Body.String()
+	strip := between(body, `id="h-golive"`, "</section>")
+	if !strings.Contains(strip, "Repositories") || !strings.Contains(strip, "Deploys") {
+		t.Fatalf("no strip for a workspace with a website: %s", strip)
+	}
+	// The address step is known either way (this workspace has no domain).
+	tools := strip[:strings.Index(strip, "Your address")]
+	for _, never := range []string{goLiveMissing, goLiveAdd, "/open/", "/market#tool-"} {
+		if strings.Contains(tools, never) {
+			t.Errorf("the strip says %q without knowing: %s", never, strip)
+		}
+	}
+	// Read with building blocks that are not known this time: the same.
+	body2, _ := json.Marshal(stackSnap{Missing: []string{"platform tool links"}, Repos: []snapRepo{{Name: "yard/site"}}})
+	if err := e.store.PutOverviewRead(id, string(body2), e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	strip = between(a.do("GET", "/installs/"+id, nil).Body.String(), `id="h-golive"`, "</section>")
+	if tools := strip[:strings.Index(strip, "Your address")]; strings.Contains(tools, goLiveMissing) || strings.Contains(tools, goLiveAdd) {
+		t.Errorf("a read without its building blocks says Not set up: %s", strip)
+	}
+}

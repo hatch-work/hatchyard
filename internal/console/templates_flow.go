@@ -41,16 +41,20 @@ type templateView struct {
 	Plan                     []string
 	Notes                    []string
 	Blocked                  string
-	// Addresses are the hosts the plan gives the form's name, and
-	// Patterns the same with the name as <name>: what another name gets.
-	Addresses, Patterns []string
+	// Addresses are the hosts the plan gives the form's name, each with
+	// its pattern (planAddress); Patterns are the patterns alone.
+	Addresses []planAddress
+	Patterns  []string
+	// Builds: the template builds code and deploys it (its form says so).
+	Builds bool
 	// Blocks are the building blocks Deploy installs first, in plain
 	// words, and BlocksTime roughly how long that takes.
 	Blocks, BlocksTime string
-	// One install's progress.
-	ID     string
-	State  string
-	Reason string
+	// One install's progress; Label and Tone are its pill (templateShown).
+	ID          string
+	State       string
+	Label, Tone string
+	Reason      string
 	// OpReason is why the install stopped when the failed step is ours to
 	// fix, for site admins only; Reason is shown only for the customer's
 	// own code.
@@ -102,6 +106,8 @@ type templateStepRow struct {
 // templateRow is one install in the stack's list.
 type templateRow struct {
 	ID, Name, Template, State string
+	// Label and Tone are its pill (templateShown).
+	Label, Tone string
 	// AI: an AI made the install over MCP.
 	AI bool
 }
@@ -312,6 +318,7 @@ func (s *Server) renderTemplateNew(w http.ResponseWriter, r *http.Request, in *I
 		}
 		v.Upload = newUploadBox(base+"/upload", st.session.CSRF, "Upload and install")
 	}
+	v.Builds = len(t.BuiltComponents()) > 0
 	for _, n := range t.InputOrder {
 		ti := t.Inputs[n]
 		f := templateInput{Input: "input." + n, Label: inputLabel(n), Describe: ti.Describe, Secret: ti.Secret, Required: ti.Default == nil}
@@ -388,17 +395,24 @@ const (
 	addFormOnline  = "This builds it and puts it online. It takes a few minutes."
 )
 
+// planAddress is one public host the plan gives, and its pattern: the
+// host with the name written <name>, such as <name>.example.com, which
+// console.js fills in as the name is typed. Pattern is "" for a host that
+// does not begin with the name: it stays as it is whatever the name.
+type planAddress struct{ Host, Pattern string }
+
 // planAddresses are plan p's public hosts for the name it was planned
-// with, and each as a pattern, the name written <name>, such as
-// <name>.example.com.
-func planAddresses(p *templates.Plan, name string) (hosts, patterns []string) {
-	hosts = p.PublicHosts()
-	for _, h := range hosts {
+// with, and the patterns among them.
+func planAddresses(p *templates.Plan, name string) (out []planAddress, patterns []string) {
+	for _, h := range p.PublicHosts() {
+		a := planAddress{Host: h}
 		if rest, ok := strings.CutPrefix(h, name); ok && name != "" {
-			patterns = append(patterns, "<name>"+rest)
+			a.Pattern = "<name>" + rest
+			patterns = append(patterns, a.Pattern)
 		}
+		out = append(out, a)
 	}
-	return hosts, patterns
+	return out, patterns
 }
 
 // readTemplateInputs checks the posted inputs. It writes nothing.
@@ -670,6 +684,45 @@ var workspaceFailedWords = map[string]string{
 	madeByWorkspace: "A step stopped. Open its app's page to see why, then remove it and start again.",
 }
 
+// liveApps are workspace in's apps as its gateway lists them now, or nil
+// when they cannot be read: the pages then show what they knew without.
+func (s *Server) liveApps(ctx context.Context, in *Install) []gateway.App {
+	c, ok := s.installClient(in)
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+	defer cancel()
+	apps, err := c.ListApps(ctx)
+	if err != nil {
+		return nil
+	}
+	return apps
+}
+
+// templateApps are the apps of apps that template install ti made: its
+// own, and each app of an app stack.
+func (s *Server) templateApps(ti templateInstall, apps []gateway.App) []gateway.App {
+	if apps == nil || ti.State != "done" {
+		return nil
+	}
+	ids := map[string]bool{ti.AppID: ti.AppID != ""}
+	if steps, err := s.store.TemplateSteps(ti.ID); err == nil {
+		for _, sp := range steps {
+			if id := parseStackRef(sp.Ref).app; sp.Kind == runApp && id != "" {
+				ids[id] = true
+			}
+		}
+	}
+	var out []gateway.App
+	for _, a := range apps {
+		if ids[a.ID] {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // loadTemplateInstall loads the team's install named by {tinst} on in.
 func (s *Server) loadTemplateInstall(w http.ResponseWriter, r *http.Request, in *Install) (templateInstall, bool) {
 	ti, err := s.store.TemplateInstall(member(r).TeamID, in.InstallID, r.PathValue("tinst"))
@@ -690,9 +743,15 @@ func (s *Server) templatesPage(w http.ResponseWriter, r *http.Request, in *Insta
 	if err != nil {
 		panic(err)
 	}
+	var apps []gateway.App
+	if slices.ContainsFunc(list, func(ti templateInstall) bool { return ti.State == "done" }) {
+		apps = s.liveApps(r.Context(), in)
+	}
 	var rows []templateRow
 	for _, ti := range list {
-		rows = append(rows, templateRow{ID: ti.ID, Name: ti.Name, Template: ti.Template, State: ti.State, AI: ti.MadeBy == madeByAI})
+		row := templateRow{ID: ti.ID, Name: ti.Name, Template: ti.Template, State: ti.State, AI: ti.MadeBy == madeByAI}
+		row.Label, row.Tone = templateShown(ti.State, s.templateApps(ti, apps))
+		rows = append(rows, row)
 	}
 	s.render(w, http.StatusOK, "templates", page{Title: "Template installs", Account: st.account, CSRF: st.session.CSRF, Install: &row,
 		TmplRows: rows, CanDeploy: s.canDeploy(r)})
@@ -715,6 +774,11 @@ func (s *Server) renderTemplateRun(w http.ResponseWriter, r *http.Request, in *I
 	}
 	v := templateView{ID: ti.ID, Template: ti.Template, InstallName: ti.Name, State: ti.State,
 		Running: ti.State == "running" || ti.State == "removing", Failed: ti.State == "failed", Removed: ti.State == "removed"}
+	var apps []gateway.App
+	if ti.State == "done" { // only a finished one's label reads its apps
+		apps = s.liveApps(r.Context(), in)
+	}
+	v.Label, v.Tone = templateShown(ti.State, s.templateApps(ti, apps))
 	if t, ok := s.shippedTemplate(ti.Template); ok {
 		v.Title = templateItem{t: t}.Title()
 	}

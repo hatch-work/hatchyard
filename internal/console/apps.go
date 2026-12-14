@@ -679,6 +679,7 @@ func (s *Server) appsPage(w http.ResponseWriter, r *http.Request, in *Install) {
 		s.render(w, http.StatusOK, "apps", p)
 		return
 	}
+	s.keepLiveApps(r.Context(), in, apps)
 	p.AppsRead = true
 	p.TeamAdmin = s.canAdmin(r)
 	if p.View == "fit" {

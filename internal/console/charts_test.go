@@ -37,7 +37,7 @@ var arcRe = regexp.MustCompile(`<circle class="donut-arc (seg-[a-z]+)"[^>]*strok
 // apps; a legend and a
 // hidden table give the same counts in words.
 func TestDonutAppHealth(t *testing.T) {
-	segs := appHealth(map[string]int{"running": 9, "installing": 2, "needs-setup": 1, "failed": 1})
+	segs := appHealthShown(shownCounts(map[string]int{"running": 9, "installing": 2, "needs-setup": 1, "failed": 1}))
 	html := string(donut(segs))
 	noBadNumbers(t, html)
 	arcs := arcRe.FindAllStringSubmatch(html, -1)
@@ -90,7 +90,7 @@ func TestDonutAppHealth(t *testing.T) {
 
 // One state only: a whole ring, no gap to cut.
 func TestDonutOneState(t *testing.T) {
-	html := string(donut(appHealth(map[string]int{"running": 3})))
+	html := string(donut(appHealthShown(map[string]int{shownRunning: 3})))
 	noBadNumbers(t, html)
 	arcs := arcRe.FindAllStringSubmatch(html, -1)
 	circ := 2 * math.Pi * donutR
@@ -102,7 +102,7 @@ func TestDonutOneState(t *testing.T) {
 // The ring alone, for a page that lists the states itself: no legend and
 // no table; one app reads in the singular.
 func TestDonutRing(t *testing.T) {
-	html := string(donutRing(appHealth(map[string]int{"needs-setup": 1})))
+	html := string(donutRing(appHealthShown(map[string]int{shownNeedsInput: 1})))
 	for _, want := range []string{`<svg class="donut"`, `aria-label="App health: 0 running, 0 setting up, 1 needs your input, of 1 app."`, ">1</text>", ">app</text>", "seg-input"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("the ring lacks %q: %s", want, html)
@@ -111,7 +111,7 @@ func TestDonutRing(t *testing.T) {
 	if strings.Contains(html, "chart-legend") || strings.Contains(html, "<table") {
 		t.Errorf("the ring draws its own legend: %s", html)
 	}
-	if html := string(donutRing(appHealth(nil))); !strings.Contains(html, "No apps yet.") {
+	if html := string(donutRing(appHealthShown(nil))); !strings.Contains(html, "No apps yet.") {
 		t.Errorf("no apps: %s", html)
 	}
 }
@@ -119,7 +119,7 @@ func TestDonutRing(t *testing.T) {
 // No apps: a sentence, no drawing, and nothing divided by zero.
 func TestDonutNoApps(t *testing.T) {
 	for _, in := range []map[string]int{nil, {"running": 0}, {"removed": 0}} {
-		html := string(donut(appHealth(in)))
+		html := string(donut(appHealthShown(shownCounts(in))))
 		if strings.Contains(html, "<svg") || !strings.Contains(html, "No apps yet.") {
 			t.Fatalf("no apps: %s", html)
 		}
@@ -288,12 +288,27 @@ var (
 
 // Apps on their way out, removing or removed, are not part of the ring.
 func TestDonutLeavesOutRemovingApps(t *testing.T) {
-	segs := appHealth(map[string]int{"running": 2, "removing": 3, "removed": 4})
+	segs := appHealthShown(shownCounts(map[string]int{"running": 2, "removing": 3, "removed": 4}))
 	total := 0
 	for _, s := range segs {
 		total += s.Count
 	}
 	if total != 2 || segs[0].Count != 2 || segs[1].Count != 0 {
-		t.Errorf("appHealth = %+v, want only the 2 running apps", segs)
+		t.Errorf("appHealthShown = %+v, want only the 2 running apps", segs)
 	}
+	if segs := appHealthShown(map[string]int{shownRunning: 2, shownRemoved: 4}); segs[0].Count != 2 || len(segs) != 3 {
+		t.Errorf("a removed count is drawn: %+v", segs)
+	}
+}
+
+// shownCounts counts gateway states as the pages do before the ring: the
+// apps gone are left out (shownApps), the rest by shownState.
+func shownCounts(byState map[string]int) map[string]int {
+	out := map[string]int{}
+	for state, n := range byState {
+		if !appGone(state) {
+			out[shownState(state)] += n
+		}
+	}
+	return out
 }

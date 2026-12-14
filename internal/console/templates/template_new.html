@@ -5,9 +5,9 @@
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <div class="field">
     <label for="tmpl-name">Name</label>
-    <input id="tmpl-name" type="text" name="name" value="{{.Tmpl.InstallName}}" maxlength="{{.MaxAppName}}" required aria-describedby="tmpl-name-help">
+    <input id="tmpl-name" type="text" name="name" value="{{.Tmpl.InstallName}}" maxlength="{{.MaxAppName}}" required aria-describedby="tmpl-name-help"{{if .Tmpl.Patterns}} data-addresses{{end}}>
     <p class="help" id="tmpl-name-help">Lower-case letters, digits and dashes, starting with a letter. {{if .Tmpl.AppStack}}Each app is called by this name and its part, such as {{.Tmpl.InstallName}}-{{index .Tmpl.Parts 0}}, and gets its own page under Apps.{{else}}It names the repository and becomes the site's address.{{end}}</p>
-    {{with .Tmpl.Addresses}}<p class="hint">{{addFormAddress}} {{range $i, $h := .}}{{if $i}}, {{end}}<b class="mono">{{$h}}</b>{{end}}.{{with $.Tmpl.Patterns}} {{addFormPattern}} {{range $i, $p := .}}{{if $i}}, {{end}}<span class="mono">{{$p}}</span>{{end}}.{{end}}</p>{{end}}
+    {{with .Tmpl.Addresses}}<p class="hint" aria-live="polite">{{addFormAddress}} {{range $i, $a := .}}{{if $i}}, {{end}}<b class="mono"{{with $a.Pattern}} data-address="{{.}}"{{end}}>{{$a.Host}}</b>{{end}}.{{with $.Tmpl.Patterns}} {{addFormPattern}} {{range $i, $p := .}}{{if $i}}, {{end}}<span class="mono">{{$p}}</span>{{end}}.{{end}}</p>{{end}}
   </div>
   {{if .Tmpl.OwnSource}}<fieldset class="startfrom">
     <legend>Start from</legend>
@@ -50,7 +50,7 @@
     {{if .Tmpl.Blocks}}<p class="hint">This workspace does not have {{.Tmpl.Blocks}} yet, so installing them comes first. That adds {{.Tmpl.BlocksTime}}. They stay installed for your other projects.</p>{{end}}
   </fieldset>{{end}}
   {{if .Tmpl.Blocked}}<p class="callout callout-warn">{{.Tmpl.Blocked}}</p>{{end}}
-  <p class="hint">{{addFormOnline}}</p>
+  {{if .Tmpl.Builds}}<p class="hint">{{addFormOnline}}</p>{{end}}
   {{if .Blocked}}<p class="callout callout-warn">This template needs a credential your team does not have yet. Add one, then come back to install it.</p>{{end}}
   <div class="btn-row">
     <button type="submit" class="install-go"{{if or .Blocked .Tmpl.Blocked}} disabled{{end}}>Install {{.Tmpl.Title}}</button>

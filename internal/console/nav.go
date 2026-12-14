@@ -368,7 +368,8 @@ func stylesheetURL() string {
 var templateFuncs = template.FuncMap{"goLiveTitle": func() string { return goLiveTitle }, "goLiveLead": func() string { return goLiveLead },
 	"goLiveOpen": func() string { return goLiveOpen }, "goLiveMissing": func() string { return goLiveMissing }, "goLiveAdd": func() string { return goLiveAdd },
 	"addFormAddress": func() string { return addFormAddress }, "addFormPattern": func() string { return addFormPattern }, "addFormOnline": func() string { return addFormOnline },
-	"tone": tone, "appTone": appTone, "stateLabel": stateLabel, "shownTone": shownTone, "stClass": stClass, "templateLabel": templateLabel, "templateTone": templateTone, "requestLabel": requestLabel, "requestTone": requestTone, "cssURL": stylesheetURL, "script": scriptURL, "hasDemo": hasDemoVideo,
+	"uptimeTitle": func() string { return uptimeTitle },
+	"tone":        tone, "appTone": appTone, "stateLabel": stateLabel, "shownTone": shownTone, "stClass": stClass, "requestLabel": requestLabel, "requestTone": requestTone, "cssURL": stylesheetURL, "script": scriptURL, "hasDemo": hasDemoVideo,
 	"healthCount": healthCount, "healthStat": healthStat, "issueLink": issueLink,
 	"toolCount": func(n int) string { return plainCount(n, "tool", "tools") }, "initial": iconInitial, "sourceLabel": sourceLabel, "keysWord": keysWord,
 	"partCount": func(n int) string { return plainCount(n, "part", "parts") }}
