@@ -64,7 +64,7 @@ func TestSidebarHasTheTwoGroups(t *testing.T) {
 	side := between(body, `<aside class="sidebar"`, `</aside>`)
 	ws := between(side, `<nav class="nav-group" aria-label="Workspace">`, `</nav>`)
 	want := []string{"Overview " + base, "Apps " + base + "/apps", "Add apps " + base + "/market",
-		"Activity " + base + "/calls", "Backups " + base + "/backups"}
+		"Changes " + base + "/changes", "Activity " + base + "/calls", "Backups " + base + "/backups"}
 	if got := hrefsIn(ws); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("Workspace group:\n got %q\nwant %q", got, want)
 	}

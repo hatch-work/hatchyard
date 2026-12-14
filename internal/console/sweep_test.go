@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // dbSnapshot is every row of every table, in a stable order, as text.
@@ -179,6 +180,9 @@ func newSweepWorldOn(t *testing.T, e *testEnv) *sweepWorld {
 		t.Fatal(err)
 	}
 
+	// A change on the queue, for the change pages.
+	g.addChange(model.Change{Number: 1, Kind: model.ChangeKindCode, State: model.ChangeWaitingApproval, AppName: "status", Summary: "first's change"})
+
 	// Each pattern's concrete path, with the first account's ids.
 	w.fill = func(pattern string) (method, path string) {
 		var found bool
@@ -210,6 +214,8 @@ func newSweepWorldOn(t *testing.T, e *testEnv) *sweepWorld {
 			"{template}", "website",
 			"{file}", "icon.svg",
 			"{bundle}", "gitea",
+			"{n}", "1",
+			"{decision}", string(model.ChangeApprove),
 		)
 		path = r.Replace(path)
 		if pattern == "/" {
@@ -359,7 +365,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		"GET /api/ops/testruns": true, "GET /api/ops/testruns/{id}": true,
 		"GET /{$}": true, "GET /workspaces": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
 		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,
-		"GET /apps": true, "GET /map": true, "GET /marketplace": true, "GET /connect": true, "GET /activity": true, "GET /builds": true, "GET /backups": true, "GET /search": true,
+		"GET /apps": true, "GET /map": true, "GET /marketplace": true, "GET /connect": true, "GET /activity": true, "GET /changes": true, "GET /builds": true, "GET /backups": true, "GET /search": true,
 		"POST /api/register": true, "POST /api/register/progress": true, "POST /api/orders/recovery-key": true, "POST /api/orders/park-report": true, "POST /api/servers/checkin": true,
 		"GET /marketplace/assets/{recipe}/{file}": true, "GET /marketplace/assets/tools/{bundle}/{file}": true,
 		"GET /marketplace/assets/templates/{template}/{file}": true,
@@ -379,7 +385,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		// The server and app of a request to open an app are in its query,
 		// none here (access_requests_test.go checks another team's).
 		"GET /access/request": true, "POST /access/request": true,
-		"GET /team": true, "POST /team/invites": true, "POST /team/settings": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
+		"GET /team": true, "POST /team/invites": true, "POST /team/settings": true, "POST /team/changes": true, "GET /credentials": true, "GET /credentials/new": true, "POST /credentials": true,
 	}
 	for p, code := range w.public {
 		public[p] = code
