@@ -25,8 +25,8 @@ func (g *Gateway) latestBuild(ctx context.Context, keyName, repo string) *model.
 	}
 	out, err := g.runTool(ctx, keyName, "builds.list", map[string]any{"repo": repo, "limit": 1})
 	if err != nil {
-		return &model.AppBuild{State: model.BuildUnknown, Message: "The builds could not be read: " + sentenceOf(err),
-			Next: "Try apps.get again in a minute."}
+		return withWords(&model.AppBuild{State: model.BuildUnknown, Reason: "The builds could not be read: " + sentenceOf(err),
+			Next: "Try apps.get again in a minute."})
 	}
 	var newest map[string]any
 	var newestAt time.Time
@@ -43,18 +43,24 @@ func (g *Gateway) latestBuild(ctx context.Context, keyName, repo string) *model.
 	}
 	if newest == nil {
 		if e := strOf(out, "jenkins_error"); e != "" {
-			return &model.AppBuild{State: model.BuildUnknown, Message: scrubText(e, 500), Next: "Try apps.get again in a minute."}
+			return withWords(&model.AppBuild{State: model.BuildUnknown, Reason: scrubText(e, 500), Next: "Try apps.get again in a minute."})
 		}
 		return nil
 	}
 	b := &model.AppBuild{ID: numOf(newest["id"]), State: strOf(newest, "state"), Commit: strOf(newest, "commit"),
-		Message: scrubText(strOf(newest, "message"), 500)}
+		Reason: scrubText(strOf(newest, "message"), 500)}
 	if b.State == model.BuildFailed {
 		if got, err := g.runTool(ctx, keyName, "builds.get", map[string]any{"id": b.ID}); err == nil {
 			b.LogTail = scrubText(lastLogLines(strOf(got, "log_tail"), model.AppBuildLogLines), siteLogTail)
 		}
 	}
 	b.Next = buildNext(b)
+	return withWords(b)
+}
+
+// withWords is b with its Message, for a person, set from its state.
+func withWords(b *model.AppBuild) *model.AppBuild {
+	b.Message = model.BuildWords(b.State)
 	return b
 }
 
@@ -91,9 +97,9 @@ func buildNext(b *model.AppBuild) string {
 	case model.BuildQueued, model.BuildRunning:
 		return fmt.Sprintf("It is still building: wait for it with builds.wait (id %d), or call apps.get again.", b.ID)
 	case model.BuildFailed:
-		return fmt.Sprintf("It failed, so the site still runs the version before. The end of its log is in log_tail; builds.log (id %d) has all of it. Fix the files, then upload or publish again.", b.ID)
+		return fmt.Sprintf("It failed, so this version is not live. The end of its log is in log_tail; builds.log (id %d) has all of it. Fix the files, then upload or publish again.", b.ID)
 	case model.BuildCancelled:
-		return "It was cancelled, so the site still runs the version before. Upload or publish again to build it."
+		return "It was cancelled, so this version is not live. Upload or publish again to build it."
 	case model.BuildSucceeded:
 		return "It was built and scanned; apps.get shows whether the new version runs."
 	}
@@ -115,8 +121,8 @@ func (g *Gateway) uploadBuild(ctx context.Context, keyName, repo, sha, app strin
 			return b
 		}
 		if time.Now().After(deadline) || !siteSleep(ctx, tm.poll) {
-			return &model.AppBuild{State: model.BuildWaiting, Commit: sha,
-				Next: fmt.Sprintf("The build of commit %s has not started yet; it starts within a minute of the push. apps.get (name %s) shows it, with the end of its log if it fails.", sha[:min(8, len(sha))], app)}
+			return withWords(&model.AppBuild{State: model.BuildWaiting, Commit: sha,
+				Next: fmt.Sprintf("The build of commit %s has not started yet; it starts within a minute of the push. apps.get (name %s) shows it, with the end of its log if it fails.", sha[:min(8, len(sha))], app)})
 		}
 	}
 }

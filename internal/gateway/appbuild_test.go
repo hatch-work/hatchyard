@@ -35,8 +35,12 @@ func TestAppsGetShowsBuild(t *testing.T) {
 	if !strings.Contains(b.LogTail, "error: index.html: unexpected end") || strings.Contains(b.LogTail, "ghp_abcdef") || !strings.Contains(b.LogTail, "[redacted]") {
 		t.Fatalf("log tail: %q", b.LogTail)
 	}
-	if !strings.Contains(b.Next, "still runs the version before") || !strings.Contains(b.Next, fmt.Sprintf("builds.log (id %d)", fakeBuildID)) {
+	if !strings.Contains(b.Next, "this version is not live") || !strings.Contains(b.Next, fmt.Sprintf("builds.log (id %d)", fakeBuildID)) {
 		t.Fatalf("next: %q", b.Next)
+	}
+	// message is for a person: one sentence, no tool names or ids.
+	if b.Message != model.BuildWords(model.BuildFailed) || strings.Contains(b.Message, "builds.") || strings.Contains(b.Message, fmt.Sprint(fakeBuildID)) {
+		t.Fatalf("message: %q", b.Message)
 	}
 
 	// apps.list reads no builds.

@@ -100,11 +100,32 @@ type AppBuild struct {
 	ID     int64  `json:"id,omitempty"`
 	State  string `json:"state"` // a build state, BuildUnknown or BuildWaiting
 	Commit string `json:"commit,omitempty"`
-	// Message says how it ended, or why the builds could not be read.
-	Message string `json:"message,omitempty"`
+	// Message is one plain sentence for a person: where the build
+	// stands, with no tool names or ids (BuildWords).
+	Message string `json:"message"`
+	// Reason is the build's own account of how it ended, or why the
+	// builds could not be read: for an AI, not shown to a person as is.
+	Reason string `json:"reason,omitempty"`
 	// LogTail is a failed build's last AppBuildLogLines log lines, with
 	// tokens taken out.
 	LogTail string `json:"log_tail,omitempty"`
-	// Next says, in plain words, what to do next.
+	// Next says what an AI does next, naming the tools to call.
 	Next string `json:"next"`
+}
+
+// BuildWords is AppBuild.Message for a build in state.
+func BuildWords(state string) string {
+	switch state {
+	case BuildQueued, BuildWaiting:
+		return "The new version is waiting to be built."
+	case BuildRunning:
+		return "The new version is being built."
+	case BuildFailed:
+		return "The new version couldn't be built, so it isn't live."
+	case BuildCancelled:
+		return "The build was cancelled, so the new version isn't live."
+	case BuildSucceeded:
+		return "The new version was built."
+	}
+	return "The build couldn't be checked just now."
 }
