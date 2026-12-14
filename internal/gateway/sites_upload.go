@@ -4,11 +4,13 @@ package gateway
 // upload replaces a site's files in one commit on its branch. Files the
 // upload does not hold are deleted, except what Hatchyard owns (deploy/
 // and .hatchyard/, templates.KeptOnUpload). An upload without a
-// Dockerfile of its own (in any case) gets the template's Dockerfile and
-// .dockerignore, in place of any earlier ones. The site's files are
-// listed with Gitea's tree API (gitea.get_tree), as the caller, like
+// Dockerfile of its own (in any case) gets the template's build files
+// (templates.BuildFiles), in place of any earlier ones. The site's files
+// are listed with Gitea's tree API (gitea.get_tree), as the caller, like
 // sites.publish's calls. The push builds and deploys the commit as any
-// push does.
+// push does; sites.upload's answer carries the build (appbuild.go). For a
+// website, an upload that looks like a server app is refused
+// (refuseServerUpload).
 
 import (
 	"context"
@@ -62,8 +64,11 @@ func sitesUploadTool(g *Gateway) Tool {
 		Name: SitesUploadTool,
 		Description: "Replace all the files of a website (an install of the website template, or another template built from one repository) with a new upload, in one commit on its main branch: " +
 			"files the upload does not hold are deleted, except Hatchyard's own " + strings.Join(templates.HatchyardFolders, " and ") + ". " +
-			"An upload without a Dockerfile gets the template's Dockerfile and .dockerignore, in place of any earlier ones. " +
-			"The push builds, scans and deploys it as any push does; follow it with builds.list and apps.get. It is refused while the site is still being set up. To change a few files, use sites.publish. " +
+			"An upload without a Dockerfile gets the template's build files (of " + strings.Join(templates.BuildFiles, ", ") + ", those it has), in place of any earlier ones. " +
+			"The push builds, scans and deploys it as any push does. The answer's build is the build of the upload's commit (state waiting when it has not started within seconds); " +
+			"follow it with apps.get, whose build shows its state and, when it failed, the end of its log (the site keeps the version before). " +
+			"The website template serves files: an npm project with a build script is built first, and an upload that looks like a server app rather than a website is refused, with what to do instead. " +
+			"It is refused while the site is still being set up. To change a few files, use sites.publish. " +
 			"app is the install's name (from apps.list or hatchyard.where) or its id. " + uploadFilesHelp +
 			" It needs gitea:write and builds:build as well.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
@@ -125,7 +130,12 @@ func (g *Gateway) uploadToSite(ctx context.Context, key Key, app string, set *up
 	if err != nil {
 		return UploadResult{}, err
 	}
-	return g.replaceSiteFiles(ctx, key.Name, a, set, by)
+	res, err := g.replaceSiteFiles(ctx, key.Name, a, set, by)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	res.Build = g.uploadBuild(ctx, key.Name, res.Repo, res.Commit, a.Name)
+	return res, nil
 }
 
 // replaceSiteFiles commits set as the site's files, in one commit, as by.
@@ -135,6 +145,9 @@ func (g *Gateway) replaceSiteFiles(ctx context.Context, keyName string, a App, s
 		return UploadResult{}, err
 	}
 	if err := checkUploadDeploy(set); err != nil {
+		return UploadResult{}, err
+	}
+	if err := refuseServerUpload(s.tmpl, set); err != nil {
 		return UploadResult{}, err
 	}
 	tg := s.target
@@ -279,6 +292,44 @@ func (t *treeFiles) has(p string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// giteaFiles is templates.RepoFiles over a repository in Gitea at a
+// commit: what tree has, and a file's content read with
+// gitea.repo_get_contents.
+type giteaFiles struct {
+	g    *Gateway
+	tree *treeFiles
+}
+
+func (f *giteaFiles) Has(p string) (bool, error) { return f.tree.has(p) }
+
+func (f *giteaFiles) Read(p string) ([]byte, error) {
+	t := f.tree
+	cur, err := t.g.runTool(t.ctx, t.key, "gitea.repo_get_contents", map[string]any{"owner": t.org, "repo": t.repo, "filepath": p, "ref": t.ref})
+	if err != nil {
+		return nil, err
+	}
+	content, _ := cur["content"].(string)
+	return base64.StdEncoding.DecodeString(strings.ReplaceAll(content, "\n", ""))
+}
+
+// uploadFiles is an upload's files by path, for the shape check.
+func uploadFiles(set *upload.Set) templates.FileMap {
+	m := make(templates.FileMap, len(set.Files))
+	for _, f := range set.Files {
+		m[f.Path] = f.Data
+	}
+	return m
+}
+
+// refuseServerUpload refuses an upload that looks like a server app, for
+// a template that serves a website as files (source.static_site).
+func refuseServerUpload(t *templates.Template, set *upload.Set) error {
+	if err := t.RefuseServerShape(uploadFiles(set)); err != nil {
+		return refuse(http.StatusBadRequest, "%s", err.Error())
+	}
+	return nil
 }
 
 // gitBlobID is Git's id of a file holding data.

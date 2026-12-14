@@ -323,7 +323,7 @@ func TestReplaceOpsAddsBuildFilesWhenNoneLeft(t *testing.T) {
 	for _, op := range ops {
 		got[str(op, "path")] = str(op, "operation")
 	}
-	want := map[string]string{"old.html": "delete", templates.DockerfileName: "create", ".dockerignore": "create"}
+	want := map[string]string{"old.html": "delete", templates.DockerfileName: "create", ".dockerignore": "create", templates.SiteBuildScript: "create"}
 	if mustJSON(t, got) != mustJSON(t, want) {
 		t.Fatalf("ops %v, want %v", got, want)
 	}

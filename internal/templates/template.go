@@ -180,6 +180,17 @@ type Source struct {
 	// source_ref): it is copied into Gitea and gets only the starter's
 	// build files and the deploy files it lacks. It needs Starter.
 	OwnRepo bool `yaml:"own_repo"`
+	// StaticSite says the repository is a website served as files: an
+	// upload or a copied repository that looks like a server app is
+	// refused (ServerShape), and the answer points to ServerTemplate.
+	StaticSite *StaticSite `yaml:"static_site"`
+}
+
+// StaticSite is source.static_site.
+type StaticSite struct {
+	// ServerTemplate is the template the refusal suggests instead: one
+	// that runs the team's server.
+	ServerTemplate string `yaml:"server_template"`
 }
 
 // Input is a value asked for at install. A secret input is never shown

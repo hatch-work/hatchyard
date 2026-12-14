@@ -5,7 +5,7 @@
 
 A website with its own Git repository, a build and security scan on every change, and blue/green releases to a public address with HTTPS.
 
-**Use this when** a site that needs a build step, such as React, Astro or Hugo, released blue/green.
+**Use this when** a site of HTML, CSS and JavaScript files, or an npm project with a build script such as Vite, React or Astro, released blue/green.
 
 - Kind: Template
 - Publisher: [Hatch Work](https://github.com/hatch-work)
@@ -1629,11 +1629,11 @@ Example call:
 
 #### `builds.wait`
 
-Wait up to timeout\_seconds (default 50, at most 300) for a build and return its result, digest, application and last 50 log lines, or state running, in which case call it again with the same id.
+Wait up to timeout\_seconds (default 50, at most 300) for a build and return its result, digest, application and last 50 log lines, or state running, in which case call it again with the same id. A Jenkins build (a negative id, from builds.list or apps.get) is waited for the same way.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
-| `id` | integer | required | The build's id |
+| `id` | integer | required | The build's id; negative for a Jenkins build |
 | `timeout_seconds` | integer | optional | Seconds to wait in this call, default 50, at most 300 |
 
 Example call:
@@ -1971,7 +1971,7 @@ Example call:
 
 #### `apps.get`
 
-One app's state, addresses, recipe, size and settings, and which credentials are bound (never their values).
+One app's state, addresses, recipe, size and settings, and which credentials are bound (never their values). For a site built from its own code (a template install), build is the newest build of its repository: state (queued, running, succeeded, failed, cancelled), commit, and for a failed one the end of its log in log\_tail; next says what to do. Check it after sites.upload or a push.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |

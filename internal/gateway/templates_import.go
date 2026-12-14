@@ -306,6 +306,22 @@ func (g *Gateway) addImportFiles(ctx context.Context, run *templateRun, sp *temp
 		}
 		return ok, err
 	}
+	// A copied repository is checked here, once it is in Gitea; an upload
+	// was checked before it was committed (checkUploadInstall).
+	if rs.Import != "" {
+		t, err := g.template(run.Plan.Template)
+		if err != nil {
+			return runResult{state: runFailed, ref: sp.Ref, detail: sentenceOf(err)}
+		}
+		err = t.RefuseServerShape(&giteaFiles{g: g, tree: tree})
+		var se *templates.ServerShapeError
+		if errors.As(err, &se) {
+			return runResult{state: runFailed, ref: sp.Ref, detail: se.Error() + " Remove this install with apps.remove first."}
+		}
+		if err != nil {
+			return retry
+		}
+	}
 	files, err := templates.ImportFiles(templatesfs.FS, run.Plan.Template, rs, has)
 	if readFailed {
 		return retry

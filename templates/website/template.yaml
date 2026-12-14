@@ -1,12 +1,12 @@
 template: 1
 name: website
 version: "1.0.0"          # the template's own version
-revision: 2
+revision: 3
 title: Website with a build
 summary: A website with its own Git repository, a build and security scan on every change, and blue/green releases to a public address with HTTPS.
 headline: Your own website, live on HTTPS
 category: website
-use_when: A site that needs a build step, such as React, Astro or Hugo, released blue/green.
+use_when: A site of HTML, CSS and JavaScript files, or an npm project with a build script such as Vite, React or Astro, released blue/green.
 tags: [website, build-step, blue-green]
 listing:
   icon: icon.svg
@@ -21,9 +21,11 @@ platform_notes:           # short notes on the template's map
   rollouts: releases blue/green
 
 source:
-  starter: starter        # a static page served by nginx; edit index.html
+  starter: starter        # a static page served by nginx; edit index.html (site-build.sh builds an npm project first)
   repo_name: site
   own_repo: true          # templates.install may copy the team's own public repository instead (source_repo)
+  static_site:            # served as files: code that looks like a server app is refused
+    server_template: web-app-postgres
 
 components:
   - name: web

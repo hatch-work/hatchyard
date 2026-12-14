@@ -6,13 +6,43 @@ What you get:
 
 - the code in your Gitea, repository `yard/site` (the starter: `index.html`,
   its tab icon `favicon.svg`, and a `Dockerfile` on a Chainguard nginx base
-  that scans clean). Every file you add, such as `style.css` or `images/`,
-  goes on the site; `.dockerignore` keeps the build and deploy files off it;
+  that scans clean, with `site-build.sh`, which it runs to make the site).
+  Every file you add, such as `style.css` or `images/`, goes on the site,
+  except the files that are not for the web (below);
 - a build and scan in Jenkins for every change;
 - blue/green releases with ArgoCD and Argo Rollouts: the new version starts
   next to the old one and takes over only when it answers;
 - `https://<install name>.<your domain>` with a certificate from Let's Encrypt
   (for `www` or a domain of your own, add it on the Domains page).
+
+## What is built and served
+
+- Plain HTML, CSS and JavaScript are served as they are.
+- A `package.json` with a `build` script makes the site an npm project
+  (Vite, React, Astro and the like): the build installs its packages
+  (`npm ci` with a `package-lock.json`, else `npm install`), runs
+  `npm run build` with Node 22, and serves only the first of `dist`, `build`,
+  `out` and `public` the build made. When it made none of them, the build
+  fails and says so; the site keeps the version before.
+- Never on the web: `package.json` and the lock files (`package-lock.json`,
+  `yarn.lock`, `pnpm-lock.yaml`), `node_modules`, `.env` and `.env.*`,
+  source maps (`*.map`), `Dockerfile`, `.dockerignore`, `site-build.sh`,
+  `README.md`, `deploy/`, `.hatchyard/`, `.git`, and server code
+  (`server.js`, `*.py`, `requirements.txt`, `*.go`, `go.mod` and the like).
+  `site-build.sh` takes them out even when a repository's own
+  `.dockerignore` lets them in.
+- This template runs no server. Code that looks like a server app is
+  refused when it is uploaded or copied in, because its code would be
+  served for anyone to download: no `index.html` (at the top, or in `dist`,
+  `build`, `out` or `public`), and a `package.json` with a `start` script
+  and no `build` script, a `server.js`, `app.js` or `main.js` next to a
+  `package.json` that needs express, fastify, koa or hapi, an `app.py`,
+  `main.py` or `requirements.txt`, or a `go.mod`. Install such an app with
+  the web-app-postgres template, which runs your server, or upload only
+  the built site. A repository with its own `Dockerfile` is built as that
+  file says.
+- Hugo and other site generators are not built here: build the site
+  yourself and upload the folder it made, or add your own `Dockerfile`.
 
 Hatchyard adds a `deploy/` folder to the repository at install (a Rollout
 and its Services). It is yours to edit afterwards.
@@ -38,8 +68,8 @@ files it needs and the repository lacks, and never overwrites one of yours:
 
 - with a `Dockerfile` of your own at the top of the repository, that is
   what is built, and no build files are added;
-- without one, the template's nginx `Dockerfile` and `.dockerignore` are
-  added, so the repository is served as a static site as it is;
+- without one, the template's nginx `Dockerfile`, `.dockerignore` and
+  `site-build.sh` are added, so the repository is built and served as above;
 - `deploy/` and `.hatchyard/pipeline.yaml`, when they are not there.
 
 The site is built and released from the branch `main`, as a new one is,
@@ -50,10 +80,10 @@ its own as well, the install stops and says what to do. Every push to
 scanned and released the same way; a push to another branch, such as the
 repository's old default branch, is not.
 
-The template's `Dockerfile` copies the site out of a first stage that
-removes `.git`, `.dockerignore`, `.hatchyard`, `Dockerfile` and `deploy`,
-so those are never on the web, even when your own `.dockerignore` lets
-them in.
+The template's `Dockerfile` copies the site out of a first stage in which
+`site-build.sh` builds it and takes out the files that are not for the web
+(above), so those are never on the web, even when your own `.dockerignore`
+lets them in.
 
 Known limit: there is no size limit on the repository yet. A large one
 takes long to copy; the copy stops after 15 minutes.
@@ -66,7 +96,7 @@ ask your AI to send them (`templates.install` with `files`). Hatchyard makes
 you ("Uploaded by ..."). The site's history starts there. Then, in one
 commit on top, it adds only what the upload lacks, as for a copied
 repository: your own `Dockerfile` wins; without one the template's nginx
-`Dockerfile` and `.dockerignore` are added, plus `deploy/` and
+`Dockerfile`, `.dockerignore` and `site-build.sh` are added, plus `deploy/` and
 `.hatchyard/pipeline.yaml`. It is built, scanned and released at the usual
 https address, like a new site. `files` cannot be combined with
 `source_repo`.
@@ -103,11 +133,17 @@ What to send: the site's files with their paths, such as `index.html` and
 A later upload replaces the site's files: one new commit on `main` in
 which files the upload does not hold are deleted. Hatchyard's own `deploy/`
 and `.hatchyard/` stay. When the upload has no `Dockerfile` of its own, the
-template's `Dockerfile` and `.dockerignore` are put back, in place of any
-earlier custom one. Uploads wait until the site has finished being set up.
-When the site has a file where the upload has a folder of the same name, or
-the other way round, delete the old one first. Your AI does this with
-`sites.upload`; to change a few files it uses `sites.publish`.
+template's `Dockerfile`, `.dockerignore` and `site-build.sh` are put back,
+in place of any earlier custom one. Uploads wait until the site has
+finished being set up. When the site has a file where the upload has a
+folder of the same name, or the other way round, delete the old one first.
+Your AI does this with `sites.upload`; to change a few files it uses
+`sites.publish`.
+
+Every upload and push is built again. A build that fails leaves the site
+on the version before. Your AI sees the build in `sites.upload`'s answer
+and in `apps.get` (`build`: its state and, when it failed, the end of its
+log), and tells you what to fix.
 
 Ask your AI: "Change the homepage headline to the name of my business and
 deploy it." It edits `index.html` in Gitea, waits for the build and scan,

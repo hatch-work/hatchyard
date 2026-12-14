@@ -32,8 +32,9 @@ const CopyingMarker = "hatchyard-copying"
 
 // BuildFiles are the starter's build files a repository the team brought
 // (copied or uploaded) gets when it has no Dockerfile of its own; with
-// one, it gets neither. DockerfileName is the one that decides.
-var BuildFiles = []string{DockerfileName, ".dockerignore"}
+// one, it gets none of them. DockerfileName is the one that decides. A
+// starter has those it needs (StarterBuildFiles skips the others).
+var BuildFiles = []string{DockerfileName, ".dockerignore", SiteBuildScript}
 
 // DockerfileName is the file that says how a repository is built.
 const DockerfileName = "Dockerfile"

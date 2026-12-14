@@ -647,6 +647,14 @@ func (p *parser) checkSource(t *Template) {
 	if s.OwnRepo && s.Starter == "" {
 		p.at(RuleSource, "source.own_repo needs starter: a repository the team brings gets the starter's build files", "source", "own_repo")
 	}
+	if ss := s.StaticSite; ss != nil {
+		switch {
+		case !s.OwnRepo:
+			p.at(RuleSource, "source.static_site goes with own_repo: it checks the code the team brings", "source", "static_site")
+		case !nameRe.MatchString(ss.ServerTemplate):
+			p.at(RuleSource, "source.static_site.server_template must name the template that runs a server instead", "source", "static_site", "server_template")
+		}
+	}
 	if s.RepoName != "" && !nameRe.MatchString(s.RepoName) {
 		p.at(RuleSource, "repo_name must be lower-case letters, digits and dashes", "source", "repo_name")
 	}

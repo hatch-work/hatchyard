@@ -88,7 +88,9 @@ func AppsBundle(g *Gateway) Bundle {
 					}
 					return json.Marshal(map[string]any{"apps": out, "recipes": g.RecipeNames()})
 				}},
-			{Name: "apps.get", Description: "One app's " + getWords + ", and which credentials are bound (never their values).", InputSchema: nameSchema,
+			{Name: "apps.get", Description: "One app's " + getWords + ", and which credentials are bound (never their values). " +
+				"For a site built from its own code (a template install), build is the newest build of its repository: state (queued, running, succeeded, failed, cancelled), commit, " +
+				"and for a failed one the end of its log in log_tail; next says what to do. Check it after sites.upload or a push.", InputSchema: nameSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Name string `json:"name"`
@@ -103,7 +105,10 @@ func AppsBundle(g *Gateway) Bundle {
 					if gone(a) {
 						return nil, fmt.Errorf("there is no app %s: it was removed with its data", a.Name)
 					}
-					return json.Marshal(g.viewOf(a))
+					v := g.viewOf(a)
+					c := ctxOf(ctx)
+					v.Build = g.appBuild(c, mcpKeyName(c), a)
+					return json.Marshal(v)
 				}},
 			{Name: "apps.incidents", Description: "The times an app's public address was not answering, newest first: when each started and ended (no ended_at: still open), why (cause: not_found, server_error, client_error, timeout, tls, dns, refused or no_deploy), a sentence saying what was seen, the last HTTP status and how many checks failed. Hatchyard checks each running app's address every minute; three failed checks in a row open an incident and two good ones end it. Ended incidents are kept 90 days.", InputSchema: incidentsSchema,
 				Handler: g.mcpIncidents},
@@ -436,6 +441,9 @@ type appView struct {
 	// Progress is a template install's run that an AI started
 	// (templates.install, apps.remove): its steps and how far it got.
 	Progress *templateProgress `json:"progress,omitempty"`
+	// Build is a template install's newest build, in apps.get only
+	// (appBuild): apps.list would read the builds once per app.
+	Build *model.AppBuild `json:"build,omitempty"`
 }
 
 // gone reports whether a is removed with nothing of it kept: removed with

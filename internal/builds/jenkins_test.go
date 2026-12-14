@@ -48,6 +48,8 @@ func (f *fakeJenkinsJob) handler() http.Handler {
 			json.NewEncoder(w).Encode(map[string]any{"builds": runs})
 		case "/job/build/10/api/json":
 			json.NewEncoder(w).Encode(runs[2])
+		case "/job/build/11/api/json":
+			json.NewEncoder(w).Encode(runs[1])
 		case "/job/build/10/consoleText":
 			fmt.Fprint(w, "Started by upstream project \"audit\"\n\x1b[8mha:////4AAAAKh+LCAAAAA==\x1b[0m[Pipeline] sh\nbuild: pushed with "+jenkinsBasic+"\nbuild: deployed\n")
 		default:
@@ -121,6 +123,30 @@ func TestBuildToolsShowJenkinsBuilds(t *testing.T) {
 	}
 	if _, err := h.svc.toolGet(ctx, json.RawMessage(`{"id":1,"jenkins_build":10}`)); err == nil {
 		t.Fatal("id and jenkins_build together accepted")
+	}
+}
+
+// builds.wait takes a Jenkins build's id too: a finished one answers its
+// result and the end of its log without tokens, a running one asks to be
+// called again.
+func TestBuildWaitJenkins(t *testing.T) {
+	h, _ := jenkinsHarness(t)
+	ctx := context.Background()
+	out, err := h.svc.toolWait(ctx, json.RawMessage(`{"id":-10}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	if !strings.Contains(s, `"state":"finished"`) || !strings.Contains(s, `"result":"succeeded"`) || !strings.Contains(s, `"jenkins_build":10`) ||
+		!strings.Contains(s, "build: deployed") || strings.Contains(s, jenkinsBasic) || !strings.Contains(s, `"commit":"`+newer+`"`) {
+		t.Fatalf("finished: %s", s)
+	}
+	out, err = h.svc.toolWait(ctx, json.RawMessage(`{"id":-11,"timeout_seconds":1}`))
+	if err != nil || !strings.Contains(string(out), `"state":"running"`) || !strings.Contains(string(out), "call builds.wait again") {
+		t.Fatalf("running: %s %v", out, err)
+	}
+	if _, err := h.svc.toolWait(ctx, json.RawMessage(`{"id":-99}`)); err == nil || !strings.Contains(err.Error(), "no build 99") {
+		t.Fatalf("missing: %v", err)
 	}
 }
 

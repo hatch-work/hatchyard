@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -22,7 +23,10 @@ type fakeBuilds struct {
 	webhook bool
 	// result is what builds.wait ends with: succeeded, failed, or
 	// running (never ends).
-	result  string
+	result string
+	// listed is the state builds.list shows the head's build in;
+	// running when empty.
+	listed  string
 	started []map[string]any
 	waits   int
 }
@@ -54,7 +58,7 @@ func (b *fakeBuilds) bundle() Bundle {
 		tool("builds.list", func(a map[string]any) any {
 			var list []any
 			if b.webhook || len(b.started) > 0 {
-				list = append(list, map[string]any{"id": fakeBuildID, "repo": "yard/site", "commit": a["_head"], "state": "running", "trigger": "push"})
+				list = append(list, map[string]any{"id": fakeBuildID, "repo": "yard/site", "commit": a["_head"], "state": cmp.Or(b.listed, "running"), "trigger": "push"})
 			}
 			// A build of another commit is never taken for this one.
 			list = append(list, map[string]any{"id": 3, "repo": "yard/site", "commit": strings.Repeat("9", 40), "state": "running"})

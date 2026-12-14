@@ -961,6 +961,9 @@ type UploadResult struct {
 	Files   int             `json:"files"`
 	Skipped []UploadSkipped `json:"skipped"`
 	EnvKeys []string        `json:"env_keys,omitempty"`
+	// Build is the newest build of the repository after the upload, in
+	// sites.upload's answer: its commit tells whether it is the upload's.
+	Build *AppBuild `json:"build,omitempty"`
 }
 
 // TemplateInstallStart is POST /api/templates/install: what

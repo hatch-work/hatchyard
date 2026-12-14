@@ -52,8 +52,8 @@ func buildsBundle() gateway.Bundle {
 					`"component":{"type":"string","description":"One component of .hatchyard/pipeline.yaml; default all of them"},` +
 					`"dockerfile":{"type":"string","description":"The Dockerfile, a relative path in the repository (default .hatchyard/pipeline.yaml, or Dockerfile)"},` +
 					`"context":{"type":"string","description":"The build context, a relative directory (default .hatchyard/pipeline.yaml, or the root)"}},"required":["repo"]}`)},
-			{Name: "builds.wait", Description: "Wait up to timeout_seconds (default 50, at most 300) for a build and return its result, digest, application and last 50 log lines, or state running, in which case call it again with the same id.",
-				InputSchema: schema(`{"type":"object","properties":{"id":{"type":"integer","description":"The build's id"},"timeout_seconds":{"type":"integer","description":"Seconds to wait in this call, default 50, at most 300"}},"required":["id"]}`)},
+			{Name: "builds.wait", Description: "Wait up to timeout_seconds (default 50, at most 300) for a build and return its result, digest, application and last 50 log lines, or state running, in which case call it again with the same id. A Jenkins build (a negative id, from builds.list or apps.get) is waited for the same way.",
+				InputSchema: schema(`{"type":"object","properties":{"id":{"type":"integer","description":"The build's id; negative for a Jenkins build"},"timeout_seconds":{"type":"integer","description":"Seconds to wait in this call, default 50, at most 300"}},"required":["id"]}`)},
 			{Name: "builds.cancel", Description: "Cancel a build: a queued one at once, a running one within seconds (its Job is deleted). A build that has ended is left as it is.",
 				InputSchema: schema(id)},
 		},

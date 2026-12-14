@@ -1,8 +1,13 @@
-# Everything else in the repository is the site. These are not: they
-# build and deploy it, and stay off the web.
-.git
-.dockerignore
-.hatchyard
+# Kept out of the build. The same names as NOT_IN_BUILD_TOP (as they are)
+# and NOT_IN_BUILD_ANY (with **/) in site-build.sh, which also takes them
+# off the site when a repository's own .dockerignore lets them in.
 Dockerfile
+.dockerignore
 README.md
 deploy
+.hatchyard
+**/.git
+**/node_modules
+**/.env
+**/.env.*
+**/*.map

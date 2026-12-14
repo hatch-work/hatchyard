@@ -78,3 +78,33 @@ type Build struct {
 func (b Build) Final() bool {
 	return b.State == BuildSucceeded || b.State == BuildFailed || b.State == BuildCancelled
 }
+
+// An AppBuild's states besides a build's: unknown when the builds could
+// not be read; waiting when no build of the commit has started yet.
+const (
+	BuildUnknown = "unknown"
+	BuildWaiting = "waiting"
+)
+
+// AppBuildLogLines is how many of a failed build's last log lines an
+// AppBuild carries: enough for the error, short enough to read.
+const AppBuildLogLines = 30
+
+// AppBuild is the newest build of an app's repository, as apps.get and
+// sites.upload show it: the build queue's or Jenkins', whichever is
+// newer. An AI sees what became of its change there, without reading the
+// builds itself.
+type AppBuild struct {
+	// ID is the build's id for builds.wait, builds.get and builds.log:
+	// negative for a Jenkins build (minus its number).
+	ID     int64  `json:"id,omitempty"`
+	State  string `json:"state"` // a build state, BuildUnknown or BuildWaiting
+	Commit string `json:"commit,omitempty"`
+	// Message says how it ended, or why the builds could not be read.
+	Message string `json:"message,omitempty"`
+	// LogTail is a failed build's last AppBuildLogLines log lines, with
+	// tokens taken out.
+	LogTail string `json:"log_tail,omitempty"`
+	// Next says, in plain words, what to do next.
+	Next string `json:"next"`
+}

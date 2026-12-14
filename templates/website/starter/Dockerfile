@@ -1,10 +1,13 @@
-# The site's files, without the files that build and deploy it: they are
-# removed here as well as kept out by .dockerignore, so they stay off the
-# web even when a repository's own .dockerignore lets them in. This stage
-# is not part of the image that runs.
-FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab AS site
-COPY . /site/
-RUN rm -rf /site/.git /site/.dockerignore /site/.hatchyard /site/Dockerfile /site/deploy
+# The site's files. site-build.sh builds an npm project that has a build
+# script (npm ci or npm install, then npm run build) and keeps only the
+# folder the build made (dist, build, out or public); anything else is
+# served as it is. Either way it leaves out the files that build and
+# deploy the site, npm's files, .env files, source maps and server code,
+# so they stay off the web even when a repository's own .dockerignore
+# lets them in. This stage is not part of the image that runs.
+FROM node:22.24.0-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS site
+COPY . /src/
+RUN sh /src/site-build.sh /src /site
 
 # nginx from Chainguard: no shell, no package manager, runs as user 65532,
 # listens on 8080. Pinned by digest; see README.md for the scan result.

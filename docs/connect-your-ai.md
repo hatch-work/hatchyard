@@ -428,17 +428,61 @@ is (`encoding` `utf-8`, the default), anything else in base64.
 - `sites.upload` replaces the files of a website that runs: one commit on
   `main`, in which files the upload does not hold are deleted, except
   Hatchyard's `deploy/` and `.hatchyard/`. When the upload has no
-  `Dockerfile` (in any case), the template's `Dockerfile` and
-  `.dockerignore` are put back, in place of any earlier custom one. It needs
+  `Dockerfile` (in any case), the template's `Dockerfile`, `.dockerignore`
+  and `site-build.sh` are put back, in place of any earlier custom one. It needs
   the same grants as `sites.publish`, and like `sites.publish` it is refused
   while the site is still being set up. The push builds and deploys it;
-  follow it with `builds.list` and `apps.get`.
+  check the build as below.
 - `templates.install` with `files` (or with `source_repo`) needs only
   `templates:deploy`, like any other install.
 
 Both answer with `repo`, `commit`, `files` (how many were committed),
 `skipped` (each `{path, reason}`) and, for a `.env` file, `env_keys`: the
-names of its settings, never their values.
+names of its settings, never their values. `sites.upload` also answers
+`build`, the build of the upload's commit (below).
+
+What the website template does with the files:
+
+- A `package.json` with a `build` script makes it an npm project: the build
+  installs its packages (`npm ci` with a `package-lock.json`, else
+  `npm install`), runs `npm run build`, and serves only the first of `dist`,
+  `build`, `out` and `public` the build made. When it made none of them, the
+  build fails and says so.
+- Anything else is served as it is, without the files that are not for the
+  web: `package.json` and the lock files, `node_modules`, `.env` files,
+  source maps (`*.map`), the build and deploy files, and server code
+  (`server.js`, `*.py`, `*.go`, `go.mod` and the like).
+- An upload, or a repository given as `source_repo`, that looks like a
+  server app is refused, because its code would be served for anyone to
+  download: one without `index.html` (at the top, or in `dist`, `build`,
+  `out` or `public`) that has a `package.json` with a `start` script and no
+  `build` script, a `server.js`, `app.js` or `main.js` next to a
+  `package.json` that needs express, fastify, koa or hapi, an `app.py`,
+  `main.py` or `requirements.txt`, or a `go.mod`. The refusal names what it
+  found and points to the web-app-postgres template, which runs a server.
+  One with a `Dockerfile` of its own is built as that file says and never
+  refused.
+
+### Checking the build after an upload
+
+A push, an upload or a `sites.publish` builds the site again. A build that
+fails changes nothing: the site keeps running the version before. To find
+out what became of an upload:
+
+1. Read `build` in `sites.upload`'s answer. It is the build of the upload's
+   commit when it started within a few seconds, with `state` `queued`,
+   `running`, `succeeded`, `failed` or `cancelled`, or `waiting` when it has
+   not started yet. `next` says what to do.
+2. Call `apps.get` with the site's name until `build.commit` is the upload's
+   commit and `build.state` is `succeeded` or `failed`. A failed build has
+   the last 30 lines of its log in `build.log_tail`, with tokens taken out.
+   `apps.get` needs only `apps:read`.
+3. With `builds:build`, `builds.wait` with `build.id` waits for it instead
+   (a negative id is a Jenkins build: Jenkins builds the pushes on most
+   servers). With `builds:read`, `builds.log` with the same id gives the
+   whole log.
+4. Once it succeeded, `apps.get` shows the site running; fix the files and
+   upload again when it failed.
 
 - At most 2000 files, 5 MB a file and 25 MB in all. One call must fit in one
   MCP message of 1 MB: under about 700 KB of files as sent (base64 counts as
@@ -506,7 +550,8 @@ when the gateway restarts.
 Changes to one site's files are saved one at a time. If Gitea's answer to
 an upload's commit is lost and the site's branch does not show it, the
 upload is refused with "Gitea did not confirm the upload": look at the
-site's latest commit (`builds.list` or `apps.get`) before uploading again.
+site's latest commit (`apps.get`'s `build.commit`, or `builds.list`) before
+uploading again.
 
 ## If the AI should lose access
 

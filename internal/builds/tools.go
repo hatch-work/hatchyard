@@ -53,8 +53,8 @@ func (s *Service) Bundle() gateway.Bundle {
 					`"dockerfile":{"type":"string","description":"The Dockerfile, a relative path in the repository (default .hatchyard/pipeline.yaml, or Dockerfile)"},` +
 					`"context":{"type":"string","description":"The build context, a relative directory (default .hatchyard/pipeline.yaml, or the root)"}},"required":["repo"]}`),
 				Handler: s.toolStart},
-			{Name: "builds.wait", Description: "Wait up to timeout_seconds (default 50, at most 300) for a build and return its result, digest, application and last 50 log lines, or state running, in which case call it again with the same id.",
-				InputSchema: schema(`{"type":"object","properties":{"id":{"type":"integer","description":"The build's id"},"timeout_seconds":{"type":"integer","description":"Seconds to wait in this call, default 50, at most 300"}},"required":["id"]}`),
+			{Name: "builds.wait", Description: "Wait up to timeout_seconds (default 50, at most 300) for a build and return its result, digest, application and last 50 log lines, or state running, in which case call it again with the same id. A Jenkins build (a negative id, from builds.list or apps.get) is waited for the same way.",
+				InputSchema: schema(`{"type":"object","properties":{"id":{"type":"integer","description":"The build's id; negative for a Jenkins build"},"timeout_seconds":{"type":"integer","description":"Seconds to wait in this call, default 50, at most 300"}},"required":["id"]}`),
 				Handler:     s.toolWait, MaxWait: maxWait + 30*time.Second},
 			{Name: "builds.cancel", Description: "Cancel a build: a queued one at once, a running one within seconds (its Job is deleted). A build that has ended is left as it is.",
 				InputSchema: schema(idSchema), Handler: s.toolCancel},
@@ -292,15 +292,21 @@ func (s *Service) toolWait(h gateway.HandlerContext, args json.RawMessage) (json
 		TimeoutSeconds int   `json:"timeout_seconds"`
 	}
 	json.Unmarshal(args, &in)
-	b, err := s.getBuild(args)
-	if err != nil {
-		return nil, err
-	}
 	limit := defaultWait
 	if in.TimeoutSeconds > 0 {
 		limit = min(time.Duration(in.TimeoutSeconds)*time.Second, maxWait)
 	}
 	deadline := time.Now().Add(limit)
+	if n, err := s.jenkinsRead(args); err != nil || n > 0 {
+		if err != nil {
+			return nil, err
+		}
+		return s.waitJenkins(ctx, n, deadline)
+	}
+	b, err := s.getBuild(args)
+	if err != nil {
+		return nil, err
+	}
 	for !b.Final() {
 		if time.Now().After(deadline) {
 			return json.Marshal(map[string]any{"state": b.State, "id": b.ID, "phase": b.Phase, "message": b.Message,
@@ -333,6 +339,37 @@ func (s *Service) toolWait(h gateway.HandlerContext, args json.RawMessage) (json
 		}
 	}
 	return json.Marshal(out)
+}
+
+// waitJenkins is builds.wait for Jenkins build n: its run read again
+// every poll until it ends or deadline passes, then its result and the
+// end of its log, as for a build of the queue.
+func (s *Service) waitJenkins(ctx context.Context, n int, deadline time.Time) (json.RawMessage, error) {
+	for {
+		b, err := s.jenkinsBuild(ctx, n)
+		if err != nil {
+			return nil, err
+		}
+		if b.State != model.BuildRunning {
+			out := map[string]any{"state": "finished", "id": b.ID, "jenkins_build": n, "result": b.State, "repo": b.Repo,
+				"commit": b.Commit, "component": b.Component}
+			if b.DurationMS > 0 {
+				out["duration_ms"] = b.DurationMS
+			}
+			if log, err := s.jenkinsLog(ctx, n); err == nil {
+				out["log_tail"] = lastLines(log)
+			}
+			return json.Marshal(out)
+		}
+		if time.Now().After(deadline) {
+			return json.Marshal(map[string]any{"state": b.State, "id": b.ID, "jenkins_build": n, "hint": "call builds.wait again with the same id"})
+		}
+		select {
+		case <-ctx.Done():
+			return nil, context.DeadlineExceeded
+		case <-time.After(min(s.cfg.Poll, time.Until(deadline)+time.Millisecond)):
+		}
+	}
 }
 
 func (s *Service) toolCancel(h gateway.HandlerContext, args json.RawMessage) (json.RawMessage, error) {

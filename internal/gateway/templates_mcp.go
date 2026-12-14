@@ -284,9 +284,6 @@ func (g *Gateway) startTemplateInstall(ctx context.Context, ask installAsk) (ins
 	return started(a.ID, msg, uploaded)
 }
 
-// checkUploadInstall refuses uploaded files for a template that does not
-// take the team's own code, or together with source_repo, or with deploy
-// files ArgoCD would refuse.
 // checkUploadAsk refuses an install with uploaded files before the upload
 // takes one of the server's upload slots (uploadGate) or is read: a
 // template that takes no files, a name an app may not have, and a name
@@ -311,6 +308,10 @@ func (g *Gateway) checkUploadAsk(ctx context.Context, template, name string) err
 	return nil
 }
 
+// checkUploadInstall refuses uploaded files for a template that does not
+// take the team's own code, or together with source_repo, or with deploy
+// files ArgoCD would refuse, or that look like a server app for a template
+// that serves a website as files (source.static_site).
 func checkUploadInstall(t *templates.Template, srcRepo string, set *upload.Set) error {
 	if !t.TakesOwnRepo() {
 		return refuse(http.StatusBadRequest, "%s cannot take uploaded files: files are for templates such as website", t.Name)
@@ -318,7 +319,10 @@ func checkUploadInstall(t *templates.Template, srcRepo string, set *upload.Set) 
 	if srcRepo != "" {
 		return refuse(http.StatusBadRequest, "files and %s cannot be used together: give the files, or the repository's address", templates.SourceRepoInput)
 	}
-	return checkUploadDeploy(set)
+	if err := checkUploadDeploy(set); err != nil {
+		return err
+	}
+	return refuseServerUpload(t, set)
 }
 
 // templateAnswer is the install's view with a message, and the commit its

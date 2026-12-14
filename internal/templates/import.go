@@ -111,7 +111,7 @@ func StarterBuildFiles(fsys fs.FS, template, starter string) ([]StarterFile, err
 // ImportFiles are the files a repository the team brought (copied, or
 // uploaded) gets in its one commit: the files Hatchyard writes (rs.Files:
 // deploy/ and the pipeline) and, when the repository has no Dockerfile of
-// its own, the starter's Dockerfile and .dockerignore. A path the
+// its own, the starter's build files (BuildFiles). A path the
 // repository has already (has reports it) is left out, so nothing of the
 // team's is overwritten. In path order; empty when the repository has
 // every file.

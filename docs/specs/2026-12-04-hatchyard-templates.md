@@ -53,8 +53,12 @@ source:                          # exactly one of starter / git
   repo_name: site                # default: the install's name
   own_repo: true                 # optional, needs starter: templates.install may copy the team's own
                                  # public repository instead (source_repo, source_ref); it gets only
-                                 # the starter's Dockerfile and .dockerignore (when it has no
-                                 # Dockerfile) and the deploy files it lacks
+                                 # the starter's build files (Dockerfile, .dockerignore, site-build.sh,
+                                 # those the starter has; only when it has no Dockerfile) and the
+                                 # deploy files it lacks
+  static_site:                   # optional, needs own_repo: the code is a website served as files.
+    server_template: web-app-postgres  # An upload or source_repo that looks like a server app
+                                 # (templates.ServerShape) is refused, naming this template instead
 
 inputs:                          # asked at install
   site_title: { default: "Guest book", describe: "The title on the page." }
