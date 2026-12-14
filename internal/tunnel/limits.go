@@ -1,0 +1,85 @@
+package tunnel
+
+import "time"
+
+// Every timing and size of the tunnel's two sides is here, in one place.
+const (
+	// UDPPort is the tunnel's UDP port. 51820 and 51821 are flannel's.
+	UDPPort = 51830
+
+	// WebSocketPath is where the fallback listens, behind the server's
+	// HTTPS entrypoint: wss://connect.<workspace domain>/tunnel.
+	WebSocketPath = "/tunnel"
+
+	// DefaultFallbackListen is where `hatchyard tunnel` serves the fallback
+	// by default: plain HTTP, meant to sit behind the HTTPS entrypoint.
+	DefaultFallbackListen = ":8080"
+
+	// MTU of the tunnel's interfaces on both sides.
+	MTU = 1420
+
+	// MaxDatagram is the largest UDP datagram read.
+	MaxDatagram = 65535
+
+	// MaxWebSocketMessage is the largest fallback message: one encrypted
+	// packet is at most MTU plus 32 bytes of header and tag, and the
+	// handshake messages are smaller.
+	MaxWebSocketMessage = MTU + 64
+
+	// WebSocketQueue is how many datagrams wait for a device before new ones
+	// are dropped, as a full UDP socket would.
+	WebSocketQueue = 1024
+
+	// MaxWebSocketConns caps fallback connections on one server, and
+	// MaxWebSocketConnsPerSource the share one source address may hold.
+	MaxWebSocketConns          = 4096
+	MaxWebSocketConnsPerSource = 32
+
+	// FallbackHandshakeDeadline: a fallback connection the server has not
+	// answered (that is, with no valid handshake) within this is closed.
+	FallbackHandshakeDeadline = 10 * time.Second
+
+	// WebSocketIdle closes a fallback connection when the server has sent
+	// nothing on it for this long. The server sends only to a connection
+	// that carried authenticated traffic, so only that keeps it open.
+	WebSocketIdle = 3 * time.Minute
+
+	// WriteTimeout bounds one write of a datagram to a WebSocket.
+	WriteTimeout = 10 * time.Second
+
+	// HTTPSPort and HTTPPort are the two ports the server's address answers.
+	HTTPSPort = 443
+	HTTPPort  = 80
+
+	// ConnectedWindow: a device whose last handshake is younger than this
+	// counts as connected. Devices re-handshake every two minutes while
+	// they keep the tunnel alive.
+	ConnectedWindow = 3 * time.Minute
+
+	// KeepaliveSeconds is how often a connector sends a keepalive, so its
+	// NAT mapping and the fallback connection stay open.
+	KeepaliveSeconds = 25
+
+	// UpstreamDialTimeout bounds the dial to the upstream for each stream.
+	UpstreamDialTimeout = 10 * time.Second
+
+	// MaxStreams caps the TCP streams open through one server, and
+	// MaxStreamsPerDevice the share one device may hold, so one device
+	// can't starve the others on a shared server.
+	MaxStreams          = 8192
+	MaxStreamsPerDevice = 256
+
+	// StreamIdle ends a stream that carried nothing either way for this
+	// long.
+	StreamIdle = 10 * time.Minute
+
+	// AcceptBackoff is the pause after a failed accept, and ReceiveBackoff
+	// after a failed UDP read other than a close.
+	AcceptBackoff  = 100 * time.Millisecond
+	ReceiveBackoff = 10 * time.Millisecond
+
+	// ReadHeaderTimeout and HTTPIdleTimeout are for the plain HTTP
+	// listeners: the :80 redirect and the fallback's listener.
+	ReadHeaderTimeout = 10 * time.Second
+	HTTPIdleTimeout   = time.Minute
+)

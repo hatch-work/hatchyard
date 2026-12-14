@@ -96,13 +96,14 @@ func TestParsePeersReadsTransportAndHandshake(t *testing.T) {
 	a, _ := GenerateKey()
 	b, _ := GenerateKey()
 	raw := "private_key=00\nlisten_port=1\n" +
-		"public_key=" + a.Public().Hex() + "\nendpoint=192.0.2.4:5000\nlast_handshake_time_sec=1800000000\nlast_handshake_time_nsec=5\nallowed_ip=100.96.1.2/32\n" +
+		"public_key=" + a.Public().Hex() + "\nendpoint=192.0.2.4:5000\nlast_handshake_time_sec=1800000000\nlast_handshake_time_nsec=5\ntx_bytes=7\nrx_bytes=9\nallowed_ip=100.96.1.2/32\n" +
 		"public_key=" + b.Public().Hex() + "\nendpoint=websocket/7\nlast_handshake_time_sec=0\nlast_handshake_time_nsec=0\nallowed_ip=100.96.1.3/32\n"
 	got := ParsePeers(raw)
 	if len(got) != 2 {
 		t.Fatalf("got %v", got)
 	}
-	if got[0].Transport != TransportUDP || got[0].LastHandshake != time.Unix(1800000000, 5) || got[0].Addr.String() != "100.96.1.2" {
+	if got[0].Transport != TransportUDP || got[0].LastHandshake != time.Unix(1800000000, 5) || got[0].Addr.String() != "100.96.1.2" ||
+		got[0].TxBytes != 7 || got[0].RxBytes != 9 {
 		t.Fatalf("first %+v", got[0])
 	}
 	if got[1].Transport != TransportWebSocket || !got[1].LastHandshake.IsZero() {

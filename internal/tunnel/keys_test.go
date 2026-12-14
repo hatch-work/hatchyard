@@ -1,7 +1,10 @@
 package tunnel
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,8 +55,20 @@ func TestPrivateKeyNeverPrints(t *testing.T) {
 		t.Fatal(err)
 	}
 	enc := k.encode()
-	for _, s := range []string{fmt.Sprint(k), fmt.Sprintf("%v %+v %s %#v", k, k, k, k)} {
-		if strings.Contains(s, enc) || strings.Contains(s, k.hex()) {
+	var jsonLog, textLog bytes.Buffer
+	slog.New(slog.NewJSONHandler(&jsonLog, nil)).Info("x", "key", k, "cfg", struct{ K PrivateKey }{k})
+	slog.New(slog.NewTextHandler(&textLog, nil)).Info("x", "key", k)
+	js, err := json.Marshal(struct {
+		K PrivateKey
+		M map[string]PrivateKey
+	}{k, map[string]PrivateKey{"a": k}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt, _ := k.MarshalText()
+	for _, s := range []string{fmt.Sprint(k), fmt.Sprintf("%v %+v %s %#v %x %q", k, k, k, k, k, k),
+		jsonLog.String(), textLog.String(), string(js), string(txt)} {
+		if strings.Contains(s, enc) || strings.Contains(s, k.hex()) || !strings.Contains(s, hiddenKey) {
 			t.Fatalf("private key leaked into %q", s)
 		}
 	}

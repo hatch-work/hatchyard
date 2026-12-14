@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"crypto/hmac"
 	"errors"
 	"fmt"
 	"net"
@@ -13,32 +14,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/crypto/blake2s"
 	"golang.zx2c4.com/wireguard/conn"
-)
-
-const (
-	// UDPPort is the tunnel's UDP port. 51820 and 51821 are flannel's.
-	UDPPort = 51830
-
-	// WebSocketPath is where the fallback listens, behind the server's
-	// HTTPS entrypoint: wss://connect.<workspace domain>/tunnel.
-	WebSocketPath = "/tunnel"
-
-	// MaxDatagram is the largest datagram either transport carries. Each
-	// binary WebSocket message is exactly one datagram.
-	MaxDatagram = 65535
-
-	// MaxWebSocketConns caps fallback connections, so a flood of
-	// unauthenticated upgrades can't exhaust the server.
-	MaxWebSocketConns = 4096
-
-	// WebSocketIdle closes a fallback connection that carried nothing for
-	// this long. Connectors send a keepalive every KeepaliveSeconds.
-	WebSocketIdle = 3 * time.Minute
-
-	// wsQueue is how many fallback datagrams wait for the device before
-	// new ones are dropped, as a full UDP socket would.
-	wsQueue = 1024
 )
 
 // Transport names how a device last reached the server.
@@ -67,8 +44,15 @@ func (e udpEndpoint) SrcIP() netip.Addr   { return netip.Addr{} }
 type wsEndpoint struct {
 	id     uint64
 	remote netip.AddrPort
+	source netip.Addr // the client's address, for the per-source cap
 	c      *websocket.Conn
 	wmu    sync.Mutex
+
+	// The device sends to an endpoint only after it authenticated a packet
+	// from it, so a send marks the connection as genuine.
+	authed   atomic.Bool
+	lastAuth atomic.Int64 // unix nanoseconds of the device's last send
+	poke     chan struct{}
 }
 
 func (e *wsEndpoint) ClearSrc()           {}
@@ -81,8 +65,18 @@ func (e *wsEndpoint) SrcIP() netip.Addr   { return netip.Addr{} }
 func (e *wsEndpoint) write(b []byte) error {
 	e.wmu.Lock()
 	defer e.wmu.Unlock()
-	_ = e.c.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	return e.c.WriteMessage(websocket.BinaryMessage, b)
+	_ = e.c.SetWriteDeadline(time.Now().Add(WriteTimeout))
+	if err := e.c.WriteMessage(websocket.BinaryMessage, b); err != nil {
+		return err
+	}
+	e.lastAuth.Store(time.Now().UnixNano())
+	if !e.authed.Swap(true) {
+		select {
+		case e.poke <- struct{}{}:
+		default:
+		}
+	}
+	return nil
 }
 
 type wsPacket struct {
@@ -90,29 +84,67 @@ type wsPacket struct {
 	ep *wsEndpoint
 }
 
+// mac1Checker checks the MAC1 of handshake initiations sent to this
+// server. MAC1 is keyed with the server's public key, so a message that
+// passes was at least made by someone who knows that key.
+type mac1Checker struct{ key [blake2s.Size]byte }
+
+func newMac1Checker(serverPub PublicKey) mac1Checker {
+	return mac1Checker{key: blake2s.Sum256(append([]byte("mac1----"), serverPub[:]...))}
+}
+
+// initiationSize is the size of a handshake initiation message.
+const initiationSize = 148
+
+func (m mac1Checker) validInitiation(msg []byte) bool {
+	if len(msg) != initiationSize || msg[0] != 1 || msg[1] != 0 || msg[2] != 0 || msg[3] != 0 {
+		return false
+	}
+	smac2 := len(msg) - blake2s.Size128
+	smac1 := smac2 - blake2s.Size128
+	h, err := blake2s.New128(m.key[:])
+	if err != nil {
+		return false
+	}
+	h.Write(msg[:smac1])
+	return hmac.Equal(h.Sum(nil), msg[smac1:smac2])
+}
+
 // serverBind is the one conn.Bind of the server's device: a UDP socket and
 // every fallback WebSocket, side by side. The device sees one stream of
 // datagrams and answers each on the transport it came from.
 type serverBind struct {
 	udpAddr string
+	mac1    mac1Checker
+	trusted []netip.Prefix // proxies whose X-Forwarded-For is believed
 
-	mu     sync.Mutex
-	udp    *net.UDPConn
-	closed chan struct{} // closed when the current Open ends
-	down   bool          // shut for good: no new fallback connections
+	mu       sync.Mutex
+	udp      *net.UDPConn
+	closed   chan struct{} // closed when the current Open ends
+	down     bool          // shut for good: no new fallback connections
+	wsConns  map[*wsEndpoint]struct{}
+	bySource map[netip.Addr]int
 
-	wsIn    chan wsPacket
-	wsConns map[*wsEndpoint]struct{}
-	nextID  atomic.Uint64
+	wsIn   chan wsPacket
+	nextID atomic.Uint64
+
+	// Copies of the constants, so tests can shorten them.
+	handshakeDeadline time.Duration
+	idle              time.Duration
 
 	upgrader websocket.Upgrader
 }
 
-func newServerBind(udpAddr string) *serverBind {
+func newServerBind(udpAddr string, serverPub PublicKey, trusted []netip.Prefix) *serverBind {
 	b := &serverBind{
-		udpAddr: udpAddr,
-		wsIn:    make(chan wsPacket, wsQueue),
-		wsConns: map[*wsEndpoint]struct{}{},
+		udpAddr:           udpAddr,
+		mac1:              newMac1Checker(serverPub),
+		trusted:           trusted,
+		wsIn:              make(chan wsPacket, WebSocketQueue),
+		wsConns:           map[*wsEndpoint]struct{}{},
+		bySource:          map[netip.Addr]int{},
+		handshakeDeadline: FallbackHandshakeDeadline,
+		idle:              WebSocketIdle,
 	}
 	b.upgrader = websocket.Upgrader{
 		ReadBufferSize:  4096,
@@ -159,7 +191,8 @@ func (b *serverBind) receiveUDP(udp *net.UDPConn) conn.ReceiveFunc {
 					return 0, net.ErrClosed
 				}
 				// A stray ICMP error (Windows reports them as a read
-				// error) must not stop the receive loop.
+				// error) must not stop the receive loop, nor spin it.
+				time.Sleep(ReceiveBackoff)
 				continue
 			}
 			sizes[0] = n
@@ -254,50 +287,78 @@ func (b *serverBind) ParseEndpoint(s string) (conn.Endpoint, error) {
 	return udpEndpoint{ap: netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())}, nil
 }
 
+// clientSource is the address a fallback request comes from: the peer of
+// the connection, or, when that peer is a trusted proxy, the last address
+// it added to X-Forwarded-For.
+func (b *serverBind) clientSource(r *http.Request) netip.Addr {
+	ap, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return netip.Addr{}
+	}
+	remote := ap.Addr().Unmap()
+	for _, p := range b.trusted {
+		if !p.Contains(remote) {
+			continue
+		}
+		xff := r.Header.Values("X-Forwarded-For")
+		if len(xff) == 0 {
+			break
+		}
+		parts := strings.Split(xff[len(xff)-1], ",")
+		if a, err := netip.ParseAddr(strings.TrimSpace(parts[len(parts)-1])); err == nil {
+			return a.Unmap()
+		}
+		break
+	}
+	return remote
+}
+
 // ServeHTTP upgrades a fallback connection and feeds its datagrams to the
-// device until it closes.
+// device until it closes. Before the device has answered on it, only
+// handshake initiations with a valid MAC1 pass; a connection the device
+// hasn't answered within the handshake deadline, or hasn't sent to for
+// the idle time, is closed.
 func (b *serverBind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !websocket.IsWebSocketUpgrade(r) {
 		http.Error(w, "This address is for Hatchyard connectors only.", http.StatusBadRequest)
 		return
 	}
-	b.mu.Lock()
-	full := len(b.wsConns) >= MaxWebSocketConns
-	down := b.down
-	b.mu.Unlock()
-	if down {
-		http.Error(w, "The private network is shutting down. Try again in a moment.", http.StatusServiceUnavailable)
-		return
-	}
-	if full {
-		http.Error(w, "Too many connections right now. Try again in a moment.", http.StatusServiceUnavailable)
+	source := b.clientSource(r)
+	if status, msg := b.admit(source); status != 0 {
+		http.Error(w, msg, status)
 		return
 	}
 	c, err := b.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return // the upgrader already answered
 	}
-	c.SetReadLimit(MaxDatagram)
+	c.SetReadLimit(MaxWebSocketMessage)
 	remote, _ := netip.ParseAddrPort(r.RemoteAddr)
-	ep := &wsEndpoint{id: b.nextID.Add(1), remote: remote, c: c}
+	ep := &wsEndpoint{id: b.nextID.Add(1), remote: remote, source: source, c: c, poke: make(chan struct{}, 1)}
 
 	b.mu.Lock()
-	if b.down || len(b.wsConns) >= MaxWebSocketConns {
+	if status, _ := b.admitLocked(source); status != 0 {
 		b.mu.Unlock()
 		c.Close()
 		return
 	}
 	b.wsConns[ep] = struct{}{}
+	b.bySource[source]++
 	b.mu.Unlock()
+	done := make(chan struct{})
 	defer func() {
+		close(done)
 		b.mu.Lock()
 		delete(b.wsConns, ep)
+		if b.bySource[source]--; b.bySource[source] <= 0 {
+			delete(b.bySource, source)
+		}
 		b.mu.Unlock()
 		c.Close()
 	}()
+	go b.watch(ep, done)
 
 	for {
-		_ = c.SetReadDeadline(time.Now().Add(WebSocketIdle))
 		kind, data, err := c.ReadMessage()
 		if err != nil {
 			return
@@ -305,9 +366,61 @@ func (b *serverBind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if kind != websocket.BinaryMessage || len(data) == 0 {
 			continue
 		}
+		if !ep.authed.Load() && !b.mac1.validInitiation(data) {
+			continue // nothing but a genuine handshake reaches the device first
+		}
 		select {
 		case b.wsIn <- wsPacket{b: data, ep: ep}:
 		default: // the device is behind: drop, as UDP would
+		}
+	}
+}
+
+// admit checks the caps before an upgrade.
+func (b *serverBind) admit(source netip.Addr) (int, string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.admitLocked(source)
+}
+
+func (b *serverBind) admitLocked(source netip.Addr) (int, string) {
+	switch {
+	case b.down:
+		return http.StatusServiceUnavailable, "The private network is restarting. Try again in a moment."
+	case !source.IsValid():
+		return http.StatusBadRequest, "The client address could not be read."
+	case b.bySource[source] >= MaxWebSocketConnsPerSource:
+		return http.StatusTooManyRequests, "Too many connections from this address. Close some and try again."
+	case len(b.wsConns) >= MaxWebSocketConns:
+		return http.StatusServiceUnavailable, "Too many connections right now. Try again in a moment."
+	}
+	return 0, ""
+}
+
+// watch closes ep when its deadline passes: the handshake deadline until
+// the device first answers on it, then the idle time after each answer.
+func (b *serverBind) watch(ep *wsEndpoint, done <-chan struct{}) {
+	opened := time.Now()
+	for {
+		var deadline time.Time
+		if ep.authed.Load() {
+			deadline = time.Unix(0, ep.lastAuth.Load()).Add(b.idle)
+		} else {
+			deadline = opened.Add(b.handshakeDeadline)
+		}
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			ep.c.Close()
+			return
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-done:
+			t.Stop()
+			return
+		case <-ep.poke:
+			t.Stop()
+		case <-t.C:
 		}
 	}
 }

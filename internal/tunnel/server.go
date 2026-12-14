@@ -3,10 +3,14 @@
 // blocked, over a WebSocket fallback. It has no kernel interface and needs
 // no privileges.
 //
-// Deny by default: the device forwards nothing. The only things a connected
-// device can reach are two listeners on the server's own address: :443,
-// piped to one upstream (Traefik's tunnel entrypoint) behind a PROXY v2
-// header naming the device's address, and :80, which redirects to https.
+// Deny by default: the device forwards nothing, to other devices or
+// anywhere else. The only services a connected device can use are two
+// listeners on the server's own address: :443, piped to one upstream
+// (Traefik's tunnel entrypoint) behind a PROXY v2 header naming the
+// device's address, and :80, which redirects to https. netstack's own
+// protocol handling still answers on that address: ICMP echo, a TCP reset
+// on other ports and an ICMP unreachable for UDP. None of it reaches
+// anything else.
 package tunnel
 
 import (
@@ -29,30 +33,6 @@ import (
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
-const (
-	// MTU of the tunnel's interfaces on both sides.
-	MTU = 1420
-
-	// HTTPSPort and HTTPPort are the two ports the server's address answers.
-	HTTPSPort = 443
-	HTTPPort  = 80
-
-	// ConnectedWindow: a device whose last handshake is younger than this
-	// counts as connected. Devices re-handshake every two minutes while
-	// they keep the tunnel alive.
-	ConnectedWindow = 3 * time.Minute
-
-	// KeepaliveSeconds is how often a connector sends a keepalive, so its
-	// NAT mapping and the fallback connection stay open.
-	KeepaliveSeconds = 25
-
-	// UpstreamDialTimeout bounds the dial to the upstream for each stream.
-	UpstreamDialTimeout = 10 * time.Second
-
-	// MaxStreams caps the TCP streams open through the server at once.
-	MaxStreams = 8192
-)
-
 // Config is what the server side needs.
 type Config struct {
 	// PrivateKey is the server's key; see LoadKey.
@@ -61,8 +41,16 @@ type Config struct {
 	UDPAddr string
 	// Upstream receives every stream to ServerAddr:443, as host:port.
 	Upstream string
+	// TrustedProxies are the proxies in front of the fallback (Traefik)
+	// whose X-Forwarded-For names the real client, for the per-source cap.
+	TrustedProxies []netip.Prefix
 	// Logger gets errors in plain words. It never gets keys.
 	Logger *slog.Logger
+
+	// For tests: shorter limits. Zero means the constant.
+	streamIdle   time.Duration
+	perDevice    int
+	handshakeDue time.Duration
 }
 
 // Peer is a snapshot of one device.
@@ -71,6 +59,8 @@ type Peer struct {
 	Addr          netip.Addr
 	LastHandshake time.Time // zero when it never connected
 	Transport     Transport // how it was last seen; empty when never
+	RxBytes       uint64    // bytes received from it, since it was added
+	TxBytes       uint64    // bytes sent to it, since it was added
 }
 
 // Connected reports whether the device's last handshake is younger than
@@ -93,9 +83,40 @@ type Server struct {
 
 	https   net.Listener
 	http    *http.Server
-	streams atomic.Int64
 	wg      sync.WaitGroup
 	closing atomic.Bool
+
+	smu      sync.Mutex
+	streams  map[netip.Addr]map[*stream]struct{}
+	nstreams int
+	refused  atomic.Int64 // streams refused for an unknown source
+}
+
+// stream is one forwarded connection: the device's side and the upstream's.
+type stream struct {
+	mu     sync.Mutex
+	c, up  net.Conn
+	closed bool
+}
+
+func (st *stream) setUpstream(up net.Conn) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.closed {
+		return false
+	}
+	st.up = up
+	return true
+}
+
+func (st *stream) close() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.closed = true
+	st.c.Close()
+	if st.up != nil {
+		st.up.Close()
+	}
 }
 
 // New starts the device and its two listeners.
@@ -109,6 +130,12 @@ func New(cfg Config) (*Server, error) {
 	if cfg.UDPAddr == "" {
 		cfg.UDPAddr = ":" + strconv.Itoa(UDPPort)
 	}
+	if cfg.streamIdle == 0 {
+		cfg.streamIdle = StreamIdle
+	}
+	if cfg.perDevice == 0 {
+		cfg.perDevice = MaxStreamsPerDevice
+	}
 	log := cfg.Logger
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -118,12 +145,16 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("the tunnel's network could not start: %w", err)
 	}
 	s := &Server{
-		cfg:   cfg,
-		log:   log,
-		pub:   cfg.PrivateKey.Public(),
-		bind:  newServerBind(cfg.UDPAddr),
-		tnet:  tnet,
-		peers: map[PublicKey]netip.Addr{},
+		cfg:     cfg,
+		log:     log,
+		pub:     cfg.PrivateKey.Public(),
+		bind:    newServerBind(cfg.UDPAddr, cfg.PrivateKey.Public(), cfg.TrustedProxies),
+		tnet:    tnet,
+		peers:   map[PublicKey]netip.Addr{},
+		streams: map[netip.Addr]map[*stream]struct{}{},
+	}
+	if cfg.handshakeDue != 0 {
+		s.bind.handshakeDeadline = cfg.handshakeDue
 	}
 	s.dev = device.NewDevice(tdev, s.bind, deviceLogger(log))
 	if err := s.dev.IpcSet(cfg.PrivateKey.UAPI()); err != nil {
@@ -147,8 +178,8 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.http = &http.Server{
 		Handler:           http.HandlerFunc(redirectToHTTPS),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       time.Minute,
+		ReadHeaderTimeout: ReadHeaderTimeout,
+		IdleTimeout:       HTTPIdleTimeout,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelDebug),
 	}
 	s.wg.Add(2)
@@ -199,18 +230,68 @@ func (s *Server) SetPeer(pub PublicKey, addr netip.Addr) error {
 	return nil
 }
 
-// RemovePeer removes a device live. It can't reach anything afterwards.
+// RemovePeer removes a device live and ends its open streams. It can't
+// reach anything afterwards.
 func (s *Server) RemovePeer(pub PublicKey) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.peers[pub]; !ok {
+	addr, ok := s.peers[pub]
+	if !ok {
+		s.mu.Unlock()
 		return nil
 	}
 	if err := s.dev.IpcSet("public_key=" + pub.Hex() + "\nremove=true\n"); err != nil {
+		s.mu.Unlock()
 		return fmt.Errorf("the device could not be removed: %w", err)
 	}
 	delete(s.peers, pub)
+	s.mu.Unlock()
+	s.closeStreams(func(a netip.Addr) bool { return a == addr })
 	return nil
+}
+
+// closeStreams ends every stream whose device address matches.
+func (s *Server) closeStreams(match func(netip.Addr) bool) {
+	var victims []*stream
+	s.smu.Lock()
+	for a, set := range s.streams {
+		if match(a) {
+			for st := range set {
+				victims = append(victims, st)
+			}
+		}
+	}
+	s.smu.Unlock()
+	for _, st := range victims {
+		st.close()
+	}
+}
+
+// track registers a stream from addr within the caps, or says no.
+func (s *Server) track(addr netip.Addr, st *stream) bool {
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	if s.nstreams >= MaxStreams || len(s.streams[addr]) >= s.cfg.perDevice {
+		return false
+	}
+	if s.streams[addr] == nil {
+		s.streams[addr] = map[*stream]struct{}{}
+	}
+	s.streams[addr][st] = struct{}{}
+	s.nstreams++
+	return true
+}
+
+func (s *Server) untrack(addr netip.Addr, st *stream) {
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	if _, ok := s.streams[addr][st]; !ok {
+		return
+	}
+	delete(s.streams[addr], st)
+	if len(s.streams[addr]) == 0 {
+		delete(s.streams, addr)
+	}
+	s.nstreams--
 }
 
 // Peers is a snapshot of every device, sorted by address.
@@ -268,6 +349,10 @@ func ParsePeers(raw string) []Peer {
 			sec, _ = strconv.ParseInt(value, 10, 64)
 		case "last_handshake_time_nsec":
 			nsec, _ = strconv.ParseInt(value, 10, 64)
+		case "rx_bytes":
+			cur.RxBytes, _ = strconv.ParseUint(value, 10, 64)
+		case "tx_bytes":
+			cur.TxBytes, _ = strconv.ParseUint(value, 10, 64)
 		}
 	}
 	flush()
@@ -293,19 +378,11 @@ func (s *Server) acceptHTTPS() {
 				return
 			}
 			s.log.Warn("tunnel: accepting a stream failed", "err", err)
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(AcceptBackoff)
 			continue
 		}
-		if s.streams.Add(1) > MaxStreams {
-			s.streams.Add(-1)
-			c.Close()
-			continue
-		}
-		// Streams aren't waited for on Close: closing the device ends them.
-		go func() {
-			defer s.streams.Add(-1)
-			s.forward(c)
-		}()
+		// Close ends the streams through closeStreams; it doesn't wait.
+		go s.forward(c)
 	}
 }
 
@@ -316,9 +393,16 @@ func (s *Server) forward(c net.Conn) {
 	if !ok || !s.peerAddr(src.Addr()) {
 		// The device layer already drops packets from a source other than
 		// the device's own address; this is the second lock on that door.
+		s.refused.Add(1)
 		c.Close()
 		return
 	}
+	st := &stream{c: c}
+	if !s.track(src.Addr(), st) {
+		c.Close()
+		return
+	}
+	defer s.untrack(src.Addr(), st)
 	dst, _ := addrPort(c.LocalAddr())
 	header, err := proxyV2Header(src, dst)
 	if err != nil {
@@ -334,12 +418,15 @@ func (s *Server) forward(c net.Conn) {
 		c.Close()
 		return
 	}
-	if _, err := up.Write(header); err != nil {
-		up.Close()
-		c.Close()
+	if !st.setUpstream(up) {
+		up.Close() // removed or closed while dialing
 		return
 	}
-	Pipe(c, up)
+	if _, err := up.Write(header); err != nil {
+		st.close()
+		return
+	}
+	Pipe(c, up, s.cfg.streamIdle)
 }
 
 func addrPort(a net.Addr) (netip.AddrPort, bool) {
@@ -371,6 +458,7 @@ func (s *Server) Close() error {
 	s.https.Close()
 	s.http.Close()
 	s.bind.shutdown()
+	s.closeStreams(func(netip.Addr) bool { return true })
 	s.dev.Close()
 	s.wg.Wait()
 	return nil

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -46,13 +47,22 @@ func (k PrivateKey) Public() PublicKey {
 }
 
 // String hides the key.
-func (k PrivateKey) String() string { return "(private key)" }
+func (k PrivateKey) String() string { return hiddenKey }
 
 // GoString hides the key from %#v too.
-func (k PrivateKey) GoString() string { return "(private key)" }
+func (k PrivateKey) GoString() string { return hiddenKey }
 
 // Format hides the key from every other verb.
-func (k PrivateKey) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte("(private key)")) }
+func (k PrivateKey) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(hiddenKey)) }
+
+// LogValue hides the key from slog, whatever the handler.
+func (k PrivateKey) LogValue() slog.Value { return slog.StringValue(hiddenKey) }
+
+// MarshalText and MarshalJSON hide the key from encoders.
+func (k PrivateKey) MarshalText() ([]byte, error) { return []byte(hiddenKey), nil }
+func (k PrivateKey) MarshalJSON() ([]byte, error) { return []byte(`"` + hiddenKey + `"`), nil }
+
+const hiddenKey = "(private key)"
 
 func (k PrivateKey) encode() string { return base64.StdEncoding.EncodeToString(k[:]) }
 func (k PrivateKey) hex() string    { return hex.EncodeToString(k[:]) }
