@@ -1047,37 +1047,171 @@ func TestNetworkLeaverRevokeNeedsEvidence(t *testing.T) {
 	})
 }
 
+// netPeople sets the fake's person devices: n of the developer's and m
+// of the admin's.
+func netPeople(f *appTeam, n, m int) {
+	var ds []client.Device
+	for i := 0; i < n; i++ {
+		ds = append(ds, client.Device{ID: "dev" + strconv.Itoa(i), Name: "Dev", Kind: client.DevicePerson, Member: subjectOf(f.devID)})
+	}
+	for i := 0; i < m; i++ {
+		ds = append(ds, client.Device{ID: "boss" + strconv.Itoa(i), Name: "Boss", Kind: client.DevicePerson, Member: subjectOf(f.adminID)})
+	}
+	f.g.setNet(client.Network{Enabled: true, People: ds})
+}
+
 // One read revokes none when it would take more than half of a server's
 // person devices, or more than leaverRevokeMax, and says so for site
-// admins.
+// admins; exactly half, or exactly leaverRevokeMax, still revokes.
 func TestNetworkLeaverRevokeSafeguard(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		leaver, staff int
+		revokes       bool
 	}{
-		{"more than half", 2, 1},
-		{"more than 5", leaverRevokeMax + 1, 20},
+		{"exactly half", 1, 1, true},
+		{"more than half", 2, 1, false},
+		{"1 of 1", 1, 0, false},
+		{"exactly 5", leaverRevokeMax, 20, true},
+		{"6", leaverRevokeMax + 1, 20, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := netTeam(t)
 			turnOn(t, f)
-			var ds []client.Device
-			for i := 0; i < tc.leaver; i++ {
-				ds = append(ds, client.Device{ID: "dev" + strconv.Itoa(i), Name: "Dev", Kind: client.DevicePerson, Member: subjectOf(f.devID)})
-			}
-			for i := 0; i < tc.staff; i++ {
-				ds = append(ds, client.Device{ID: "boss" + strconv.Itoa(i), Name: "Boss", Kind: client.DevicePerson, Member: subjectOf(f.adminID)})
-			}
-			f.g.setNet(client.Network{Enabled: true, People: ds})
+			netPeople(f, tc.leaver, tc.staff)
 			leaverDevices(t, f)
 			readAsSweep(t, f)
-			if r := leaverRevokes(f); len(r) != 0 {
-				t.Errorf("revoked %v", r)
+			gone := !slices.ContainsFunc(f.g.netNow().People, func(d client.Device) bool { return d.Member == subjectOf(f.devID) })
+			if gone != tc.revokes {
+				t.Errorf("revoked %v, want %v (%v)", gone, tc.revokes, leaverRevokes(f))
 			}
-			if !strings.Contains(f.e.log.String(), "revoked none") {
-				t.Error("no warning for site admins")
+			if warned := strings.Contains(f.e.log.String(), "revoked none"); warned == tc.revokes {
+				t.Errorf("warning for site admins: %v", warned)
 			}
 		})
+	}
+}
+
+// After a trip, leaver revokes on that server wait 24 hours; and across
+// reads at most leaverRevokeMax devices go per server in 24 hours. The
+// member drop sweep's recorded removals are not held by either.
+func TestNetworkLeaverRevokeBudget(t *testing.T) {
+	t.Run("held after a trip", func(t *testing.T) {
+		f := netTeam(t)
+		turnOn(t, f)
+		netPeople(f, 2, 1)
+		leaverDevices(t, f)
+		readAsSweep(t, f)
+		netPeople(f, 1, 3) // would pass alone
+		readAsSweep(t, f)
+		if r := leaverRevokes(f); len(r) != 0 {
+			t.Fatalf("revoked while held: %v", r)
+		}
+		f.e.clock.Advance(leaverBudgetSpan)
+		readAsSweep(t, f)
+		if r := leaverRevokes(f); len(r) != 1 {
+			t.Errorf("after 24 hours: %v", r)
+		}
+	})
+	t.Run("5 a day", func(t *testing.T) {
+		f := netTeam(t)
+		turnOn(t, f)
+		team := teamOf(t, f.e, f.adminID)
+		netPeople(f, leaverRevokeMax, 20)
+		leaverDevices(t, f)
+		readAsSweep(t, f)
+		if r := leaverRevokes(f); len(r) != 1 {
+			t.Fatalf("the first 5: %v", r)
+		}
+		// Another leaver, one device: over the day's budget.
+		n := f.g.netNow()
+		n.People = append(n.People, client.Device{ID: "con1", Name: "Con", Kind: client.DevicePerson, Member: subjectOf(f.conID(t))})
+		f.g.setNet(n)
+		if _, err := f.e.store.RemoveMember(team, f.conID(t), f.e.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		readAsSweep(t, f)
+		if r := leaverRevokes(f); len(r) != 1 {
+			t.Fatalf("past the budget: %v", r)
+		}
+		if !strings.Contains(f.e.log.String(), "already in the last 24 hours") {
+			t.Error("no warning for site admins")
+		}
+		// The sweep's recorded removal is not held.
+		if _, vpnOK := f.e.srv.dropFromTeamApps(t.Context(), memberDrop{TeamID: team, AccountID: f.conID(t)}); !vpnOK {
+			t.Fatal("the sweep's revoke failed")
+		}
+		if slices.ContainsFunc(f.g.netNow().People, func(d client.Device) bool { return d.ID == "con1" }) {
+			t.Error("the sweep was held by the read's budget")
+		}
+	})
+	t.Run("refunds what was not revoked", func(t *testing.T) {
+		var b leaverBudget
+		now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+		if b.reserve("s", 5, 20, now) != budgetOK {
+			t.Fatal("5")
+		}
+		b.refund("s", 5)
+		if b.reserve("s", 5, 20, now) != budgetOK {
+			t.Error("not refunded")
+		}
+		if b.reserve("s", 1, 20, now) != budgetSpent || b.reserve("other", 1, 20, now) != budgetOK {
+			t.Error("the budget is not per server")
+		}
+	})
+}
+
+// Another team's row for the same server with another key still counts
+// its people as current: the link is the install id and address alone.
+func TestNetworkLeaverRevokeOtherKeySameServer(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	f.e.addAccount("other@example.test", "the other lead's long password", false)
+	other := f.e.browser("192.0.2.89")
+	other.mustSignIn("other@example.test", "the other lead's long password")
+	g2 := newFakeGateway(t, gwKeyB, strings.Repeat("e", 32))
+	other.mustAddInstall("Their own box", g2.URL(), gwKeyB)
+	acct, err := f.e.store.AccountByEmail("other@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := newRowID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := f.e.srv.sealer.Seal(id, []byte("another operator key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.e.store.db.Exec(`INSERT INTO installs (`+installInsertColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, teamOf(t, f.e, acct.ID), acct.ID, "Same box, other key", f.g.URL(), f.g.installID, sealed, ts(f.e.clock.Now()), ""); err != nil {
+		t.Fatal(err)
+	}
+	n := f.g.netNow()
+	n.People = append(n.People, client.Device{ID: "vpn-other", Name: "Other laptop", Kind: client.DevicePerson, Member: subjectOf(acct.ID)})
+	f.g.setNet(n)
+	readAsSweep(t, f)
+	if r := leaverRevokes(f); len(r) != 0 {
+		t.Errorf("revoked %v", r)
+	}
+}
+
+// A session holds at most netOncePerSession one-time values at once;
+// another session is not held by it.
+func TestNetworkCreateOncePerSession(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	for i := 0; i < netOncePerSession; i++ {
+		if code, _ := netPost(f.dev, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"Phone " + strconv.Itoa(i)}}); code != http.StatusCreated {
+			t.Fatalf("create %d: %d", i, code)
+		}
+	}
+	code, body := netPost(f.dev, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"One more"}})
+	if code != http.StatusTooManyRequests || !strings.Contains(body, netOnceFull) {
+		t.Errorf("past the session's cap: %d", code)
+	}
+	if code, _ := netPost(f.admin, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"Boss phone"}}); code != http.StatusCreated {
+		t.Errorf("another session: %d", code)
 	}
 }
 
@@ -1145,10 +1279,10 @@ func TestNetworkCreateOnceEdges(t *testing.T) {
 	// Full: a new value is refused, plainly.
 	f.e.srv.netOnces.mu.Lock()
 	if f.e.srv.netOnces.seen == nil {
-		f.e.srv.netOnces.seen = map[string]time.Time{}
+		f.e.srv.netOnces.seen = map[string]onceUse{}
 	}
 	for i := len(f.e.srv.netOnces.seen); i < netOnceMax; i++ {
-		f.e.srv.netOnces.seen["filler"+strconv.Itoa(i)] = f.e.clock.Now()
+		f.e.srv.netOnces.seen["filler"+strconv.Itoa(i)] = onceUse{at: f.e.clock.Now(), session: "someone else"}
 	}
 	f.e.srv.netOnces.mu.Unlock()
 	before := len(f.g.netNow().People)

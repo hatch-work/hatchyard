@@ -296,6 +296,67 @@ func (s *Server) noteStack(ctx context.Context, in *Install, put func(ids []stri
 // than half of a server's person devices, or more than this many.
 const leaverRevokeMax = 5
 
+// leaverBudgetSpan is how long the leaver revoke's budget and its hold
+// after a trip last.
+const leaverBudgetSpan = 24 * time.Hour
+
+// Answers of leaverBudget.reserve.
+const (
+	budgetOK = iota
+	budgetHeld
+	budgetTripped
+	budgetSpent
+)
+
+// leaverBudget limits the leaver revoke per server (install id and
+// address), in memory: at most leaverRevokeMax devices in any
+// leaverBudgetSpan across reads, and none for leaverBudgetSpan after one
+// read would take too many at once. The member drop sweep's revokes of
+// recorded removals are not counted.
+type leaverBudget struct {
+	mu    sync.Mutex
+	held  map[string]time.Time   // until when
+	spent map[string][]time.Time // one per device revoked
+}
+
+// reserve books count of devices (of all) on server at now, or says why
+// not.
+func (b *leaverBudget) reserve(server string, count, all int, now time.Time) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.held == nil {
+		b.held, b.spent = map[string]time.Time{}, map[string][]time.Time{}
+	}
+	if until, ok := b.held[server]; ok {
+		if now.Before(until) {
+			return budgetHeld
+		}
+		delete(b.held, server)
+	}
+	if count > leaverRevokeMax || 2*count > all {
+		b.held[server] = now.Add(leaverBudgetSpan)
+		return budgetTripped
+	}
+	recent := slices.DeleteFunc(b.spent[server], func(at time.Time) bool { return now.Sub(at) >= leaverBudgetSpan })
+	if len(recent)+count > leaverRevokeMax {
+		b.spent[server] = recent
+		return budgetSpent
+	}
+	for range count {
+		recent = append(recent, now)
+	}
+	b.spent[server] = recent
+	return budgetOK
+}
+
+// refund gives back n devices booked on server that were not revoked.
+func (b *leaverBudget) refund(server string, n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.spent[server]
+	b.spent[server] = s[:max(0, len(s)-n)]
+}
+
 // consoleOwn marks ctx as the console's own call, not a member's: the
 // leaver revoke never goes out as whoever's read found it.
 // acting: operator (c1-acting: return client.WithOperator(ctx))
@@ -347,9 +408,17 @@ func (s *Server) revokeLeavers(ctx context.Context, in *Install, c *client.Clien
 			count++
 		}
 	}
-	if count > leaverRevokeMax || 2*count > len(n.People) {
-		s.log.ErrorContext(ctx, "site admins: a check of a server's VPN devices would revoke too many at once, so it revoked none; check the team's members and the server",
+	server := in.InstallID + " " + in.URL
+	switch s.leaverBudget.reserve(server, count, len(n.People), s.now()) {
+	case budgetHeld:
+		return n // held after a trip; said when it tripped
+	case budgetTripped:
+		s.log.ErrorContext(ctx, "site admins: a check of a server's VPN devices would revoke too many at once, so it revoked none and holds such revokes on this server for 24 hours; check the team's members and the server",
 			"install", in.ID, "would_revoke", count, "devices", len(n.People))
+		return n
+	case budgetSpent:
+		s.log.WarnContext(ctx, "site admins: a server's VPN devices of people who left were not revoked by a read, since 5 were already in the last 24 hours; the member drop sweep still revokes recorded removals",
+			"install", in.ID, "would_revoke", count)
 		return n
 	}
 	octx := consoleOwn(ctx)
@@ -361,12 +430,21 @@ func (s *Server) revokeLeavers(ctx context.Context, in *Install, c *client.Clien
 		}
 		s.log.InfoContext(ctx, "revoked the VPN devices of someone no longer on the team", "install", in.ID, "member", member)
 	}
+	revoked := 0
+	for _, d := range n.People {
+		if gone[d.Member] {
+			revoked++
+		}
+	}
+	s.leaverBudget.refund(server, count-revoked)
 	n.People = slices.DeleteFunc(slices.Clone(n.People), func(d client.Device) bool { return gone[d.Member] })
 	return n
 }
 
 // serverMembers is every current member of every team with a row for in's
-// server (stackIdentity), or false when any list could not be read or any
+// server, matched by install id and address alone (wider than
+// stackIdentity: more people count as current, which only holds revokes
+// back), or false when any list could not be read or any
 // of those teams has nobody.
 func (s *Server) serverMembers(ctx context.Context, in *Install) (map[int64]bool, bool) {
 	ins, err := s.store.allInstalls()
@@ -375,9 +453,8 @@ func (s *Server) serverMembers(ctx context.Context, in *Install) (map[int64]bool
 		return nil, false
 	}
 	teams := map[int64]bool{in.TeamID: true}
-	me := s.stackIdentity(*in)
 	for _, o := range ins {
-		if o.TeamID != in.TeamID && s.stackIdentity(o) == me {
+		if o.TeamID != in.TeamID && o.InstallID == in.InstallID && o.URL == in.URL {
 			teams[o.TeamID] = true
 		}
 	}
@@ -503,14 +580,22 @@ type netShownOnce struct {
 // a form sent twice (a reload, a double click) makes one device.
 type netOnce struct {
 	mu   sync.Mutex
-	seen map[string]time.Time
+	seen map[string]onceUse
+}
+
+// onceUse is when a one-time value was used, and by which session.
+type onceUse struct {
+	at      time.Time
+	session string
 }
 
 // netOnceLife is how long a used one-time value is remembered, and
-// netOnceMax the most remembered at once in this process.
+// netOnceMax the most remembered at once in this process, of which at most
+// netOncePerSession for one session.
 const (
-	netOnceLife = 10 * time.Minute
-	netOnceMax  = 10000
+	netOnceLife       = 10 * time.Minute
+	netOnceMax        = 10000
+	netOncePerSession = 20
 )
 
 // Answers of netOnce.take.
@@ -520,26 +605,30 @@ const (
 	onceFull
 )
 
-// take marks v used at now: onceUsed when it already was, onceFull when
-// netOnceMax values are remembered already.
-func (o *netOnce) take(v string, now time.Time) int {
+// take marks v used by session (its id hash) at now: onceUsed when it
+// already was, onceFull when netOnceMax values, or netOncePerSession of
+// session's, are remembered already.
+func (o *netOnce) take(v, session string, now time.Time) int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.seen == nil {
-		o.seen = map[string]time.Time{}
+		o.seen = map[string]onceUse{}
 	}
-	for k, at := range o.seen {
-		if now.Sub(at) >= netOnceLife {
+	mine := 0
+	for k, u := range o.seen {
+		if now.Sub(u.at) >= netOnceLife {
 			delete(o.seen, k)
+		} else if u.session == session {
+			mine++
 		}
 	}
 	if _, used := o.seen[v]; used {
 		return onceUsed
 	}
-	if len(o.seen) >= netOnceMax {
+	if len(o.seen) >= netOnceMax || mine >= netOncePerSession {
 		return onceFull
 	}
-	o.seen[v] = now
+	o.seen[v] = onceUse{at: now, session: session}
 	return onceTaken
 }
 
@@ -559,7 +648,7 @@ func (s *Server) takeOnce(w http.ResponseWriter, r *http.Request, in *Install, u
 		s.renderNetwork(w, r, in, http.StatusBadRequest, netOnceStale, "", nil)
 		return "", false
 	}
-	switch s.netOnces.take(v, s.now()) {
+	switch s.netOnces.take(v, stateOf(r).session.IDHash, s.now()) {
 	case onceUsed:
 		s.renderNetwork(w, r, in, http.StatusConflict, used, "", nil)
 		return "", false
