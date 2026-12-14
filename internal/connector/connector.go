@@ -514,10 +514,12 @@ func (c *Connector) supervise(ctx context.Context) {
 	}
 	var h pathHealth
 	current := first
-	// rearmed is whether this round's fallback wait already restarted
-	// when its connection came up. It restarts once: a fallback that
-	// accepts every connection and drops it would otherwise restart the
-	// wait for ever, and the lost server would never be noticed.
+	// rearmed is whether the wait already restarted for a fallback
+	// connection. A new connection restarts it again only when the one
+	// before carried something back (rx grew since the last restart): a
+	// fallback that accepts every connection and drops it would otherwise
+	// restart the wait for ever, and the lost server would never be
+	// noticed.
 	rearmed := false
 	start := func(t tunnel.Transport) {
 		current = t
@@ -545,7 +547,7 @@ func (c *Connector) supervise(ctx context.Context) {
 			if current != tunnel.TransportWebSocket {
 				continue
 			}
-			if rearmed {
+			if rearmed && !h.lastRx.After(h.since) {
 				c.switchTo(ctx, tunnel.TransportWebSocket) // the new connection, judged by the same wait
 				continue
 			}

@@ -85,10 +85,14 @@ type rig struct {
 
 	live atomic.Pointer[tunnel.Server] // what the fallback route serves
 	// flap makes the fallback route accept the upgrade and drop it at once.
-	flap         atomic.Bool
-	serverKey    tunnel.PrivateKey
-	upstreamAddr string
-	sees         netip.Addr
+	flap atomic.Bool
+	// fallbackConns are the fallback connections the route handed over,
+	// for kickFallback.
+	fallbackMu    sync.Mutex
+	fallbackConns []net.Conn
+	serverKey     tunnel.PrivateKey
+	upstreamAddr  string
+	sees          netip.Addr
 
 	srv     *tunnel.Server
 	up      *upstream
@@ -165,7 +169,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 			}
 			return
 		}
-		r.live.Load().WebSocketHandler().ServeHTTP(w, req)
+		r.live.Load().WebSocketHandler().ServeHTTP(&hijackRecorder{ResponseWriter: w, r: r}, req)
 	})
 	ws := httptest.NewServer(mux)
 	t.Cleanup(ws.Close)
@@ -683,4 +687,50 @@ func TestFallbackThatDropsEveryConnectionIsNoticed(t *testing.T) {
 	waitFor(t, "the connector to notice", 10*time.Second, func() bool {
 		return strings.Contains(r.logs.String(), "lost the connection")
 	})
+}
+
+// hijackRecorder keeps the connection the fallback route hands to the
+// tunnel, so a test can cut it.
+type hijackRecorder struct {
+	http.ResponseWriter
+	r *rig
+}
+
+func (h *hijackRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c, rw, err := h.ResponseWriter.(http.Hijacker).Hijack()
+	if err == nil {
+		h.r.fallbackMu.Lock()
+		h.r.fallbackConns = append(h.r.fallbackConns, c)
+		h.r.fallbackMu.Unlock()
+	}
+	return c, rw, err
+}
+
+// kickFallback cuts every fallback connection, as a proxy restart does;
+// the server stays up.
+func (r *rig) kickFallback() {
+	r.fallbackMu.Lock()
+	defer r.fallbackMu.Unlock()
+	for _, c := range r.fallbackConns {
+		c.Close()
+	}
+	r.fallbackConns = nil
+}
+
+// A working fallback whose connection is cut now and then (the server
+// still up) is no lost server: each new connection that works gets a
+// fresh wait, so the connector never warns and the office keeps working.
+func TestFallbackCutTwiceKeepsWorking(t *testing.T) {
+	r := newRig(t, rigOpts{mode: ModeTCP})
+	waitConnected(t, r, tunnel.TransportWebSocket)
+	before := len(r.logs.String())
+	for i := 0; i < 2; i++ {
+		r.kickFallback()
+		checkVisitAfterSwitch(t, r)
+		time.Sleep(2 * fastTimings().deadAfter) // well past a first-handshake wait
+	}
+	checkVisit(t, r)
+	if after := r.logs.String()[before:]; strings.Contains(after, "lost the connection") || strings.Contains(after, "not connected") {
+		t.Fatalf("a cut fallback with the server up was reported as lost:\n%s", after)
+	}
 }
