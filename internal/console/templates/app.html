@@ -237,9 +237,11 @@ a member types into are outside them. */}}
       <input id="reach-cidr" name="cidr" type="text" maxlength="64" required spellcheck="false" autocapitalize="off">
       <label for="reach-label">Name (for example Head office)</label>
       <input id="reach-label" name="label" type="text" maxlength="60">
+      {{with .MoveOut}}<p class="l">{{.}}</p>
+      <label class="check"><input type="checkbox" name="mode" value="networks" required> Move it to Only these networks</label>{{end}}
       <button type="submit" name="action" value="add" class="btn btn-secondary btn-sm">Add network</button>
     </form>
-    {{if not .Restricted}}<p class="l">Adding a network limits {{$.App.Name}} to the networks listed.</p>{{else if not .Door}}<p class="l">Choosing Anyone clears the list.</p>{{end}}{{else}}<p class="l">Only team admins can change who can reach it.</p>{{end}}
+    {{if .MoveOut}}{{else if not .Restricted}}<p class="l">Adding a network limits {{$.App.Name}} to the networks listed.</p>{{else if not .Door}}<p class="l">Choosing Anyone clears the list.</p>{{end}}{{else}}<p class="l">Only team admins can change who can reach it.</p>{{end}}
     {{if .History}}<h3>Access history</h3>
     <ul class="reach-hist">{{range .History}}<li><p>{{.Who}} asked · {{.Asked}}</p>{{if .Reason}}<p class="l pre">{{.Reason}}</p>{{end}}<p class="l">{{.Outcome}}</p>{{if .Note}}<p class="l pre">Note: {{.Note}}</p>{{end}}</li>{{end}}</ul>{{end}}
     {{with $v.SignIn}}{{template "appsignin" .}}{{end}}

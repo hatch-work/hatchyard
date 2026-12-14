@@ -1651,3 +1651,35 @@ func TestNetworkStatusOncePerRequest(t *testing.T) {
 		t.Error("a request has no memo")
 	}
 }
+
+// On an app reached only through the network, adding a network is not
+// drawn as a limit: the card says it moves the app to Only these networks
+// and opens it to those ranges from the internet, and the add asks for
+// that choice. An add without it is refused with nothing sent.
+func TestNetworkAddOnPrivateAppSaysItMoves(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := controlApp(t, f, "uptime-kuma", "crm", "running")
+	f.g.changeApp(appID, func(a *gateway.App) { a.AllowMode, a.AllowFrom = client.AllowTunnel, []gateway.AllowEntry{} })
+	f.g.setNet(client.Network{Enabled: true, Connectors: []client.Device{{ID: "c1", Name: "Office", Kind: client.DeviceConnector}}})
+	turnOn(t, f)
+	card := html.UnescapeString(reachCard(t, f.admin.do("GET", path, nil).Body.String()))
+	if strings.Contains(card, "Adding a network limits") {
+		t.Errorf("a private app's card says adding limits it: %s", card)
+	}
+	if !strings.Contains(card, netMoveOutText("crm")) || !strings.Contains(card, `name="mode" value="networks" required`) {
+		t.Errorf("no plain line and choice: %s", card)
+	}
+	res := reachPost(f.admin, path, url.Values{"action": {"add"}, "cidr": {"203.0.113.0/24"}})
+	if res.code != http.StatusBadRequest || !strings.Contains(html.UnescapeString(res.body), netMoveOutRefusal) {
+		t.Fatalf("an add without the choice: %d", res.code)
+	}
+	if got := f.g.allowChanges(); len(got) != 0 {
+		t.Fatalf("sent %v", got)
+	}
+	if res := reachPost(f.admin, path, url.Values{"action": {"add"}, "mode": {gateway.AllowNetworks}, "cidr": {"203.0.113.0/24"}}); res.code != http.StatusSeeOther {
+		t.Fatalf("an add with the choice: %d %s", res.code, res.body)
+	}
+	if got := f.g.allowChanges(); len(got) != 1 || !strings.HasPrefix(got[0], gateway.AllowNetworks+" ") {
+		t.Fatalf("sent %v", got)
+	}
+}

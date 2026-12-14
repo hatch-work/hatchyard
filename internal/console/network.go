@@ -113,7 +113,17 @@ const (
 	// reachPrivateValue is the Who can reach it form's value for the
 	// choice (client.AllowTunnel is the gateway's).
 	reachPrivateValue = "private"
+	// netMoveOutRefusal refuses adding a network to an app reached only
+	// through the network without choosing Only these networks.
+	netMoveOutRefusal = "Adding a network moves this app out of " + netReachChoice + ". Tick Move it to Only these networks to do that. Nothing was changed."
 )
+
+// netMoveOutText is the reach card's line on app name, reached only
+// through the network, above adding a network: that moves it and opens it
+// to those ranges.
+func netMoveOutText(name string) string {
+	return "Choosing Only these networks moves " + name + " out of " + netReachChoice + " and lets those network ranges reach it from the internet."
+}
 
 // netReadTTL is how long a read of a server's network serves the header's
 // polls and the app pages; a change drops it.

@@ -57,6 +57,9 @@ type reachBox struct {
 	// NetLocked: the app is private and its server's release has no
 	// network (or is not known): the choice stays, and can't be changed.
 	NetLocked bool
+	// MoveOut, on a private app, says adding a network moves it to Only
+	// these networks: the add form then asks for that choice.
+	MoveOut string
 }
 
 // reachRow is one network: its address or range and its name.
@@ -77,6 +80,9 @@ func (s *Server) reachBoxOf(r *http.Request, in *Install, a gateway.App, ours bo
 	}
 	if b.NetLocked = netLocked(r.Context(), s, in, a); b.NetLocked {
 		b.NetNone = netLockedText
+	}
+	if b.Private {
+		b.MoveOut = netMoveOutText(a.Name)
 	}
 	for _, e := range a.AllowFrom {
 		b.Rows = append(b.Rows, reachRow{CIDR: e.CIDR, Label: e.Label})
@@ -137,6 +143,11 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 		cidr := strings.TrimSpace(r.PostForm.Get("cidr"))
 		if cidr == "" {
 			s.renderApp(w, r, in, c, a, http.StatusBadRequest, "Type a network address or range first, for example 203.0.113.0/24. Nothing was changed.", "")
+			return
+		}
+		if a.AllowMode == client.AllowTunnel && r.PostForm.Get("mode") != gateway.AllowNetworks {
+			// It would loosen a private app: only when chosen.
+			s.renderApp(w, r, in, c, a, http.StatusBadRequest, netMoveOutRefusal, "")
 			return
 		}
 		mode = gateway.AllowNetworks
