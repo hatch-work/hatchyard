@@ -108,10 +108,20 @@ func (s *Server) shippedTemplate(name string) (*templates.Template, bool) {
 	return t, ok
 }
 
-// templateDomain is the stack's domain, which public hosts are under.
-func (s *Server) templateDomain(in *Install) string {
+// templateDomain is the stack's domain, which public hosts are planned and
+// claimed under: the one its gateway says it serves (GET /api/install),
+// since the gateway refuses claims outside it. A gateway from before the
+// field, or one that cannot be read, leaves the domain read from its
+// address.
+func (s *Server) templateDomain(ctx context.Context, in *Install, c *client.Client) string {
 	if s.stackDomain != nil {
 		return s.stackDomain(in)
+	}
+	info, err := cachedRead(s, ctx, in.ID, "install", func(ctx context.Context) (gateway.InstallInfo, error) {
+		return c.Install(ctx)
+	})
+	if err == nil && info.Domain != "" {
+		return info.Domain
 	}
 	d, _ := stackDomainOf(in.URL)
 	return d
@@ -133,7 +143,7 @@ func (s *Server) planTemplate(ctx context.Context, r *http.Request, in *Install,
 	if err != nil {
 		return nil, "", err
 	}
-	pin := templates.PlanInput{Name: name, Domain: s.templateDomain(in), Catalog: s.recipes, Available: templates.Platform, MaxApps: gateway.DefaultMaxApps,
+	pin := templates.PlanInput{Name: name, Domain: s.templateDomain(ctx, in, c), Catalog: s.recipes, Available: templates.Platform, MaxApps: gateway.DefaultMaxApps,
 		Requires: s.blockRequires()}
 	for _, b := range bundles {
 		pin.Installed = append(pin.Installed, b.Name)

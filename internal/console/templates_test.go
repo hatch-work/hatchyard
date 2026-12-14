@@ -252,6 +252,28 @@ func installGuests(t *testing.T, e *testEnv, a *browser, id string) string {
 	return loc
 }
 
+// Hosts are planned and claimed under the domain the gateway says it
+// serves (the test gateway's address is an IP, so it gives none).
+func TestTemplateHostsUnderTheGatewaysDomain(t *testing.T) {
+	e, a, g, _, id := templateSetup(t)
+	e.srv.stackDomain = nil
+	g.mu.Lock()
+	g.info.Domain = "example.test"
+	g.mu.Unlock()
+	installGuests(t, e, a, id)
+	g.mu.Lock()
+	ins := slices.Clone(g.appInputs)
+	g.mu.Unlock()
+	if len(ins) == 0 || len(ins[0].Hosts) == 0 {
+		t.Fatalf("no hosts claimed: %+v", ins)
+	}
+	for _, h := range ins[0].Hosts {
+		if !strings.HasSuffix(h, ".example.test") {
+			t.Errorf("host %s is not under the gateway's domain", h)
+		}
+	}
+}
+
 func TestTemplateInstallRunsToTheEnd(t *testing.T) {
 	e, a, g, f, id := templateSetup(t)
 	// The marketplace lists the shipped templates, and the form shows the
