@@ -64,6 +64,9 @@ type keyRow struct {
 	UsedBy string
 	// RevokeName is set only for a live key the console may revoke.
 	RevokeName string
+	// Changes is how the key's changes are decided, for a team admin on
+	// a key made for an AI tool (changequeue_keys.go).
+	Changes *keyChangeRow
 }
 
 type grantChoice struct {
@@ -171,6 +174,14 @@ func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install,
 			p.Grants = append(p.Grants, grantChoice{Value: g, Label: grantLabelOf(g), Checked: checked[g]})
 		}
 	}
+	var apps []string
+	var members map[string]Membership
+	if errK == nil && p.TeamAdmin {
+		if got, err := c.ListApps(ctx); err == nil {
+			apps = appNames(got)
+		}
+		members = s.membersByAccount(in.TeamID)
+	}
 	if errK == nil {
 		p.KeysRead = true
 		for _, k := range keys[:min(len(keys), maxListedKeys)] {
@@ -184,6 +195,9 @@ func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install,
 			}
 			if !k.Revoked && !k.IsOperator() && kr.UsedBy == "" && keyNamePattern.MatchString(k.Name) {
 				kr.RevokeName = k.Name
+				if p.TeamAdmin && aiKey(k) {
+					kr.Changes = s.keyChangeRowOf(r, in, k, apps, members)
+				}
 			}
 			p.Keys = append(p.Keys, kr)
 		}
@@ -258,6 +272,7 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request, in *Install) 
 		return
 	}
 	s.audit(st.account.ID, "key_created", "install "+in.ID+" key "+name)
+	s.setKeyOwner(ctx, c, in, made.Name, st.account.ID)
 	row := rowOf(*in)
 	p := page{Title: "Your new key", Account: st.account, CSRF: st.session.CSRF, Install: &row,
 		NewKey: &createdKey{Name: shorten(made.Name), Key: plain, Grants: shorten(strings.Join(made.Grants, ", ")), MCPURL: mcpURLFor(in)}}

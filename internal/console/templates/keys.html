@@ -55,8 +55,27 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
 <section class="card">
   <h2>Keys in this workspace</h2>
   {{if .Keys}}<div class="table-wrap"><table>
-    <tr><th>Name</th><th>May do</th><th>Created</th><th>Last used</th><th></th></tr>
-    {{range .Keys}}<tr><td><strong>{{.Name}}</strong>{{if .Overview}}<span class="sub">Read-only, for the team overview. Revoked, it is made again.</span>{{end}}</td><td>{{.Grants}}</td><td>{{.Created}}</td><td>{{if .LastUsed}}{{.LastUsed}}{{else}}never{{end}}</td><td class="actions">{{if .Revoked}}<span class="pill pill-bad">revoked</span>{{else if .Operator}}<span class="pill pill-neutral">operator key</span>{{else if .UsedBy}}<span class="sub">{{.UsedBy}}</span>{{else if and .RevokeName $.TeamAdmin}}<form method="post" action="/installs/{{$.Install.ID}}/keys/{{.RevokeName}}/revoke">
+    <tr><th>Name</th><th>May do</th>{{if .TeamAdmin}}<th>Changes</th>{{end}}<th>Created</th><th>Last used</th><th></th></tr>
+    {{range .Keys}}<tr><td><strong>{{.Name}}</strong>{{if .Overview}}<span class="sub">Read-only, for the team overview. Revoked, it is made again.</span>{{end}}</td><td>{{.Grants}}</td>{{if $.TeamAdmin}}<td data-key-changes="{{.Name}}">{{with .Changes}}{{.ModeWords}}<span class="sub">{{.AppsWords}} · Approved by: {{.ApproversWords}}{{if .MayApprove}} · {{.MayApproveLabel}}{{end}}{{with .Owner}} · Made by {{.}}{{end}}</span>
+      <details><summary>Change</summary>
+        {{if .StepUp}}<p class="callout callout-warn">{{.StepUp}} <a href="{{.StepUpHref}}">Sign in again</a></p>{{end}}
+        <form method="post" action="{{.Action}}" class="form">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <fieldset><legend>When it makes a change</legend>
+            {{range .Modes}}<label class="check"><input type="radio" name="change_mode" value="{{.Value}}"{{if .On}} checked{{end}}> {{.Label}}</label>
+            {{end}}</fieldset>
+          {{if .Apps}}<fieldset><legend>Acts as an admin on</legend>
+            <div class="checks">{{range .Apps}}<label class="check"><input type="checkbox" name="app" value="{{.Value}}"{{if .On}} checked{{end}}> {{.Label}}</label>{{end}}</div>
+            <p class="help">None ticked: every app. On the others it asks for approval.</p>
+          </fieldset>{{end}}
+          <fieldset><legend>Approved by</legend>
+            {{range .Sets}}<label class="check"><input type="radio" name="change_approver_set" value="{{.Value}}"{{if .On}} checked{{end}}> {{.Label}}</label>
+            {{end}}</fieldset>
+          <label class="check"><input type="checkbox" name="may_approve" value="on"{{if .MayApprove}} checked{{end}}> {{.MayApproveLabel}}</label>
+          <p class="help">Only while it acts as an admin, and only if the admin who made it is still one.</p>
+          <button type="submit" class="secondary"{{if .StepUp}} disabled{{end}}>Save</button>
+        </form>
+      </details>{{else}}<span class="muted">—</span>{{end}}</td>{{end}}<td>{{.Created}}</td><td>{{if .LastUsed}}{{.LastUsed}}{{else}}never{{end}}</td><td class="actions">{{if .Revoked}}<span class="pill pill-bad">revoked</span>{{else if .Operator}}<span class="pill pill-neutral">operator key</span>{{else if .UsedBy}}<span class="sub">{{.UsedBy}}</span>{{else if and .RevokeName $.TeamAdmin}}<form method="post" action="/installs/{{$.Install.ID}}/keys/{{.RevokeName}}/revoke">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <button type="submit" class="btn-danger-ghost">Revoke</button>
     </form>{{end}}</td></tr>

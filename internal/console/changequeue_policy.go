@@ -416,6 +416,8 @@ func (s *Server) syncChangePolicies(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		s.pushChangePolicyLogged(ctx, &ins[i])
+		if s.pushChangePolicyLogged(ctx, &ins[i]) {
+			s.backfillKeyOwners(ctx, &ins[i])
+		}
 	}
 }

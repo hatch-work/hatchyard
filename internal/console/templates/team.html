@@ -11,7 +11,7 @@
           <input type="hidden" name="approver" value="{{if .Approver}}off{{else}}on{{end}}">
           <span class="pill pill-{{if .Approver}}ok{{else}}neutral{{end}} pill-plain">{{.ApproverLabel}}: {{if .Approver}}yes{{else}}no{{end}}</span>
           <button type="submit" class="secondary">{{if .Approver}}Stop approving{{else}}Let approve{{end}}</button>
-        </form>{{else if .Approver}}<span class="pill pill-ok pill-plain">{{.ApproverLabel}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+        </form>{{else if .Approver}}<span class="pill pill-ok pill-plain">{{.ApproverLabel}}</span>{{else}}<span class="muted">â€”</span>{{end}}</td>
       {{if $.TeamAdmin}}<td>
         <form method="post" action="/team/members/{{.ID}}/role" class="row-form">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">

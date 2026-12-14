@@ -98,6 +98,7 @@ func changeRoutes(s *Server) []installRoute {
 		{"GET /installs/{id}/changes", s.changesPage},
 		{"GET /installs/{id}/changes/{n}", s.changePage},
 		{"POST /installs/{id}/changes/{n}/{decision}", s.changeDecide},
+		{"POST /installs/{id}/keys/{name}/changes", s.keyChangeSubmit},
 	}
 }
 

@@ -81,6 +81,9 @@ const (
 	changeAdminApproves = "Approves as an admin"
 	// changeWindowsNoneText refuses "In these windows" with none.
 	changeWindowsNoneText = "Add at least one window, or choose Any time. With no window, nothing would go live."
+	// changeMayApproveLabel is an AI key's switch to approve others'
+	// changes.
+	changeMayApproveLabel = "May approve others' changes"
 	// changeZoneText refuses a time zone the console doesn't know.
 	changeZoneText = "Choose a time zone such as Europe/Amsterdam or America/New_York."
 )
