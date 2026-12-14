@@ -33,6 +33,9 @@ type fakeNetRoutes struct {
 	readFail int
 	// onCreate, when set, runs after a connector or a VPN device is made.
 	onCreate func(n *fakeNetRoutes)
+	// createFail, when set, answers a connector or VPN create with this
+	// status, as a server that failed partway.
+	createFail int
 	// refuseMemberDrop refuses DELETE /api/network/people?member= with 403.
 	refuseMemberDrop bool
 }
@@ -131,6 +134,10 @@ func (g *fakeGateway) netRoutes(mux *http.ServeMux, authed func(http.HandlerFunc
 		w.WriteHeader(http.StatusNoContent)
 	})
 	route("POST /api/network/connectors", true, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if g.net.createFail != 0 {
+			writeJSON(w, g.net.createFail, map[string]string{"error": "Something went wrong."})
+			return
+		}
 		g.net.seq++
 		id := "conn" + strconv.Itoa(g.net.seq)
 		g.net.n.Connectors = append(g.net.n.Connectors, client.Device{ID: id, Name: name(body), Kind: client.DeviceConnector, CreatedAt: time.Now()})
@@ -150,6 +157,10 @@ func (g *fakeGateway) netRoutes(mux *http.ServeMux, authed func(http.HandlerFunc
 	route("POST /api/network/people", true, func(w http.ResponseWriter, r *http.Request, body []byte) {
 		var in map[string]any
 		json.Unmarshal(body, &in)
+		if g.net.createFail != 0 {
+			writeJSON(w, g.net.createFail, map[string]string{"error": "Something went wrong."})
+			return
+		}
 		if _, ok := in["member"]; ok {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The member comes from acting, never a field."})
 			return

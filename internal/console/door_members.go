@@ -21,6 +21,7 @@ package console
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -153,10 +154,14 @@ func (s *Server) dropFromTeamApps(ctx context.Context, d memberDrop) (appsOK, vp
 		s.log.ErrorContext(ctx, "a team's servers could not be read", "err", err)
 		return false, false
 	}
-	// Invited back: their devices since are theirs to keep.
-	back := false
-	if m, err := s.store.MembershipOf(d.AccountID); err == nil && m.TeamID == d.TeamID && !m.Expired(s.now()) {
-		back = true
+	// Invited back: their devices since are theirs to keep. Not known
+	// (a database error): revoke nothing this time.
+	back, known := false, true
+	if m, err := s.store.MembershipOf(d.AccountID); err == nil {
+		back = m.TeamID == d.TeamID && !m.Expired(s.now())
+	} else if !errors.Is(err, ErrNotFound) {
+		s.log.ErrorContext(ctx, "whether a person who left was invited back could not be read; their VPN devices wait for the next sweep", "err", err)
+		known = false
 	}
 	appsOK, vpnOK = true, true
 	for i := range ins {
@@ -169,7 +174,9 @@ func (s *Server) dropFromTeamApps(ctx context.Context, d memberDrop) (appsOK, vp
 		}
 		// Their VPN devices on every server, front door or not (network.go):
 		// a private network turned off keeps its devices.
-		if !back && !s.revokeMemberVPNs(ctx, c, d.AccountID) {
+		if !known {
+			vpnOK = false
+		} else if !back && !s.revokeMemberVPNs(ctx, c, d.AccountID) {
 			s.log.WarnContext(ctx, "a person who left the team could not have their VPN devices revoked on a server yet; the sweep tries again", "install", in.ID)
 			vpnOK = false
 		}

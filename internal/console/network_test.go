@@ -46,7 +46,7 @@ func netPost(b *browser, page, sub string, form url.Values) (int, string) {
 	b.e.t.Helper()
 	form.Set("csrf", b.csrf(page))
 	if !form.Has("once") && (strings.HasSuffix(sub, "/connectors") || strings.HasSuffix(sub, "/vpn")) {
-		form.Set("once", onceOf(b.do("GET", page, nil).Body.String()))
+		form.Set("once", onceFor(b.do("GET", page, nil).Body.String(), sub[strings.LastIndex(sub, "/"):]))
 	}
 	rec := b.do("POST", sub, form)
 	return rec.Code, rec.Body.String()
@@ -55,6 +55,16 @@ func netPost(b *browser, page, sub string, form url.Values) (int, string) {
 // onceOf is the first create form's one-time value on page.
 func onceOf(page string) string {
 	m := regexp.MustCompile(`name="once" value="([^"]+)"`).FindStringSubmatch(page)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// onceFor is the one-time value of the create form on page whose action
+// ends in suffix ("/vpn" or "/connectors").
+func onceFor(page, suffix string) string {
+	m := regexp.MustCompile(`action="[^"]*` + regexp.QuoteMeta(suffix) + `"[^>]*>\s*<input[^>]*>\s*<input type="hidden" name="once" value="([^"]+)"`).FindStringSubmatch(page)
 	if m == nil {
 		return ""
 	}
@@ -959,5 +969,229 @@ func TestNetworkSwitcherSkipsOff(t *testing.T) {
 	}
 	if !strings.Contains(body, `href="/installs/`+f.adminIn+`/network"`) {
 		t.Error("the switcher left out this workspace's network page")
+	}
+}
+
+// leaverRevokes are the revokes by member the fake got.
+func leaverRevokes(f *appTeam) []string {
+	return slices.DeleteFunc(changesOnly(f.g.netCalls()), func(c string) bool { return !strings.HasPrefix(c, "DELETE /api/network/people?member=") })
+}
+
+// readAsSweep reads the admin's server's network as the sweep does.
+func readAsSweep(t *testing.T, f *appTeam) {
+	t.Helper()
+	in, err := f.e.store.Install(teamOf(t, f.e, f.adminID), f.adminIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.e.srv.netReads.drop(in.ID)
+	if _, err := f.e.srv.readNetwork(t.Context(), &in, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The leaver revoke acts only on evidence: a member that is not an
+// account id the console knows, a list that cannot be read, or a team
+// with nobody revokes nothing.
+func TestNetworkLeaverRevokeNeedsEvidence(t *testing.T) {
+	people := func(f *appTeam, members ...string) {
+		ds := []client.Device{{ID: "vpn-boss", Name: "Boss laptop", Kind: client.DevicePerson, Member: subjectOf(f.adminID)},
+			{ID: "vpn-boss2", Name: "Boss phone", Kind: client.DevicePerson, Member: subjectOf(f.adminID)},
+			{ID: "vpn-boss3", Name: "Boss tablet", Kind: client.DevicePerson, Member: subjectOf(f.adminID)}}
+		for i, m := range members {
+			ds = append(ds, client.Device{ID: "odd" + strconv.Itoa(i), Name: "Odd", Kind: client.DevicePerson, Member: m})
+		}
+		f.g.setNet(client.Network{Enabled: true, People: ds})
+	}
+	t.Run("not an account id", func(t *testing.T) {
+		f := netTeam(t)
+		turnOn(t, f)
+		people(f, "acct:5", "0"+subjectOf(f.devID), "999999", "")
+		readAsSweep(t, f)
+		if r := leaverRevokes(f); len(r) != 0 {
+			t.Errorf("revoked %v", r)
+		}
+	})
+	t.Run("the member list cannot be read", func(t *testing.T) {
+		f := netTeam(t)
+		turnOn(t, f)
+		leaverDevices(t, f)
+		in, _ := f.e.store.Install(teamOf(t, f.e, f.adminID), f.adminIn)
+		if _, err := f.e.store.db.Exec(`ALTER TABLE memberships RENAME TO memberships_away`); err != nil {
+			t.Fatal(err)
+		}
+		f.e.srv.netReads.drop(in.ID)
+		f.e.srv.readNetwork(t.Context(), &in, false)
+		if r := leaverRevokes(f); len(r) != 0 {
+			t.Errorf("revoked %v", r)
+		}
+		if strings.Contains(f.e.log.String(), "revoked none") {
+			t.Error("stopped only by the safeguard, not before it")
+		}
+	})
+	t.Run("a team with nobody", func(t *testing.T) {
+		f := netTeam(t)
+		turnOn(t, f)
+		in, _ := f.e.store.Install(teamOf(t, f.e, f.adminID), f.adminIn)
+		if _, err := f.e.store.db.Exec(`DELETE FROM memberships`); err != nil {
+			t.Fatal(err)
+		}
+		f.e.srv.netReads.drop(in.ID)
+		f.e.srv.readNetwork(t.Context(), &in, false)
+		if r := leaverRevokes(f); len(r) != 0 {
+			t.Errorf("revoked %v", r)
+		}
+		if strings.Contains(f.e.log.String(), "revoked none") {
+			t.Error("stopped only by the safeguard, not before it")
+		}
+	})
+}
+
+// One read revokes none when it would take more than half of a server's
+// person devices, or more than leaverRevokeMax, and says so for site
+// admins.
+func TestNetworkLeaverRevokeSafeguard(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		leaver, staff int
+	}{
+		{"more than half", 2, 1},
+		{"more than 5", leaverRevokeMax + 1, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := netTeam(t)
+			turnOn(t, f)
+			var ds []client.Device
+			for i := 0; i < tc.leaver; i++ {
+				ds = append(ds, client.Device{ID: "dev" + strconv.Itoa(i), Name: "Dev", Kind: client.DevicePerson, Member: subjectOf(f.devID)})
+			}
+			for i := 0; i < tc.staff; i++ {
+				ds = append(ds, client.Device{ID: "boss" + strconv.Itoa(i), Name: "Boss", Kind: client.DevicePerson, Member: subjectOf(f.adminID)})
+			}
+			f.g.setNet(client.Network{Enabled: true, People: ds})
+			leaverDevices(t, f)
+			readAsSweep(t, f)
+			if r := leaverRevokes(f); len(r) != 0 {
+				t.Errorf("revoked %v", r)
+			}
+			if !strings.Contains(f.e.log.String(), "revoked none") {
+				t.Error("no warning for site admins")
+			}
+		})
+	}
+}
+
+// Two teams that each added the same server keep their own people's
+// devices: neither team's reads revoke the other's.
+func TestNetworkLeaverRevokeTwoTeamsOneServer(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	f.e.addAccount("other@example.test", "the other lead's long password", false)
+	other := f.e.browser("192.0.2.88")
+	other.mustSignIn("other@example.test", "the other lead's long password")
+	otherIn := other.mustAddInstall("Their box", f.g.URL(), gwKeyA)
+	acct, err := f.e.store.AccountByEmail("other@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := f.g.netNow()
+	n.People = append(n.People, client.Device{ID: "vpn-other", Name: "Other laptop", Kind: client.DevicePerson, Member: subjectOf(acct.ID)})
+	f.g.setNet(n)
+	readAsSweep(t, f)
+	ot, err := f.e.store.Install(teamOf(t, f.e, acct.ID), otherIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.e.srv.netReads.drop(ot.ID)
+	if _, err := f.e.srv.readNetwork(t.Context(), &ot, false); err != nil {
+		t.Fatal(err)
+	}
+	if r := leaverRevokes(f); len(r) != 0 {
+		t.Errorf("revoked %v", r)
+	}
+	if len(f.g.netNow().People) != 3 {
+		t.Errorf("devices left: %v", f.g.netNow().People)
+	}
+}
+
+// A create the server failed partway (a 5xx) keeps the form's value used
+// and says to check the list; a refusal (4xx) frees it. Each form has its
+// own value; the store refuses new values past its cap.
+func TestNetworkCreateOnceEdges(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	page := f.admin.do("GET", f.netPath(), nil).Body.String()
+	cv, vv := onceFor(page, "/connectors"), onceFor(page, "/vpn")
+	if cv == "" || vv == "" || cv == vv {
+		t.Fatalf("the forms' values %q %q", cv, vv)
+	}
+	f.g.mu.Lock()
+	f.g.net.createFail = http.StatusInternalServerError
+	f.g.mu.Unlock()
+	code, body := netPost(f.admin, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"Phone"}, "once": {vv}})
+	if code != http.StatusBadGateway || !strings.Contains(html.UnescapeString(body), netMaybeMade) {
+		t.Errorf("a 5xx: %d", code)
+	}
+	f.g.mu.Lock()
+	f.g.net.createFail = 0
+	f.g.mu.Unlock()
+	if code, _ := netPost(f.admin, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"Phone"}, "once": {vv}}); code != http.StatusConflict {
+		t.Errorf("sent again after a 5xx: %d", code)
+	}
+	// The connector form's own value still works.
+	if code, _ := netPost(f.admin, f.netPath(), f.netPath()+"/connectors", url.Values{"name": {"Branch"}, "once": {cv}}); code != http.StatusCreated {
+		t.Errorf("the connector form: %d", code)
+	}
+	// Full: a new value is refused, plainly.
+	f.e.srv.netOnces.mu.Lock()
+	if f.e.srv.netOnces.seen == nil {
+		f.e.srv.netOnces.seen = map[string]time.Time{}
+	}
+	for i := len(f.e.srv.netOnces.seen); i < netOnceMax; i++ {
+		f.e.srv.netOnces.seen["filler"+strconv.Itoa(i)] = f.e.clock.Now()
+	}
+	f.e.srv.netOnces.mu.Unlock()
+	before := len(f.g.netNow().People)
+	code, body = netPost(f.admin, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"Phone"}})
+	if code != http.StatusTooManyRequests || !strings.Contains(body, netOnceFull) || len(f.g.netNow().People) != before {
+		t.Errorf("past the cap: %d", code)
+	}
+	f.e.clock.Advance(netOnceLife)
+	if code, _ := netPost(f.admin, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"Phone"}}); code != http.StatusCreated {
+		t.Errorf("once the old values expire: %d", code)
+	}
+}
+
+// When whether a leaver was invited back cannot be read, the sweep
+// revokes nothing and tries again.
+func TestMemberDropUnknownBackRevokesNothing(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	team := teamOf(t, f.e, f.adminID)
+	if _, err := f.e.store.db.Exec(`ALTER TABLE memberships RENAME TO memberships_away`); err != nil {
+		t.Fatal(err)
+	}
+	before := len(leaverRevokes(f))
+	_, vpnOK := f.e.srv.dropFromTeamApps(t.Context(), memberDrop{TeamID: team, AccountID: f.devID})
+	if vpnOK || len(leaverRevokes(f)) != before {
+		t.Errorf("revoked on an unknown: ok %v %v", vpnOK, leaverRevokes(f))
+	}
+}
+
+// The sweep reads a server once, however many of the team's rows it has.
+func TestNetworkReconcileOncePerServer(t *testing.T) {
+	f := netTeam(t)
+	seedLegacyInstall(t, f.e, teamOf(t, f.e, f.adminID), f.devID, "Boss box again", f.g)
+	turnOn(t, f)
+	before := len(f.g.netCalls())
+	f.e.srv.reconcileNetworks(t.Context())
+	reads := 0
+	for _, c := range f.g.netCalls()[before:] {
+		if c == "GET /api/network" {
+			reads++
+		}
+	}
+	if reads != 1 {
+		t.Errorf("reads %d", reads)
 	}
 }

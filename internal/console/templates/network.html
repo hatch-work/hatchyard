@@ -44,7 +44,7 @@ take them off the page when it is left, so Back cannot bring them up from the br
   </table></div>{{else}}<div class="empty"><p>No connector yet.</p></div>{{end}}
   {{if $n.Admin}}<form method="post" action="{{$n.Base}}/connectors" class="form" autocomplete="off" data-submit-once>
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <input type="hidden" name="once" value="{{$n.Once}}">
+    <input type="hidden" name="once" value="{{$n.OnceConnector}}">
     <div class="field">
       <label for="conn-name">Name</label>
       <input id="conn-name" name="name" type="text" maxlength="{{$n.NameMax}}" required placeholder="Head office">
@@ -66,7 +66,7 @@ take them off the page when it is left, so Back cannot bring them up from the br
   </table></div>{{else}}<div class="empty"><p>{{if $n.Admin}}Nobody has a VPN setup yet.{{else}}You have no VPN setup yet.{{end}}</p></div>{{end}}
   <form method="post" action="{{$n.Base}}/vpn" class="form" autocomplete="off" data-submit-once>
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <input type="hidden" name="once" value="{{$n.Once}}">
+    <input type="hidden" name="once" value="{{$n.OnceVPN}}">
     <div class="field">
       <label for="vpn-name">This device's name</label>
       <input id="vpn-name" name="name" type="text" maxlength="{{$n.NameMax}}" required value="{{$n.VPNName}}">

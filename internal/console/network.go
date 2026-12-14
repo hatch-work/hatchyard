@@ -102,6 +102,8 @@ const (
 	netOnceUsedVPN   = "This VPN setup was already made. Revoke it below if you did not keep it."
 	netOnceUsedJoin  = "This connector was already added. Remove it below if you did not keep its join code."
 	netOnceStale     = "The form is out of date. Reload the page and try again. Nothing was changed."
+	netOnceFull      = "Try again in a minute."
+	netMaybeMade     = "We could not tell whether it was made. Check the list below before trying again."
 	netOffConfirmPre = "Turning it off leaves these apps reachable by nobody until it is on again: "
 	netOffConfirmAny = "Apps set to Only through your network become reachable by nobody until it is on again. Their list could not be read just now."
 	// reachPrivateValue is the Who can reach it form's value for the
@@ -290,47 +292,113 @@ func (s *Server) noteStack(ctx context.Context, in *Install, put func(ids []stri
 	}
 }
 
-// revokeLeavers revokes, as the console's own call, the VPN devices on
-// in of anyone no longer on its team (removed, or their access ended),
-// and returns n without those it revoked. The member drop sweep may have
-// given up on a server that was away; any read of it catches them.
+// Leaver revoke safeguard: one read revokes none when it would take more
+// than half of a server's person devices, or more than this many.
+const leaverRevokeMax = 5
+
+// consoleOwn marks ctx as the console's own call, not a member's: the
+// leaver revoke never goes out as whoever's read found it.
+// acting: operator (c1-acting: return client.WithOperator(ctx))
+func consoleOwn(ctx context.Context) context.Context { return ctx }
+
+// revokeLeavers revokes, as the console's own call, the VPN devices on in
+// of people who left, and returns n without those it revoked. It acts only
+// on evidence: the device's member is an account id the console knows,
+// and that account is a current member of no team with a row for this
+// server, all of whose member lists were read. A team with nobody, a list
+// that could not be read, or a pass that would take more than half the
+// server's person devices (or more than leaverRevokeMax) revokes none.
+// The member drop sweep is the path for a single leaver; this catches a
+// server that was away when the sweep gave up on the app lists.
 func (s *Server) revokeLeavers(ctx context.Context, in *Install, c *client.Client, n client.Network) client.Network {
 	if len(n.People) == 0 {
 		return n
 	}
-	ms, err := s.store.TeamMembers(in.TeamID)
-	if err != nil || len(ms) == 0 {
-		// Unknown, or a team with nobody: never revoke on a guess.
-		if err != nil {
-			s.log.ErrorContext(ctx, "the team's members could not be read to check its VPN devices", "err", err)
-		}
+	current, ok := s.serverMembers(ctx, in)
+	if !ok {
 		return n
-	}
-	current := map[string]bool{}
-	for _, m := range ms {
-		if !m.Expired(s.now()) {
-			current[subjectOf(m.AccountID)] = true
-		}
 	}
 	gone := map[string]bool{}
 	for _, d := range n.People {
-		if !current[d.Member] {
-			gone[d.Member] = true
+		if gone[d.Member] {
+			continue
+		}
+		id, err := strconv.ParseInt(d.Member, 10, 64)
+		if err != nil || id <= 0 || subjectOf(id) != d.Member {
+			continue // not an account id: never a guess
+		}
+		if current[id] {
+			continue
+		}
+		if _, err := s.store.AccountByID(id); err != nil {
+			if !errors.Is(err, ErrNotFound) {
+				s.log.ErrorContext(ctx, "an account could not be read to check its VPN devices", "err", err)
+			}
+			continue
+		}
+		gone[d.Member] = true
+	}
+	if len(gone) == 0 {
+		return n
+	}
+	count := 0
+	for _, d := range n.People {
+		if gone[d.Member] {
+			count++
 		}
 	}
+	if count > leaverRevokeMax || 2*count > len(n.People) {
+		s.log.ErrorContext(ctx, "site admins: a check of a server's VPN devices would revoke too many at once, so it revoked none; check the team's members and the server",
+			"install", in.ID, "would_revoke", count, "devices", len(n.People))
+		return n
+	}
+	octx := consoleOwn(ctx)
 	for member := range gone {
-		if member == "" {
-			continue // the gateway names no owner: nothing to ask it
-		}
-		if err := c.RemoveMemberVPNs(ctx, member); err != nil && client.StatusCode(err) != http.StatusNotFound { // acting: operator
+		if err := c.RemoveMemberVPNs(octx, member); err != nil && client.StatusCode(err) != http.StatusNotFound { // acting: operator
 			s.log.WarnContext(ctx, "the VPN devices of someone no longer on the team could not be revoked yet; the next read tries again", "install", in.ID, "err", err)
 			delete(gone, member)
 			continue
 		}
 		s.log.InfoContext(ctx, "revoked the VPN devices of someone no longer on the team", "install", in.ID, "member", member)
 	}
-	n.People = slices.DeleteFunc(slices.Clone(n.People), func(d client.Device) bool { return d.Member != "" && gone[d.Member] })
+	n.People = slices.DeleteFunc(slices.Clone(n.People), func(d client.Device) bool { return gone[d.Member] })
 	return n
+}
+
+// serverMembers is every current member of every team with a row for in's
+// server (stackIdentity), or false when any list could not be read or any
+// of those teams has nobody.
+func (s *Server) serverMembers(ctx context.Context, in *Install) (map[int64]bool, bool) {
+	ins, err := s.store.allInstalls()
+	if err != nil {
+		s.log.ErrorContext(ctx, "the servers could not be listed to check a server's VPN devices", "err", err)
+		return nil, false
+	}
+	teams := map[int64]bool{in.TeamID: true}
+	me := s.stackIdentity(*in)
+	for _, o := range ins {
+		if o.TeamID != in.TeamID && s.stackIdentity(o) == me {
+			teams[o.TeamID] = true
+		}
+	}
+	current := map[int64]bool{}
+	for team := range teams {
+		ms, err := s.store.TeamMembers(team)
+		if err != nil {
+			s.log.ErrorContext(ctx, "a team's members could not be read to check its VPN devices", "err", err)
+			return nil, false
+		}
+		any := false
+		for _, m := range ms {
+			if !m.Expired(s.now()) {
+				current[m.AccountID], any = true, true
+			}
+		}
+		if !any {
+			return nil, false // a team with nobody: never revoke on a guess
+		}
+	}
+	return current, true
 }
 
 // reconcileNetworks reads every server's network, which records its state
@@ -342,10 +410,18 @@ func (s *Server) reconcileNetworks(ctx context.Context) {
 		s.log.ErrorContext(ctx, "the servers could not be listed to check their private networks", "err", err)
 		return
 	}
+	// One read per server and team: a duplicate row is the same server,
+	// and noteStack writes every row of the team.
+	seen := map[string]bool{}
 	for i := range ins {
 		if ctx.Err() != nil {
 			return
 		}
+		key := strconv.FormatInt(ins[i].TeamID, 10) + " " + s.stackIdentity(ins[i])
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		s.readNetwork(ctx, &ins[i], false)
 	}
 }
@@ -390,9 +466,9 @@ type networkView struct {
 	JoinLife, VPNName                         string
 	DockerDesktop, AppPhone, AppFile, AppFree string
 	NameMax                                   int
-	// Once is the create forms' one-time value: a POST sent again with it
-	// makes nothing (netOnce).
-	Once string
+	// OnceConnector and OnceVPN are each create form's own one-time value:
+	// a POST sent again with it makes nothing (netOnce).
+	OnceConnector, OnceVPN string
 }
 
 // netDeviceRow is one connector or VPN device.
@@ -430,11 +506,23 @@ type netOnce struct {
 	seen map[string]time.Time
 }
 
-// netOnceLife is how long a used one-time value is remembered.
-const netOnceLife = 10 * time.Minute
+// netOnceLife is how long a used one-time value is remembered, and
+// netOnceMax the most remembered at once in this process.
+const (
+	netOnceLife = 10 * time.Minute
+	netOnceMax  = 10000
+)
 
-// take marks v used at now; false when it already was.
-func (o *netOnce) take(v string, now time.Time) bool {
+// Answers of netOnce.take.
+const (
+	onceTaken = iota
+	onceUsed
+	onceFull
+)
+
+// take marks v used at now: onceUsed when it already was, onceFull when
+// netOnceMax values are remembered already.
+func (o *netOnce) take(v string, now time.Time) int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.seen == nil {
@@ -446,13 +534,17 @@ func (o *netOnce) take(v string, now time.Time) bool {
 		}
 	}
 	if _, used := o.seen[v]; used {
-		return false
+		return onceUsed
+	}
+	if len(o.seen) >= netOnceMax {
+		return onceFull
 	}
 	o.seen[v] = now
-	return true
+	return onceTaken
 }
 
-// give forgets v: its create failed, so the form may be sent again.
+// give forgets v: the server refused its create, so the form may be sent
+// again.
 func (o *netOnce) give(v string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -467,11 +559,28 @@ func (s *Server) takeOnce(w http.ResponseWriter, r *http.Request, in *Install, u
 		s.renderNetwork(w, r, in, http.StatusBadRequest, netOnceStale, "", nil)
 		return "", false
 	}
-	if !s.netOnces.take(v, s.now()) {
+	switch s.netOnces.take(v, s.now()) {
+	case onceUsed:
 		s.renderNetwork(w, r, in, http.StatusConflict, used, "", nil)
+		return "", false
+	case onceFull:
+		s.renderNetwork(w, r, in, http.StatusTooManyRequests, netOnceFull, "", nil)
 		return "", false
 	}
 	return v, true
+}
+
+// createFailed answers a create the server did not answer with a device.
+// Only a definite refusal (4xx) frees the form's one-time value; after a
+// timeout or a 5xx the device may exist, so the value stays used.
+func (s *Server) createFailed(w http.ResponseWriter, r *http.Request, in *Install, once string, err error) {
+	status, msg := netChangeProblem(err)
+	if code := client.StatusCode(err); code >= 400 && code < 500 {
+		s.netOnces.give(once)
+	} else {
+		msg = netMaybeMade
+	}
+	s.renderNetwork(w, r, in, status, msg, "", nil)
 }
 
 // netJoinShown is a new connector's join, shown once.
@@ -521,11 +630,13 @@ func (s *Server) renderNetwork(w http.ResponseWriter, r *http.Request, in *Insta
 	if shown != nil {
 		v.Join, v.Setup = shown.Join, shown.Setup
 	}
-	once, err := randomToken()
-	if err != nil {
-		panic(err)
+	for _, o := range []*string{&v.OnceConnector, &v.OnceVPN} {
+		t, err := randomToken()
+		if err != nil {
+			panic(err)
+		}
+		*o = t
 	}
-	v.Once = once
 	row := rowOf(*in)
 	s.render(w, status, "network", page{Title: netTitle, Account: st.account, CSRF: st.session.CSRF, Install: &row,
 		Net: v, Error: errMsg, Notice: notice, TeamAdmin: s.canAdmin(r)})
@@ -795,9 +906,7 @@ func (s *Server) networkAddConnector(w http.ResponseWriter, r *http.Request, in 
 	defer cancel()
 	j, err := c.AddConnector(ctx, name) // acting: member
 	if err != nil {
-		s.netOnces.give(once)
-		status, msg := netChangeProblem(err)
-		s.renderNetwork(w, r, in, status, msg, "", nil)
+		s.createFailed(w, r, in, once, err)
 		return
 	}
 	s.netReads.drop(in.ID)
@@ -863,9 +972,7 @@ func (s *Server) networkAddVPN(w http.ResponseWriter, r *http.Request, in *Insta
 	defer cancel()
 	setup, err := c.AddVPN(ctx, name) // acting: member (the gateway takes the owner from acting)
 	if err != nil {
-		s.netOnces.give(once)
-		status, msg := netChangeProblem(err)
-		s.renderNetwork(w, r, in, status, msg, "", nil)
+		s.createFailed(w, r, in, once, err)
 		return
 	}
 	s.netReads.drop(in.ID)
@@ -1060,7 +1167,7 @@ func (s *Server) teamNetworkOf(r *http.Request, teamID int64) *teamNetworkView {
 func (s *Server) revokeMemberVPNs(ctx context.Context, c *client.Client, account int64) bool {
 	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 	defer cancel()
-	err := c.RemoveMemberVPNs(ctx, subjectOf(account)) // acting: operator
+	err := c.RemoveMemberVPNs(consoleOwn(ctx), subjectOf(account)) // acting: operator
 	return err == nil || client.StatusCode(err) == http.StatusNotFound
 }
 
