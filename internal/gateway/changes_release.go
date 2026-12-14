@@ -535,8 +535,14 @@ func (g *Gateway) pusherAccount(ctx context.Context, p CodePush) string {
 	}
 	base, auth, err := g.blockAccess(ctx, "gitea")
 	if err != nil {
+		// Said once until it works again: every push's change needs
+		// approval meanwhile.
+		if !g.chg.pusherNoAccess.Swap(true) {
+			g.changeLog().WarnContext(ctx, "changes: Gitea's admin token is missing or Gitea cannot be reached, so no push can be credited to a member and every push's change needs approval", "err", err.Error())
+		}
 		return ""
 	}
+	g.chg.pusherNoAccess.Store(false)
 	var u giteaUser
 	if err := g.appCallAuth(ctx, http.MethodGet, base+"/api/v1/users/"+url.PathEscape(login), auth, nil, &u); err != nil {
 		g.changeLog().WarnContext(ctx, "changes: the pusher's Gitea account could not be read; the push's change needs approval", "login", login, "err", err.Error())

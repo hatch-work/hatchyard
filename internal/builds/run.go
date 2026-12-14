@@ -136,9 +136,9 @@ func (s *Service) run(ctx context.Context, b model.Build) {
 	// the change queue hears of the end, as the commit's statuses are.
 	if r.b.Component != "" && (b.Planned || r.planned) {
 		if tok, err := s.secret(bg, "gitea", "ci-token"); err == nil {
-			s.summaryMu.Lock()
+			unlock := s.summaries.lock(strings.ToLower(b.Repo))
 			err := r.summary(bg, tok)
-			s.summaryMu.Unlock()
+			unlock()
 			if err != nil {
 				s.log.WarnContext(ctx, "build queue: could not set the commit's summary status", "build", b.ID, "repo", b.Repo, "err", err.Error())
 			}

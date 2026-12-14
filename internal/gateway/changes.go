@@ -35,6 +35,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -87,6 +88,9 @@ type changeState struct {
 	// model.ChangeJoinWindow has passed.
 	joinMu    sync.Mutex
 	joinSince map[int64]time.Time
+	// pusherNoAccess is set while Gitea's admin access for crediting a
+	// push fails, so that is logged once (pusherAccount).
+	pusherNoAccess atomic.Bool
 }
 
 // init readies the queue, releasing through g (changes_release.go).

@@ -692,4 +692,18 @@ func TestPusherByExternalLogin(t *testing.T) {
 	if m := who("cy"); m != "" {
 		t.Fatalf("an account switched off: %q", m)
 	}
+	// Without Gitea's admin token nothing is credited, and that is said
+	// once, not on every push.
+	logs := captureLogs(t)
+	if err := h.g.secrets.Delete(ctx, "gitea", "api-token"); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if m := who("cy"); m != "" {
+			t.Fatalf("credited without the admin token: %q", m)
+		}
+	}
+	if n := strings.Count(logs.String(), "no push can be credited"); n != 1 {
+		t.Fatalf("said %d times: %s", n, logs.String())
+	}
 }

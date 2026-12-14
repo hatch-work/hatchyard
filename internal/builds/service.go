@@ -118,8 +118,11 @@ type Config struct {
 
 // Service is the build queue.
 type Service struct {
-	// summaryMu sets one commit summary status at a time (runner.summary).
-	summaryMu sync.Mutex
+	// summaries sets one summary status of a repository at a time
+	// (runner.summary): read and posted under the one lock, so a later
+	// end's summary is never overtaken by an earlier one's. Other
+	// repositories' are not held up.
+	summaries repoLocks
 	cfg       Config
 	gw        Gateway
 	st        *store.Store
@@ -291,3 +294,39 @@ func (s *Service) secret(ctx context.Context, bundle, name string) (string, erro
 // the queue builds (templates.BuildOwners): a member's personal
 // repository never builds.
 func watched(repo string) error { return templates.CheckBuildRepo(repo) }
+
+// repoLocks is a lock per repository, dropped when no one holds or waits
+// for it.
+type repoLocks struct {
+	mu    sync.Mutex
+	locks map[string]*repoLock
+}
+
+type repoLock struct {
+	mu    sync.Mutex
+	users int
+}
+
+// lock takes repo's lock and answers its unlock.
+func (l *repoLocks) lock(repo string) (unlock func()) {
+	l.mu.Lock()
+	if l.locks == nil {
+		l.locks = map[string]*repoLock{}
+	}
+	k := l.locks[repo]
+	if k == nil {
+		k = &repoLock{}
+		l.locks[repo] = k
+	}
+	k.users++
+	l.mu.Unlock()
+	k.mu.Lock()
+	return func() {
+		k.mu.Unlock()
+		l.mu.Lock()
+		if k.users--; k.users == 0 {
+			delete(l.locks, repo)
+		}
+		l.mu.Unlock()
+	}
+}
