@@ -169,34 +169,101 @@ func TestConsoleDeployEachComponentItsOwnApp(t *testing.T) {
 	if !made || strings.Contains(string(webApp), "shop-worker") {
 		t.Fatalf("applications: made %v, web %s", made, webApp)
 	}
+}
 
-	// The install's cluster request, held under change n for the same
-	// person and namespace and live: its approval covers the deploy.
+// The install's approval covers its first deploy only: the same person,
+// install and namespace, an application that never ran, no deploy of the
+// install before, and the commit first pushed. A retry after a failed
+// build and new code pushed before the first build each need approval;
+// the change shows the commit.
+func TestInstallApprovalCoversTheFirstDeployOnly(t *testing.T) {
+	h, _ := templateHarness(t)
+	putPolicy(t, h.apiHarness, 1, func(p *model.ChangePolicy) {
+		p.AnyTime = true
+		p.Members = append(p.Members, model.ChangeMember{Account: "3", Role: model.RoleDeveloper})
+	})
 	now := time.Now().UTC()
 	dev := model.ChangeActor{Member: "3", Role: model.RoleDeveloper}
-	inst := model.Change{Kind: model.ChangeKindInstall, State: model.ChangeLive, AppID: "app-x", AppName: "shop", Summary: "Install shop.",
-		Risk: model.ChangeRiskUnknown, ClientID: model.ChangeConsoleClient, RequestedBy: dev, ApproverSet: model.ChangeApproversAny,
-		OpenedAt: now, LiveAt: now, Candidates: []model.ChangeCandidate{}}
-	if err := h.g.store.Changes(func(tx *store.ChangeTx) error { return tx.Insert(&inst) }); err != nil {
+	request := func(install, ns string) string {
+		t.Helper()
+		inst := model.Change{Kind: model.ChangeKindInstall, State: model.ChangeLive, AppID: "app-" + install, AppName: install, Summary: "Install " + install + ".",
+			Risk: model.ChangeRiskUnknown, ClientID: model.ChangeConsoleClient, RequestedBy: dev, ApproverSet: model.ChangeApproversAny,
+			OpenedAt: now, LiveAt: now, Candidates: []model.ChangeCandidate{}}
+		if err := h.g.store.Changes(func(tx *store.ChangeTx) error { return tx.Insert(&inst) }); err != nil {
+			t.Fatal(err)
+		}
+		req := model.InstallRequest{ID: randomHex(16), Nonce: randomHex(16), Kind: "template", Action: "add", App: "app-" + install, State: "done",
+			ChangeID: inst.Number, Template: &model.TemplateWork{Install: install, Namespace: ns}, CreatedAt: now, UpdatedAt: now}
+		if err := h.g.store.InsertInstallRequest(req); err != nil {
+			t.Fatal(err)
+		}
+		return req.ID
+	}
+	deploy := func(install, repo, commit, request string) model.Change {
+		t.Helper()
+		body := map[string]any{"acting": dev3, "install": install, "commit": commit, "request": request, "deploy": map[string]any{"component": "web", "app": strings.ReplaceAll(repo, "/", "-") + "-web",
+			"repo_url": "https://gitea.d.example/" + repo + ".git", "path": "deploy/web", "namespace": "app-" + install, "project": "app-" + install, "source_repo": repo}}
+		code, _, raw := h.do(t, h.operator, "POST", ChangesDeployPath, body)
+		if code != http.StatusCreated {
+			t.Fatalf("deploy %s: %d %s", repo, code, raw)
+		}
+		var ans struct {
+			Change int64 `json:"change"`
+		}
+		_ = json.Unmarshal([]byte(raw), &ans)
+		return changeNow(t, h.g, ans.Change)
+	}
+	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
+
+	// The first deploy: covered, and the change says which commit.
+	first := deploy("insta", "yard/a", c1, request("insta", "app-insta"))
+	if first.ApprovalNeeded || first.Commit != c1 || !strings.Contains(first.Summary, shortCommit(c1)) {
+		t.Fatalf("first deploy: %+v", first)
+	}
+	events, err := h.g.store.ChangeEvents(first.Number)
+	if err != nil {
 		t.Fatal(err)
 	}
-	req := model.InstallRequest{ID: randomHex(16), Nonce: randomHex(16), Kind: "template", Action: "add", App: "app-x", State: "done",
-		ChangeID: inst.Number, Template: &model.TemplateWork{Namespace: "app-shop"}, CreatedAt: now, UpdatedAt: now}
-	if err := h.g.store.InsertInstallRequest(req); err != nil {
+	covered := false
+	for _, e := range events {
+		covered = covered || (e.What == model.ChangeEventAutoApproved && strings.Contains(e.Detail, shortCommit(c1)))
+	}
+	if !covered {
+		t.Fatalf("events %+v", events)
+	}
+	// Its build failed: the retry needs an approval.
+	if err := h.g.FailBuild(context.Background(), "yard/a", c1, "the build broke"); err != nil {
 		t.Fatal(err)
 	}
-	commit = strings.Repeat("7", 40)
-	if n := deploy("web", "yard-shop-web", req.ID); changeNow(t, h.g, n).ApprovalNeeded {
-		t.Fatal("the install's approval did not cover its first deploy")
+	if c := changeNow(t, h.g, first.Number); c.State != model.ChangeFailed {
+		t.Fatalf("after the failed build: %+v", c)
 	}
-	commit = strings.Repeat("8", 40)
-	req2 := req
-	req2.ID, req2.Nonce, req2.Template = randomHex(16), randomHex(16), &model.TemplateWork{Namespace: "app-other"}
-	if err := h.g.store.InsertInstallRequest(req2); err != nil {
+	if retry := deploy("insta", "yard/a", c1, request("insta", "app-insta")); !retry.ApprovalNeeded {
+		t.Fatal("a retry was covered by the install's approval")
+	}
+
+	// New code pushed before the first build: its deploy needs approval.
+	pushed := model.Change{Kind: model.ChangeKindCode, State: model.ChangeBuilding, AppID: model.ChangeRepoAppPrefix + "yard/b", AppName: "yard/b", Repo: "yard/b",
+		Commit: c1, Ref: "refs/heads/main", Summary: "Put commit live.", Risk: model.ChangeRiskUnknown, ClientID: model.ChangePushClient,
+		RequestedBy: model.ChangeActor{Role: model.ChangeRequesterUnknown}, ApprovalNeeded: true, ApproverSet: model.ChangeApproversAny, OpenedAt: now,
+		Candidates: []model.ChangeCandidate{}}
+	if err := h.g.store.Changes(func(tx *store.ChangeTx) error { return tx.Insert(&pushed) }); err != nil {
 		t.Fatal(err)
 	}
-	if n := deploy("web", "yard-shop-web", req2.ID); !changeNow(t, h.g, n).ApprovalNeeded {
-		t.Fatal("an approval for another namespace covered the deploy")
+	if c := deploy("instb", "yard/b", c2, request("instb", "app-instb")); !c.ApprovalNeeded {
+		t.Fatal("a deploy of newer code was covered by the install's approval")
+	}
+
+	// Another install's approval, or an application that already ran,
+	// covers nothing.
+	if c := deploy("instc", "yard/c", c1, request("other", "app-instc")); !c.ApprovalNeeded {
+		t.Fatal("another install's approval covered the deploy")
+	}
+	if err := h.g.store.PutReleases([]model.ReleaseRecord{{AppID: model.ChangeRepoAppPrefix + "yard/d", Component: "web", Change: first.Number, ArgoApp: "yard-d-web", Commit: c1, At: now}}); err != nil {
+		t.Fatal(err)
+	}
+	if c := deploy("instd", "yard/d", c1, request("instd", "app-instd")); !c.ApprovalNeeded {
+		t.Fatal("the approval covered an application that already ran")
 	}
 }
 

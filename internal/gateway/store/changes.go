@@ -384,6 +384,14 @@ func (s *Store) LastReleases() ([]model.ReleaseRecord, error) {
 	return s.releases(`WHERE rowid IN (SELECT rowid FROM releases r WHERE r.argo_app <> '' AND r.at = (SELECT MAX(at) FROM releases x WHERE x.argo_app = r.argo_app)) ORDER BY argo_app`)
 }
 
+// HasRelease reports whether app, or ArgoCD application argoApp, was ever
+// put live by a change.
+func (s *Store) HasRelease(app, argoApp string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM releases WHERE app_id = ? OR (argo_app <> '' AND argo_app = ?)`, app, argoApp).Scan(&n)
+	return n > 0, err
+}
+
 // SyncPendingReleases are the releases whose sync did not start.
 func (s *Store) SyncPendingReleases() ([]model.ReleaseRecord, error) {
 	return s.releases(`WHERE sync_pending = 1 ORDER BY at`)

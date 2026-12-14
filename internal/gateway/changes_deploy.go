@@ -17,8 +17,12 @@ package gateway
 //
 // The install's cluster request (namespace, database and the rest) was
 // held under an install change of its own; request names it. When that
-// change went live for the same person and namespace, its approval covers
-// this first deploy too: one approval for the whole install.
+// change went live for the same person, install and namespace, its
+// approval covers this install's first deploy too: one approval for the
+// whole install. Only the first: an application that has run, a second
+// deploy of the install (a retry after a failed build included) and a
+// commit other than the one first pushed each need an approval of their
+// own.
 
 import (
 	"context"
@@ -110,7 +114,7 @@ func (g *Gateway) ConsoleDeploy(ctx context.Context, in ConsoleDeployRequest) (m
 		}
 	}
 	actor, client := g.changeCaller(ctx, appName, pol)
-	approvedBy := g.installApproval(in.Request, actor, d)
+	approvedBy := g.installApproval(in, appID, actor)
 	dep := d
 	dep.Install = in.Install
 	ch := model.Change{Kind: model.ChangeKindInstall, AppID: appID, AppName: appName, Repo: d.SourceRepo, Commit: in.Commit,
@@ -130,7 +134,7 @@ func (g *Gateway) ConsoleDeploy(ctx context.Context, in ConsoleDeployRequest) (m
 		}
 		if approvedBy != 0 {
 			if err := tx.Event(model.ChangeEvent{Change: ch.Number, At: ch.OpenedAt, What: model.ChangeEventAutoApproved,
-				Detail: fmt.Sprintf("Approved with change #%d, the install it is the first deploy of.", approvedBy)}); err != nil {
+				Detail: fmt.Sprintf("Approved with change #%d: commit %s is the first deploy of that install.", approvedBy, shortCommit(in.Commit))}); err != nil {
 				return err
 			}
 		}
@@ -158,20 +162,41 @@ func (g *Gateway) ConsoleDeploy(ctx context.Context, in ConsoleDeployRequest) (m
 }
 
 // installApproval is the change whose approval covers a person's first
-// deploy of a template install: the install change request (the
+// deploy of a template install: the install change in.Request (the
 // install's cluster request) was held under, live, asked for by the same
-// person, for the same namespace. 0 for none.
-func (g *Gateway) installApproval(request string, actor model.ChangeActor, d model.ConsoleDeploy) int64 {
-	if request == "" || actor.Member == "" {
+// person, for the same install and namespace. Only for the install's
+// first deploy, of the first commit pushed: 0 when the application has a
+// release, when the install asked for a deploy before (whatever became of
+// it: a retry needs its own approval), or when code other than in.Commit
+// was pushed to the repository. Called with g.chg.mu held.
+func (g *Gateway) installApproval(in ConsoleDeployRequest, appID string, actor model.ChangeActor) int64 {
+	d := in.Deploy
+	if in.Request == "" || actor.Member == "" {
 		return 0
 	}
-	r, err := g.store.InstallRequest(request)
-	if err != nil || r.ChangeID == 0 || r.Kind != "template" || r.Action != "add" || r.Template == nil || r.Template.Namespace != d.Namespace {
+	r, err := g.store.InstallRequest(in.Request)
+	if err != nil || r.ChangeID == 0 || r.Kind != "template" || r.Action != "add" || r.Template == nil ||
+		r.Template.Install != in.Install || r.Template.Namespace != d.Namespace {
 		return 0
 	}
 	ch, err := g.store.Change(r.ChangeID)
 	if err != nil || ch.State != model.ChangeLive || ch.Kind != model.ChangeKindInstall || ch.RequestedBy.Member != actor.Member {
 		return 0
+	}
+	if released, err := g.store.HasRelease(appID, d.App); err != nil || released {
+		return 0
+	}
+	prior, err := g.store.ListChanges(store.ChangeFilter{AppID: appID})
+	if err != nil {
+		return 0
+	}
+	for _, o := range prior {
+		if rel := model.ReleaseOf(o); o.Kind == model.ChangeKindInstall && rel.Deploy != nil && rel.Deploy.Install == in.Install {
+			return 0
+		}
+		if o.Kind == model.ChangeKindCode && o.Commit != in.Commit {
+			return 0
+		}
 	}
 	return ch.Number
 }
