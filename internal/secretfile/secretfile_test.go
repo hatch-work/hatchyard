@@ -1,6 +1,7 @@
 package secretfile_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -69,5 +70,66 @@ func TestLooseAndUnreadable(t *testing.T) {
 	}
 	if err := secretfile.CheckReadable(def); err == nil || !strings.Contains(err.Error(), "run chown hatchyard "+def+" and chmod 600 "+def) {
 		t.Fatalf("unreadable: %v", err)
+	}
+}
+
+// PathOrSecret: the _FILE variable, then the value variable, then the
+// default file; both variables is an error; the value never shows.
+func TestPathOrSecret(t *testing.T) {
+	dir := t.TempDir()
+	def := filepath.Join(dir, "key")
+	named := filepath.Join(dir, "named")
+	for _, p := range []string{def, named} {
+		if err := os.WriteFile(p, []byte("from-file\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const value = "example-secret-value"
+
+	// Both variables: an error naming both, never the value.
+	_, err := secretfile.PathOrSecret("EX_FILE", named, "EX_VALUE", value, def)
+	if err == nil || !strings.Contains(err.Error(), "EX_FILE and EX_VALUE are both set") || strings.Contains(err.Error(), value) {
+		t.Fatalf("both set: %v", err)
+	}
+	if err := secretfile.OnlyOne("EX_FILE", named, "EX_VALUE", value); err == nil {
+		t.Fatal("OnlyOne took both")
+	}
+	if err := secretfile.OnlyOne("EX_FILE", "", "EX_VALUE", value); err != nil {
+		t.Fatalf("OnlyOne refused one: %v", err)
+	}
+	// The _FILE variable alone wins over the default file.
+	s, err := secretfile.PathOrSecret("EX_FILE", named, "EX_VALUE", "", def)
+	if _, inline := s.Secret(); err != nil || inline || s.Value != named || !s.FromEnv || s.Source() != "EX_FILE" {
+		t.Fatalf("file variable: %+v %v", s, err)
+	}
+	// The value variable wins over the default file.
+	s, err = secretfile.PathOrSecret("EX_FILE", "", "EX_VALUE", "  "+value+"\n", def)
+	if v, inline := s.Secret(); err != nil || !inline || v != value || s.Value != "" || !s.Set() || s.Source() != "EX_VALUE" {
+		t.Fatalf("value variable: %+v %v", s, err)
+	}
+	for _, f := range []string{"%v", "%+v", "%#v"} {
+		if out := fmt.Sprintf(f, s); strings.Contains(out, value) {
+			t.Fatalf("%s shows the secret: %s", f, out)
+		}
+	}
+	// Neither variable: the default file.
+	s, err = secretfile.PathOrSecret("EX_FILE", "", "EX_VALUE", "", def)
+	if _, inline := s.Secret(); err != nil || inline || s.Value != def || s.FromEnv || s.Source() != def {
+		t.Fatalf("default file: %+v %v", s, err)
+	}
+	// A value with a space inside is refused, and the error does not hold it.
+	if _, err := secretfile.PathOrSecret("EX_FILE", "", "EX_VALUE", "two words", def); err == nil || !strings.Contains(err.Error(), "EX_VALUE") || strings.Contains(err.Error(), "words") {
+		t.Fatalf("two words: %v", err)
+	}
+	// Nothing at all is not set, and one half alone names both variables
+	// of the missing half.
+	none, err := secretfile.PathOrSecret("NO_FILE", "", "NO_VALUE", "", filepath.Join(dir, "absent"))
+	if err != nil || none.Set() {
+		t.Fatalf("nothing: %+v %v", none, err)
+	}
+	inline, _ := secretfile.PathOrSecret("EX_FILE", "", "EX_VALUE", value, def)
+	if _, err := secretfile.Pair("example", inline, none); err == nil || strings.Contains(err.Error(), value) ||
+		!strings.Contains(err.Error(), "EX_VALUE is set but neither NO_FILE nor NO_VALUE is set and "+filepath.Join(dir, "absent")+" does not exist") {
+		t.Fatalf("pair: %v", err)
 	}
 }

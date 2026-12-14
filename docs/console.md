@@ -537,12 +537,18 @@ needs [ordering servers](#order-a-server) and
 [workspace names](workspace-names.md): without them the console does not
 start, and says what to set.
 
-Two variables override the defaults, and most consoles need neither:
+These variables override the defaults, and most consoles need none of them:
 
 | Variable | What it does |
 | --- | --- |
-| `HATCHYARD_CONSOLE_STRIPE_KEY_FILE` | A file holding the Stripe key, instead of `secrets/stripe-key`. Never put the key itself in a variable. |
+| `HATCHYARD_CONSOLE_STRIPE_KEY_FILE` | A file holding the Stripe key, instead of `secrets/stripe-key`. |
+| `HATCHYARD_CONSOLE_STRIPE_KEY` | The Stripe key itself, for a host that can only pass settings as variables. A file is safer: a variable is seen by everything that can read the console's environment. |
 | `HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE` | A file holding the webhook signing secret, instead of `secrets/stripe-webhook-secret`. |
+| `HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET` | The webhook signing secret itself, instead of a file. |
+
+For each one the console looks, in order, at the `_FILE` variable, then the
+variable holding the value, then the default file. Setting both the `_FILE`
+variable and the value variable is an error, and the console does not start.
 
 **Test and live.** The key decides the mode: a test key (`sk_test_`,
 `rk_test_`) takes only Stripe's test cards, and a live key (`sk_live_`,
@@ -558,7 +564,8 @@ again after a plan's price changes:
 hatchyard console billing-setup
 ```
 
-It reads the key from `secrets/stripe-key` and the console's address from
+It reads the key the same way the console does (by default from
+`secrets/stripe-key`) and the console's address from
 `HATCHYARD_CONSOLE_PUBLIC_URL`. It makes, or keeps, a monthly and a yearly
 price for each plan, and the webhook endpoint at
 `https://console.example.com/api/stripe/webhook`. When it makes the endpoint
@@ -567,6 +574,9 @@ folder, mode 0700, if needed). Run as root, it gives the folder and the file
 to the owner of the console database, so the console can read them. Running
 it again makes nothing new, and it never prints the key or the secret. If an
 endpoint already exists, it lists any events the endpoint does not send.
+If `HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET` is set, it writes no file and
+says so: you keep that variable the same as the endpoint's signing secret in
+the Stripe dashboard.
 
 It runs in Stripe's test mode: it refuses a live key unless you add `--live`.
 Run it with a test key first, and use `--live` only with the owner's OK.

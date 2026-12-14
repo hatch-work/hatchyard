@@ -56,7 +56,7 @@ func consoleEnv(t *testing.T) string {
 	for _, k := range []string{"HATCHYARD_CONSOLE_DO_TOKEN_FILE", "HATCHYARD_CONSOLE_DO_REGION", "HATCHYARD_CONSOLE_DO_SIZE", "HATCHYARD_CONSOLE_DO_IMAGE",
 		"HATCHYARD_CONSOLE_DO_MAX_SERVERS", "HATCHYARD_CONSOLE_DO_MAX_ORDERS_PER_HOUR", "HATCHYARD_CONSOLE_DO_FAILED_RETENTION_HOURS",
 		"HATCHYARD_WORKSPACE_DOMAIN", "HATCHYARD_CONSOLE_DO_DNS_TOKEN_FILE",
-		"HATCHYARD_CONSOLE_STRIPE_KEY_FILE", "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE",
+		"HATCHYARD_CONSOLE_STRIPE_KEY_FILE", "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE", "HATCHYARD_CONSOLE_STRIPE_KEY", "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET",
 		"HATCHYARD_CONSOLE_REGISTRAR_USER", "HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE", "HATCHYARD_CONSOLE_REGISTRAR_SANDBOX"} {
 		t.Setenv(k, "")
 	}
@@ -287,13 +287,12 @@ func TestConsoleBillingSettings(t *testing.T) {
 	keyFile, liveFile, secretFile := write("key", testKey), write("live", liveKey), write("secret", secret)
 
 	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE", keyFile)
-	if _, err := consoleBilling(); err == nil || !strings.Contains(err.Error(), "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE is set but") &&
-		!strings.Contains(err.Error(), "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE is not") {
+	if _, err := consoleBilling(); err == nil || !strings.Contains(err.Error(), "HATCHYARD_CONSOLE_STRIPE_KEY_FILE is set but neither HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE nor HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET is set") {
 		t.Fatalf("only the key: %v", err)
 	}
 	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE", "")
 	t.Setenv("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE", secretFile)
-	if _, err := consoleBilling(); err == nil || !strings.Contains(err.Error(), "HATCHYARD_CONSOLE_STRIPE_KEY_FILE is not") {
+	if _, err := consoleBilling(); err == nil || !strings.Contains(err.Error(), "neither HATCHYARD_CONSOLE_STRIPE_KEY_FILE nor HATCHYARD_CONSOLE_STRIPE_KEY is set") {
 		t.Fatalf("only the secret: %v", err)
 	}
 

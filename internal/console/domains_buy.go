@@ -41,7 +41,7 @@ func checkDomains(d *DomainsConfig, b *BillingConfig) error {
 		return errors.New("domain buying needs HATCHYARD_CONSOLE_REGISTRAR_USER and HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE")
 	}
 	if b == nil {
-		return errors.New("domain buying takes payment through Stripe, so it needs billing: set HATCHYARD_CONSOLE_STRIPE_KEY_FILE and HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE, or turn domain buying off")
+		return errors.New("domain buying takes payment through Stripe, so it needs billing: set the Stripe key (HATCHYARD_CONSOLE_STRIPE_KEY_FILE or HATCHYARD_CONSOLE_STRIPE_KEY) and the webhook signing secret (HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE or HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET), or turn domain buying off")
 	}
 	live := b.Stripe != nil && b.Stripe.Live()
 	switch {

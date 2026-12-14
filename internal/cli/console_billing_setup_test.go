@@ -31,6 +31,8 @@ func billingSetupEnv(t *testing.T, key string) (*stripetest.Server, string) {
 	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE", keyPath)
 	t.Setenv("HATCHYARD_CONSOLE_PUBLIC_URL", "https://console.example.test")
 	t.Setenv("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE", secretPath)
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY", "")
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET", "")
 	t.Setenv("HATCHYARD_CONSOLE_DB", filepath.Join(dir, "console.db"))
 	old := billingSetupStripeBase
 	billingSetupStripeBase = fake.URL

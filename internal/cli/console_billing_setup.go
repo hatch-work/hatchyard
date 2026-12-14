@@ -37,11 +37,17 @@ It runs in Stripe's test mode: a live key is refused unless --live is given.
 It reads:
   HATCHYARD_CONSOLE_STRIPE_KEY_FILE    a file holding the Stripe secret key
                                        (default <data>/secrets/stripe-key)
+  HATCHYARD_CONSOLE_STRIPE_KEY         the Stripe secret key itself, instead of a file
+                                       (setting both is an error)
   HATCHYARD_CONSOLE_PUBLIC_URL         the console's https address
   HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE
                                        where the webhook signing secret is written, if that file
                                        does not exist yet (default <data>/secrets/stripe-webhook-secret;
                                        the secrets folder is made, mode 0700, when missing)
+  HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET
+                                       when set, no file is written: you keep this variable
+                                       matching the endpoint's signing secret in the Stripe dashboard
+                                       (setting it and the _FILE variable is an error)
   HATCHYARD_CONSOLE_DB                 the console database; <data> is its folder
                                        (default /var/lib/hatchyard)
 
@@ -66,15 +72,18 @@ func runConsoleBillingSetup(ctx context.Context, args []string, io IO) int {
 		return fail(io, errors.New("console billing-setup takes only --live (see hatchyard console billing-setup -h)"))
 	}
 	dir := consoleSecretsDir()
-	keyDefault := filepath.Join(dir, stripeKeyName)
-	key, err := secretfile.Path(envStripeKeyFile, os.Getenv(envStripeKeyFile), keyDefault)
+	key, err := stripeKeySetting()
 	if err != nil {
 		return fail(io, err)
 	}
 	if !key.Set() {
-		return fail(io, fmt.Errorf("put the Stripe secret key in %s (readable only by its owner: chmod 600), or set %s to a file holding it", keyDefault, envStripeKeyFile))
+		return fail(io, fmt.Errorf("put the Stripe secret key in %s (readable only by its owner: chmod 600), set %s to a file holding it, or set %s to the key", key.Default, envStripeKeyFile, envStripeKey))
 	}
-	keyFile := key.Value
+	// The webhook secret may sit in a variable; then no file is written.
+	if err := secretfile.OnlyOne(envStripeWebhookFile, os.Getenv(envStripeWebhookFile), envStripeWebhook, os.Getenv(envStripeWebhook)); err != nil {
+		return fail(io, err)
+	}
+	secretInEnv := strings.TrimSpace(os.Getenv(envStripeWebhook)) != ""
 	publicURL := os.Getenv("HATCHYARD_CONSOLE_PUBLIC_URL")
 	if publicURL == "" {
 		return fail(io, errors.New("set HATCHYARD_CONSOLE_PUBLIC_URL to the console's https address, such as https://console.example.com; the webhook endpoint is made under it"))
@@ -89,12 +98,12 @@ func runConsoleBillingSetup(ctx context.Context, args []string, io IO) int {
 	if inSecretsDir {
 		secretFile = filepath.Join(dir, stripeWebhookName)
 	}
-	client, err := stripe.New(stripe.Config{KeyFile: keyFile, BaseURL: billingSetupStripeBase})
+	client, err := newStripeClient(key, billingSetupStripeBase)
 	if err != nil {
 		return fail(io, err)
 	}
 	if client.Live() && !*live {
-		return fail(io, errors.New("HATCHYARD_CONSOLE_STRIPE_KEY_FILE holds a live Stripe key, but billing-setup runs in test mode by default. Use a test key (sk_test_), or add --live to set up real payments. Nothing was changed in Stripe."))
+		return fail(io, fmt.Errorf("%s holds a live Stripe key, but billing-setup runs in test mode by default. Use a test key (sk_test_), or add --live to set up real payments. Nothing was changed in Stripe.", key.Source()))
 	}
 	mode := "test mode"
 	if client.Live() {
@@ -165,8 +174,13 @@ func runConsoleBillingSetup(ctx context.Context, args []string, io IO) int {
 			return fail(io, fmt.Errorf("Stripe answered that the webhook endpoint %s was made, but it is not in the account. Nothing was written to the webhook secret file. Run billing-setup again.", hookURL))
 		}
 		fmt.Fprintf(io.Stdout, "Webhook endpoint %s: created.\n", hookURL)
-		writeErr := writeNewSecretFile(secretFile, ep.SigningSecret(), consoleDBPath(), inSecretsDir)
+		var writeErr error
+		if !secretInEnv {
+			writeErr = writeNewSecretFile(secretFile, ep.SigningSecret(), consoleDBPath(), inSecretsDir)
+		}
 		switch err := writeErr; {
+		case secretInEnv:
+			fmt.Fprintf(io.Stdout, "%s is already set, so the signing secret was not written to a file. Keep that variable the same as the new endpoint's signing secret in the Stripe dashboard.\n", envStripeWebhook)
 		case errors.Is(err, os.ErrExist):
 			fmt.Fprintln(io.Stdout, "The webhook secret file already exists; it was kept. Put the new endpoint's secret in it from the Stripe dashboard.")
 		case err != nil:

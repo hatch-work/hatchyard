@@ -64,6 +64,9 @@ func TestNewRefusesBadConfig(t *testing.T) {
 		{"not a URL", stripe.Config{KeyFile: good, BaseURL: "::"}},
 		{"timeout too short", stripe.Config{KeyFile: good, Timeout: time.Second}},
 		{"timeout too long", stripe.Config{KeyFile: good, Timeout: time.Minute}},
+		{"key and key file", stripe.Config{KeyFile: good, Key: testKey}},
+		{"key not a secret key", stripe.Config{Key: "pk_test_fakeSECRETkey123"}},
+		{"key with a space", stripe.Config{Key: testKey + " " + testKey}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -85,6 +88,18 @@ func TestNewRefusesBadConfig(t *testing.T) {
 	live, err := stripe.New(stripe.Config{KeyFile: keyFile(t, "sk_live_fake123")})
 	if err != nil || !live.Live() {
 		t.Fatalf("live key: %v", err)
+	}
+	// The key itself, instead of a file, works the same way.
+	fake := stripetest.New(t, testKey)
+	c, err := stripe.New(stripe.Config{Key: " " + testKey + "\n", BaseURL: fake.URL})
+	if err != nil || c.Live() {
+		t.Fatalf("key value: %v", err)
+	}
+	if _, err := c.ListWebhookEndpoints(context.Background()); err != nil {
+		t.Fatalf("a call with the key value: %v", err)
+	}
+	if liveValue, err := stripe.New(stripe.Config{Key: "sk_live_fake123"}); err != nil || !liveValue.Live() {
+		t.Fatalf("live key value: %v", err)
 	}
 }
 

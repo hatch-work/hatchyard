@@ -149,6 +149,21 @@ func TestWebhookFromFile(t *testing.T) {
 	}
 }
 
+func TestWebhookFromValue(t *testing.T) {
+	w, err := NewWebhookSecret(" " + testWebhookSecret + "\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Now = func() time.Time { return webhookNow }
+	payload, header := signedEvent(t, webhookNow)
+	if _, err := w.ConstructEvent(payload, header); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewWebhookSecret("sk_test_fake_not_a_whsec"); err == nil || strings.Contains(err.Error(), "sk_test_fake_not_a_whsec") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestWebhookVersionMismatch(t *testing.T) {
 	payload, header := stripetest.SignedEvent(testWebhookSecret, webhookNow, stripetest.Event{
 		ID: "evt_test_old", Type: "invoice.paid", Created: webhookNow, APIVersion: "2024-06-20",

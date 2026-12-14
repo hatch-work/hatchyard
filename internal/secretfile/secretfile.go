@@ -14,16 +14,77 @@ import (
 	"strings"
 )
 
-// Setting is one half of a feature's pair, as found by Path or Value.
+// Setting is one half of a feature's pair, as found by Path, Value or
+// PathOrSecret.
 type Setting struct {
-	Env     string // the variable that overrides the default
-	Default string // the default file, "" when there is none
-	Value   string // the file's path (Path) or its content (Value); "" when not set
-	FromEnv bool   // Value came from Env
+	Env      string // the variable that overrides the default
+	ValueEnv string // PathOrSecret: the variable that may hold the secret itself
+	Default  string // the default file, "" when there is none
+	Value    string // the file's path (Path) or its content (Value); "" when not set
+	FromEnv  bool   // the setting came from a variable: Env, or ValueEnv when Secret is set
+	// secret is the secret itself when it came from ValueEnv. It sits
+	// behind a pointer, so printing a Setting shows an address, never the
+	// value.
+	secret *string
 }
 
 // Set reports whether the setting was found.
-func (s Setting) Set() bool { return s.Value != "" }
+func (s Setting) Set() bool { return s.Value != "" || s.secret != nil }
+
+// Secret returns the secret itself when PathOrSecret took it from ValueEnv;
+// ok is false when the setting is a file (Value) or not set.
+func (s Setting) Secret() (secret string, ok bool) {
+	if s.secret == nil {
+		return "", false
+	}
+	return *s.secret, true
+}
+
+// Source names where the setting came from, for messages: the variable, or
+// the default file. It never holds the secret.
+func (s Setting) Source() string {
+	switch {
+	case s.secret != nil:
+		return s.ValueEnv
+	case s.FromEnv || s.Default == "":
+		return s.Env
+	default:
+		return s.Default
+	}
+}
+
+// OnlyOne refuses a secret given both as a file (fileEnv) and as the value
+// itself (valueEnv). The error names the two variables, never a value.
+func OnlyOne(fileEnv, file, valueEnv, value string) error {
+	if strings.TrimSpace(file) != "" && strings.TrimSpace(value) != "" {
+		return fmt.Errorf("%s and %s are both set. Set only one: %s names a file holding the secret, %s holds the secret itself.", fileEnv, valueEnv, fileEnv, valueEnv)
+	}
+	return nil
+}
+
+// PathOrSecret finds a secret that may be given as a file or as the value
+// itself. In order: the file fileEnv names, then the secret valueEnv holds,
+// then the default file when it exists. Setting both variables is an error
+// (OnlyOne). The secret from valueEnv must be one word, with no spaces or
+// line breaks. Errors name variables and files, never the secret.
+func PathOrSecret(fileEnv, file, valueEnv, value, def string) (Setting, error) {
+	if err := OnlyOne(fileEnv, file, valueEnv, value); err != nil {
+		return Setting{Env: fileEnv, ValueEnv: valueEnv, Default: def}, err
+	}
+	if strings.TrimSpace(file) == "" {
+		if v := strings.TrimSpace(value); v != "" {
+			s := Setting{Env: fileEnv, ValueEnv: valueEnv, Default: def, FromEnv: true}
+			if strings.IndexFunc(v, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+				return s, fmt.Errorf("%s must hold the secret alone, with no spaces or line breaks", valueEnv)
+			}
+			s.secret = &v
+			return s, nil
+		}
+	}
+	s, err := Path(fileEnv, file, def)
+	s.ValueEnv = valueEnv
+	return s, err
+}
 
 // Path finds a secret file: the variable's value when it is set, else the
 // default file when it exists, else nothing. A variable naming a file that
@@ -139,14 +200,18 @@ func Pair(feature string, a, b Setting) (bool, error) {
 
 func (s Setting) present() string {
 	if s.FromEnv || s.Default == "" {
-		return s.Env + " is set"
+		return s.Source() + " is set"
 	}
 	return s.Default + " exists"
 }
 
 func (s Setting) missing() string {
-	if s.Default == "" {
-		return s.Env + " is not set"
+	env := s.Env + " is not set"
+	if s.ValueEnv != "" {
+		env = "neither " + s.Env + " nor " + s.ValueEnv + " is set"
 	}
-	return s.Env + " is not set and " + s.Default + " does not exist"
+	if s.Default == "" {
+		return env
+	}
+	return env + " and " + s.Default + " does not exist"
 }

@@ -57,7 +57,8 @@ type EventData struct {
 }
 
 // Webhook checks webhook signatures with a signing secret read from a file
-// (HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE).
+// (HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE) or given as a value
+// (HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET).
 type Webhook struct {
 	secret secret
 	// Now is the clock; nil means time.Now.
@@ -72,6 +73,19 @@ func NewWebhook(secretFile string) (*Webhook, error) {
 	}
 	if !strings.HasPrefix(s, "whsec_") {
 		return nil, errors.New("stripe: the Stripe webhook secret file does not hold a signing secret (it should start with whsec_)")
+	}
+	return &Webhook{secret: newSecret(s)}, nil
+}
+
+// NewWebhookSecret takes the signing secret (whsec_...) itself. The error
+// never holds it.
+func NewWebhookSecret(signingSecret string) (*Webhook, error) {
+	s := strings.TrimSpace(signingSecret)
+	if strings.IndexFunc(s, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+		return nil, errors.New("stripe: the Stripe webhook secret holds more than one line or a space")
+	}
+	if !strings.HasPrefix(s, "whsec_") {
+		return nil, errors.New("stripe: the Stripe webhook secret is not a signing secret (it should start with whsec_)")
 	}
 	return &Webhook{secret: newSecret(s)}, nil
 }

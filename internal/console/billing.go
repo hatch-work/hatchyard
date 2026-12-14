@@ -17,11 +17,12 @@ import (
 // there is no Billing link, plan in /api/workspace is null, and ordering
 // works as before.
 type BillingConfig struct {
-	// Stripe calls Stripe with the key HATCHYARD_CONSOLE_STRIPE_KEY_FILE
-	// names.
+	// Stripe calls Stripe with the key from HATCHYARD_CONSOLE_STRIPE_KEY_FILE
+	// or HATCHYARD_CONSOLE_STRIPE_KEY.
 	Stripe *stripe.Client
 	// Webhook checks the signatures of Stripe's webhook calls with the
-	// secret HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE names. New sets
+	// secret from HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE or
+	// HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET. New sets
 	// its clock to the console's.
 	Webhook *stripe.Webhook
 }
@@ -31,7 +32,7 @@ type BillingConfig struct {
 // server gets its own name, so it needs workspace names too.
 func checkBilling(b *BillingConfig, p *ProvisionConfig) error {
 	if b.Stripe == nil || b.Webhook == nil {
-		return errors.New("billing needs both HATCHYARD_CONSOLE_STRIPE_KEY_FILE and HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE")
+		return errors.New("billing needs both the Stripe key (HATCHYARD_CONSOLE_STRIPE_KEY_FILE or HATCHYARD_CONSOLE_STRIPE_KEY) and the webhook signing secret (HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE or HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET)")
 	}
 	if p == nil {
 		return errors.New("billing makes a server for each payment, so it needs ordering servers: set HATCHYARD_CONSOLE_DO_TOKEN_FILE, or turn billing off")

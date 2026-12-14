@@ -144,10 +144,59 @@ const (
 	registrarUserName    = "registrar-user"
 	registrarTokenName   = "registrar-token"
 	envStripeKeyFile     = "HATCHYARD_CONSOLE_STRIPE_KEY_FILE"
+	envStripeKey         = "HATCHYARD_CONSOLE_STRIPE_KEY"
 	envStripeWebhookFile = "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE"
+	envStripeWebhook     = "HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET"
 	envRegistrarUser     = "HATCHYARD_CONSOLE_REGISTRAR_USER"
 	envRegistrarToken    = "HATCHYARD_CONSOLE_REGISTRAR_TOKEN_FILE"
 )
+
+// stripeKeySetting finds the Stripe secret key, in this order: the file
+// HATCHYARD_CONSOLE_STRIPE_KEY_FILE names, the key HATCHYARD_CONSOLE_STRIPE_KEY
+// holds, then stripe-key in the secrets folder when it exists. Setting both
+// variables is an error. The console and billing-setup both use it.
+func stripeKeySetting() (secretfile.Setting, error) {
+	return secretfile.PathOrSecret(envStripeKeyFile, os.Getenv(envStripeKeyFile), envStripeKey, os.Getenv(envStripeKey),
+		filepath.Join(consoleSecretsDir(), stripeKeyName))
+}
+
+// stripeWebhookSetting finds the webhook signing secret the same way:
+// HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE, then
+// HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET, then stripe-webhook-secret in the
+// secrets folder.
+func stripeWebhookSetting() (secretfile.Setting, error) {
+	return secretfile.PathOrSecret(envStripeWebhookFile, os.Getenv(envStripeWebhookFile), envStripeWebhook, os.Getenv(envStripeWebhook),
+		filepath.Join(consoleSecretsDir(), stripeWebhookName))
+}
+
+// newStripeClient makes a Stripe client with the key from stripeKeySetting.
+// base is Stripe's address, "" for Stripe itself. Errors name the variable
+// or the file, never the key.
+func newStripeClient(key secretfile.Setting, base string) (*stripe.Client, error) {
+	v, inline := key.Secret()
+	if !inline {
+		return stripe.New(stripe.Config{KeyFile: key.Value, BaseURL: base})
+	}
+	c, err := stripe.New(stripe.Config{Key: v, BaseURL: base})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", envStripeKey, err)
+	}
+	return c, nil
+}
+
+// newStripeWebhook makes the webhook signature check with the secret from
+// stripeWebhookSetting. Errors never hold the secret.
+func newStripeWebhook(secret secretfile.Setting) (*stripe.Webhook, error) {
+	v, inline := secret.Secret()
+	if !inline {
+		return stripe.NewWebhook(secret.Value)
+	}
+	w, err := stripe.NewWebhookSecret(v)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", envStripeWebhook, err)
+	}
+	return w, nil
+}
 
 // consoleMail reads the SMTP settings (mail.ConfigFromEnv): the user and the
 // password file from their variables or from smtp-user and smtp-password in
@@ -162,32 +211,29 @@ func consoleMail() (mail.Sender, error) {
 	return mail.New(cfg), nil
 }
 
-// consoleBilling reads the billing settings: the Stripe key file and the
-// webhook secret file, from HATCHYARD_CONSOLE_STRIPE_KEY_FILE and
-// HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE or, when those are unset,
-// stripe-key and stripe-webhook-secret in the secrets folder. With neither,
-// billing is off (nil); one alone is an error. The key decides the mode:
-// sk_live_ and rk_live_ keys are live (real cards are charged), test keys
-// are test mode. The key and the secret are read from their files and never
-// printed.
+// consoleBilling reads the billing settings: the Stripe key
+// (stripeKeySetting) and the webhook signing secret (stripeWebhookSetting),
+// each from a file or a variable. With neither, billing is off (nil); one
+// alone is an error. The key decides the mode: sk_live_ and rk_live_ keys
+// are live (real cards are charged), test keys are test mode. The key and
+// the secret are never printed.
 func consoleBilling() (*console.BillingConfig, error) {
-	dir := consoleSecretsDir()
-	key, err := secretfile.Path(envStripeKeyFile, os.Getenv(envStripeKeyFile), filepath.Join(dir, stripeKeyName))
+	key, err := stripeKeySetting()
 	if err != nil {
 		return nil, err
 	}
-	secret, err := secretfile.Path(envStripeWebhookFile, os.Getenv(envStripeWebhookFile), filepath.Join(dir, stripeWebhookName))
+	secret, err := stripeWebhookSetting()
 	if err != nil {
 		return nil, err
 	}
 	if on, err := secretfile.Pair("billing", key, secret); !on {
 		return nil, err
 	}
-	client, err := stripe.New(stripe.Config{KeyFile: key.Value})
+	client, err := newStripeClient(key, "")
 	if err != nil {
 		return nil, err
 	}
-	hook, err := stripe.NewWebhook(secret.Value)
+	hook, err := newStripeWebhook(secret)
 	if err != nil {
 		return nil, err
 	}
@@ -257,8 +303,8 @@ func consoleDomains(billing *console.BillingConfig) (*console.DomainsConfig, err
 		return nil, fmt.Errorf("HATCHYARD_CONSOLE_REGISTRAR_SANDBOX must be true (the registrar's sandbox, no real money) or false (register real domains) (got %q)", v)
 	}
 	if billing == nil {
-		return nil, fmt.Errorf("domain buying needs billing, because customers pay for domains through Stripe: put the Stripe key and webhook secret in %s and %s (or set %s and %s), or remove the registrar settings",
-			filepath.Join(dir, stripeKeyName), filepath.Join(dir, stripeWebhookName), envStripeKeyFile, envStripeWebhookFile)
+		return nil, fmt.Errorf("domain buying needs billing, because customers pay for domains through Stripe: put the Stripe key and webhook secret in %s and %s (or set %s and %s, or %s and %s), or remove the registrar settings",
+			filepath.Join(dir, stripeKeyName), filepath.Join(dir, stripeWebhookName), envStripeKeyFile, envStripeWebhookFile, envStripeKey, envStripeWebhook)
 	}
 	client, err := registrar.New(registrar.Config{User: user.Value, TokenFile: token.Value, Production: !sandbox})
 	if err != nil {
@@ -428,12 +474,17 @@ their owner (chmod 600); a variable below overrides its default file.
   HATCHYARD_CONSOLE_SMTP_FROM          optional: the sender address (default noreply@ plus the host of the
                                        console's public address); required if there is no public address
   HATCHYARD_CONSOLE_STRIPE_KEY_FILE    a file holding a Stripe secret key (default <data>/secrets/stripe-key); with
-                                       the next one, turns on billing (team admins pay for hosting). Needs ordering
-                                       servers and workspace names. A test key (sk_test_, rk_test_) is test mode; a
-                                       live key (sk_live_, rk_live_) charges real cards
+                                       the webhook signing secret, turns on billing (team admins pay for hosting).
+                                       Needs ordering servers and workspace names. A test key (sk_test_, rk_test_)
+                                       is test mode; a live key (sk_live_, rk_live_) charges real cards
+  HATCHYARD_CONSOLE_STRIPE_KEY         the Stripe secret key itself, instead of a file. Used when
+                                       HATCHYARD_CONSOLE_STRIPE_KEY_FILE is not set; setting both is an error
   HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE
                                        a file holding the Stripe webhook signing secret (whsec_)
                                        (default <data>/secrets/stripe-webhook-secret; billing-setup writes it)
+  HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET
+                                       the webhook signing secret itself, instead of a file. Used when
+                                       HATCHYARD_CONSOLE_STRIPE_WEBHOOK_SECRET_FILE is not set; setting both is an error
   HATCHYARD_CONSOLE_REGISTRAR_USER     the domain registrar's API username (default: the content of
                                        <data>/secrets/registrar-user); with the next one, turns on domain buying
                                        (team admins buy domains). Needs billing

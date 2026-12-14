@@ -5,7 +5,7 @@
 // against the REST API with the standard library only, so the API version is
 // pinned here and moved on purpose.
 //
-// The secret key is read from a file and only ever sent in the Authorization
+// The secret key is read from a file or given as a value, and only ever sent in the Authorization
 // header. It is never logged and never put in an error.
 package stripe
 
@@ -48,6 +48,10 @@ type Config struct {
 	// KeyFile is the path to a file holding the secret key (sk_ or rk_),
 	// such as the one HATCHYARD_CONSOLE_STRIPE_KEY_FILE names.
 	KeyFile string
+	// Key is the secret key itself, such as HATCHYARD_CONSOLE_STRIPE_KEY
+	// holds, instead of KeyFile. Give one of the two. Never print a Config
+	// that holds a Key.
+	Key string
 	// BaseURL overrides DefaultBaseURL. It must be https, or http to
 	// 127.0.0.1 (the fake), with no path, query, fragment or user info.
 	BaseURL string
@@ -102,15 +106,28 @@ func (c *Client) LogValue() slog.Value {
 
 // New reads the secret key and returns a Client.
 func New(cfg Config) (*Client, error) {
-	key, err := readSecretFile(cfg.KeyFile, "Stripe key")
-	if err != nil {
-		return nil, err
+	var key string
+	switch {
+	case cfg.Key != "" && cfg.KeyFile != "":
+		return nil, errors.New("stripe: give the Stripe key or a key file, not both")
+	case cfg.Key != "":
+		key = strings.TrimSpace(cfg.Key)
+		if strings.IndexFunc(key, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+			return nil, errors.New("stripe: the Stripe key holds more than one line or a space")
+		}
+	default:
+		var err error
+		if key, err = readSecretFile(cfg.KeyFile, "Stripe key"); err != nil {
+			return nil, err
+		}
 	}
 	live := false
 	switch {
 	case strings.HasPrefix(key, "sk_live_"), strings.HasPrefix(key, "rk_live_"):
 		live = true
 	case strings.HasPrefix(key, "sk_test_"), strings.HasPrefix(key, "rk_test_"):
+	case cfg.Key != "":
+		return nil, errors.New("stripe: the Stripe key is not a secret key (it should start with sk_test_, sk_live_, rk_test_ or rk_live_)")
 	default:
 		return nil, errors.New("stripe: the Stripe key file does not hold a secret key (it should start with sk_test_, sk_live_, rk_test_ or rk_live_)")
 	}
