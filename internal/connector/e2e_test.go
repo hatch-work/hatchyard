@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"github.com/gorilla/websocket"
 	"io"
 	"log/slog"
 	"net"
@@ -82,7 +83,9 @@ func (u *upstream) seen() []netip.AddrPort {
 type rig struct {
 	endpoint, fallbackURL string
 
-	live         atomic.Pointer[tunnel.Server] // what the fallback route serves
+	live atomic.Pointer[tunnel.Server] // what the fallback route serves
+	// flap makes the fallback route accept the upgrade and drop it at once.
+	flap         atomic.Bool
 	serverKey    tunnel.PrivateKey
 	upstreamAddr string
 	sees         netip.Addr
@@ -156,6 +159,12 @@ func newRig(t *testing.T, o rigOpts) *rig {
 	t.Cleanup(func() { r.live.Load().Close() })
 	mux := http.NewServeMux()
 	mux.HandleFunc(tunnel.WebSocketPath, func(w http.ResponseWriter, req *http.Request) {
+		if r.flap.Load() {
+			if c, err := (&websocket.Upgrader{}).Upgrade(w, req, nil); err == nil {
+				c.Close()
+			}
+			return
+		}
 		r.live.Load().WebSocketHandler().ServeHTTP(w, req)
 	})
 	ws := httptest.NewServer(mux)
@@ -319,6 +328,18 @@ func waitTransport(t *testing.T, r *rig, want tunnel.Transport) {
 	waitFor(t, "a handshake over "+string(want), 15*time.Second, func() bool {
 		tr, hs := r.conn.Status()
 		return tr == want && !hs.IsZero()
+	})
+}
+
+// waitConnected waits until the connector itself has judged the path
+// working and said so. A handshake alone is not enough: a server stopped
+// before the connector's next look is one it never connected to, so it
+// warns "not connected" rather than "lost the connection".
+func waitConnected(t *testing.T, r *rig, want tunnel.Transport) {
+	t.Helper()
+	waitTransport(t, r, want)
+	waitFor(t, "the connector to say it is connected", 15*time.Second, func() bool {
+		return strings.Contains(r.logs.String(), connectedWords(want))
 	})
 }
 
@@ -597,7 +618,7 @@ func TestReconnectsAfterTheServerComesBack(t *testing.T) {
 			if mode == ModeTCP {
 				want = tunnel.TransportWebSocket
 			}
-			waitTransport(t, r, want)
+			waitConnected(t, r, want)
 			checkVisit(t, r)
 
 			udp := r.stop(t) // both transports are gone now
@@ -648,4 +669,18 @@ func TestAutoRetriesUDPWhileTheFallbackIsDownToo(t *testing.T) {
 		return serverPeer(t, r).Transport == tunnel.TransportUDP
 	})
 	checkVisit(t, r)
+}
+
+// A fallback that accepts every connection and drops it at once carries
+// nothing: the connector must still say it lost the server, not start a
+// fresh wait with every new connection.
+func TestFallbackThatDropsEveryConnectionIsNoticed(t *testing.T) {
+	r := newRig(t, rigOpts{mode: ModeTCP})
+	waitConnected(t, r, tunnel.TransportWebSocket)
+	checkVisit(t, r)
+	r.flap.Store(true)
+	r.stop(t)
+	waitFor(t, "the connector to notice", 10*time.Second, func() bool {
+		return strings.Contains(r.logs.String(), "lost the connection")
+	})
 }

@@ -514,10 +514,16 @@ func (c *Connector) supervise(ctx context.Context) {
 	}
 	var h pathHealth
 	current := first
+	// rearmed is whether this round's fallback wait already restarted
+	// when its connection came up. It restarts once: a fallback that
+	// accepts every connection and drops it would otherwise restart the
+	// wait for ever, and the lost server would never be noticed.
+	rearmed := false
 	start := func(t tunnel.Transport) {
 		current = t
 		c.switchTo(ctx, t)
 		h.reset(time.Now())
+		rearmed = false
 		if t == tunnel.TransportWebSocket && !c.bind.hasWebSocket() {
 			// The connection is still being dialed; its 5 s start when
 			// wsReady arrives, so a slow dial is no false alarm.
@@ -536,9 +542,15 @@ func (c *Connector) supervise(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-c.wsReady:
-			if current == tunnel.TransportWebSocket {
-				start(tunnel.TransportWebSocket) // a fresh session over the new connection
+			if current != tunnel.TransportWebSocket {
+				continue
 			}
+			if rearmed {
+				c.switchTo(ctx, tunnel.TransportWebSocket) // the new connection, judged by the same wait
+				continue
+			}
+			start(tunnel.TransportWebSocket) // a fresh session over the new connection
+			rearmed = true
 			continue
 		case <-tick.C:
 		}
