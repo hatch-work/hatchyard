@@ -124,7 +124,7 @@ const (
 var netWays = [3]string{
 	"In the office: nothing to install; the app's address opens through your connector.",
 	"You already have your own VPN into the office: connect to it, and it works the same way.",
-	"Neither: install the free WireGuard app and scan the code below.",
+	"Neither: install the free WireGuard app and use the setup this page gives you: a code to scan on a phone, a file on a computer.",
 }
 
 // netMoveOutText is the reach card's line on app name, reached only
@@ -319,7 +319,8 @@ func (s *Server) noteStack(ctx context.Context, in *Install, put func(ids []stri
 }
 
 // Leaver revoke safeguard: one read revokes none when it would take more
-// than half of a server's person devices, or more than this many.
+// than this many of a server's person devices, or more than half of them
+// on a server with more than leaverSmallServer (leaverHalfRule).
 const leaverRevokeMax = 5
 
 // leaverSmallServer is the most person devices a server can have for its
@@ -431,8 +432,9 @@ func netAsMember(r *http.Request) (context.Context, context.CancelFunc) {
 // on evidence: the device's member is an account id the console knows,
 // and that account is a current member of no team with a row for this
 // server, all of whose member lists were read. A team with nobody, a list
-// that could not be read, or a pass that would take more than half the
-// server's person devices (or more than leaverRevokeMax) revokes none.
+// that could not be read, or a pass that would take more than
+// leaverRevokeMax, or more than half the person devices of a server with
+// more than leaverSmallServer (leaverHalfRule), revokes none.
 // The member drop sweep is the path for a single leaver; this catches a
 // server that was away when the sweep gave up on the app lists.
 func (s *Server) revokeLeavers(ctx context.Context, in *Install, c *client.Client, n client.Network) client.Network {
@@ -473,12 +475,6 @@ func (s *Server) revokeLeavers(ctx context.Context, in *Install, c *client.Clien
 		}
 	}
 	server := in.InstallID + " " + in.URL
-	if 2*count > len(n.People) && !leaverHalfRule(count, len(n.People)) {
-		// The server's only VPN users left: no mass revoke, so it goes
-		// the usual way, said here rather than as an Error.
-		s.log.WarnContext(ctx, "the only VPN users of a server are no longer on the team; revoking their devices",
-			"install", in.ID, "would_revoke", count, "devices", len(n.People))
-	}
 	switch s.leaverBudget.reserve(server, count, len(n.People), s.now()) {
 	case budgetHeld:
 		return n // held after a trip; said when it tripped
@@ -490,6 +486,13 @@ func (s *Server) revokeLeavers(ctx context.Context, in *Install, c *client.Clien
 		s.log.WarnContext(ctx, "site admins: a server's VPN devices of people who left were not revoked by a read, since 5 were already in the last 24 hours; the member drop sweep still revokes recorded removals",
 			"install", in.ID, "would_revoke", count)
 		return n
+	}
+	if 2*count > len(n.People) {
+		// The server's only VPN users left (leaverSmallServer): no mass
+		// revoke, so it goes the usual way, said here rather than as an
+		// Error.
+		s.log.WarnContext(ctx, "the only VPN users of a server are no longer on the team; revoking their devices",
+			"install", in.ID, "would_revoke", count, "devices", len(n.People))
 	}
 	octx := consoleOwn(ctx)
 	for member := range gone {

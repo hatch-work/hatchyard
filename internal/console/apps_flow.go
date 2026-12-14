@@ -858,8 +858,12 @@ func (s *Server) appForget(w http.ResponseWriter, r *http.Request, in *Install) 
 	}
 	st := stateOf(r)
 	// A wait that already ended (live or declined) is settled first, so
-	// only a change that still waits refuses.
-	s.settleAppForget(r.Context(), st.member.TeamID, in.InstallID, a.ID)
+	// only a change that still waits refuses. Live, the record is gone
+	// already: nothing more to do or ask.
+	if s.settleAppForget(r.Context(), st.member.TeamID, in.InstallID, a.ID) {
+		http.Redirect(w, r, "/installs/"+in.ID+"/apps", http.StatusSeeOther)
+		return
+	}
 	if n, err := s.store.heldForget(st.member.TeamID, in.InstallID, a.ID); err != nil || n > 0 {
 		if err != nil {
 			panic(err)
@@ -1144,41 +1148,44 @@ func (s *Server) settlePageForgets(ctx context.Context) {
 // settles it itself, failing quiet: a change that cannot be read still
 // waits. The app's page and its forget call it, so neither says it waits
 // for a change already settled.
-func (s *Server) settleAppForget(ctx context.Context, teamID int64, stackID, appID string) {
+// forgotten says this call dropped the record (its change went live).
+func (s *Server) settleAppForget(ctx context.Context, teamID int64, stackID, appID string) (forgotten bool) {
 	h, ok, err := s.store.settledForgetOf(teamID, stackID, appID)
 	if err != nil || !ok {
-		return
+		return false
 	}
-	s.settlePageForget(ctx, h)
+	return s.settlePageForget(ctx, h)
 }
 
 // settlePageForget settles forget h by where its change stands: live
 // drops the app's record and its bindings; declined, not live or gone
 // keeps the record. Either way the wait ends, once (settleHeldForget).
-func (s *Server) settlePageForget(ctx context.Context, h heldForgetRow) {
+// forgotten says this call dropped the record.
+func (s *Server) settlePageForget(ctx context.Context, h heldForgetRow) (forgotten bool) {
 	_, ch, out := s.heldChangeOf(ctx, h.TeamID, h.StackID, h.Change)
 	if out == heldWaits {
-		return
+		return false
 	}
 	done, err := s.store.settleHeldForget(ctx, h)
 	if err != nil {
 		s.log.ErrorContext(ctx, "an app forget's change could not be settled", "err", err)
-		return
+		return false
 	}
 	if !done {
-		return
+		return false
 	}
 	what := "stack " + h.StackID + " app " + h.AppID + " change " + strconv.FormatInt(h.Change, 10)
 	if out == heldLive {
 		s.forgetRecord(ctx, h.TeamID, h.StackID, h.AppID)
 		s.audit(0, "app_forgotten", what)
-		return
+		return true
 	}
 	state := "gone"
 	if ch.State != "" {
 		state = string(ch.State)
 	}
 	s.audit(0, "app_forget_not_live", what+" "+state)
+	return false
 }
 
 // appForgetWaitsText says forgetting an app's record waits for its change.

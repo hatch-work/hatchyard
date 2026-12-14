@@ -107,13 +107,24 @@ func TestAppForgetSettlesBeforeRefusing(t *testing.T) {
 	f.g.mu.Lock()
 	f.g.appDeleteHold = 0
 	f.g.mu.Unlock()
-	rec := f.admin.do("POST", path+"/forget", url.Values{"csrf": {f.admin.csrf(path)}, "confirm": {"chat"}})
-	if rec.Code == http.StatusConflict {
-		t.Fatalf("refused a forget whose change is live: %s", rec.Body.String())
+	// Even with the name mistyped: the record already went with its
+	// change, so it says so (to the apps list), audited once.
+	// The token comes from the apps list: the app's own page would
+	// settle the change first.
+	rec := f.admin.do("POST", path+"/forget", url.Values{"csrf": {f.admin.csrf("/installs/" + f.adminIn + "/apps")}, "confirm": {"not it"}})
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/installs/"+f.adminIn+"/apps" {
+		t.Fatalf("a forget whose change is live: %d %q %s", rec.Code, rec.Header().Get("Location"), visibleText(rec.Body.String()))
 	}
 	m, _ := f.e.store.MembershipOf(f.adminID)
 	if _, err := f.e.store.StackApp(m.TeamID, gwInstallID, appID); err == nil {
 		t.Fatal("the record stayed")
+	}
+	var n int
+	if err := f.e.store.db.QueryRow(`SELECT count(*) FROM audit WHERE action = 'app_forgotten' AND detail LIKE ?`, "stack "+gwInstallID+" app "+appID+"%").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("%d app_forgotten audits, want 1", n)
 	}
 }
 

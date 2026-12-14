@@ -180,7 +180,11 @@ func (s *Server) dropFromTeamApps(ctx context.Context, d memberDrop) (appsOK, vp
 		// (revokeLeavers). A release not known (a read error, or not a
 		// release) is tried again.
 		switch status := s.networkStatus(ctx, in); {
-		case status == networkOld, status == networkNever:
+		case status == networkOld:
+		case status == networkNever:
+			// Said once per member drop: a row that never checks in (one
+			// added again after its server last checked in) is not retried.
+			s.log.InfoContext(ctx, "a server that never checked in has no VPN devices to revoke for a person who left; counted as done", "install", in.ID)
 		case status == networkUnknown:
 			s.log.WarnContext(ctx, "a server's release is not known, so a person who left could not have their VPN devices revoked there yet; the sweep tries again", "install", in.ID)
 			vpnOK = false

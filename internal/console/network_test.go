@@ -1577,6 +1577,9 @@ func TestMemberDropOldDoneUnknownRetried(t *testing.T) {
 			if vpnOK != tc.done {
 				t.Errorf("done %v, want %v", vpnOK, tc.done)
 			}
+			if never := strings.Contains(f.e.log.String(), "never checked in"); never != (tc.version == "") {
+				t.Errorf("never checked in said %v", never)
+			}
 			if len(f.g.netCalls()) != 0 {
 				t.Errorf("calls %v", f.g.netCalls())
 			}
@@ -1742,5 +1745,26 @@ func TestNetworkStatusMemoSkipsReadErrors(t *testing.T) {
 	}
 	if got := f.e.srv.networkStatus(req, in); got != networkReadyNow {
 		t.Errorf("after the error the request kept it: %d", got)
+	}
+}
+
+// While a server's leaver revokes are held, its only users leaving is
+// not said as revoking: nothing is.
+func TestNetworkLeaverSmallServerHeldSaysNothing(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	in := ownIn(t, f)
+	b := &f.e.srv.leaverBudget
+	b.mu.Lock()
+	b.held, b.spent = map[string]time.Time{in.InstallID + " " + in.URL: f.e.clock.Now().Add(time.Hour)}, map[string][]time.Time{}
+	b.mu.Unlock()
+	netPeople(f, 1, 0)
+	leaverDevices(t, f)
+	readAsSweep(t, f)
+	if r := leaverRevokes(f); len(r) != 0 {
+		t.Fatalf("revoked while held: %v", r)
+	}
+	if strings.Contains(f.e.log.String(), "only VPN") {
+		t.Error("said it revokes while held")
 	}
 }

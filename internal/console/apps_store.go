@@ -71,6 +71,9 @@ type heldForgetRow struct {
 // row, and a 'template' row whose removal run is no longer stepped (no
 // console-run install on its stack is running or removing). A run still
 // stepped keeps its rows: its step settles them, and nothing races it.
+// It matches runs by team and stack id only, wider on purpose than the
+// runner's stack id and address: any such run holds the rows, so a row
+// may wait longer but is never taken from a live step.
 const forgetSettledHere = `(held_forgets.kind = 'page' OR (held_forgets.kind = 'template' AND NOT EXISTS (
 	SELECT 1 FROM template_installs t WHERE t.team_id = held_forgets.team_id AND t.stack_id = held_forgets.stack_id
 	AND t.made_by = '' AND t.state IN ('running', 'removing'))))`
