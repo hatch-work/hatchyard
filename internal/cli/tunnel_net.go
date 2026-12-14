@@ -1,0 +1,176 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/hatch-work/hatchyard/internal/connector"
+	"github.com/hatch-work/hatchyard/internal/tunnel"
+)
+
+func init() {
+	Register(Command{Name: "connector", Summary: "Run the private network connector inside your office network (settings come from HATCHYARD_* variables)", Run: runConnector})
+	Register(Command{Name: "tunnel", Summary: "Run the server side of the private network", Run: runTunnel})
+}
+
+// tunnelSignalContext ends on Ctrl-C or SIGTERM. Tests replace it.
+var tunnelSignalContext = func() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+// connectorConfig reads the connector's settings from the environment. With
+// createKey, a missing key file is made.
+func connectorConfig(getenv func(string) string, createKey bool) (connector.Config, error) {
+	var cfg connector.Config
+	serverKey := strings.TrimSpace(getenv("HATCHYARD_SERVER_KEY"))
+	if serverKey == "" {
+		return cfg, errors.New("HATCHYARD_SERVER_KEY is not set: it is the server key shown when this connector joined")
+	}
+	pub, err := tunnel.ParsePublicKey(serverKey)
+	if err != nil {
+		return cfg, fmt.Errorf("HATCHYARD_SERVER_KEY is not a server key: %w", err)
+	}
+	cfg.ServerKey = pub
+	cfg.Endpoint = strings.TrimSpace(getenv("HATCHYARD_ENDPOINT"))
+
+	keyFile := strings.TrimSpace(getenv("HATCHYARD_KEY_FILE"))
+	if keyFile == "" {
+		return cfg, errors.New("HATCHYARD_KEY_FILE is not set: it is where this connector keeps its own key, on a volume that survives restarts")
+	}
+	if cfg.PrivateKey, err = tunnel.LoadKey(keyFile, createKey); err != nil {
+		return cfg, err
+	}
+
+	addr := strings.TrimSpace(getenv("HATCHYARD_ADDR"))
+	if addr == "" {
+		return cfg, errors.New("HATCHYARD_ADDR is not set: it is this connector's private address, shown when it joined")
+	}
+	if cfg.Addr, err = netip.ParseAddr(addr); err != nil {
+		return cfg, fmt.Errorf("HATCHYARD_ADDR %q is not an address", addr)
+	}
+	for _, n := range strings.Split(getenv("HATCHYARD_ALLOW_NAMES"), ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			cfg.AllowNames = append(cfg.AllowNames, n)
+		}
+	}
+	if cfg.Mode, err = connector.ParseMode(getenv("HATCHYARD_TRANSPORT")); err != nil {
+		return cfg, err
+	}
+	cfg.Version = Version
+	return cfg, nil
+}
+
+// runConnector runs the connector until it is stopped. Joining, which
+// writes the key file and gives the other settings, is a separate step.
+func runConnector(args []string, io IO) int {
+	fs := newFlagSet("connector", io)
+	httpsListen := fs.String("https-listen", ":443", "where office browsers reach private apps")
+	httpListen := fs.String("http-listen", ":80", "where plain http is answered with a redirect to https")
+	createKey := fs.Bool("create-key", false, "make the key file (HATCHYARD_KEY_FILE) when it doesn't exist")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	cfg, err := connectorConfig(os.Getenv, *createKey)
+	if err != nil {
+		return fail(io, err)
+	}
+	cfg.HTTPSListen, cfg.HTTPListen = *httpsListen, *httpListen
+	cfg.Logger = slog.New(slog.NewTextHandler(io.Stderr, nil))
+	c, err := connector.New(cfg)
+	if err != nil {
+		return fail(io, err)
+	}
+	ctx, stop := tunnelSignalContext()
+	defer stop()
+	cfg.Logger.Info("connector started", "public_key", cfg.PrivateKey.Public().String(), "office_https", c.HTTPSAddr().String(), "names", strings.Join(cfg.AllowNames, ","), "transport", string(cfg.Mode))
+	if err := c.Run(ctx); err != nil {
+		return fail(io, err)
+	}
+	return 0
+}
+
+// peerFlags collects --peer <public key>=<address>.
+type peerFlags map[tunnel.PublicKey]netip.Addr
+
+func (p peerFlags) String() string { return "" }
+func (p peerFlags) Set(v string) error {
+	// A base64 key ends in "=", so the address follows the last "=".
+	i := strings.LastIndex(v, "=")
+	if i < 0 {
+		return errors.New("--peer must look like <public key>=<address>")
+	}
+	pub, err := tunnel.ParsePublicKey(v[:i])
+	if err != nil {
+		return fmt.Errorf("--peer: %w", err)
+	}
+	addr, err := netip.ParseAddr(v[i+1:])
+	if err != nil {
+		return fmt.Errorf("--peer: %q is not an address", v[i+1:])
+	}
+	if err := tunnel.ValidPeerAddr(addr); err != nil {
+		return fmt.Errorf("--peer: %w", err)
+	}
+	p[pub] = addr
+	return nil
+}
+
+// runTunnel runs the server side: the UDP transport, the fallback's
+// WebSocket listener (for Traefik to route to), and the two forwards.
+func runTunnel(args []string, io IO) int {
+	fs := newFlagSet("tunnel", io)
+	keyFile := fs.String("key-file", envOr("HATCHYARD_TUNNEL_KEY_FILE", ""), "file holding the tunnel's private key (or HATCHYARD_TUNNEL_KEY_FILE)")
+	createKey := fs.Bool("create-key", false, "make the key file when it doesn't exist")
+	udp := fs.String("udp", envOr("HATCHYARD_TUNNEL_UDP", ":"+strconv.Itoa(tunnel.UDPPort)), "UDP listen address (or HATCHYARD_TUNNEL_UDP)")
+	upstream := fs.String("upstream", envOr("HATCHYARD_TUNNEL_UPSTREAM", ""), "host:port that receives the HTTPS streams, behind a PROXY v2 header (or HATCHYARD_TUNNEL_UPSTREAM)")
+	listen := fs.String("listen", envOr("HATCHYARD_TUNNEL_LISTEN", ":8080"), "where the fallback's WebSocket is served, at "+tunnel.WebSocketPath+" (or HATCHYARD_TUNNEL_LISTEN)")
+	peers := peerFlags{}
+	fs.Var(peers, "peer", "<public key>=<address>: a device allowed in; repeatable")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *keyFile == "" {
+		return fail(io, errors.New("tell me where the tunnel's key is: --key-file or HATCHYARD_TUNNEL_KEY_FILE"))
+	}
+	key, err := tunnel.LoadKey(*keyFile, *createKey)
+	if err != nil {
+		return fail(io, err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Stderr, nil))
+	srv, err := tunnel.New(tunnel.Config{PrivateKey: key, UDPAddr: *udp, Upstream: *upstream, Logger: log})
+	if err != nil {
+		return fail(io, err)
+	}
+	defer srv.Close()
+	for pub, addr := range peers {
+		if err := srv.SetPeer(pub, addr); err != nil {
+			return fail(io, err)
+		}
+	}
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return fail(io, fmt.Errorf("the tunnel could not listen on %s: %w", *listen, err))
+	}
+	mux := http.NewServeMux()
+	mux.Handle(tunnel.WebSocketPath, srv.WebSocketHandler())
+	hs := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = hs.Serve(ln) }()
+	defer hs.Close()
+
+	udpAddr, _ := srv.UDPAddr()
+	log.Info("tunnel started", "public_key", srv.PublicKey().String(), "udp", fmt.Sprint(udpAddr), "fallback", ln.Addr().String()+tunnel.WebSocketPath, "upstream", *upstream, "devices", len(peers))
+	ctx, stop := tunnelSignalContext()
+	defer stop()
+	<-ctx.Done()
+	return 0
+}
