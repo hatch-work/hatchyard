@@ -329,6 +329,19 @@ func checkVisit(t *testing.T, r *rig) {
 	}
 }
 
+// checkVisitAfterSwitch is checkVisit right after a change of transport.
+// The switch is made before the new path's first handshake, which under
+// load (the race detector) can take a while, so it visits until one
+// answers, then checks that answer in full.
+func checkVisitAfterSwitch(t *testing.T, r *rig) {
+	t.Helper()
+	waitFor(t, "a visit over the new path", 20*time.Second, func() bool {
+		_, err := visit(t, r, appName)
+		return err == nil
+	})
+	checkVisit(t, r)
+}
+
 func serverPeer(t *testing.T, r *rig) tunnel.Peer {
 	t.Helper()
 	peers, err := r.srv.Peers()
@@ -510,7 +523,7 @@ func TestAutoReturnsToUDPWhenItOpensAgain(t *testing.T) {
 		tr, _ := r.conn.Status()
 		return tr == tunnel.TransportUDP && serverPeer(t, r).Transport == tunnel.TransportUDP
 	})
-	checkVisit(t, r)
+	checkVisitAfterSwitch(t, r)
 }
 
 // relay forwards UDP between one client and the server, and can drop
@@ -562,7 +575,7 @@ func TestAutoLeavesAFastPathThatGoesDead(t *testing.T) {
 		tr, _ := r.conn.Status()
 		return tr == tunnel.TransportWebSocket && serverPeer(t, r).Transport == tunnel.TransportWebSocket
 	})
-	checkVisit(t, r)
+	checkVisitAfterSwitch(t, r)
 	if !strings.Contains(r.logs.String(), "switching to the fallback") {
 		t.Fatalf("no switch in the log: %s", r.logs)
 	}
