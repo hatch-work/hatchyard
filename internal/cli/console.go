@@ -232,6 +232,28 @@ func startupMail(logger *slog.Logger) (mail.Sender, error) {
 	return nil, nil
 }
 
+// billingHalfSet is consoleBilling's answer when only one of the key and
+// the webhook secret is set: the usual state between setting the key and
+// running billing-setup, which writes the secret.
+type billingHalfSet struct{ err error }
+
+func (e billingHalfSet) Error() string { return e.err.Error() }
+func (e billingHalfSet) Unwrap() error { return e.err }
+
+// startupBilling is consoleBilling at start-up: a half-set billing (the
+// key without its webhook secret, or the other way round) logs one Warn
+// and runs with billing off, so the console stays up and billing-setup
+// can be run in it. Any other billing error stops the start.
+func startupBilling(logger *slog.Logger) (*console.BillingConfig, error) {
+	b, err := consoleBilling()
+	var half billingHalfSet
+	if errors.As(err, &half) {
+		logger.Warn("billing is off: " + half.Error() + " Run hatchyard console billing-setup to finish it.")
+		return nil, nil
+	}
+	return b, err
+}
+
 // consoleBilling reads the billing settings: the Stripe key
 // (stripeKeySetting) and the webhook signing secret (stripeWebhookSetting),
 // each from a file or a variable. With neither, billing is off (nil); one
@@ -248,7 +270,10 @@ func consoleBilling() (*console.BillingConfig, error) {
 		return nil, err
 	}
 	if on, err := secretfile.Pair("billing", key, secret); !on {
-		return nil, err
+		if err != nil {
+			return nil, billingHalfSet{err}
+		}
+		return nil, nil
 	}
 	client, err := newStripeClient(key, "")
 	if err != nil {
@@ -572,7 +597,7 @@ their owner (chmod 600); a variable below overrides its default file.
 	if err != nil {
 		return fail(io, err)
 	}
-	billing, err := consoleBilling()
+	billing, err := startupBilling(logger)
 	if err != nil {
 		return fail(io, err)
 	}

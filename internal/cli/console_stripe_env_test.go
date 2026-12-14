@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -192,5 +193,28 @@ func TestBillingSetupWebhookSecretInVariable(t *testing.T) {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Fatalf("%s was written", p)
 		}
+	}
+}
+
+// The key set before billing-setup has written the webhook secret (the
+// usual order) starts the console with billing off and one Warn, never a
+// stop; a both-set mistake still stops it.
+func TestConsoleStartsWithHalfSetBilling(t *testing.T) {
+	consoleEnv(t)
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY", fakeEnvStripeKey)
+	var buf bytes.Buffer
+	b, err := startupBilling(slog.New(slog.NewTextHandler(&buf, nil)))
+	if err != nil || b != nil {
+		t.Fatalf("half-set billing: %v %v", b, err)
+	}
+	log := buf.String()
+	if strings.Count(log, "level=WARN") != 1 || !strings.Contains(log, "billing is off") || !strings.Contains(log, "billing-setup") {
+		t.Fatalf("log: %s", log)
+	}
+	noValue(t, "log", log)
+
+	t.Setenv("HATCHYARD_CONSOLE_STRIPE_KEY_FILE", filepath.Join(t.TempDir(), "key"))
+	if _, err := startupBilling(slog.New(slog.NewTextHandler(&buf, nil))); err == nil {
+		t.Fatal("both key settings started the console")
 	}
 }
