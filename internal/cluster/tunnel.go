@@ -241,6 +241,10 @@ type traefikTunnel struct {
 }
 
 // tunnelTrustArg starts the argument that lists the trusted sources.
+// traefikDefaultEntryArgs make web and websecure Traefik's default entry
+// points (addTraefikTunnel).
+var traefikDefaultEntryArgs = []string{"--entryPoints.web.asDefault=true", "--entryPoints.websecure.asDefault=true"}
+
 const tunnelTrustArg = "--entryPoints." + TunnelEntryPoint + ".proxyProtocol.trustedIPs="
 
 // traefikEntryPort is one entry of the Traefik chart's ports value.
@@ -267,8 +271,15 @@ type traefikExpose struct {
 // address. On this entry point that is the PROXY header's client, the
 // device's private network address (100.96.x.y), which the tunnel writes
 // (internal/tunnel's forward).
+//
+// web and websecure become the default entry points. Traefik puts a route
+// that names no entry point on every default one, and with none marked
+// default on all of them: without this, Gitea, ArgoCD and every app would
+// be served on the tunnel entry point too. Only routes that name it, each
+// with its workspace's TunnelAllowList, belong there.
 func addTraefikTunnel(v *traefikValues, t *traefikTunnel, entry []string) {
 	v.Ports.Tunnel = &traefikEntryPort{Port: TunnelEntryPort, ExposedPort: TunnelEntryPort, Protocol: "TCP", Expose: traefikExpose{Default: false}}
+	v.AdditionalArguments = append(v.AdditionalArguments, traefikDefaultEntryArgs...)
 	v.AdditionalArguments = append(v.AdditionalArguments, "--entryPoints."+TunnelEntryPoint+".http.tls=true")
 	if len(t.TrustedIPs) > 0 {
 		v.AdditionalArguments = append(v.AdditionalArguments, tunnelTrustArg+strings.Join(t.TrustedIPs, ","))
@@ -363,8 +374,10 @@ func traefikOpenPorts() []networkingv1.NetworkPolicyPort {
 // strip, which removes every X-Hatchyard-* header a visitor sends
 // (doorstrip.go), removes it; web serves only the redirect to https and
 // Let's Encrypt's challenges.
-// TODO: use netpeers.EntryHeader once c1's commit with it lands.
-const tunnelEntryHeader = "X-Hatchyard-Entry"
+const (
+	tunnelEntryHeader = netpeers.EntryHeader
+	tunnelEntryValue  = netpeers.EntryTunnel
+)
 
 // tunnelEntryMiddleware sets tunnelEntryHeader on the tunnel entry point.
 const (
@@ -380,9 +393,42 @@ func tunnelEntryObject() *unstructured.Unstructured {
 		"kind":       "Middleware",
 		"metadata":   map[string]any{"name": tunnelEntryMiddleware, "namespace": traefikNamespace, "labels": map[string]any{ManagedByLabel: "hatchyard"}},
 		"spec": map[string]any{"headers": map[string]any{
-			"customRequestHeaders": map[string]any{tunnelEntryHeader: TunnelEntryPoint},
+			"customRequestHeaders": map[string]any{tunnelEntryHeader: tunnelEntryValue},
 		}},
 	}}
+}
+
+// TunnelAllowListName is the name of a workspace's tunnel allow list
+// Middleware: "tunnel-only-<workspace>", or a shortened name with a hash
+// when that would pass the 63 characters a name may have.
+func TunnelAllowListName(workspace string) string {
+	name := "tunnel-only-" + workspace
+	if len(name) <= 63 {
+		return name
+	}
+	sum := sha256.Sum256([]byte(workspace))
+	return name[:54] + "-" + hex.EncodeToString(sum[:4])
+}
+
+// TunnelAllowList is a workspace's tunnel allow list: a Middleware in
+// namespace that lets in only addresses in the workspace's own block. It
+// leaves ipStrategy at its default, so Traefik checks the connection's
+// address, which on the tunnel entry point is the PROXY header's client,
+// the device's private network address.
+//
+// Hook for the engine: EVERY router on the tunnel entry point (:8444) must
+// name this Middleware for the app's workspace, as its first middleware.
+// An app anyone may open skips the door in tunnel mode, and the connector
+// relays every name under .<domain>, so without it any workspace's device
+// could reach any other workspace's app.
+func TunnelAllowList(namespace, workspace string, block netip.Prefix) map[string]any {
+	return map[string]any{
+		"apiVersion": "traefik.io/v1alpha1",
+		"kind":       "Middleware",
+		"metadata": map[string]any{"name": TunnelAllowListName(workspace), "namespace": namespace,
+			"labels": map[string]any{ManagedByLabel: "hatchyard"}},
+		"spec": map[string]any{"ipAllowList": map[string]any{"sourceRange": []any{block.Masked().String()}}},
+	}
 }
 
 func tcpPort(port int32) []networkingv1.NetworkPolicyPort {
@@ -562,7 +608,13 @@ func privateNetworkObjects(o PrivateNetworkOpts) ([]any, error) {
 	join := route(tunnelJoinIngress, gatewayNamespace, TunnelJoinPath, networkingv1.PathTypeExact, gatewayService, 80)
 
 	closedMW, closedIng := internalClosedObjects(o)
-	return []any{traefikPolicy, tunnelPolicy, closedMW, closedIng, traefikSvc, tunnelSvc, dep, fallback, join}, nil
+	out := []any{traefikPolicy, tunnelPolicy, closedMW, closedIng}
+	// Each workspace's allow list, in its own namespace (a workspace is
+	// named by its gateway's namespace), ready for the tunnel-mode routers.
+	for _, w := range o.Workspaces {
+		out = append(out, TunnelAllowList(w.Name, w.Name, w.Range))
+	}
+	return append(out, traefikSvc, tunnelSvc, dep, fallback, join), nil
 }
 
 // InternalPrefix starts the gateway's paths for the cluster only, such as

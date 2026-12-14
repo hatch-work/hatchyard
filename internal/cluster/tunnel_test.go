@@ -658,3 +658,87 @@ func TestInternalPathsClosed(t *testing.T) {
 		t.Fatalf("%s is not under %s", netpeers.PeersPath, InternalPrefix)
 	}
 }
+
+// With the tunnel entry point, web and websecure are the default entry
+// points, so a route that names none stays off the tunnel; the tunnel is
+// never a default. Without the private network, nothing changes.
+func TestTunnelDefaultEntryPoints(t *testing.T) {
+	args := func(tun *traefikTunnel, guard *CookieGuard, strip bool) []string {
+		t.Helper()
+		data, err := traefikACME("a@b.com", nil, guard, strip, tun)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v struct {
+			AdditionalArguments []string `json:"additionalArguments"`
+		}
+		if err := sigsyaml.Unmarshal([]byte(valuesContent(t, data)), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v.AdditionalArguments
+	}
+	for _, guard := range []*CookieGuard{nil, testGuard()} {
+		for _, strip := range []bool{true, false} {
+			on := args(&traefikTunnel{TrustedIPs: []string{"10.42.0.0/16"}}, guard, strip)
+			for _, want := range []string{"--entryPoints.web.asDefault=true", "--entryPoints.websecure.asDefault=true"} {
+				if !slices.Contains(on, want) {
+					t.Errorf("tunnel on, args %q lack %q", on, want)
+				}
+			}
+			for _, a := range on {
+				if strings.HasPrefix(a, "--entryPoints.tunnel.asDefault") {
+					t.Errorf("the tunnel is a default entry point: %s", a)
+				}
+			}
+			for _, a := range args(nil, guard, strip) {
+				if strings.Contains(a, "asDefault") {
+					t.Errorf("tunnel off, but %s", a)
+				}
+			}
+		}
+	}
+	// Every writer that keeps the tunnel keeps the defaults too: the
+	// settings read back as the tunnel's carry them again.
+	vc := valuesContent(t, mustTraefikACME(t, &traefikTunnel{TrustedIPs: []string{"10.42.0.0/16"}}))
+	again := valuesContent(t, mustTraefikACME(t, tunnelInValues(vc)))
+	if vc != again {
+		t.Fatalf("settings change when rebuilt from the live ones:\n%s\n---\n%s", vc, again)
+	}
+}
+
+func mustTraefikACME(t *testing.T, tun *traefikTunnel) []byte {
+	t.Helper()
+	data, err := traefikACME("a@b.com", nil, testGuard(), true, tun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestTunnelAllowList(t *testing.T) {
+	mw := TunnelAllowList("team-a", "team-a", netip.MustParsePrefix("100.96.7.0/24"))
+	if dig(t, mw, "kind") != "Middleware" || dig(t, mw, "metadata", "namespace") != "team-a" || dig(t, mw, "metadata", "name") != "tunnel-only-team-a" {
+		t.Fatalf("middleware %v", mw)
+	}
+	allow := dig(t, mw, "spec", "ipAllowList").(map[string]any)
+	if r := allow["sourceRange"].([]any); len(r) != 1 || r[0] != "100.96.7.0/24" {
+		t.Fatalf("sourceRange %v", allow["sourceRange"])
+	}
+	// The default strategy: the connection's address, the PROXY client.
+	if _, set := allow["ipStrategy"]; set {
+		t.Fatalf("ipStrategy set: %v", allow)
+	}
+	long := strings.Repeat("a", 63)
+	if n := TunnelAllowListName(long); len(n) > 63 || n == TunnelAllowListName(strings.Repeat("a", 62)+"b") {
+		t.Fatalf("long names: %q", n)
+	}
+	// Setup writes one per workspace, in the workspace's namespace.
+	docs := privateNetworkDocs(t, testPrivateNetworkOpts())
+	var got map[string]any
+	if err := sigsyaml.Unmarshal(docs["Middleware/hatchyard/tunnel-only-hatchyard"], &got); err != nil || got == nil {
+		t.Fatalf("no allow list for workspace hatchyard: %v", err)
+	}
+	if r := dig(t, got, "spec", "ipAllowList", "sourceRange").([]any); r[0] != "100.96.1.0/24" {
+		t.Fatalf("sourceRange %v", r)
+	}
+}
