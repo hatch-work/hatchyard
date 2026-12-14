@@ -262,7 +262,7 @@ func (f *fakeTools) QueueInstallActing(ctx context.Context, in gateway.InstallIn
 }
 
 // DeleteAppActing is the workspace's.
-func (f *fakeTools) DeleteAppActing(ctx context.Context, id string, acting gateway.ChangeActing) error {
+func (f *fakeTools) DeleteAppActing(ctx context.Context, id string, acting gateway.ChangeActing) (int64, error) {
 	return f.templateOps.(actingDeleteOps).DeleteAppActing(ctx, id, acting)
 }
 
@@ -543,6 +543,47 @@ func TestTemplateRemoveKeepsTheData(t *testing.T) {
 	page := a.do("GET", loc, nil).Body.String()
 	if !strings.Contains(page, "Removed") || !strings.Contains(page, "Kept: its data in the workspace until you delete it") {
 		t.Fatalf("page: %s", page)
+	}
+}
+
+// A forget the workspace holds under a change keeps the console's record
+// until the change goes live, and the run says what it waits for.
+func TestTemplateForgetWaitsForItsChange(t *testing.T) {
+	e, a, g, f, id := templateSetup(t)
+	loc := installGuests(t, e, a, id)
+	ctx := context.Background()
+	e.srv.AdvanceTemplates(ctx)
+	g.finishRequests("done", "")
+	for range 4 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	if rec := a.do("POST", loc+"/remove", url.Values{"csrf": {a.csrf(loc)}, "confirm": {"guests"}, "purge": {"1"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("remove: %d", rec.Code)
+	}
+	g.mu.Lock()
+	g.appDeleteHold = 12
+	g.mu.Unlock()
+	f.mu.Lock()
+	f.waiting = map[int64]bool{12: true}
+	f.mu.Unlock()
+	for range 2 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	g.finishRequests("done", "")
+	for range 2 {
+		e.srv.AdvanceTemplates(ctx)
+	}
+	steps := stepsOf(t, e, loc)
+	last := steps[len(steps)-1]
+	if last.Kind != runForget || last.State != "running" || !strings.Contains(last.Detail, "change #12") {
+		t.Fatalf("the forget step: %+v", last)
+	}
+	f.mu.Lock()
+	f.waiting = nil
+	f.mu.Unlock()
+	e.srv.AdvanceTemplates(ctx)
+	if page := a.do("GET", loc, nil).Body.String(); !strings.Contains(page, "Removed") {
+		t.Fatalf("after the change went live: %+v", stepsOf(t, e, loc))
 	}
 }
 

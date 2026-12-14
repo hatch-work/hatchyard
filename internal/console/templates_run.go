@@ -382,7 +382,7 @@ func (s *Server) runStep(ctx context.Context, in *Install, ti *templateInstall, 
 	case runUncluster:
 		return s.stepUncluster(ctx, ti, ops, sp)
 	case runForget:
-		return s.stepForget(ctx, ti, ops, steps)
+		return s.stepForget(ctx, ti, ops, steps, sp)
 	// An app stack's steps use the stack's install queue and apps with the
 	// operator key, as the app pages do: no tool key is made for them.
 	case runApp:
@@ -675,7 +675,10 @@ func (s *Server) stepUncluster(ctx context.Context, ti *templateInstall, ops tem
 // stepForget drops the install's credentials and the team's record of it.
 // After a remove that kept the data, the stack keeps its own record of
 // the install, which holds the kept data, until it is purged.
-func (s *Server) stepForget(ctx context.Context, ti *templateInstall, ops templateOps, steps []templateStep) stepResult {
+//
+// A forget the workspace holds under a change (ref "forget:<n>") keeps
+// the console's record until that change goes live.
+func (s *Server) stepForget(ctx context.Context, ti *templateInstall, ops templateOps, steps []templateStep, sp templateStep) stepResult {
 	purged := false
 	for _, x := range steps {
 		if x.Kind == runUncluster && strings.HasPrefix(x.Ref, "purge") {
@@ -686,11 +689,18 @@ func (s *Server) stepForget(ctx context.Context, ti *templateInstall, ops templa
 		return stepResult{state: "failed", detail: sentence(errNoRunMember.Error())}
 	}
 	kept := false
-	if err := deleteAsMember(ctx, ops, ti.AppID); err != nil && client.StatusCode(err) != 404 {
+	if n, ok := strings.CutPrefix(sp.Ref, "forget:"); ok {
+		if r, done := s.forgetChange(ctx, ops, n, sp.Ref); !done {
+			return r
+		}
+	} else if held, err := deleteAsMember(ctx, ops, ti.AppID); err != nil && client.StatusCode(err) != 404 {
 		if purged || client.StatusCode(err) != 409 {
 			return toolProblem("The workspace did not forget the install", err)
 		}
 		kept = true // the stack keeps the record of the kept data
+	} else if held != 0 {
+		return stepResult{state: "running", ref: "forget:" + strconv.FormatInt(held, 10),
+			detail: "Waiting for change #" + strconv.FormatInt(held, 10) + " to forget the install; the console keeps its record until then."}
 	}
 	creds, err := s.store.AppCreds(ti.TeamID, ti.StackID, ti.AppID)
 	if err == nil {
@@ -709,6 +719,28 @@ func (s *Server) stepForget(ctx context.Context, ti *templateInstall, ops templa
 		return stepResult{state: "done", detail: "Removed with its data. Kept: its repository in Gitea, which is your code."}
 	}
 	return stepResult{state: "done", detail: "Removed. Kept: its repository in Gitea, which is your code."}
+}
+
+// forgetChange follows the change a held forget waits for (n): done once
+// it is live; until then the step keeps waiting, and a change that ended
+// otherwise stops it with its reason.
+func (s *Server) forgetChange(ctx context.Context, ops templateOps, n, ref string) (stepResult, bool) {
+	num, err := strconv.ParseInt(n, 10, 64)
+	dep, ok := ops.(changeDeployOps)
+	if err != nil || !ok {
+		return stepResult{state: "failed", ref: ref, detail: "The forget's change could not be followed; update the console."}, false
+	}
+	v, err := dep.GetChange(ctx, num)
+	if err != nil {
+		return stepResult{state: "running", ref: ref, detail: "Waiting for change #" + n + " to forget the install."}, false
+	}
+	switch {
+	case v.Change.State == model.ChangeLive:
+		return stepResult{}, true
+	case v.Change.State.Open():
+		return stepResult{state: "running", ref: ref, detail: "Waiting for change #" + n + " to forget the install: " + model.AnswerOf(v.Change).Words}, false
+	}
+	return stepResult{state: "failed", ref: ref, detail: "Change #" + n + " did not go live, so the install was not forgotten: " + sentence(v.Change.StateReason)}, false
 }
 
 // repoMarker is in the description of a repository an install made, so a

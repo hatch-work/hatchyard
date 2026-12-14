@@ -63,19 +63,20 @@ func queueAsMember(ctx context.Context, ops templateOps, in gateway.InstallInput
 
 // actingDeleteOps forgets an app's record for a person.
 type actingDeleteOps interface {
-	DeleteAppActing(ctx context.Context, id string, acting gateway.ChangeActing) error
+	DeleteAppActing(ctx context.Context, id string, acting gateway.ChangeActing) (int64, error)
 }
 
-// deleteAsMember forgets app id's record as the run's person. Without one
-// nothing goes out: no request of a run goes out as the console itself.
-func deleteAsMember(ctx context.Context, ops templateOps, id string) error {
+// deleteAsMember forgets app id's record as the run's person; held is the
+// change it waits for (0: made). Without a person nothing goes out: no
+// request of a run goes out as the console itself.
+func deleteAsMember(ctx context.Context, ops templateOps, id string) (held int64, err error) {
 	a := runActingOf(ctx)
 	if a == nil {
-		return errNoRunMember
+		return 0, errNoRunMember
 	}
 	d, ok := ops.(actingDeleteOps)
 	if !ok {
-		return errors.New("this console can't ask the workspace for a change as a person; update the console")
+		return 0, errors.New("this console can't ask the workspace for a change as a person; update the console")
 	}
 	return d.DeleteAppActing(ctx, id, *a)
 }

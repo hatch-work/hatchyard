@@ -58,6 +58,9 @@ type fakeGateway struct {
 	// holdChange, when set, holds each app request asked as a person
 	// under that change, as a workspace whose rules need approval does.
 	holdChange int64
+	// appDeleteHold, when set, holds DELETE /api/apps/{id} asked as a
+	// person under this change (202), the app kept.
+	appDeleteHold int64
 	// queuedActing is each install request's acting (nil for none).
 	queuedActing []*gateway.ChangeActing
 	// overviewKeys are the observer keys the overview made (not in
@@ -752,6 +755,15 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 		if g.appDeleteRefuse != 0 {
 			w.WriteHeader(g.appDeleteRefuse)
 			json.NewEncoder(w).Encode(map[string]string{"error": "refused by the fake"})
+			return
+		}
+		var body struct {
+			Acting *gateway.ChangeActing `json:"acting"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if g.appDeleteHold != 0 && body.Acting != nil {
+			w.WriteHeader(http.StatusAccepted)
+			json.NewEncoder(w).Encode(map[string]any{"change": g.appDeleteHold, "message": "It waits for its change."})
 			return
 		}
 		for i, a := range g.apps {
