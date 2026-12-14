@@ -21,6 +21,9 @@ type fakeSleepCluster struct {
 	workloads map[string][]Workload // by namespace
 	services  map[string][]string   // by namespace
 	waker     []string
+	// tunnelWaker and tunnelWS are the waker's tunnel Ingress.
+	tunnelWaker []string
+	tunnelWS    string
 	// autoReady makes a workload ready as soon as it is scaled up.
 	autoReady bool
 	wakerErr  error
@@ -88,6 +91,22 @@ func (f *fakeSleepCluster) SetWakerHosts(_ context.Context, hosts []string) erro
 		return f.wakerErr
 	}
 	f.waker = slices.Clone(hosts)
+	return nil
+}
+
+func (f *fakeSleepCluster) TunnelWakerHosts(context.Context) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.tunnelWaker), nil
+}
+
+func (f *fakeSleepCluster) SetTunnelWakerHosts(_ context.Context, ws string, hosts []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.wakerErr != nil {
+		return f.wakerErr
+	}
+	f.tunnelWaker, f.tunnelWS = slices.Clone(hosts), ws
 	return nil
 }
 

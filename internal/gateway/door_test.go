@@ -937,9 +937,63 @@ func TestDoorTickRoutesPrivateHosts(t *testing.T) {
 	}
 }
 
+// A members-only app reached only through the private network has its
+// door path on the door's tunnel Ingress, for the gateway's workspace,
+// never on the public door; the console still gets its address.
+func TestDoorTickRoutesTunnelHostsOnTheTunnel(t *testing.T) {
+	h := newDoorHarness(t)
+	f := &fakeDoorCluster{}
+	h.g.SetDoorCluster(f)
+	if _, err := h.g.store.UpdateApp(h.id, func(a *App) error { a.AllowMode = AllowTunnel; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	h.g.SetNetworkTunnel(&fakeTunnel{}, "team-a")
+	h.g.DoorTick(context.Background())
+	f.mu.Lock()
+	public, tunnel, ws := slices.Clone(f.hosts), slices.Clone(f.tunnel), f.tunnelWS
+	f.mu.Unlock()
+	if len(public) != 0 {
+		t.Fatalf("a tunnel app on the public door: %v", public)
+	}
+	if !slices.Equal(tunnel, []string{"chat.example.com"}) || ws != "team-a" {
+		t.Fatalf("tunnel door %v for %q", tunnel, ws)
+	}
+	h.console.mu.Lock()
+	pushed := slices.Clone(h.console.hosts)
+	h.console.mu.Unlock()
+	if !slices.Equal(pushed, []string{"chat.example.com"}) {
+		t.Fatalf("console told: %v", pushed)
+	}
+	// Without the tunnel: on neither.
+	h.g.SetNetworkTunnel(nil, "")
+	h.g.DoorTick(context.Background())
+	f.mu.Lock()
+	public, tunnel = slices.Clone(f.hosts), slices.Clone(f.tunnel)
+	f.mu.Unlock()
+	if len(public) != 0 || len(tunnel) != 0 {
+		t.Fatalf("without the tunnel: public %v, tunnel %v", public, tunnel)
+	}
+}
+
 type fakeDoorCluster struct {
 	mu    sync.Mutex
 	hosts []string
+	// tunnel and tunnelWS are the door's tunnel Ingress.
+	tunnel   []string
+	tunnelWS string
+}
+
+func (f *fakeDoorCluster) TunnelDoorHosts(context.Context) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.tunnel), nil
+}
+
+func (f *fakeDoorCluster) SetTunnelDoorHosts(_ context.Context, ws string, hosts []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tunnel, f.tunnelWS = slices.Clone(hosts), ws
+	return nil
 }
 
 func (f *fakeDoorCluster) DoorHosts(context.Context) ([]string, error) {

@@ -48,7 +48,7 @@ func TestGatewaySleepObjectsOrderAndRole(t *testing.T) {
 		if !slices.Equal(r.APIGroups, []string{"networking.k8s.io"}) || !slices.Equal(r.Resources, []string{"ingresses"}) {
 			t.Fatalf("waker role rule %+v", r)
 		}
-		if !slices.Equal(r.Verbs, []string{"create"}) && !slices.Equal(r.ResourceNames, []string{"hatchyard-waker", "hatchyard-door"}) {
+		if !slices.Equal(r.Verbs, []string{"create"}) && !slices.Equal(r.ResourceNames, []string{"hatchyard-waker", "hatchyard-door", "hatchyard-waker-tunnel", "hatchyard-door-tunnel"}) {
 			t.Fatalf("waker role rule not held to the waker: %+v", r)
 		}
 	}
@@ -135,6 +135,15 @@ func TestGatewaySleepPolicyCEL(t *testing.T) {
 		{name: "scale the gateway", resource: "deployments", namespace: "hatchyard", nsLabels: data, op: admission.Update, obj: scaleObj("hatchyard", "hatchyard-gateway")},
 		{name: "create the waker", resource: "ingresses", namespace: "hatchyard", op: admission.Create, obj: wakerIng("hatchyard-waker", "hatchyard", nil), allowed: true},
 		{name: "update the waker", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard-waker", "hatchyard", nil), allowed: true},
+		{name: "create the door", resource: "ingresses", namespace: "hatchyard", op: admission.Create, obj: wakerIng("hatchyard-door", "hatchyard", nil), allowed: true},
+		{name: "create the waker's tunnel ingress", resource: "ingresses", namespace: "hatchyard", op: admission.Create, obj: wakerIng("hatchyard-waker-tunnel", "hatchyard", nil), allowed: true},
+		{name: "update the door's tunnel ingress", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard-door-tunnel", "hatchyard", nil), allowed: true},
+		{name: "a tunnel ingress routed elsewhere", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard-waker-tunnel", "hatchyard", func(i *networkingv1.Ingress) {
+			i.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Name = "something-else"
+		})},
+		{name: "a tunnel ingress in an app namespace", resource: "ingresses", namespace: "app-chat", op: admission.Create, obj: wakerIng("hatchyard-waker-tunnel", "app-chat", nil)},
+		{name: "a name like a tunnel ingress", resource: "ingresses", namespace: "hatchyard", op: admission.Create, obj: wakerIng("hatchyard-waker-tunnel-2", "hatchyard", nil)},
+		{name: "another tunnel name", resource: "ingresses", namespace: "hatchyard", op: admission.Create, obj: wakerIng("hatchyard-tunnel", "hatchyard", nil)},
 		{name: "another ingress in hatchyard", resource: "ingresses", namespace: "hatchyard", op: admission.Create, obj: wakerIng("other", "hatchyard", nil)},
 		{name: "the gateway's own ingress", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard", "hatchyard", nil)},
 		{name: "a waker routed elsewhere", resource: "ingresses", namespace: "hatchyard", op: admission.Update, obj: wakerIng("hatchyard-waker", "hatchyard", func(i *networkingv1.Ingress) {

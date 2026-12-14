@@ -6,7 +6,10 @@ package kube
 // that the namespace is that app's own (AppNamespaceOwned). The cluster
 // holds the same line on its side: the gateway's service account may
 // scale only in app namespaces, and write only the waker Ingress, pointed
-// only at the gateway (internal/cluster/gateway.go).
+// only at the gateway (internal/cluster/gateway.go). The hosts of apps
+// reached only through the private network are on a second waker Ingress,
+// hatchyard-waker-tunnel, on the tunnel entry point behind the
+// workspace's tunnel allow list, never on the public one.
 
 import (
 	"context"
@@ -15,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,14 +26,21 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/ingress"
+	"github.com/hatch-work/hatchyard/internal/netpeers"
 )
+
+// middlewaresAnnotation names a router's middlewares.
+const middlewaresAnnotation = "traefik.ingress.kubernetes.io/router.middlewares"
 
 // The waker Ingress: its name and namespace, and the gateway's Service it
 // points at. internal/cluster knows them by the same names.
 const (
-	WakerIngress   = "hatchyard-waker"
-	wakerNamespace = "hatchyard"
-	wakerService   = "hatchyard"
+	WakerIngress = "hatchyard-waker"
+	// WakerTunnelIngress routes the tunnel-only apps' hosts the same way,
+	// on the tunnel entry point.
+	WakerTunnelIngress = "hatchyard-waker-tunnel"
+	wakerNamespace     = "hatchyard"
+	wakerService       = "hatchyard"
 	// wakerPriority puts the waker's routes above every app's own.
 	wakerPriority = "1000000"
 	fieldManager  = "hatchyard-gateway"
@@ -302,9 +313,7 @@ type ingressSpec struct {
 	} `json:"rules"`
 }
 
-func wakerPath() string {
-	return "/apis/networking.k8s.io/v1/namespaces/" + wakerNamespace + "/ingresses/" + WakerIngress
-}
+func wakerPath() string { return gatewayIngressPath(WakerIngress) }
 
 // notFound reports whether err is the API's 404.
 func notFound(err error) bool {
@@ -320,7 +329,52 @@ func forbidden(err error) bool {
 
 // WakerHosts lists the hosts the waker routes; none when it is absent.
 func (s Sleep) WakerHosts(ctx context.Context) ([]string, error) {
-	data, err := s.E.do(ctx, "GET", wakerPath(), "", nil, "")
+	return s.gatewayIngressHosts(ctx, wakerPath())
+}
+
+// SetWakerHosts makes the waker route exactly hosts to the gateway, with
+// a route that outranks the apps' own; with no hosts it is removed.
+func (s Sleep) SetWakerHosts(ctx context.Context, hosts []string) error {
+	if len(hosts) == 0 {
+		return s.deleteGatewayIngress(ctx, wakerPath())
+	}
+	body, err := WakerManifest(hosts, s.IngressClass, s.Wildcard)
+	if err != nil {
+		return err
+	}
+	return s.applyGatewayIngress(ctx, wakerPath(), body)
+}
+
+// TunnelWakerHosts lists the hosts the waker routes on the tunnel entry
+// point; none when its Ingress is absent.
+func (s Sleep) TunnelWakerHosts(ctx context.Context) ([]string, error) {
+	return s.gatewayIngressHosts(ctx, gatewayIngressPath(WakerTunnelIngress))
+}
+
+// SetTunnelWakerHosts makes the waker's tunnel Ingress route exactly
+// hosts, the tunnel-only apps', behind workspace's tunnel allow list; with
+// no hosts it is removed.
+func (s Sleep) SetTunnelWakerHosts(ctx context.Context, workspace string, hosts []string) error {
+	path := gatewayIngressPath(WakerTunnelIngress)
+	if len(hosts) == 0 {
+		return s.deleteGatewayIngress(ctx, path)
+	}
+	body, err := WakerTunnelManifest(hosts, workspace, s.IngressClass, s.Wildcard)
+	if err != nil {
+		return err
+	}
+	return s.applyGatewayIngress(ctx, path, body)
+}
+
+// gatewayIngressPath is one of the gateway's Ingresses, in its namespace.
+func gatewayIngressPath(name string) string {
+	return "/apis/networking.k8s.io/v1/namespaces/" + wakerNamespace + "/ingresses/" + name
+}
+
+// gatewayIngressHosts lists the hosts of one of the gateway's Ingresses,
+// sorted; none when it is absent.
+func (s Sleep) gatewayIngressHosts(ctx context.Context, path string) ([]string, error) {
+	data, err := s.E.do(ctx, "GET", path, "", nil, "")
 	if notFound(err) {
 		return nil, nil
 	}
@@ -343,22 +397,20 @@ func (s Sleep) WakerHosts(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// SetWakerHosts makes the waker route exactly hosts to the gateway, with
-// a route that outranks the apps' own; with no hosts it is removed.
-func (s Sleep) SetWakerHosts(ctx context.Context, hosts []string) error {
-	if len(hosts) == 0 {
-		_, err := s.E.do(ctx, "DELETE", wakerPath(), "", nil, "")
-		if notFound(err) {
-			return nil
-		}
-		return err
+// deleteGatewayIngress removes one of the gateway's Ingresses; gone
+// already is fine.
+func (s Sleep) deleteGatewayIngress(ctx context.Context, path string) error {
+	_, err := s.E.do(ctx, "DELETE", path, "", nil, "")
+	if notFound(err) {
+		return nil
 	}
-	body, err := WakerManifest(hosts, s.IngressClass, s.Wildcard)
-	if err != nil {
-		return err
-	}
+	return err
+}
+
+// applyGatewayIngress writes one of the gateway's Ingresses.
+func (s Sleep) applyGatewayIngress(ctx context.Context, path string, body []byte) error {
 	q := url.Values{"fieldManager": {fieldManager}, "force": {"true"}}
-	_, err = s.E.do(ctx, "PATCH", wakerPath(), q.Encode(), body, "application/apply-patch+yaml")
+	_, err := s.E.do(ctx, "PATCH", path, q.Encode(), body, "application/apply-patch+yaml")
 	return err
 }
 
@@ -381,6 +433,31 @@ func validHost(h string) bool {
 // resolver as the apps' own Ingresses: the wildcard certificate of
 // wildcard when it covers every host, else one certificate per host.
 func WakerManifest(hosts []string, class, wildcard string) ([]byte, error) {
+	return gatewayIngress(gatewayRoute{name: WakerIngress, what: "waker", path: "/", priority: wakerPriority}, hosts, class, wildcard)
+}
+
+// WakerTunnelManifest is the waker's Ingress for tunnel-only apps' hosts:
+// as WakerManifest, on the tunnel entry point alone, behind workspace's
+// tunnel allow list.
+func WakerTunnelManifest(hosts []string, workspace, class, wildcard string) ([]byte, error) {
+	return gatewayIngress(gatewayRoute{name: WakerTunnelIngress, what: "waker", path: "/", priority: wakerPriority, workspace: workspace, tunnel: true}, hosts, class, wildcard)
+}
+
+// gatewayRoute is one of the gateway's Ingresses: its name, what it is
+// called in a refusal, the path it routes on every host and its
+// priority; tunnel puts it on the tunnel entry point behind workspace's
+// tunnel allow list.
+type gatewayRoute struct {
+	name, what, path, priority string
+	workspace                  string
+	tunnel                     bool
+}
+
+// workspacePattern is a workspace key: a namespace name.
+var workspacePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
+// gatewayIngress is one of the gateway's Ingresses for hosts, as JSON.
+func gatewayIngress(r gatewayRoute, hosts []string, class, wildcard string) ([]byte, error) {
 	if class == "" {
 		class = "traefik"
 	}
@@ -389,24 +466,31 @@ func WakerManifest(hosts []string, class, wildcard string) ([]byte, error) {
 	var rules, tls []any
 	for _, h := range hs {
 		if !validHost(h) {
-			return nil, fmt.Errorf("%q is not a host the waker may route", h)
+			return nil, fmt.Errorf("%q is not a host the %s may route", h, r.what)
 		}
 		tls = append(tls, map[string]any{"hosts": []string{h}})
 		rules = append(rules, map[string]any{
 			"host": h,
 			"http": map[string]any{"paths": []any{map[string]any{
-				"path": "/", "pathType": "Prefix",
+				"path": r.path, "pathType": "Prefix",
 				"backend": map[string]any{"service": map[string]any{"name": wakerService, "port": map[string]any{"number": 80}}},
 			}}},
 		})
 	}
 	ann := ingress.TLSAnnotations(wildcard, hs...)
-	ann["traefik.ingress.kubernetes.io/router.priority"] = wakerPriority
+	ann["traefik.ingress.kubernetes.io/router.priority"] = r.priority
+	if r.tunnel {
+		if !workspacePattern.MatchString(r.workspace) {
+			return nil, fmt.Errorf("%q is not a workspace the %s may route for", r.workspace, r.what)
+		}
+		ann[ingress.EntrypointsAnnotation] = netpeers.TunnelEntryPoint
+		ann[middlewaresAnnotation] = wakerNamespace + "-" + netpeers.TunnelAllowListName(r.workspace) + "@kubernetescrd"
+	}
 	return json.Marshal(map[string]any{
 		"apiVersion": "networking.k8s.io/v1",
 		"kind":       "Ingress",
 		"metadata": map[string]any{
-			"name":        WakerIngress,
+			"name":        r.name,
 			"namespace":   wakerNamespace,
 			"labels":      map[string]string{"app.kubernetes.io/managed-by": "hatchyard", "app.kubernetes.io/part-of": "hatchyard"},
 			"annotations": ann,

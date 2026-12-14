@@ -42,6 +42,13 @@ func TestIngressHostsAndNodeIPs(t *testing.T) {
 		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: gatewayWaker, Namespace: gatewayNamespace}, Spec: networkingv1.IngressSpec{
 			Rules: []networkingv1.IngressRule{{Host: "chat.example.com"}},
 		}},
+		// Nor do the waker's and the door's tunnel Ingresses.
+		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "hatchyard-waker-tunnel", Namespace: gatewayNamespace}, Spec: networkingv1.IngressSpec{
+			Rules: []networkingv1.IngressRule{{Host: "wiki.example.com"}},
+		}},
+		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "hatchyard-door-tunnel", Namespace: gatewayNamespace}, Spec: networkingv1.IngressSpec{
+			Rules: []networkingv1.IngressRule{{Host: "wiki.example.com"}},
+		}},
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{
 			{Type: corev1.NodeInternalIP, Address: "10.0.0.5"}, {Type: corev1.NodeExternalIP, Address: "203.0.113.7"}, {Type: corev1.NodeHostName, Address: "n1"},
 		}}},

@@ -110,6 +110,12 @@ type SleepCluster interface {
 	// SetWakerHosts makes it route exactly these (none: no waker).
 	WakerHosts(ctx context.Context) ([]string, error)
 	SetWakerHosts(ctx context.Context, hosts []string) error
+	// TunnelWakerHosts and SetTunnelWakerHosts are the same for the
+	// waker's second Ingress, on the tunnel entry point behind the
+	// tunnel allow list of workspace: the hosts of apps reached only
+	// through the private network, which the public one never routes.
+	TunnelWakerHosts(ctx context.Context) ([]string, error)
+	SetTunnelWakerHosts(ctx context.Context, workspace string, hosts []string) error
 }
 
 // RequestCounter reads how many requests each Traefik service has served
@@ -980,26 +986,36 @@ func (g *Gateway) keepStoppedLocked(ctx context.Context, a App) {
 }
 
 // wakerHostsWanted are the hosts of every app that sleeps, wakes or is
-// stopped.
-func (g *Gateway) wakerHostsWanted() ([]string, error) {
+// stopped: public, and those of apps reached only through the private
+// network, which go on the waker's tunnel Ingress instead.
+func (g *Gateway) wakerHostsWanted() (public, tunnel []string, err error) {
 	apps, err := g.store.ListApps()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []string
 	for _, a := range apps {
 		if (withSleepRecord(a.State) && a.Asleep != nil) || (a.State == "stopped" && a.Stopped != nil) {
-			out = append(out, a.Hosts...)
+			if a.AllowMode == AllowTunnel {
+				tunnel = append(tunnel, a.Hosts...)
+			} else {
+				public = append(public, a.Hosts...)
+			}
 		}
 	}
-	sort.Strings(out)
-	return slices.Compact(out), nil
+	return sortedHosts(public), sortedHosts(tunnel), nil
+}
+
+// sortedHosts is hosts sorted, each once.
+func sortedHosts(hosts []string) []string {
+	sort.Strings(hosts)
+	return slices.Compact(hosts)
 }
 
 // applyWaker makes the waker route exactly the hosts of the apps that
-// sleep, wake or are stopped.
+// sleep, wake or are stopped: a tunnel-only app's on the tunnel Ingress
+// only, and only while the gateway knows its workspace in the tunnel.
 func (g *Gateway) applyWaker(ctx context.Context) error {
-	want, err := g.wakerHostsWanted()
+	public, tunnel, err := g.wakerHostsWanted()
 	if err != nil {
 		return err
 	}
@@ -1009,8 +1025,28 @@ func (g *Gateway) applyWaker(ctx context.Context) error {
 		return err
 	}
 	sort.Strings(have)
-	if slices.Equal(have, want) {
+	if !slices.Equal(have, public) {
+		if err := c.SetWakerHosts(ctx, public); err != nil {
+			return err
+		}
+	}
+	return applyTunnelHosts(ctx, g.tunnelWorkspace(), tunnel, c.TunnelWakerHosts, c.SetTunnelWakerHosts)
+}
+
+// applyTunnelHosts makes a tunnel Ingress of the gateway's route exactly
+// want for workspace; with no workspace known it routes nothing.
+func applyTunnelHosts(ctx context.Context, workspace string, want []string,
+	get func(context.Context) ([]string, error), set func(context.Context, string, []string) error) error {
+	if workspace == "" {
+		want = nil
+	}
+	have, err := get(ctx)
+	if err != nil {
+		return err
+	}
+	sort.Strings(have)
+	if slices.Equal(have, want) || (len(have) == 0 && len(want) == 0) {
 		return nil
 	}
-	return c.SetWakerHosts(ctx, want)
+	return set(ctx, workspace, want)
 }

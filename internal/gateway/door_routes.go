@@ -24,6 +24,12 @@ type DoorCluster interface {
 	// makes it route exactly these (none: no door Ingress).
 	DoorHosts(ctx context.Context) ([]string, error)
 	SetDoorHosts(ctx context.Context, hosts []string) error
+	// TunnelDoorHosts and SetTunnelDoorHosts are the same for the door's
+	// second Ingress, on the tunnel entry point behind the tunnel allow
+	// list of workspace: the hosts of apps reached only through the
+	// private network, which the public one never routes.
+	TunnelDoorHosts(ctx context.Context) ([]string, error)
+	SetTunnelDoorHosts(ctx context.Context, workspace string, hosts []string) error
 }
 
 type doorClusterBox struct{ c DoorCluster }
@@ -91,7 +97,12 @@ func (g *Gateway) DoorTick(ctx context.Context) {
 		want = nil
 	}
 	if b := g.door.cluster.Load(); b != nil {
-		if err := applyDoorHosts(ctx, b.c, want); err != nil {
+		public, tunnel := g.splitTunnelHosts(want)
+		err := applyDoorHosts(ctx, b.c, public)
+		if err == nil {
+			err = applyTunnelHosts(ctx, g.tunnelWorkspace(), tunnel, b.c.TunnelDoorHosts, b.c.SetTunnelDoorHosts)
+		}
+		if err != nil {
 			g.doorLog().WarnContext(ctx, "door: could not route the private apps' sign-in pages; trying again next minute", "kind", "door", "install", g.installID, "err", err.Error())
 		}
 	}
@@ -115,4 +126,18 @@ func applyDoorHosts(ctx context.Context, c DoorCluster, want []string) error {
 		return nil
 	}
 	return c.SetDoorHosts(ctx, want)
+}
+
+// splitTunnelHosts parts hosts into those of apps reached only through the
+// private network and the rest, each sorted, by the door's table.
+func (g *Gateway) splitTunnelHosts(hosts []string) (public, tunnel []string) {
+	t := g.buildDoorTable()
+	for _, h := range hosts {
+		if t != nil && t.hosts[h].App.AllowMode == AllowTunnel {
+			tunnel = append(tunnel, h)
+		} else {
+			public = append(public, h)
+		}
+	}
+	return public, tunnel
 }

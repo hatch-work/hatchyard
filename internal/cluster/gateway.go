@@ -65,7 +65,12 @@ const (
 	gatewayWaker = "hatchyard-waker"
 	// The front door of private apps: one more Ingress the gateway writes
 	// in its own namespace, routing /.hatchyard/door/ to itself.
-	gatewayDoor        = "hatchyard-door"
+	gatewayDoor = "hatchyard-door"
+	// The waker's and the door's Ingresses for apps reached only through
+	// the private network, on the tunnel entry point
+	// (internal/tools/kube): held to the same rules.
+	gatewayWakerTunnel = "hatchyard-waker-tunnel"
+	gatewayDoorTunnel  = "hatchyard-door-tunnel"
 	gatewaySleepPolicy = "hatchyard-gateway-sleep"
 	// gatewayRestartPolicy holds the gateway's write of a Deployment to a
 	// restart (restartPolicyObjects).
@@ -501,8 +506,9 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 //     resourceVersion, status). Its replicas change only through its
 //     scale subresource, whose object holds nothing else;
 //   - an Ingress may be written only as the waker, hatchyard/hatchyard-waker,
-//     or the door, hatchyard/hatchyard-door, whose every route goes to
-//     the gateway's own Service.
+//     or the door, hatchyard/hatchyard-door, or their tunnel Ingresses
+//     (hatchyard-waker-tunnel, hatchyard-door-tunnel), whose every route
+//     goes to the gateway's own Service.
 func sleepObjects() []any {
 	sa := "system:serviceaccount:" + gatewayNamespace + ":" + gatewayName
 	fail := admissionv1.Fail
@@ -539,7 +545,7 @@ func sleepObjects() []any {
 				},
 				{
 					Expression: "request.resource.resource != 'ingresses' || (object.metadata.namespace == '" + gatewayNamespace + "' && " +
-						"(object.metadata.name == '" + gatewayWaker + "' || object.metadata.name == '" + gatewayDoor + "') && !has(object.spec.defaultBackend) && has(object.spec.rules) && " +
+						"object.metadata.name in " + celStrings(gatewayIngresses()) + " && !has(object.spec.defaultBackend) && has(object.spec.rules) && " +
 						"object.spec.rules.all(r, has(r.http) && r.http.paths.all(p, has(p.backend.service) && " +
 						"p.backend.service.name == '" + gatewayService + "')))",
 					Message: "The gateway may write only its waker and door Ingresses, and only with routes to itself.",
@@ -566,7 +572,7 @@ func sleepObjects() []any {
 		Rules: []rbacv1.PolicyRule{
 			// create cannot name its object; the policy does.
 			{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"ingresses"}, Verbs: []string{"create"}},
-			{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"ingresses"}, ResourceNames: []string{gatewayWaker, gatewayDoor}, Verbs: []string{"get", "patch", "delete"}},
+			{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"ingresses"}, ResourceNames: gatewayIngresses(), Verbs: []string{"get", "patch", "delete"}},
 		},
 	}
 	wakerBinding := &rbacv1.RoleBinding{
@@ -576,6 +582,21 @@ func sleepObjects() []any {
 		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: gatewayName, Namespace: gatewayNamespace}},
 	}
 	return []any{policy, policyBinding, wakerRole, wakerBinding}
+}
+
+// gatewayIngresses are the Ingresses the gateway may write, all in its own
+// namespace.
+func gatewayIngresses() []string {
+	return []string{gatewayWaker, gatewayDoor, gatewayWakerTunnel, gatewayDoorTunnel}
+}
+
+// celStrings is a CEL list of names, each a plain name (no quote).
+func celStrings(names []string) string {
+	q := make([]string, len(names))
+	for i, n := range names {
+		q[i] = "'" + n + "'"
+	}
+	return "[" + strings.Join(q, ", ") + "]"
 }
 
 // celIsSubresource says a request is for a subresource (scale).

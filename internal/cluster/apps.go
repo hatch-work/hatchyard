@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -316,9 +317,10 @@ func (k *Kube) IngressHosts(ctx context.Context) ([]IngressHost, error) {
 	}
 	var out []IngressHost
 	for _, ing := range list.Items {
-		if ing.Namespace == gatewayNamespace && (ing.Name == gatewayWaker || ing.Name == gatewayDoor) {
+		if ing.Namespace == gatewayNamespace && slices.Contains(gatewayIngresses(), ing.Name) {
 			// The waker routes the hosts of sleeping apps for a while,
-			// and the door the sign-in pages of private apps; each host
+			// and the door the sign-in pages of private apps (each on
+			// its public Ingress or its tunnel one); each host
 			// is still in its app's own Ingress, which counts.
 			continue
 		}

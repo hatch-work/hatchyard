@@ -133,3 +133,45 @@ func finishRouteRequests(t *testing.T, h *netHarness) {
 		}
 	}
 }
+
+// A sleeping tunnel-only app's hosts go on the waker's tunnel Ingress, for
+// the gateway's workspace, never on the public waker; without the tunnel
+// they are on neither.
+func TestWakerKeepsTunnelHostsOffThePublicIngress(t *testing.T) {
+	h := newNetHarness(t)
+	c := newFakeSleepCluster()
+	h.g.sleep.opts.Cluster = c
+	for _, a := range []model.App{
+		insertRoutesApp(t, h, 'a', "wiki", model.AllowTunnel, "running"),
+		insertRoutesApp(t, h, 'b', "blog", model.AllowAnyone, "running"),
+	} {
+		if _, err := h.g.store.UpdateApp(a.ID, func(x *App) error {
+			x.State, x.Asleep = "sleeping", &AppAsleep{Phase: "sleeping", Since: h.now, Replicas: map[string]int32{"Deployment/x": 1}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.g.applyWaker(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	public, tunnel, ws := c.waker, c.tunnelWaker, c.tunnelWS
+	c.mu.Unlock()
+	if len(public) != 1 || public[0] != "blog.team-a.example.test" {
+		t.Fatalf("public waker %v", public)
+	}
+	if len(tunnel) != 1 || tunnel[0] != "wiki.team-a.example.test" || ws != "team-a" {
+		t.Fatalf("tunnel waker %v for %q", tunnel, ws)
+	}
+	h.g.SetNetworkTunnel(nil, "")
+	if err := h.g.applyWaker(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	public, tunnel = c.waker, c.tunnelWaker
+	c.mu.Unlock()
+	if len(tunnel) != 0 || len(public) != 1 || public[0] != "blog.team-a.example.test" {
+		t.Fatalf("without the tunnel: public %v, tunnel %v", public, tunnel)
+	}
+}

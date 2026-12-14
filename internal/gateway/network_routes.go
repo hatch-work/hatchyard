@@ -53,6 +53,15 @@ func (g *Gateway) fillTunnel(ctx context.Context, a *App) {
 	a.TunnelWorkspace, a.TunnelBlock = t.ws, block.String()
 }
 
+// tunnelWorkspace is this gateway's workspace key in the tunnel; "" when
+// it has no tunnel.
+func (g *Gateway) tunnelWorkspace() string {
+	if t := g.net.tunnel.Load(); t != nil {
+		return t.ws
+	}
+	return ""
+}
+
 // tunnelRoutedKey is what the tunnel-only apps are routed for: the
 // workspace and its block; "" while the block is not known.
 func (g *Gateway) tunnelRoutedKey(ctx context.Context) string {
