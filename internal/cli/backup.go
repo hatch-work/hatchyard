@@ -94,7 +94,7 @@ var newBackupEnv = func(dir string, log func(string)) (*backupEnv, error) {
 	return &backupEnv{
 		dir:    dir,
 		runner: &backup.Runner{Cluster: kube, Gateway: agentClient, Host: cfg.Gateway.InstallID, Log: log},
-		gw:     backupClients{op: client.New(cfg.Gateway.URL, opKey), agent: agentClient},
+		gw:     backupClients{op: client.New(cfg.Gateway.URL, opKey, client.AsOperator()), agent: agentClient},
 		sched:  backup.NewSchedule(cfg.Gateway.InstallID),
 		now:    time.Now,
 	}, nil

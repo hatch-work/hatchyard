@@ -55,7 +55,7 @@ func (f *gatewayFlags) client() (*client.Client, error) {
 	if key == "" {
 		return nil, fmt.Errorf("the operator key is empty; set --operator-key-file or HATCHYARD_KEY")
 	}
-	return client.New(f.url, key), nil
+	return client.New(f.url, key, client.AsOperator()), nil
 }
 
 // newFlagSet makes a flag set that writes its usage to the command's stderr.

@@ -63,8 +63,14 @@ func TestLinkedGatewayRefusesCallsWithoutActing(t *testing.T) {
 			_, err := c.PatchAppEnv(ctx, "nope", "", model.EnvPatch{})
 			return err
 		},
-		"env-use":  func(c *client.Client) error { _, err := c.UseAppEnvVersion(ctx, "nope", "", 1, "x"); return err },
-		"env-wire": func(c *client.Client) error { return c.WireAppEnv(ctx, "nope", "", "x") },
+		"env-use":             func(c *client.Client) error { _, err := c.UseAppEnvVersion(ctx, "nope", "", 1, "x"); return err },
+		"env-wire":            func(c *client.Client) error { return c.WireAppEnv(ctx, "nope", "", "x") },
+		"block-secret":        func(c *client.Client) error { return c.PutSecret(ctx, "nope", "x", []byte("v")) },
+		"block-secret-delete": func(c *client.Client) error { return c.DeleteSecret(ctx, "nope", "x") },
+		"block-roles": func(c *client.Client) error {
+			_, err := c.SetBundleRoles(ctx, "nope", map[string]string{"ana@example.com": "admin"})
+			return err
+		},
 		"template": func(c *client.Client) error {
 			_, err := c.StartTemplateInstall(ctx, gateway.TemplateInstallStart{Template: "website", Name: "nope"})
 			return err

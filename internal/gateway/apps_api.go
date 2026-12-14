@@ -34,7 +34,9 @@ func (g *Gateway) registerAppRoutes(mux *http.ServeMux) {
 	// Nothing a person does needs either: a visit wakes an app by itself.
 	mux.HandleFunc("PATCH /api/apps/{id}", g.withActing(g.heldRoute(patchAppRoute, g.apiPatchApp, g.patchHold), nil))
 	mux.HandleFunc("POST /api/apps/{id}/wake", g.apiWakeApp)
-	// A person's restart, stop and start of an app (appctl.go).
+	// A person's restart, stop and start of an app (appctl.go). Not acting
+	// routes, by choice: they change no released version, and a start
+	// runs only released values, so no change is held for them.
 	mux.HandleFunc("POST /api/apps/{id}/restart", g.apiRestartApp)
 	mux.HandleFunc("POST /api/apps/{id}/stop", g.apiStopApp)
 	mux.HandleFunc("POST /api/apps/{id}/start", g.apiStartApp)

@@ -81,7 +81,7 @@ var newRecipeRunner = func(cfg *config.Install, opKey, agentKey string, log func
 	}
 	return engineRunner{&engine.Engine{
 		Cluster:      kube,
-		Gateway:      appGateway{op: client.New(cfg.Gateway.URL, opKey), agent: client.New(cfg.Gateway.URL, agentKey)},
+		Gateway:      appGateway{op: client.New(cfg.Gateway.URL, opKey, client.AsOperator()), agent: client.New(cfg.Gateway.URL, agentKey)},
 		Recipes:      recipeCatalogFS,
 		Domain:       cfg.Domain,
 		IngressClass: class,

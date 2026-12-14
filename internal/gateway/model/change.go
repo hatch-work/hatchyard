@@ -294,7 +294,13 @@ type ChangeReplay struct {
 	Route string `json:"route"`
 	ID    string `json:"id"`
 	// Name is the route's {name} (a secret setting's), "" for none.
-	Name string          `json:"name,omitempty"`
+	Name string `json:"name,omitempty"`
+	// Path and Values are the call's path and its path values; a held
+	// call kept before they were has ID and Name only.
+	Path   string            `json:"path,omitempty"`
+	Values map[string]string `json:"values,omitempty"`
+	// Body never holds a secret value: a held secret's value is kept
+	// sealed until its release (Body {"held": <ref>}).
 	Body json.RawMessage `json:"body,omitempty"`
 }
 

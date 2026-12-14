@@ -11,6 +11,49 @@ import (
 	"github.com/hatch-work/hatchyard/internal/templates"
 )
 
+// A person's write of a building block's secret is held as a settings
+// change, its value kept sealed and never in the change; it is written
+// when the change goes live, and the kept copy goes. The operator's write
+// is made at once.
+func TestBlockSecretWaitsForItsChange(t *testing.T) {
+	h := newAppsHarness(t)
+	h.g.SetReleaser(gatewayReleaser{g: h.g})
+	putPolicy(t, h.apiHarness, 1, func(p *model.ChangePolicy) {
+		p.AnyTime = true
+		p.Members = append(p.Members, model.ChangeMember{Account: "3", Role: model.RoleDeveloper})
+	})
+	ctx := t.Context()
+	code, _, raw := h.do(t, h.operator, "PUT", "/api/secrets/gitea/api-token", map[string]any{"value": "the-held-value", "acting": dev3})
+	if code != http.StatusAccepted {
+		t.Fatalf("a developer's write: %d %s", code, raw)
+	}
+	var ans struct {
+		Change int64 `json:"change"`
+	}
+	_ = json.Unmarshal([]byte(raw), &ans)
+	c := changeNow(t, h.g, ans.Change)
+	if b, _ := json.Marshal(c); strings.Contains(string(b), "the-held-value") || c.Kind != model.ChangeKindSettings || !strings.Contains(c.Summary, "api-token") {
+		t.Fatalf("the change: %s", b)
+	}
+	if _, err := h.g.secrets.Get(ctx, "gitea", "api-token"); err == nil {
+		t.Fatal("written before its change went live")
+	}
+	approveAsOperator(t, h.g, ans.Change)
+	tickChanges(t, h.g)
+	if c := changeNow(t, h.g, ans.Change); c.State != model.ChangeLive {
+		t.Fatalf("after approval: %s %q", c.State, c.StateReason)
+	}
+	if v, err := h.g.secrets.Get(ctx, "gitea", "api-token"); err != nil || string(v) != "the-held-value" {
+		t.Fatalf("after its change: %q %v", v, err)
+	}
+	if names, _ := h.g.store.SecretNames(heldValuesBundle); len(names) != 0 {
+		t.Fatalf("the kept copy stayed: %v", names)
+	}
+	if code, _, raw := h.do(t, h.operator, "PUT", "/api/secrets/gitea/api-token", map[string]any{"value": "the-operator-value"}); code != http.StatusNoContent {
+		t.Fatalf("the operator's write: %d %s", code, raw)
+	}
+}
+
 // The gateway's own push for a person (the env wire's commit) is said
 // before it is made: its webhook opens the change as that person, never
 // as an unknown pusher. Another account's push, or one after the

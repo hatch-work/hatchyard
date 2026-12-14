@@ -26,12 +26,12 @@ func (g *Gateway) newAPI() http.Handler {
 	// Personal sign-in for the building blocks Gitea and Jenkins
 	// (appaccounts_bundles.go).
 	mux.HandleFunc("GET /api/bundles/{name}", g.apiGetBundle)
-	mux.HandleFunc("PATCH /api/bundles/{name}", g.apiPatchBundle)
+	mux.HandleFunc(blockPatchRoute, g.withActing(g.heldRouteFor(blockPatchRoute, g.apiPatchBundle, g.blockSubject("name"), blockPatchHold), nil))
 	mux.HandleFunc("POST /api/bundles/{name}/personal-signin", g.apiBundleSignin)
 	mux.HandleFunc("GET /api/bundles/{name}/signin-settings", g.apiBundleSigninSettings)
-	mux.HandleFunc("PUT /api/secrets/{bundle}/{name}", bundleSecretRoute(g.apiPutSecret))
+	mux.HandleFunc(blockSecretPutRoute, bundleSecretRoute(g.withActing(g.heldRouteFor(blockSecretPutRoute, g.apiPutSecret, g.blockSubject("bundle"), blockSecretHold), nil)))
 	mux.HandleFunc("GET /api/secrets/{bundle}/{name}", bundleSecretRoute(g.apiGetSecret))
-	mux.HandleFunc("DELETE /api/secrets/{bundle}/{name}", bundleSecretRoute(g.apiDeleteSecret))
+	mux.HandleFunc(blockSecretDeleteRoute, bundleSecretRoute(g.withActing(g.heldRouteFor(blockSecretDeleteRoute, g.apiDeleteSecret, g.blockSubject("bundle"), blockSecretHold), nil)))
 	// The registry token seed is used inside the gateway only: these more
 	// specific patterns win over the secrets routes above.
 	seed := "/api/secrets/" + registryauth.Bundle + "/" + registryauth.SeedSecret

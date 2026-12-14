@@ -7,7 +7,11 @@ import (
 )
 
 // actingRoutes are the gateway's routes that take acting (the gateway's
-// withActing), by method: the path, its query left out.
+// withActing), by method: the path, its query left out. They are the
+// routes that change what is released: an app's or a building block's
+// settings, secrets, code and installs. Stop, start, restart and wake are
+// deliberately not among them: they change no released version, and a
+// start runs only released values, so no change is held for them.
 var actingRoutes = map[string][]*regexp.Regexp{
 	"POST": {
 		regexp.MustCompile(`^/api/installs$`),
@@ -20,14 +24,17 @@ var actingRoutes = map[string][]*regexp.Regexp{
 	"DELETE": {
 		regexp.MustCompile(`^/api/apps/[^/]+$`),
 		regexp.MustCompile(`^/api/apps/[^/]+/secrets/[^/]+$`),
+		regexp.MustCompile(`^/api/secrets/[^/]+/[^/]+$`),
 	},
 	"PATCH": {
 		regexp.MustCompile(`^/api/apps/[^/]+$`),
 		regexp.MustCompile(`^/api/apps/[^/]+/env$`),
+		regexp.MustCompile(`^/api/bundles/[^/]+$`),
 	},
 	"PUT": {
 		regexp.MustCompile(`^/api/apps/[^/]+/secrets/[^/]+$`),
 		regexp.MustCompile(`^/api/apps/[^/]+/extra-hosts$`),
+		regexp.MustCompile(`^/api/secrets/[^/]+/[^/]+$`),
 	},
 }
 

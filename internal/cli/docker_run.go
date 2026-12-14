@@ -313,7 +313,7 @@ func runnerLoop(ctx context.Context, o runnerOptions, io IO) error {
 		return err
 	}
 	hc := unixClient(filepath.Join(o.run, agentSockFile), 2*time.Minute)
-	op := client.New("http://hatchyard", opKey, client.WithHTTPClient(hc))
+	op := client.New("http://hatchyard", opKey, client.WithHTTPClient(hc), client.AsOperator())
 	ag := client.New("http://hatchyard", agentKey, client.WithHTTPClient(hc))
 	eng := &engine.Engine{Docker: rt, Gateway: appGateway{op: op, agent: ag}, Recipes: recipeCatalogFS, Domain: o.domain,
 		Logger: slog.Default()}

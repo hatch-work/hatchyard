@@ -174,6 +174,12 @@ func (g *Gateway) consoleLinked() bool {
 // once. kind says the change's kind and summary for app a; an empty kind
 // is a call that needs no change (made at once).
 func (g *Gateway) heldRoute(route string, h http.HandlerFunc, kind func(r *http.Request, body []byte, a App) (model.ChangeKind, string)) http.HandlerFunc {
+	return g.heldRouteFor(route, h, func(ctx context.Context, r *http.Request) (App, error) { return g.GetApp(ctx, r.PathValue("id")) }, kind)
+}
+
+// heldRouteFor is heldRoute for a call on what subject names: an app, or
+// a building block as its change's app (blockSubject).
+func (g *Gateway) heldRouteFor(route string, h http.HandlerFunc, subject func(ctx context.Context, r *http.Request) (App, error), kind func(r *http.Request, body []byte, a App) (model.ChangeKind, string)) http.HandlerFunc {
 	g.chg.replay[route] = h
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
@@ -190,7 +196,7 @@ func (g *Gateway) heldRoute(route string, h http.HandlerFunc, kind func(r *http.
 			h(w, r)
 			return
 		}
-		a, err := g.GetApp(ctx, r.PathValue("id"))
+		a, err := subject(ctx, r)
 		if err != nil {
 			writeQueueError(w, err)
 			return
@@ -212,7 +218,19 @@ func (g *Gateway) heldRoute(route string, h http.HandlerFunc, kind func(r *http.
 			h(w, r)
 			return
 		}
-		rp := &model.ChangeReplay{Route: route, ID: a.ID, Name: r.PathValue("name")}
+		rp := &model.ChangeReplay{Route: route, ID: a.ID, Name: r.PathValue("name"), Path: r.URL.Path, Values: map[string]string{}}
+		for _, v := range []string{"id", "name", "bundle"} {
+			if x := r.PathValue(v); x != "" {
+				rp.Values[v] = x
+			}
+		}
+		if route == blockSecretPutRoute {
+			// The value is kept sealed, never in the change.
+			if body, err = g.holdSecretValue(ctx, body); err != nil {
+				writeQueueError(w, err)
+				return
+			}
+		}
 		if len(bytes.TrimSpace(body)) > 0 {
 			rp.Body = json.RawMessage(body)
 		}
@@ -244,13 +262,27 @@ func (g *Gateway) releaseReplay(ctx context.Context, ch model.Change, rp model.C
 	ctx = context.WithValue(ctx, replayKey{}, true)
 	ctx = WithKey(ctx, Key{Name: model.ChangeGatewayClient})
 	path := strings.NewReplacer("{id}", url.PathEscape(rp.ID), "{name}", url.PathEscape(rp.Name)).Replace(pattern)
-	req, err := http.NewRequestWithContext(ctx, method, path, bytes.NewReader(rp.Body))
+	values := map[string]string{"id": rp.ID}
+	if rp.Name != "" {
+		values["name"] = rp.Name
+	}
+	if rp.Path != "" {
+		path, values = rp.Path, rp.Values
+	}
+	body := []byte(rp.Body)
+	held := ""
+	var err error
+	if rp.Route == blockSecretPutRoute {
+		if body, held, err = g.heldSecretValue(ctx, body); err != nil {
+			return err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	req.SetPathValue("id", rp.ID)
-	if rp.Name != "" {
-		req.SetPathValue("name", rp.Name)
+	for k, v := range values {
+		req.SetPathValue(k, v)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	// A lockdown was approved as one: it goes on only while it still
@@ -267,6 +299,9 @@ func (g *Gateway) releaseReplay(ctx context.Context, ch model.Change, rp model.C
 	}
 	rec := &replayRecorder{header: http.Header{}}
 	h(rec, req)
+	if held != "" && rec.status < 400 {
+		_ = g.secrets.Delete(ctx, heldValuesBundle, held)
+	}
 	switch {
 	case rec.status == http.StatusNotFound && method == http.MethodDelete:
 		return nil
@@ -476,6 +511,94 @@ func secretDeleteHold(r *http.Request, _ []byte, a App) (model.ChangeKind, strin
 		return "", ""
 	}
 	return model.ChangeKindSettings, "Remove " + settingName(r.PathValue("name")) + " from " + a.Name + "'s settings."
+}
+
+// The building blocks' routes that change what they run with, held as
+// app routes are. A block is its change's app: id "bundle:<name>", named
+// by its title.
+const (
+	blockSecretPutRoute    = "PUT /api/secrets/{bundle}/{name}"
+	blockSecretDeleteRoute = "DELETE /api/secrets/{bundle}/{name}"
+	blockPatchRoute        = "PATCH /api/bundles/{name}"
+)
+
+// heldValuesBundle is where a held secret's value is kept, sealed, until
+// its change goes live.
+const heldValuesBundle = "held-values"
+
+// blockSubject is the building block a secrets route (or, with "name",
+// the bundles route) names, as its change's app.
+func (g *Gateway) blockSubject(param string) func(ctx context.Context, r *http.Request) (App, error) {
+	return func(_ context.Context, r *http.Request) (App, error) {
+		name := r.PathValue(param)
+		if !namePattern.MatchString(name) || name == heldValuesBundle {
+			return App{}, refuse(http.StatusNotFound, "there is no building block by that name")
+		}
+		return App{ID: bundleSigninID(name), Name: blockTitle(name)}, nil
+	}
+}
+
+// holdSecretValue keeps a held secret's value sealed and answers the body
+// the change keeps instead: {"held": <ref>}.
+func (g *Gateway) holdSecretValue(ctx context.Context, body []byte) ([]byte, error) {
+	if g.secrets == nil {
+		return nil, refuse(http.StatusServiceUnavailable, "this gateway has no secret store")
+	}
+	var in struct {
+		Value string `json:"value"`
+	}
+	if json.Unmarshal(body, &in) != nil {
+		return nil, refuse(http.StatusBadRequest, "the body must be {\"value\": ...}")
+	}
+	ref := randomHex(16)
+	if err := g.secrets.Put(ctx, heldValuesBundle, ref, []byte(in.Value)); err != nil {
+		return nil, asServerError("the value could not be kept until its change goes live", err)
+	}
+	return json.Marshal(map[string]string{"held": ref})
+}
+
+// heldSecretValue is the body a held secret's release makes the call
+// with, and the kept value's ref, deleted once the call is made.
+func (g *Gateway) heldSecretValue(ctx context.Context, body []byte) ([]byte, string, error) {
+	var in struct {
+		Held string `json:"held"`
+	}
+	if json.Unmarshal(body, &in) != nil || in.Held == "" || g.secrets == nil {
+		return nil, "", errors.New("the held value is not there any more; set it again")
+	}
+	v, err := g.secrets.Get(ctx, heldValuesBundle, in.Held)
+	if err != nil {
+		return nil, "", errors.New("the held value is not there any more; set it again")
+	}
+	out, err := json.Marshal(map[string]string{"value": string(v)})
+	return out, in.Held, err
+}
+
+// blockSecretHold is the change a person's write of a building block's
+// secret is held as.
+func blockSecretHold(r *http.Request, _ []byte, a App) (model.ChangeKind, string) {
+	if r.Method == http.MethodDelete {
+		return model.ChangeKindSettings, "Remove " + r.PathValue("name") + " from " + a.Name + "'s settings."
+	}
+	return model.ChangeKindSettings, "Set " + r.PathValue("name") + " in " + a.Name + "'s settings."
+}
+
+// blockPatchHold is the change a person's PATCH /api/bundles/{name} is
+// held as: people's roles in the block.
+func blockPatchHold(_ *http.Request, body []byte, a App) (model.ChangeKind, string) {
+	var in struct {
+		Roles map[string]string `json:"roles"`
+	}
+	_ = json.Unmarshal(body, &in)
+	var words []string
+	for _, e := range slices.Sorted(maps.Keys(in.Roles)) {
+		if in.Roles[e] == AppRoleTeam {
+			words = append(words, "Give "+e+" their team role back")
+		} else {
+			words = append(words, "Give "+e+" the "+in.Roles[e]+" role")
+		}
+	}
+	return model.ChangeKindSettings, "Change " + a.Name + ": " + cmp.Or(strings.Join(words, "; "), "its roles") + "."
 }
 
 // deleteHold is the change a person's DELETE /api/apps/{id} is held as.
