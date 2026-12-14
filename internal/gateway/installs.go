@@ -355,9 +355,11 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 		r.State = model.InstallHeld
 	} else if r.Kind == "template" && r.Action == "remove" && r.App != "" {
 		// Not held (the operator's): the install's ArgoCD applications go
-		// now, as a released removal's do (removeInstallArgoApps).
+		// now, as a released removal's do (removeInstallArgoApps). ArgoCD
+		// unreadable answers 503, not 409: a 409 reads as "another request
+		// waits".
 		if err := g.removeInstallArgoApps(ctx, r.App, r.Purge); err != nil {
-			return InstallRequest{}, refuse(http.StatusConflict, "%s", sentenceOf(err))
+			return InstallRequest{}, refuse(http.StatusServiceUnavailable, "%s", sentenceOf(err))
 		}
 	}
 	if err := g.store.InsertInstallRequest(r); err != nil {
