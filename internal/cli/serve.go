@@ -20,6 +20,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/config"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
+	"github.com/hatch-work/hatchyard/internal/netpeers"
 	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/ports"
 	"github.com/hatch-work/hatchyard/internal/runnerapi"
@@ -327,6 +328,11 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 		// pages with one Ingress of its own. It does nothing until the
 		// console has given it a door client, and never in IP mode.
 		g.SetDoorCluster(kube.Sleep{E: kx, IngressClass: *ingressClass, Wildcard: *wildcardZone})
+		// The private network: the machine's tunnel, which knows this
+		// gateway's workspace by its namespace. Domain mode only.
+		if ws := gateway.NetworkWorkspace(*kubeToken); ws != "" && *domain != "" && *ipAddr == "" {
+			g.SetNetworkTunnel(&netpeers.TunnelClient{BaseURL: gateway.DefaultTunnelURL}, ws)
+		}
 	}
 
 	ln, err := net.Listen("tcp", *listen)
@@ -371,6 +377,7 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 	keepRunning("the template runner", g.RunTemplates)
 	keepRunning("the door", g.RunDoor)
 	keepRunning("the change queue", g.RunChanges)
+	keepRunning("the private network's member check", g.RunNetwork)
 	// The uptime probe runs as the gateway's own goroutine, which the
 	// deferred WaitBackground waits for.
 	g.StartProber(ctx)

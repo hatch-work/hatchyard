@@ -64,6 +64,7 @@ func (g *Gateway) newAPI() http.Handler {
 	g.registerTemplateRoutes(mux)
 	g.registerBackupAPI(mux)
 	g.registerChangeRoutes(mux)
+	g.registerNetworkRoutes(mux)
 	// Operator keys only: not observer routes.
 	mux.HandleFunc("GET /api/health/problems", g.apiProblems)
 	mux.HandleFunc("GET /api/logs/recent", g.apiRecentLogs)
@@ -98,6 +99,7 @@ var observerRoutes = map[string]bool{
 	"GET /api/install":      true,
 	"GET /api/incidents":    true,
 	"GET /api/changes":      true,
+	"GET /api/network":      true,
 }
 
 // observerAppReads are the reads of one app an observer key may make, by

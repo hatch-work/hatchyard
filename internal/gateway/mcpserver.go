@@ -17,6 +17,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
+	"github.com/hatch-work/hatchyard/internal/netpeers"
 	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/registryauth"
 )
@@ -75,6 +76,11 @@ func (g *Gateway) Handler() http.Handler {
 	if g.api != nil {
 		mux.Handle("/api/", g.authenticate(g.api))
 	}
+	// The private network: a connector joins with its code, no key
+	// (network_join.go); the machine's tunnel reads the devices with its
+	// own token (network_peers.go).
+	mux.HandleFunc("POST "+JoinPath, g.serveJoin)
+	mux.Handle("GET "+netpeers.PeersPath, g.peersHandler())
 	// The setup host serves the setup proxy and nothing else (setup.go).
 	setupHost := g.setupHost()
 	return trace(requestID(recovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
