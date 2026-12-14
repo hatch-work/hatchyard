@@ -1,0 +1,891 @@
+package console
+
+// Private network (design: 2026-12-14 private network connector, §3.6,
+// §10 "Owner request" and §11): a team's connectors in its offices and
+// its people's VPN devices reach the apps it keeps private, and those apps
+// reach office systems through a connector. Each server's gateway holds
+// it all (client.Network); the console draws it and sends the changes.
+//
+// Deny by default, as the gateway does: until a team admin turns the
+// network on for a server (Team & invites → Private network, with a
+// recent sign-in), no tab, badge, choice or indicator shows anywhere. The
+// sidebar, the header and the Apps list never call a gateway: they read
+// install_network, the state the console last read or set, which starts
+// off.
+//
+// Roles: team admins turn it on or off, add and remove connectors and name
+// office systems; every member gets their own VPN setup and revokes their
+// own devices; admins see and revoke everyone's. A site admin viewing an
+// account only reads (viewas.go refuses every change).
+//
+// Secrets: a person's VPN setup holds the device's private key, and a
+// connector's join code lets one machine in. The gateway answers each
+// once. The console never stores, logs or audits either, and sends each
+// only in the answer to the POST that made it (Cache-Control: no-store,
+// like every console page): the VPN file as a data: link and a QR code
+// drawn here, so no second request can fetch it and nothing waits on the
+// console's side to be taken. Reloading that answer asks the browser to
+// send the form again, which makes another device, never shows this one.
+//
+// Acting (change queue 1b, c1-acting): the person's calls go as the
+// signed-in member ("acting: member"); the console's own work goes as the
+// operator ("acting: operator"). The gateway takes the VPN device's owner
+// from acting, never from a field.
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"html/template"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"rsc.io/qr"
+
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
+)
+
+// networkMigration keeps each server's private network state as the
+// console last read or set it, for the pages that must not call a gateway
+// (the sidebar, the header, the Apps list): install_network is whether it
+// is on (no row: off), install_network_vpn the members with a VPN device
+// on it and whether one of theirs is connected.
+const networkMigration = `
+CREATE TABLE install_network (
+  install_id TEXT PRIMARY KEY REFERENCES installs(id) ON DELETE CASCADE,
+  enabled    INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  read_at    TEXT NOT NULL
+);
+CREATE TABLE install_network_vpn (
+  install_id TEXT NOT NULL REFERENCES installs(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  connected  INTEGER NOT NULL CHECK (connected IN (0, 1)),
+  PRIMARY KEY (install_id, account_id)
+);
+`
+
+// The words the pages, the header and console.js use (one place).
+const (
+	netTitle         = "Private network"
+	netConnected     = "Connected"
+	netNotConnected  = "Not connected"
+	netFastPath      = "fast path"
+	netFallback      = "fallback"
+	netVPNConnected  = "VPN connected"
+	netVPNNot        = "VPN not connected"
+	netPrivateBadge  = "Private"
+	netReachChoice   = "Only through your network"
+	netJoinLife      = "1 hour"
+	netNoDevicesText = "Add a connector or get a VPN setup on the Private network page first: until one exists, nobody could reach the app."
+	netOffText       = "The private network is off for this workspace. A team admin turns it on under Team & invites, Private network."
+	netOldText       = "This workspace's Hatchyard version has no private network yet. A team admin can upgrade it in Workspace settings."
+	netUnreachText   = "The workspace could not be reached right now. Nothing was changed. Try again in a minute."
+	netNameMax       = 60
+	netDownloadName  = "hatchyard-vpn.conf"
+	// reachPrivateValue is the Who can reach it form's value for the
+	// choice (client.AllowTunnel is the gateway's).
+	reachPrivateValue = "private"
+)
+
+// netReadTTL is how long a read of a server's network serves the header's
+// polls and the app pages; a change drops it.
+const netReadTTL = 20 * time.Second
+
+// netIndicatorEvery is how often console.js asks for the header's VPN
+// state, in seconds.
+const netIndicatorEvery = 30
+
+// --- the console's copy of each server's state ---
+
+// networkOn says the console last saw the private network on for install
+// row id. No row, or a failed read, is off.
+func (s *Store) networkOn(id string) bool {
+	var on int
+	if err := s.db.QueryRow(`SELECT enabled FROM install_network WHERE install_id = ?`, id).Scan(&on); err != nil {
+		return false
+	}
+	return on == 1
+}
+
+// vpnOf says account has a VPN device on install row id, as last read, and
+// whether one of them is connected. Off is no device.
+func (s *Store) vpnOf(id string, account int64) (has, connected bool) {
+	var c int
+	err := s.db.QueryRow(`SELECT v.connected FROM install_network_vpn v JOIN install_network n ON n.install_id = v.install_id
+		WHERE v.install_id = ? AND v.account_id = ? AND n.enabled = 1`, id, account).Scan(&c)
+	if err != nil {
+		return false, false
+	}
+	return true, c == 1
+}
+
+// noteNetwork records n, read from install row id at at: whether it is
+// on, and whose VPN devices it has.
+func (s *Store) noteNetwork(id string, n client.Network, at time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO install_network (install_id, enabled, read_at) VALUES (?, ?, ?)
+		ON CONFLICT (install_id) DO UPDATE SET enabled = excluded.enabled, read_at = excluded.read_at`, id, boolInt(n.Enabled), ts(at)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM install_network_vpn WHERE install_id = ?`, id); err != nil {
+		return err
+	}
+	if n.Enabled {
+		people := map[int64]bool{}
+		for _, d := range n.People {
+			if acct, err := strconv.ParseInt(d.Member, 10, 64); err == nil && acct > 0 {
+				people[acct] = people[acct] || d.Connected
+			}
+		}
+		for acct, conn := range people {
+			// Only an account the console has: the gateway's word names it.
+			if _, err := tx.Exec(`INSERT INTO install_network_vpn (install_id, account_id, connected) SELECT ?, id, ? FROM accounts WHERE id = ?`,
+				id, boolInt(conn), acct); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+// noteNetworkOn records only that the network is on or off for install
+// row id: what the console just set.
+func (s *Store) noteNetworkOn(id string, on bool, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO install_network (install_id, enabled, read_at) VALUES (?, ?, ?)
+		ON CONFLICT (install_id) DO UPDATE SET enabled = excluded.enabled, read_at = excluded.read_at`, id, boolInt(on), ts(at))
+	return err
+}
+
+// --- reading a server's network ---
+
+// netReads holds each server's last network read for netReadTTL.
+type netReads struct {
+	mu sync.Mutex
+	m  map[string]netRead
+}
+
+type netRead struct {
+	at  time.Time
+	n   client.Network
+	err error
+}
+
+func (c *netReads) get(id string, now time.Time) (netRead, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r, ok := c.m[id]
+	if !ok || now.Sub(r.at) >= netReadTTL || now.Before(r.at) {
+		return netRead{}, false
+	}
+	return r, true
+}
+
+func (c *netReads) put(id string, r netRead) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[string]netRead{}
+	}
+	c.m[id] = r
+}
+
+func (c *netReads) drop(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.m, id)
+}
+
+// readNetwork reads in's network from its gateway and records what it
+// says; cached says a read from the last netReadTTL will do.
+func (s *Server) readNetwork(ctx context.Context, in *Install, cached bool) (client.Network, error) {
+	now := s.now()
+	if cached {
+		if r, ok := s.netReads.get(in.ID, now); ok {
+			return r.n, r.err
+		}
+	}
+	c, ok := s.installClient(in)
+	if !ok {
+		return client.Network{}, errKeyUnopened
+	}
+	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+	defer cancel()
+	n, err := c.Network(ctx) // acting: member (a read: observers may too)
+	if err == nil {
+		if err := s.store.noteNetwork(in.ID, n, now); err != nil {
+			s.log.ErrorContext(ctx, "a server's private network state could not be recorded", "install", in.ID, "err", err)
+		}
+	} else if client.StatusCode(err) == http.StatusNotFound {
+		// A gateway without the routes has no network: off.
+		if err := s.store.noteNetwork(in.ID, client.Network{}, now); err != nil {
+			s.log.ErrorContext(ctx, "a server's private network state could not be recorded", "install", in.ID, "err", err)
+		}
+	}
+	s.netReads.put(in.ID, netRead{at: now, n: n, err: err})
+	return n, err
+}
+
+// --- routes ---
+
+// networkRoutes are the Private network's routes, under withInstall.
+func networkRoutes(s *Server) []installRoute {
+	return []installRoute{
+		{"GET /installs/{id}/network", s.networkPage},
+		{"GET /installs/{id}/network/me", s.networkMe},
+		{"POST /installs/{id}/network/switch", s.networkSwitch},
+		{"POST /installs/{id}/network/connectors", s.networkAddConnector},
+		{"POST /installs/{id}/network/connectors/{dev}/remove", s.networkRemoveConnector},
+		{"POST /installs/{id}/network/vpn", s.networkAddVPN},
+		{"POST /installs/{id}/network/vpn/{dev}/revoke", s.networkRevokeVPN},
+		{"POST /installs/{id}/network/office", s.networkNameOffice},
+	}
+}
+
+// --- the page ---
+
+// networkView is the Private network page.
+type networkView struct {
+	// Base is the page's address; Admin a team admin, who manages
+	// connectors and office systems and sees everyone's VPN devices.
+	Base  string
+	Admin bool
+	// Connectors and People are the devices shown: every connector, and
+	// the viewer's own VPN devices (an admin's view: everyone's).
+	Connectors []netDeviceRow
+	People     []netDeviceRow
+	Targets    []netTargetRow
+	// Overlap is the gateway's sentence about an office network whose
+	// addresses clash with the private network's.
+	Overlap string
+	// Join and Setup are shown once, in the answer to the POST that made
+	// them.
+	Join  *netJoinShown
+	Setup *netSetupShown
+	// Words the page draws, from the constants above.
+	JoinLife, VPNName string
+	NameMax           int
+}
+
+// netDeviceRow is one connector or VPN device.
+type netDeviceRow struct {
+	ID, Name string
+	// Owner is the person's email, on an admin's view of people's devices.
+	Owner     string
+	Connected bool
+	// Word is Connected or Not connected; How the path while connected;
+	// Seen "last seen 4 minutes ago" or "never connected".
+	Word, How, Seen string
+	Version, Office string
+	// CanRemove: the viewer may remove or revoke it; Confirm: the page
+	// asks to confirm that now.
+	CanRemove, Confirm bool
+}
+
+// netTargetRow is one office system an app may reach.
+type netTargetRow struct {
+	Connector, ConnectorName, Target, Name string
+}
+
+// netJoinShown is a new connector's join, shown once.
+type netJoinShown struct {
+	Name, Code, DockerRun string
+}
+
+// netSetupShown is a new VPN device's setup, shown once: a QR code for a
+// phone and a file for a computer, both from this answer alone.
+type netSetupShown struct {
+	Name     string
+	QR       template.HTML
+	Download template.URL
+	File     string
+}
+
+// networkPage is GET /installs/{id}/network: what the workspace's private
+// network has, for every member. Off, or a server without it, is a plain
+// page saying so.
+func (s *Server) networkPage(w http.ResponseWriter, r *http.Request, in *Install) {
+	s.renderNetwork(w, r, in, http.StatusOK, "", "", nil)
+}
+
+// renderNetwork draws the page from a fresh read; shown carries a join or
+// a setup to show once.
+func (s *Server) renderNetwork(w http.ResponseWriter, r *http.Request, in *Install, status int, errMsg, notice string, shown *networkView) {
+	n, err := s.readNetwork(r.Context(), in, false)
+	if err != nil {
+		s.networkReadProblem(w, err)
+		return
+	}
+	if !n.Enabled {
+		s.message(w, http.StatusNotFound, netTitle+" is off", netOffText)
+		return
+	}
+	st := stateOf(r)
+	v := s.networkViewOf(r, in, n)
+	if shown != nil {
+		v.Join, v.Setup = shown.Join, shown.Setup
+	}
+	row := rowOf(*in)
+	s.render(w, status, "network", page{Title: netTitle, Account: st.account, CSRF: st.session.CSRF, Install: &row,
+		Net: v, Error: errMsg, Notice: notice, TeamAdmin: s.canAdmin(r)})
+}
+
+// networkReadProblem answers a page whose network could not be read.
+func (s *Server) networkReadProblem(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errKeyUnopened):
+		s.message(w, http.StatusBadGateway, "The workspace could not be read", keyUnreadable)
+	case client.StatusCode(err) == http.StatusNotFound:
+		s.message(w, http.StatusNotFound, netTitle+" is not available", netOldText)
+	default:
+		s.message(w, http.StatusBadGateway, "The workspace could not be reached", "The workspace could not be reached right now. Try again in a minute.")
+	}
+}
+
+// networkViewOf is the page for the viewer, from n.
+func (s *Server) networkViewOf(r *http.Request, in *Install, n client.Network) *networkView {
+	st := stateOf(r)
+	admin := s.canAdmin(r)
+	me := subjectOf(st.account.ID)
+	now := s.now()
+	v := &networkView{Base: "/installs/" + in.ID + "/network", Admin: admin, Overlap: strings.TrimSpace(n.RangeOverlapWarning),
+		JoinLife: netJoinLife, NameMax: netNameMax, VPNName: "My laptop"}
+	q := r.URL.Query()
+	names := map[string]string{}
+	for _, d := range n.Connectors {
+		names[d.ID] = d.Name
+		row := deviceRowOf(d, now)
+		row.CanRemove = admin
+		row.Confirm = admin && q.Get("remove") == d.ID
+		v.Connectors = append(v.Connectors, row)
+	}
+	var emails map[string]string
+	if admin {
+		emails = map[string]string{}
+		if ms, err := s.store.TeamMembers(st.member.TeamID); err == nil {
+			for _, m := range ms {
+				emails[subjectOf(m.AccountID)] = m.Email
+			}
+		}
+	}
+	for _, d := range n.People {
+		mine := d.Member == me
+		if !mine && !admin {
+			continue
+		}
+		row := deviceRowOf(d, now)
+		row.CanRemove = true
+		row.Confirm = q.Get("revoke") == d.ID
+		if admin {
+			row.Owner = emails[d.Member]
+			if mine {
+				row.Owner = "You"
+			} else if row.Owner == "" {
+				row.Owner = "Someone no longer on the team"
+			}
+		}
+		v.People = append(v.People, row)
+	}
+	for _, t := range n.OfficeTargets {
+		v.Targets = append(v.Targets, netTargetRow{Connector: t.Connector, ConnectorName: names[t.Connector], Target: t.Target, Name: t.Name})
+	}
+	return v
+}
+
+// deviceRowOf is d as a row, at now.
+func deviceRowOf(d client.Device, now time.Time) netDeviceRow {
+	row := netDeviceRow{ID: d.ID, Name: d.Name, Connected: d.Connected, Word: netNotConnected, Version: d.Version, Office: d.LANAddress}
+	if d.Connected {
+		row.Word = netConnected
+		switch d.Transport {
+		case client.TransportFast:
+			row.How = netFastPath
+		case client.TransportFallback:
+			row.How = netFallback
+		}
+	}
+	switch {
+	case !d.LastSeen.IsZero():
+		row.Seen = "last seen " + agoText(now, d.LastSeen)
+	case !d.Connected:
+		row.Seen = "never connected"
+	}
+	return row
+}
+
+// --- the header's indicator ---
+
+// vpnIndicator is the header's VPN line: drawn only while the network is
+// on and the viewer has a VPN device there.
+type vpnIndicator struct {
+	URL       string
+	Connected bool
+	// Words console.js swaps in, and how often it asks, in ms.
+	OnWord, OffWord string
+	Every           int
+}
+
+// vpnIndicatorFor is the header's line for account on install row id, or
+// nil: from the console's copy only, never a gateway call.
+func (s *Server) vpnIndicatorFor(id string, account int64) *vpnIndicator {
+	has, conn := s.store.vpnOf(id, account)
+	if !has {
+		return nil
+	}
+	return &vpnIndicator{URL: "/installs/" + id + "/network/me", Connected: conn, OnWord: netVPNConnected, OffWord: netVPNNot, Every: netIndicatorEvery * 1000}
+}
+
+// networkMe is GET /installs/{id}/network/me, the header's poll: the
+// viewer's own VPN state and nothing else, {"on":…,"devices":…,"connected":…}.
+func (s *Server) networkMe(w http.ResponseWriter, r *http.Request, in *Install) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.store.networkOn(in.ID) {
+		w.Write([]byte(`{"on":false,"devices":0,"connected":false}` + "\n"))
+		return
+	}
+	n, err := s.readNetwork(r.Context(), in, true)
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte("{}\n"))
+		return
+	}
+	me := subjectOf(stateOf(r).account.ID)
+	devices, connected := 0, false
+	if n.Enabled {
+		for _, d := range n.People {
+			if d.Member == me {
+				devices++
+				connected = connected || d.Connected
+			}
+		}
+	}
+	fmt.Fprintf(w, `{"on":%t,"devices":%d,"connected":%t}`+"\n", n.Enabled, devices, connected)
+}
+
+// --- changes ---
+
+// netChangeRefused answers a change the viewer's role does not allow.
+func (s *Server) netChangeRefused(w http.ResponseWriter, what string) {
+	s.message(w, http.StatusForbidden, "Only team admins can do this", "Only a team admin can "+what+". Ask one of them. Nothing was changed.")
+}
+
+// netClient opens in's gateway for a change, or answers why not.
+func (s *Server) netClient(w http.ResponseWriter, in *Install) (*client.Client, bool) {
+	c, ok := s.installClient(in)
+	if !ok {
+		s.message(w, http.StatusBadGateway, "The workspace could not be reached", keyUnreadable)
+	}
+	return c, ok
+}
+
+// netChangeProblem is the status and sentence for a change the gateway did not
+// make: its own plain sentence for a refusal, else ours.
+func netChangeProblem(err error) (int, string) {
+	switch code := client.StatusCode(err); code {
+	case 0:
+		return http.StatusBadGateway, netUnreachText
+	case http.StatusNotFound:
+		return http.StatusConflict, netOldText
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusConflict, http.StatusGone, http.StatusUnprocessableEntity:
+		if t := client.RefusalText(err); t != "" {
+			return code, sentence(t) + " Nothing was changed."
+		}
+		return code, "The workspace refused that. Nothing was changed."
+	}
+	return http.StatusBadGateway, "The workspace could not do that right now. Nothing was changed. Try again in a minute."
+}
+
+// netEnabledFor reads in's network for a change: on, or the page says
+// it is off (or could not be read) and false.
+func (s *Server) netEnabledFor(w http.ResponseWriter, r *http.Request, in *Install) (client.Network, bool) {
+	n, err := s.readNetwork(r.Context(), in, false)
+	if err != nil {
+		s.networkReadProblem(w, err)
+		return n, false
+	}
+	if !n.Enabled {
+		s.message(w, http.StatusConflict, netTitle+" is off", netOffText+" Nothing was changed.")
+		return n, false
+	}
+	return n, true
+}
+
+// deviceName is a connector's or a device's name from the form, or ok
+// false.
+func deviceName(raw string) (string, bool) { return cleanText(raw, netNameMax) }
+
+// networkSwitch is POST /installs/{id}/network/switch, from Team settings:
+// a team admin, signed in within SecretStepUpWindow, turns the server's
+// private network on or off. Off refuses every device of the team at once
+// and revokes none.
+func (s *Server) networkSwitch(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canAdmin(r) {
+		s.netChangeRefused(w, "turn the private network on or off")
+		return
+	}
+	if !s.recentlyConfirmed(r) {
+		s.renderTeam(w, r, http.StatusForbidden, stepUpWords[stepUpNetwork].Text+" Nothing was changed.", "", "")
+		return
+	}
+	var on bool
+	switch r.PostForm.Get("enabled") {
+	case "on":
+		on = true
+	case "off":
+	default:
+		s.renderTeam(w, r, http.StatusBadRequest, "Choose on or off. Nothing was changed.", "", "")
+		return
+	}
+	c, ok := s.netClient(w, in)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	if err := c.SetNetwork(ctx, on); err != nil { // acting: member
+		status, msg := netChangeProblem(err)
+		s.renderTeam(w, r, status, in.Name+": "+msg, "", "")
+		return
+	}
+	s.netReads.drop(in.ID)
+	if err := s.store.noteNetworkOn(in.ID, on, s.now()); err != nil {
+		panic(err)
+	}
+	s.audit(stateOf(r).account.ID, "network_switched", "stack "+in.InstallID+" "+onOff(on))
+	notice := netTitle + " is on for " + in.Name + ". Its tab is in the sidebar."
+	if !on {
+		notice = netTitle + " is off for " + in.Name + ". No connector or VPN device gets in until it is on again; none was removed."
+	}
+	s.renderTeam(w, r, http.StatusOK, "", notice, "")
+}
+
+// networkAddConnector is POST /installs/{id}/network/connectors: a team
+// admin adds a connector and is shown its join code and docker run line,
+// once.
+func (s *Server) networkAddConnector(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canAdmin(r) {
+		s.netChangeRefused(w, "add a connector")
+		return
+	}
+	if _, ok := s.netEnabledFor(w, r, in); !ok {
+		return
+	}
+	name, ok := deviceName(r.PostForm.Get("name"))
+	if !ok {
+		s.renderNetwork(w, r, in, http.StatusBadRequest, "Give the connector a name of up to "+strconv.Itoa(netNameMax)+" characters, such as Head office. Nothing was changed.", "", nil)
+		return
+	}
+	c, ok := s.netClient(w, in)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	j, err := c.AddConnector(ctx, name) // acting: member
+	if err != nil {
+		status, msg := netChangeProblem(err)
+		s.renderNetwork(w, r, in, status, msg, "", nil)
+		return
+	}
+	s.netReads.drop(in.ID)
+	s.audit(stateOf(r).account.ID, "network_connector_added", "stack "+in.InstallID+" connector "+j.ID)
+	s.renderNetwork(w, r, in, http.StatusCreated, "", "", &networkView{Join: &netJoinShown{Name: name, Code: j.JoinCode, DockerRun: j.DockerRun}})
+}
+
+// networkRemoveConnector is POST /installs/{id}/network/connectors/{dev}/remove,
+// for team admins, after the page asked to confirm.
+func (s *Server) networkRemoveConnector(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canAdmin(r) {
+		s.netChangeRefused(w, "remove a connector")
+		return
+	}
+	n, ok := s.netEnabledFor(w, r, in)
+	if !ok {
+		return
+	}
+	id := r.PathValue("dev")
+	i := slices.IndexFunc(n.Connectors, func(d client.Device) bool { return d.ID == id })
+	if i < 0 {
+		s.renderNetwork(w, r, in, http.StatusNotFound, "That connector is already gone.", "", nil)
+		return
+	}
+	c, ok := s.netClient(w, in)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	if err := c.RemoveConnector(ctx, id); err != nil && client.StatusCode(err) != http.StatusNotFound { // acting: member
+		status, msg := netChangeProblem(err)
+		s.renderNetwork(w, r, in, status, msg, "", nil)
+		return
+	}
+	s.netReads.drop(in.ID)
+	s.audit(stateOf(r).account.ID, "network_connector_removed", "stack "+in.InstallID+" connector "+id)
+	s.renderNetwork(w, r, in, http.StatusOK, "", n.Connectors[i].Name+" was removed. It no longer reaches your office systems.", nil)
+}
+
+// networkAddVPN is POST /installs/{id}/network/vpn: any member gets a VPN
+// setup for a device of their own, shown once.
+func (s *Server) networkAddVPN(w http.ResponseWriter, r *http.Request, in *Install) {
+	if _, ok := s.netEnabledFor(w, r, in); !ok {
+		return
+	}
+	name, ok := deviceName(r.PostForm.Get("name"))
+	if !ok {
+		s.renderNetwork(w, r, in, http.StatusBadRequest, "Give the device a name of up to "+strconv.Itoa(netNameMax)+" characters, such as My laptop. Nothing was changed.", "", nil)
+		return
+	}
+	c, ok := s.netClient(w, in)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	setup, err := c.AddVPN(ctx, name) // acting: member (the gateway takes the owner from acting)
+	if err != nil {
+		status, msg := netChangeProblem(err)
+		s.renderNetwork(w, r, in, status, msg, "", nil)
+		return
+	}
+	s.netReads.drop(in.ID)
+	shown, err := vpnSetupShown(name, setup.Config)
+	if err != nil {
+		// Never the setup itself: only that it could not be drawn.
+		s.log.ErrorContext(ctx, "a VPN setup could not be drawn", "install", in.ID, "device", setup.ID, "err", err)
+		s.renderNetwork(w, r, in, http.StatusBadGateway, "The VPN setup could not be shown. Revoke "+name+" below and get a new one.", "", nil)
+		return
+	}
+	s.audit(stateOf(r).account.ID, "network_vpn_created", "stack "+in.InstallID+" device "+setup.ID)
+	s.renderNetwork(w, r, in, http.StatusCreated, "", "", &networkView{Setup: shown})
+}
+
+// vpnSetupShown is config as a QR code and a download, for name.
+func vpnSetupShown(name, config string) (*netSetupShown, error) {
+	if strings.TrimSpace(config) == "" {
+		return nil, errors.New("the workspace sent an empty setup")
+	}
+	svg, err := qrSVG(config, "VPN setup for "+name)
+	if err != nil {
+		return nil, err
+	}
+	return &netSetupShown{Name: name, QR: svg, File: netDownloadName,
+		// Base64 is only A-Z, a-z, 0-9, + / =: safe in an attribute.
+		Download: template.URL("data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString([]byte(config)))}, nil
+}
+
+// networkRevokeVPN is POST /installs/{id}/network/vpn/{dev}/revoke: its
+// owner, or a team admin, revokes a VPN device.
+func (s *Server) networkRevokeVPN(w http.ResponseWriter, r *http.Request, in *Install) {
+	n, ok := s.netEnabledFor(w, r, in)
+	if !ok {
+		return
+	}
+	id := r.PathValue("dev")
+	i := slices.IndexFunc(n.People, func(d client.Device) bool { return d.ID == id })
+	mine := i >= 0 && n.People[i].Member == subjectOf(stateOf(r).account.ID)
+	if i < 0 || (!mine && !s.canAdmin(r)) {
+		// Someone else's device is not shown to a member: the same answer
+		// as none.
+		s.renderNetwork(w, r, in, http.StatusNotFound, "That VPN device is already gone.", "", nil)
+		return
+	}
+	c, ok := s.netClient(w, in)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	if err := c.RemoveVPN(ctx, id); err != nil && client.StatusCode(err) != http.StatusNotFound { // acting: member
+		status, msg := netChangeProblem(err)
+		s.renderNetwork(w, r, in, status, msg, "", nil)
+		return
+	}
+	s.netReads.drop(in.ID)
+	s.audit(stateOf(r).account.ID, "network_vpn_revoked", "stack "+in.InstallID+" device "+id)
+	s.renderNetwork(w, r, in, http.StatusOK, "", n.People[i].Name+" was revoked. Its VPN setup no longer works.", nil)
+}
+
+// networkNameOffice is POST /installs/{id}/network/office: a team admin
+// names an office system.
+func (s *Server) networkNameOffice(w http.ResponseWriter, r *http.Request, in *Install) {
+	if !s.canAdmin(r) {
+		s.netChangeRefused(w, "name an office system")
+		return
+	}
+	n, ok := s.netEnabledFor(w, r, in)
+	if !ok {
+		return
+	}
+	conn, target := r.PostForm.Get("connector"), r.PostForm.Get("target")
+	if !slices.ContainsFunc(n.OfficeTargets, func(t client.OfficeTarget) bool { return t.Connector == conn && t.Target == target }) {
+		s.renderNetwork(w, r, in, http.StatusNotFound, "That office system is no longer listed. Nothing was changed.", "", nil)
+		return
+	}
+	name, ok := deviceName(r.PostForm.Get("name"))
+	if !ok {
+		s.renderNetwork(w, r, in, http.StatusBadRequest, "Give the office system a name of up to "+strconv.Itoa(netNameMax)+" characters, such as Orders database. Nothing was changed.", "", nil)
+		return
+	}
+	c, ok := s.netClient(w, in)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
+	defer cancel()
+	if err := c.NameOfficeTarget(ctx, conn, target, name); err != nil { // acting: member
+		status, msg := netChangeProblem(err)
+		s.renderNetwork(w, r, in, status, msg, "", nil)
+		return
+	}
+	s.netReads.drop(in.ID)
+	s.audit(stateOf(r).account.ID, "network_office_named", "stack "+in.InstallID+" connector "+conn)
+	s.renderNetwork(w, r, in, http.StatusOK, "", "Saved.", nil)
+}
+
+// --- Team settings: one switch per server ---
+
+// teamNetworkView is the Team page's Private network card, for team
+// admins: each of the team's servers with its switch.
+type teamNetworkView struct {
+	Rows []teamNetworkRow
+	// StepUp, when set, says a sign-in again is needed first.
+	StepUp, StepUpHref string
+}
+
+// teamNetworkRow is one server on the card.
+type teamNetworkRow struct {
+	ID, Name, Short string
+	// Known: the server answered; On its state. Note says why there is
+	// no switch.
+	Known, On bool
+	Note      string
+}
+
+// teamNetworkOf reads each of the team's servers' network, at once, for
+// the card; nil for a team without servers.
+func (s *Server) teamNetworkOf(r *http.Request, teamID int64) *teamNetworkView {
+	ins, err := s.store.ListInstalls(teamID)
+	if err != nil {
+		panic(err)
+	}
+	ins = s.dedupeStacks(ins, stateOf(r).account.ID)
+	if len(ins) == 0 {
+		return nil
+	}
+	short := s.shortIDs(teamID, ins)
+	v := &teamNetworkView{Rows: make([]teamNetworkRow, len(ins))}
+	var wg sync.WaitGroup
+	for i := range ins {
+		in := &ins[i]
+		v.Rows[i] = teamNetworkRow{ID: in.ID, Name: in.Name, Short: short[in.ID]}
+		wg.Add(1)
+		go func(row *teamNetworkRow) {
+			defer wg.Done()
+			n, err := s.readNetwork(r.Context(), in, false)
+			switch {
+			case err == nil:
+				row.Known, row.On = true, n.Enabled
+			case client.StatusCode(err) == http.StatusNotFound:
+				row.Note = netOldText
+			default:
+				row.Note = "Could not be reached right now. Try again in a minute."
+			}
+		}(&v.Rows[i])
+	}
+	wg.Wait()
+	if !s.recentlyConfirmed(r) {
+		v.StepUp, v.StepUpHref = stepUpWords[stepUpNetwork].Text, stepUpHrefFor("/team#h-team-network", stepUpNetwork)
+	}
+	return v
+}
+
+// --- member removal ---
+
+// revokeMemberVPNs revokes every VPN device of account on c, as the
+// console's own call; a server without the routes has none.
+func (s *Server) revokeMemberVPNs(ctx context.Context, c *client.Client, account int64) bool {
+	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+	defer cancel()
+	err := c.RemoveMemberVPNs(ctx, subjectOf(account)) // acting: operator
+	return err == nil || client.StatusCode(err) == http.StatusNotFound
+}
+
+// revokeMemberVPNsAll revokes account's VPN devices on every server of
+// team teamID, now, when an admin removes them: a server that does not
+// answer gets it from the member drop sweep (door_members.go).
+func (s *Server) revokeMemberVPNsAll(ctx context.Context, teamID, account int64) {
+	ins, err := s.store.ListInstalls(teamID)
+	if err != nil {
+		s.log.ErrorContext(ctx, "the team's servers could not be listed to revoke a removed member's VPN devices", "err", err)
+		return
+	}
+	// The admin's page waits on this, so every server is asked at once
+	// within one short budget; the sweep is the durable path.
+	ctx, cancel := context.WithTimeout(ctx, revokeNowBudget)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i := range ins {
+		in := &ins[i]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, ok := s.installClient(in)
+			if !ok || !s.revokeMemberVPNs(ctx, c, account) {
+				s.log.WarnContext(ctx, "a removed member's VPN devices could not be revoked on a server yet; the sweep tries again", "install", in.ID)
+				return
+			}
+			s.netReads.drop(in.ID)
+		}()
+	}
+	wg.Wait()
+}
+
+// revokeNowBudget bounds revoking a removed member's VPN devices while the
+// admin waits; a server slower than that gets it from the sweep.
+const revokeNowBudget = 5 * time.Second
+
+// --- QR code ---
+
+// qrQuiet is the white border around a QR code, in modules.
+const qrQuiet = 4
+
+// qrSVG draws text as a QR code (rsc.io/qr, error correction M) in SVG:
+// one path of the dark modules, row runs joined, on a white square. It
+// uses only attributes, so the console's CSP (no inline style) allows it.
+func qrSVG(text, label string) (template.HTML, error) {
+	code, err := qr.Encode(text, qr.M)
+	if err != nil {
+		return "", err
+	}
+	side := code.Size + 2*qrQuiet
+	var b strings.Builder
+	fmt.Fprintf(&b, `<svg class="qr" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" role="img" aria-label="%s" shape-rendering="crispEdges">`,
+		side, side, side*4, side*4, template.HTMLEscapeString(label))
+	fmt.Fprintf(&b, `<rect width="%d" height="%d" fill="#fff"/><path fill="#000" d="`, side, side)
+	for y := 0; y < code.Size; y++ {
+		for x := 0; x < code.Size; {
+			if !code.Black(x, y) {
+				x++
+				continue
+			}
+			run := 1
+			for x+run < code.Size && code.Black(x+run, y) {
+				run++
+			}
+			fmt.Fprintf(&b, "M%d %dh%dv1h-%dz", x+qrQuiet, y+qrQuiet, run, run)
+			x += run
+		}
+	}
+	b.WriteString(`"/></svg>`)
+	return template.HTML(b.String()), nil
+}

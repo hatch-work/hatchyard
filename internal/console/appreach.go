@@ -47,6 +47,13 @@ type reachBox struct {
 	// History is the app's requests to open it of the last 90 days, for
 	// team admins.
 	History []accessLine
+	// Private: only the team's private network can reach the app.
+	// NetChoice offers that choice (the network is on, or the app already
+	// is private); NetReady says it may be chosen (a connector or a VPN
+	// device exists), else NetNone says why not. PrivateLabel and
+	// PrivateValue are the choice's words and form value (network.go).
+	Private, NetChoice, NetReady        bool
+	NetNone, PrivateLabel, PrivateValue string
 }
 
 // reachRow is one network: its address or range and its name.
@@ -59,7 +66,12 @@ func (s *Server) reachBoxOf(r *http.Request, in *Install, a gateway.App, ours bo
 		return nil
 	}
 	b := &reachBox{Restricted: a.AllowMode == gateway.AllowNetworks, CanEdit: ours && s.canAdmin(r),
-		Action: "/installs/" + in.ID + "/apps/" + a.ID + "/reach"}
+		Action: "/installs/" + in.ID + "/apps/" + a.ID + "/reach", Private: a.AllowMode == client.AllowTunnel,
+		PrivateLabel: netReachChoice, PrivateValue: reachPrivateValue}
+	b.NetChoice, b.NetReady = s.reachNetOf(r.Context(), in, a)
+	if b.NetChoice && !b.NetReady {
+		b.NetNone = netNoDevicesText
+	}
 	for _, e := range a.AllowFrom {
 		b.Rows = append(b.Rows, reachRow{CIDR: e.CIDR, Label: e.Label})
 	}
@@ -101,6 +113,11 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 			mode, list = gateway.AllowAnyone, nil
 		case gateway.AllowNetworks:
 			mode = gateway.AllowNetworks
+		case reachPrivateValue:
+			if !s.reachPrivateOK(w, r, in, c, a) {
+				return
+			}
+			mode, list = client.AllowTunnel, nil
 		default:
 			s.renderApp(w, r, in, c, a, http.StatusBadRequest, "Choose Anyone or Only these networks. Nothing was changed.", "")
 			return
@@ -132,6 +149,41 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 	s.freshDrop(in.ID)
 	s.readsDrop(in.ID)
 	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"?done="+reachDone(res.Applies), http.StatusSeeOther)
+}
+
+// reachNetOf says whether the card offers Only through your network
+// (choice: the private network is on, or the app already is private) and
+// whether it may be chosen (ready: the network is on and has a connector
+// or a VPN device). A team whose network is off, by the console's copy,
+// costs no gateway call.
+func (s *Server) reachNetOf(ctx context.Context, in *Install, a gateway.App) (choice, ready bool) {
+	private := a.AllowMode == client.AllowTunnel
+	if !private && !s.store.networkOn(in.ID) {
+		return false, false
+	}
+	n, err := s.readNetwork(ctx, in, true)
+	if err != nil {
+		return private, false
+	}
+	return n.Enabled || private, n.Enabled && len(n.Connectors)+len(n.People) > 0
+}
+
+// reachPrivateOK checks app a may be made reachable only through the
+// private network now; else it draws the app page with why, and false.
+func (s *Server) reachPrivateOK(w http.ResponseWriter, r *http.Request, in *Install, c *client.Client, a gateway.App) bool {
+	if a.AllowMode == client.AllowTunnel {
+		return true
+	}
+	choice, ready := s.reachNetOf(r.Context(), in, a)
+	switch {
+	case !choice:
+		s.renderApp(w, r, in, c, a, http.StatusConflict, netOffText+" Nothing was changed.", "")
+	case !ready:
+		s.renderApp(w, r, in, c, a, http.StatusConflict, netNoDevicesText+" Nothing was changed.", "")
+	default:
+		return true
+	}
+	return false
 }
 
 // reachProblem is the status and sentence for a change the workspace

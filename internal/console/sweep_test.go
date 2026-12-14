@@ -414,11 +414,12 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 	// The paths are real: the first account reaches every GET page.
 	for _, p := range routes {
 		method, path := fill(p)
-		if method != "GET" || public[p] != 0 || p == "GET /installs" || p == "GET /map" || p == "GET /installs/{id}/map" || p == "GET /installs/{id}/open/{bundle}" || p == "GET /installs/{id}/apps/{app}/open" || p == "GET /installs/{id}/apps/{app}/env" || p == "GET /installs/{id}/templates/{tinst}/env" || p == "GET /avatars/{file}" || p == "GET /access/request" || w.sendsOn[p] {
+		if method != "GET" || public[p] != 0 || p == "GET /installs" || p == "GET /map" || p == "GET /installs/{id}/map" || p == "GET /installs/{id}/open/{bundle}" || p == "GET /installs/{id}/apps/{app}/open" || p == "GET /installs/{id}/apps/{app}/env" || p == "GET /installs/{id}/templates/{tinst}/env" || p == "GET /avatars/{file}" || p == "GET /access/request" || p == "GET /installs/{id}/network" || w.sendsOn[p] {
 			// (GET /map redirects to /apps and a workspace's /map to its Apps page; the sweep's stack has no domain and its app no address, so open
 			// answers 404; TestOpenToolRedirect and TestListingsOnIPStackShowNoIP cover them;
 			// the sweep's account has no photo, so its photo is 404: TestAvatarPhoto covers it;
 			// a request to open an app names a server and an app, none here: access_requests_test.go covers it;
+			// the private network is off by default, so its page says so with 404: network_test.go covers it;
 			// the sweep's app is made from no template, so it has no Environment, and a setup's Environment
 			// sends the browser to its app's: appenv_test.go covers them)
 			continue

@@ -205,8 +205,10 @@ a member types into are outside them. */}}
       <label class="check"><input type="radio" name="access" value="members"{{if .Members}} checked{{end}}{{if and .DoorOff (not .Members)}} disabled{{end}}> Team members only</label>
       {{with .DoorOff}}<p class="l">{{.}}{{with $href}} <a href="{{.}}">Sign-in settings</a>{{end}}</p>{{end}}
       <label class="check"><input type="checkbox" name="networks" value="on"{{if .Restricted}} checked{{end}}> Only these networks</label>
+      {{if .NetChoice}}<label class="check"><input type="checkbox" name="{{.PrivateValue}}" value="on"{{if .Private}} checked{{end}}{{if and (not .NetReady) (not .Private)}} disabled{{end}}> {{.PrivateLabel}}</label>
+      {{with .NetNone}}<p class="l">{{.}}</p>{{end}}{{end}}
       <button type="submit" name="action" value="who" class="btn btn-secondary btn-sm">Save</button>
-    </form>{{else}}<p class="l">{{if .Members}}Team members only.{{else}}Anyone.{{end}}{{if .Restricted}} Only these networks.{{end}}</p>{{end}}
+    </form>{{else}}<p class="l">{{if .Members}}Team members only.{{else}}Anyone.{{end}}{{if .Restricted}} Only these networks.{{end}}{{if .Private}} {{.PrivateLabel}}.{{end}}</p>{{end}}
     {{if .Members}}<h3>Which team members</h3>
     {{if .CanEdit}}<form method="post" action="{{.Action}}" class="field">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -217,10 +219,12 @@ a member types into are outside them. */}}
     </form>{{else if .People}}<ul class="reach-people">{{range .PeopleRows}}{{if .Ticked}}<li>{{.Name}} <span class="em">{{.Email}}{{if .Admin}} · admin{{end}}</span></li>{{end}}{{end}}</ul>{{else}}<p class="l">Everyone on the team.</p>{{end}}{{end}}
     {{else}}{{if .CanEdit}}<form method="post" action="{{.Action}}" class="field">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <label class="check"><input type="radio" name="mode" value="anyone"{{if not .Restricted}} checked{{end}}> Anyone</label>
+      <label class="check"><input type="radio" name="mode" value="anyone"{{if and (not .Restricted) (not .Private)}} checked{{end}}> Anyone</label>
       <label class="check"><input type="radio" name="mode" value="networks"{{if .Restricted}} checked{{end}}> Only these networks</label>
+      {{if .NetChoice}}<label class="check"><input type="radio" name="mode" value="{{.PrivateValue}}"{{if .Private}} checked{{end}}{{if and (not .NetReady) (not .Private)}} disabled{{end}}> {{.PrivateLabel}}</label>
+      {{with .NetNone}}<p class="l">{{.}}</p>{{end}}{{end}}
       <button type="submit" name="action" value="mode" class="btn btn-secondary btn-sm">Save</button>
-    </form>{{else}}<p class="l">{{if .Restricted}}Only these networks.{{else}}Anyone.{{end}}</p>{{end}}{{end}}
+    </form>{{else}}<p class="l">{{if .Restricted}}Only these networks.{{else if .Private}}{{.PrivateLabel}}.{{else}}Anyone.{{end}}</p>{{end}}{{end}}
     {{if .Restricted}}{{$act := .Action}}{{$edit := .CanEdit}}{{range .Rows}}<div class="raddr"><span class="mono">{{.CIDR}}</span>{{with .Label}}<span>{{.}}</span>{{end}}{{if $edit}}<form method="post" action="{{$act}}">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="cidr" value="{{.CIDR}}">

@@ -34,6 +34,7 @@ const (
 	stepUpSecrets     stepUpPurpose = "secrets"
 	stepUpChanges     stepUpPurpose = "changes"
 	stepUpChangeRules stepUpPurpose = "change-rules"
+	stepUpNetwork     stepUpPurpose = "network"
 )
 
 // stepUpWords are each purpose's line (what a stale session is told) and
@@ -42,6 +43,7 @@ var stepUpWords = map[stepUpPurpose]struct{ Text, Needs string }{
 	stepUpSecrets:     {stepUpText, "Changing secret values"},
 	stepUpChanges:     {"Confirm it's you to approve changes.", "Approving or declining changes"},
 	stepUpChangeRules: {"Confirm it's you to change who approves changes and when they go live.", "Changing who approves changes and when they go live"},
+	stepUpNetwork:     {"Confirm it's you to turn the private network on or off.", "Turning the private network on or off"},
 }
 
 // purposeOf is raw as a known purpose, else stepUpSecrets.

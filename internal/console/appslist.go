@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
 // appsQueryMax is the most runes of a search that are used.
@@ -82,6 +83,9 @@ type listRow struct {
 	// last build of the repository the app is built from, on a workspace
 	// that builds code.
 	LastUsed, LastBuild string
+	// Private is the badge of an app reached only through the team's
+	// private network, shown only while it is on (network.go).
+	Private string
 }
 
 // stateTab is one filter above the list.
@@ -265,8 +269,12 @@ func (s *Server) appsListOf(in *Install, apps []gateway.App, q appsQuery, now ti
 		}
 	}
 	rows := make([]listRow, 0, len(tiles))
+	netOn := s.store.networkOn(in.ID)
 	for i, t := range tiles {
 		r := listRow{appTile: t, WorksWith: with[t.ID], NotInCatalog: shown[i].NotInCatalog, LastUsed: "Not used yet"}
+		if netOn && shown[i].AllowMode == client.AllowTunnel {
+			r.Private = netPrivateBadge
+		}
 		if !shown[i].LastRequest.IsZero() {
 			r.LastUsed = agoText(now, shown[i].LastRequest)
 		}

@@ -60,6 +60,12 @@ type navInfo struct {
 	AppCount      int
 	AppCountKnown bool
 	AddApps       string
+	// Network shows Private network in the sidebar, and VPN is the
+	// header's VPN line: only while the workspace's private network is on
+	// (the console's copy, network.go), and VPN only for a viewer with a
+	// VPN device there.
+	Network bool
+	VPN     *vpnIndicator
 }
 
 // crumb is one step of a breadcrumb trail.
@@ -127,6 +133,7 @@ var pageSections = map[string]string{
 	"admin_testruns":    "admin-testruns",
 	"admin_testrun":     "admin-testruns",
 	"search":            "",
+	"network":           "network",
 }
 
 // sectionSubs are the sections that live inside a workspace, with the
@@ -134,7 +141,7 @@ var pageSections = map[string]string{
 // the same section when they change workspace.
 var sectionSubs = map[string]string{
 	"apps": "/apps", "marketplace": "/market", "builds": "/scans",
-	"backups": "/backups", "activity": "/calls", "connect": "/keys", "changes": "/changes",
+	"backups": "/backups", "activity": "/calls", "connect": "/keys", "changes": "/changes", "network": "/network",
 }
 
 // sectionRoot is the label and address of a section's own page, the first
@@ -143,7 +150,7 @@ func (n navInfo) sectionRoot() crumb {
 	label := map[string]string{"apps": "Apps", "marketplace": "Add apps", "builds": "Code & builds",
 		"backups": "Backups", "activity": "Activity", "connect": "Connect your AI", "credentials": "Credentials",
 		"hosting": "Hosting", "team": "Team & invites", "admin": "People & invites", "overview": "Overview",
-		"billing": "Billing", "domains": "Domains", "changes": "Changes"}[n.Section]
+		"billing": "Billing", "domains": "Domains", "changes": "Changes", "network": netTitle}[n.Section]
 	href := map[string]string{"marketplace": "/marketplace", "connect": "/connect", "builds": "/builds", "activity": "/activity",
 		"credentials": "/credentials", "hosting": "/servers", "team": "/team", "admin": "/admin", "overview": "/workspaces",
 		"billing": "/billing", "domains": "/domains", "changes": "/changes"}[n.Section]
@@ -217,6 +224,9 @@ func (s *Server) navFor(name string, p *page) navInfo {
 	if n.Member && shown != nil {
 		n.BuildsCode = s.workspaceBuildsCode(p.Account.TeamID, shown)
 		n.AppCount, n.AppCountKnown = s.workspaceAppCount(shown)
+		if n.Network = s.store.networkOn(shown.ID); n.Network {
+			n.VPN = s.vpnIndicatorFor(shown.ID, p.Account.ID)
+		}
 	}
 	n.Overview = "/workspaces"
 	if p.Install != nil {

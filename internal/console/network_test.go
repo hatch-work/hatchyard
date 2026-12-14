@@ -1,0 +1,666 @@
+package console
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"html"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"rsc.io/qr"
+
+	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/client"
+)
+
+// netTeam is an app team whose fake gateway has its private network on,
+// with a connector, the admin's VPN device and the developer's.
+func netTeam(t *testing.T) *appTeam {
+	t.Helper()
+	f := newAppTeam(t)
+	f.g.setNet(client.Network{Enabled: true,
+		Connectors: []client.Device{{ID: "conn-a", Name: "Head office", Kind: client.DeviceConnector, Connected: true, Transport: client.TransportFast,
+			LastSeen: f.e.clock.Now().Add(-4 * time.Minute), Version: "v1.4.0", LANAddress: "192.0.2.20"}},
+		People: []client.Device{
+			{ID: "vpn-boss", Name: "Boss laptop", Kind: client.DevicePerson, Member: subjectOf(f.adminID), Connected: true, Transport: client.TransportFallback},
+			{ID: "vpn-dev", Name: "Dev phone", Kind: client.DevicePerson, Member: subjectOf(f.devID)},
+		},
+		OfficeTargets: []client.OfficeTarget{{Connector: "conn-a", Target: "192.0.2.30:5432", Name: "Orders database"}},
+	})
+	return f
+}
+
+// netPath is the workspace's Private network page.
+func (f *appTeam) netPath() string { return "/installs/" + f.adminIn + "/network" }
+
+// netPost posts form to the network page's path+sub as b, with b's CSRF
+// token from page.
+func netPost(b *browser, page, sub string, form url.Values) (int, string) {
+	b.e.t.Helper()
+	form.Set("csrf", b.csrf(page))
+	rec := b.do("POST", sub, form)
+	return rec.Code, rec.Body.String()
+}
+
+// netFlat is text with each run of spaces as one.
+func netFlat(text string) string { return strings.Join(strings.Fields(text), " ") }
+
+// changesOnly are the calls that change something.
+func changesOnly(calls []string) []string {
+	return slices.DeleteFunc(slices.Clone(calls), func(c string) bool { return strings.HasPrefix(c, "GET ") })
+}
+
+// auditText is every audit line, as "action detail".
+func auditText(t *testing.T, e *testEnv) string {
+	t.Helper()
+	rows, err := e.store.db.Query(`SELECT action || ' ' || detail FROM audit`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var b strings.Builder
+	for rows.Next() {
+		var l string
+		rows.Scan(&l)
+		b.WriteString(l + "\n")
+	}
+	return b.String()
+}
+
+// turnOn turns the network on as the admin, from the Team page.
+func turnOn(t *testing.T, f *appTeam) {
+	t.Helper()
+	code, body := netPost(f.admin, "/team", "/installs/"+f.adminIn+"/network/switch", url.Values{"enabled": {"on"}})
+	if code != http.StatusOK || !strings.Contains(body, "Private network is on for Boss box") {
+		t.Fatalf("turn on: %d %s", code, body)
+	}
+}
+
+// Off by default, as the gateway: no tab, page, badge, choice or
+// indicator anywhere, and the sidebar and header make no gateway call.
+func TestNetworkDenyByDefault(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := controlApp(t, f, "uptime-kuma", "crm", "running")
+	f.g.changeApp(appID, func(a *gateway.App) { a.AllowMode, a.AllowFrom = client.AllowTunnel, []gateway.AllowEntry{} })
+	other, otherPath := controlApp(t, f, "uptime-kuma", "wiki", "running")
+	f.g.changeApp(other, func(a *gateway.App) { a.AllowMode, a.AllowFrom = gateway.AllowAnyone, []gateway.AllowEntry{} })
+
+	for _, b := range []*browser{f.admin, f.dev, f.con} {
+		for _, p := range []string{"/installs/" + f.adminIn, "/installs/" + f.adminIn + "/apps", otherPath, "/credentials"} {
+			body := b.do("GET", p, nil).Body.String()
+			if strings.Contains(body, "/network\"") || strings.Contains(body, "Private network</a>") || strings.Contains(body, "data-vpn") {
+				t.Errorf("%s shows the network while it is off", p)
+			}
+			if strings.Contains(body, netReachChoice) {
+				t.Errorf("%s offers %s while the network is off", p, netReachChoice)
+			}
+		}
+	}
+	if list := f.admin.do("GET", "/installs/"+f.adminIn+"/apps", nil).Body.String(); strings.Contains(list, `pill-plain">`+netPrivateBadge+`</span>`) {
+		t.Error("the Apps list shows the Private badge while the network is off")
+	}
+	_ = path
+	rec := f.dev.do("GET", f.netPath(), nil)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "The private network is off") {
+		t.Fatalf("the page while off: %d", rec.Code)
+	}
+	// Pages other than the Team card and the tab itself never ask.
+	before := len(f.g.netCalls())
+	f.dev.do("GET", "/installs/"+f.adminIn, nil)
+	f.dev.do("GET", "/installs/"+f.adminIn+"/apps", nil)
+	f.dev.do("GET", otherPath, nil)
+	if n := len(f.g.netCalls()); n != before {
+		t.Errorf("pages called the network routes %d times while it is off", n-before)
+	}
+	// A change while off is refused and sends nothing.
+	if code, _ := netPost(f.admin, "/installs/"+f.adminIn+"/keys", f.netPath()+"/vpn", url.Values{"name": {"Laptop"}}); code != http.StatusConflict {
+		t.Errorf("a VPN setup while off: %d", code)
+	}
+	if ch := changesOnly(f.g.netCalls()); len(ch) != 0 {
+		t.Errorf("changes sent while off: %v", ch)
+	}
+	// The indicator's endpoint says off, with nothing else.
+	if body := f.dev.do("GET", f.netPath()+"/me", nil).Body.String(); strings.TrimSpace(body) != `{"on":false,"devices":0,"connected":false}` {
+		t.Errorf("me while off: %s", body)
+	}
+}
+
+// The Team page's switch: team admins only, with a recent sign-in and a
+// CSRF token; on, the tab shows in the sidebar.
+func TestNetworkSwitchRolesAndStepUp(t *testing.T) {
+	f := newAppTeam(t)
+	team := f.admin.do("GET", "/team", nil).Body.String()
+	card := between(team, `id="h-team-network"`, "</section>")
+	if !strings.Contains(card, "Boss box") || !strings.Contains(card, "Turn on") || !strings.Contains(card, ">Off<") {
+		t.Fatalf("the card: %s", card)
+	}
+	if dev := f.dev.do("GET", "/team", nil).Body.String(); strings.Contains(dev, "h-team-network") {
+		t.Error("a developer sees the switch")
+	}
+	switchPath := "/installs/" + f.adminIn + "/network/switch"
+	for name, b := range map[string]*browser{"developer": f.dev, "contributor": f.con} {
+		if code, _ := netPost(b, "/installs/"+f.adminIn+"/keys", switchPath, url.Values{"enabled": {"on"}}); code != http.StatusForbidden {
+			t.Errorf("%s turned it on: %d", name, code)
+		}
+	}
+	// No CSRF token: refused before anything runs.
+	if rec := f.admin.do("POST", switchPath, url.Values{"enabled": {"on"}}); rec.Code == http.StatusOK {
+		t.Errorf("no csrf: %d", rec.Code)
+	}
+	// A sign-in older than the step-up window.
+	f.e.clock.Advance(SecretStepUpWindow + time.Minute)
+	stale := f.admin.do("GET", "/team", nil).Body.String()
+	if !strings.Contains(html.UnescapeString(between(stale, `id="h-team-network"`, "</section>")), stepUpWords[stepUpNetwork].Text) {
+		t.Errorf("the card does not ask to confirm: %s", between(stale, `id="h-team-network"`, "</section>"))
+	}
+	if code, body := netPost(f.admin, "/team", switchPath, url.Values{"enabled": {"on"}}); code != http.StatusForbidden || !strings.Contains(html.UnescapeString(body), stepUpWords[stepUpNetwork].Text) {
+		t.Errorf("stale session: %d", code)
+	}
+	if ch := changesOnly(f.g.netCalls()); len(ch) != 0 {
+		t.Fatalf("refused switches reached the server: %v", ch)
+	}
+	confirm := stepUpHrefFor("/team", stepUpNetwork)
+	if rec := f.admin.do("POST", stepUpPath, url.Values{"csrf": {f.admin.csrf(confirm)}, "password": {"a long test password"}, "next": {"/team"}, "for": {string(stepUpNetwork)}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("confirm: %d", rec.Code)
+	}
+	turnOn(t, f)
+	if ch := changesOnly(f.g.netCalls()); len(ch) != 1 || ch[0] != `PUT /api/network {"enabled":true}` {
+		t.Fatalf("calls: %v", ch)
+	}
+	if !strings.Contains(auditText(t, f.e), "network_switched stack "+gwInstallID+" on") {
+		t.Error("not audited")
+	}
+	for _, b := range []*browser{f.admin, f.dev, f.con} {
+		if body := b.do("GET", "/installs/"+f.adminIn+"/apps", nil).Body.String(); !strings.Contains(body, `href="/installs/`+f.adminIn+`/network"`) {
+			t.Error("no tab once on")
+		}
+	}
+	// Off again: the tab goes, nothing is removed.
+	code, body := netPost(f.admin, "/team", switchPath, url.Values{"enabled": {"off"}})
+	if code != http.StatusOK || !strings.Contains(body, "none was removed") {
+		t.Fatalf("off: %d", code)
+	}
+	if body := f.dev.do("GET", "/installs/"+f.adminIn+"/apps", nil).Body.String(); strings.Contains(body, "/network\"") {
+		t.Error("the tab stays once off")
+	}
+}
+
+// Every member sees the connectors and their own VPN devices; admins see
+// everyone's, with who has them, and the forms to manage connectors.
+func TestNetworkPageByRole(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	admin := f.admin.do("GET", f.netPath(), nil)
+	if admin.Code != http.StatusOK {
+		t.Fatalf("admin: %d", admin.Code)
+	}
+	text := netFlat(visibleText(admin.Body.String()))
+	for _, want := range []string{"Connectors", "Head office", "Connected (fast path)", "last seen 4 minutes ago", "v1.4.0", "192.0.2.20",
+		"People's VPN", "Boss laptop", "Dev phone", "dev@example.test", "Connected (fallback)", "Not connected", "never connected",
+		"Office systems your apps can reach", "192.0.2.30:5432", "Add connector", "Get my VPN setup"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the admin's page lacks %q", want)
+		}
+	}
+	if !strings.Contains(admin.Body.String(), `value="Orders database"`) {
+		t.Error("an admin cannot name office systems")
+	}
+	dev := f.dev.do("GET", f.netPath(), nil).Body.String()
+	dtext := netFlat(visibleText(dev))
+	if !strings.Contains(dtext, "Dev phone") || strings.Contains(dtext, "Boss laptop") || strings.Contains(dtext, "Someone") {
+		t.Errorf("a developer sees others' devices: %s", dtext)
+	}
+	if strings.Contains(dev, "Add connector") || strings.Contains(dev, "?remove=") || strings.Contains(dev, `name="target"`) || !strings.Contains(dtext, "Orders database") {
+		t.Error("a developer gets admin forms, or not the office systems")
+	}
+	con := f.con.do("GET", f.netPath(), nil).Body.String()
+	if ctext := visibleText(con); strings.Contains(ctext, "Dev phone") || !strings.Contains(ctext, "You have no VPN setup yet.") || !strings.Contains(ctext, "Get my VPN setup") {
+		t.Errorf("the contributor's page: %s", ctext)
+	}
+	// The page is in the layout, its tab current.
+	for name, body := range map[string]string{"admin": admin.Body.String(), "developer": dev, "contributor": con} {
+		if !strings.Contains(body, `<aside class="sidebar"`) || !strings.Contains(body, `<header class="topbar">`) ||
+			!strings.Contains(body, `href="/installs/`+f.adminIn+`/network" aria-current="page"`) || !strings.Contains(body, "<h1>Private network</h1>") {
+			t.Errorf("%s: the page is not in the layout", name)
+		}
+	}
+}
+
+// Add connector: team admins only; the join code and the docker run line
+// are shown once, with copy buttons, and never logged or audited.
+func TestNetworkConnectorJoinShownOnce(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	for name, b := range map[string]*browser{"developer": f.dev, "contributor": f.con} {
+		if code, _ := netPost(b, f.netPath(), f.netPath()+"/connectors", url.Values{"name": {"Branch"}}); code != http.StatusForbidden {
+			t.Errorf("%s added a connector: %d", name, code)
+		}
+	}
+	if code, _ := netPost(f.admin, f.netPath(), f.netPath()+"/connectors", url.Values{"name": {" "}}); code != http.StatusBadRequest {
+		t.Errorf("no name: %d", code)
+	}
+	code, body := netPost(f.admin, f.netPath(), f.netPath()+"/connectors", url.Values{"name": {"Branch office"}})
+	if code != http.StatusCreated {
+		t.Fatalf("add: %d %s", code, body)
+	}
+	text := visibleText(body)
+	for _, want := range []string{"Set up Branch office", fakeJoinCode, "docker run", "expires in 1 hour", "it is not shown again"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the answer lacks %q", want)
+		}
+	}
+	if !strings.Contains(body, `data-copy="`+fakeJoinCode+`"`) || strings.Count(body, "data-copy=") != 2 {
+		t.Error("no copy buttons for the code and the line")
+	}
+	if strings.Contains(withoutConsoleJS(body), "<script") {
+		t.Error("the page has its own script")
+	}
+	if again := f.admin.do("GET", f.netPath(), nil).Body.String(); strings.Contains(again, fakeJoinCode) {
+		t.Error("the join code is shown again")
+	}
+	if strings.Contains(f.e.log.String(), fakeJoinCode) || strings.Contains(auditText(t, f.e), fakeJoinCode) {
+		t.Error("the join code reached the log or the audit")
+	}
+	if !strings.Contains(auditText(t, f.e), "network_connector_added") {
+		t.Error("not audited")
+	}
+
+	// Remove: confirm first, admins only.
+	confirm := f.admin.do("GET", f.netPath()+"?remove=conn-a", nil).Body.String()
+	if !strings.Contains(confirm, "Remove Head office? The office stops reaching your private apps at once.") {
+		t.Error("no confirmation")
+	}
+	if code, _ := netPost(f.dev, f.netPath(), f.netPath()+"/connectors/conn-a/remove", url.Values{}); code != http.StatusForbidden {
+		t.Errorf("a developer removed a connector: %d", code)
+	}
+	code, body = netPost(f.admin, f.netPath(), f.netPath()+"/connectors/conn-a/remove", url.Values{})
+	if code != http.StatusOK || !strings.Contains(body, "Head office was removed.") {
+		t.Fatalf("remove: %d", code)
+	}
+	if slices.ContainsFunc(f.g.netNow().Connectors, func(d client.Device) bool { return d.ID == "conn-a" }) {
+		t.Error("the connector is still there")
+	}
+}
+
+// Get my VPN setup: any member, for themselves; the setup comes only in
+// that answer (a QR code and a data: download), never in a log, the
+// audit or any later answer.
+func TestNetworkVPNSetupShownOnce(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	f.g.mu.Lock()
+	f.g.net.who = subjectOf(f.conID(t))
+	f.g.mu.Unlock()
+	code, body := netPost(f.con, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"Con laptop"}})
+	if code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", code, body)
+	}
+	b64 := base64.StdEncoding.EncodeToString([]byte(fakeVPNConfig))
+	if !strings.Contains(body, `href="data:application/octet-stream;base64,`+b64+`"`) || !strings.Contains(body, `download="`+netDownloadName+`"`) {
+		t.Error("no download link from this answer")
+	}
+	if !strings.Contains(body, `<svg class="qr"`) || !strings.Contains(body, `aria-label="VPN setup for Con laptop"`) {
+		t.Error("no QR code")
+	}
+	if strings.Contains(body, "FAKE-PRIVATE-KEY") {
+		t.Error("the setup is in the page as text")
+	}
+	if !strings.Contains(visibleText(body), "it is not shown again") {
+		t.Error("the page does not say it is shown once")
+	}
+	// The gateway was sent the name only.
+	if ch := changesOnly(f.g.netCalls()); ch[len(ch)-1] != `POST /api/network/people {"name":"Con laptop"}` {
+		t.Errorf("sent %v", ch)
+	}
+	// Nothing fetches it again.
+	again := f.con.do("GET", f.netPath(), nil).Body.String()
+	if strings.Contains(again, b64) || strings.Contains(again, `class="qr"`) || !strings.Contains(visibleText(again), "Con laptop") {
+		t.Error("a second fetch shows the setup, or not the device")
+	}
+	for _, p := range []string{f.netPath() + "/vpn", f.netPath() + "/vpn/vpn1", f.netPath() + "/vpn.conf"} {
+		if rec := f.con.do("GET", p, nil); rec.Code == http.StatusOK {
+			t.Errorf("GET %s: %d", p, rec.Code)
+		}
+	}
+	for name, s := range map[string]string{"log": f.e.log.String(), "audit": auditText(t, f.e)} {
+		if strings.Contains(s, "FAKE-PRIVATE-KEY") || strings.Contains(s, b64) {
+			t.Errorf("the setup reached the %s", name)
+		}
+	}
+	if !strings.Contains(auditText(t, f.e), "network_vpn_created") {
+		t.Error("not audited")
+	}
+}
+
+// Revoke: a member their own device only, an admin anyone's; a site admin
+// viewing an account changes nothing.
+func TestNetworkRevokeRoles(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	revoke := func(b *browser, id string) int {
+		code, _ := netPost(b, f.netPath(), f.netPath()+"/vpn/"+id+"/revoke", url.Values{})
+		return code
+	}
+	if code := revoke(f.dev, "vpn-boss"); code != http.StatusNotFound {
+		t.Errorf("a developer revoked an admin's device: %d", code)
+	}
+	if code := revoke(f.con, "vpn-dev"); code != http.StatusNotFound {
+		t.Errorf("a contributor revoked a developer's device: %d", code)
+	}
+	if ch := changesOnly(f.g.netCalls()); len(ch) != 1 {
+		t.Fatalf("refused revokes reached the server: %v", ch)
+	}
+	// A site admin viewing the developer's account.
+	site, _ := f.e.signedInSiteAdmin("site@example.test", "192.0.2.150")
+	beginView(t, site, f.devID)
+	if rec := site.do("POST", f.netPath()+"/vpn/vpn-dev/revoke", url.Values{"csrf": {site.csrf(f.netPath())}}); rec.Code == http.StatusOK {
+		t.Errorf("a viewing site admin revoked: %d", rec.Code)
+	}
+	if rec := site.do("POST", f.netPath()+"/vpn", url.Values{"csrf": {site.csrf(f.netPath())}, "name": {"x"}}); rec.Code == http.StatusCreated {
+		t.Errorf("a viewing site admin made a setup: %d", rec.Code)
+	}
+	if ch := changesOnly(f.g.netCalls()); len(ch) != 1 {
+		t.Fatalf("a viewer's changes reached the server: %v", ch)
+	}
+	confirm := f.dev.do("GET", f.netPath()+"?revoke=vpn-dev", nil).Body.String()
+	if !strings.Contains(confirm, "Revoke Dev phone? Its VPN setup stops working at once.") {
+		t.Error("no confirmation")
+	}
+	if code := revoke(f.dev, "vpn-dev"); code != http.StatusOK {
+		t.Errorf("a developer could not revoke their own: %d", code)
+	}
+	if code := revoke(f.admin, "vpn-boss"); code != http.StatusOK {
+		t.Errorf("an admin could not revoke: %d", code)
+	}
+	if n := f.g.netNow(); len(n.People) != 0 {
+		t.Errorf("left: %+v", n.People)
+	}
+	if !strings.Contains(auditText(t, f.e), "network_vpn_revoked stack "+gwInstallID+" device vpn-dev") {
+		t.Error("not audited")
+	}
+}
+
+// Office systems: admins name them; others read.
+func TestNetworkOfficeNames(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	form := url.Values{"connector": {"conn-a"}, "target": {"192.0.2.30:5432"}, "name": {"Stock database"}}
+	if code, _ := netPost(f.dev, f.netPath(), f.netPath()+"/office", form); code != http.StatusForbidden {
+		t.Errorf("a developer named it: %d", code)
+	}
+	if code, _ := netPost(f.admin, f.netPath(), f.netPath()+"/office", url.Values{"connector": {"conn-a"}, "target": {"192.0.2.99:1"}, "name": {"x"}}); code != http.StatusNotFound {
+		t.Errorf("an unlisted system: %d", code)
+	}
+	if code, body := netPost(f.admin, f.netPath(), f.netPath()+"/office", form); code != http.StatusOK || !strings.Contains(body, `value="Stock database"`) {
+		t.Fatalf("name: %d", code)
+	}
+	if ch := changesOnly(f.g.netCalls()); ch[len(ch)-1] != `PUT /api/network/office-targets/conn-a/192.0.2.30:5432 {"name":"Stock database"}` {
+		t.Errorf("sent %v", ch)
+	}
+}
+
+// A gateway refusing a change says why in its own plain sentence.
+func TestNetworkRefusalPlain(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	f.g.mu.Lock()
+	f.g.net.refuse = "This workspace has as many VPN devices as its plan allows."
+	f.g.mu.Unlock()
+	code, body := netPost(f.dev, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"Tablet"}})
+	if code != http.StatusForbidden || !strings.Contains(body, "This workspace has as many VPN devices as its plan allows. Nothing was changed.") {
+		t.Fatalf("refusal: %d", code)
+	}
+}
+
+// The header's indicator: only while on and for a viewer with a device;
+// its endpoint answers only the viewer's own state.
+func TestNetworkIndicator(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	page := func(b *browser) string { return b.do("GET", "/installs/"+f.adminIn+"/apps", nil).Body.String() }
+	top := func(body string) string { return between(body, `<header class="topbar">`, "</header>") }
+	if d := top(page(f.dev)); !strings.Contains(d, `data-vpn="/installs/`+f.adminIn+`/network/me"`) || !strings.Contains(d, "VPN not connected") || !strings.Contains(d, `data-vpn-every="30000"`) {
+		t.Errorf("the developer's header: %s", d)
+	}
+	if a := top(page(f.admin)); !strings.Contains(a, `data-state="connected"`) || !strings.Contains(a, "<span data-vpn-word>VPN connected</span>") {
+		t.Errorf("the admin's header: %s", a)
+	}
+	if c := page(f.con); strings.Contains(c, "data-vpn") {
+		t.Error("the contributor, with no device, gets an indicator")
+	}
+	me := func(b *browser) map[string]any {
+		rec := b.do("GET", f.netPath()+"/me", nil)
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("me: %d %q", rec.Code, rec.Header().Get("Cache-Control"))
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, other := range []string{"Boss laptop", "vpn-boss", "Head office", subjectOf(f.adminID) + `"`} {
+			if strings.Contains(rec.Body.String(), other) {
+				t.Errorf("me tells of %s: %s", other, rec.Body.String())
+			}
+		}
+		return out
+	}
+	if d := me(f.dev); d["on"] != true || d["devices"] != float64(1) || d["connected"] != false || len(d) != 3 {
+		t.Errorf("the developer's state: %v", d)
+	}
+	if c := me(f.con); c["devices"] != float64(0) {
+		t.Errorf("the contributor's state: %v", c)
+	}
+	// The developer's phone connects: the next poll after the cache says so.
+	n := f.g.netNow()
+	n.People[1].Connected, n.People[1].Transport = true, client.TransportFast
+	f.g.setNet(n)
+	f.e.clock.Advance(netReadTTL + time.Second)
+	if d := me(f.dev); d["connected"] != true {
+		t.Errorf("after connecting: %v", d)
+	}
+	js, _ := scriptFS.ReadFile("static/console.js")
+	for _, want := range []string{"[data-vpn]", "data-vpn-every", "data-vpn-on", "data-vpn-off", "X-Hatchyard-Passive", "box.hidden = true"} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("console.js lacks %s", want)
+		}
+	}
+}
+
+// The Apps list's Private badge and the app card's third choice show only
+// while the network is on; the choice needs a connector or a VPN device.
+func TestNetworkBadgeAndReachChoice(t *testing.T) {
+	f := newAppTeam(t)
+	privID, _ := controlApp(t, f, "uptime-kuma", "crm", "running")
+	f.g.changeApp(privID, func(a *gateway.App) { a.AllowMode, a.AllowFrom = client.AllowTunnel, []gateway.AllowEntry{} })
+	appID, path := controlApp(t, f, "uptime-kuma", "wiki", "running")
+	f.g.changeApp(appID, func(a *gateway.App) { a.AllowMode, a.AllowFrom = gateway.AllowAnyone, []gateway.AllowEntry{} })
+	f.g.setNet(client.Network{})
+	turnOn(t, f)
+
+	list := f.admin.do("GET", "/installs/"+f.adminIn+"/apps", nil).Body.String()
+	if strings.Count(list, `pill-plain">`+netPrivateBadge+`</span>`) != 1 {
+		t.Errorf("the badge, once on: %s", netFlat(visibleText(list)))
+	}
+	// On, but nothing to connect with yet.
+	card := reachCard(t, f.admin.do("GET", path, nil).Body.String())
+	if !strings.Contains(card, `value="`+reachPrivateValue+`" disabled`) || !strings.Contains(card, netNoDevicesText) {
+		t.Errorf("the choice with no device: %s", card)
+	}
+	if res := reachPost(f.admin, path, url.Values{"action": {"mode"}, "mode": {reachPrivateValue}}); res.code != http.StatusConflict {
+		t.Errorf("chosen with no device: %d", res.code)
+	}
+	if got := f.g.allowChanges(); len(got) != 0 {
+		t.Fatalf("sent with no device: %v", got)
+	}
+	// A connector joins.
+	f.g.setNet(client.Network{Enabled: true, Connectors: []client.Device{{ID: "c1", Name: "Office", Kind: client.DeviceConnector}}})
+	f.e.srv.netReads.drop(f.adminIn)
+	card = reachCard(t, f.admin.do("GET", path, nil).Body.String())
+	if strings.Contains(card, "disabled") || strings.Contains(card, netNoDevicesText) || !strings.Contains(card, netReachChoice) {
+		t.Errorf("the choice with a connector: %s", card)
+	}
+	if res := reachPost(f.dev, path, url.Values{"action": {"mode"}, "mode": {reachPrivateValue}}); res.code != http.StatusForbidden {
+		t.Errorf("a developer chose it: %d", res.code)
+	}
+	if res := reachPost(f.admin, path, url.Values{"action": {"mode"}, "mode": {reachPrivateValue}}); res.code != http.StatusSeeOther {
+		t.Fatalf("choose: %d %s", res.code, res.body)
+	}
+	if got := f.g.allowChanges(); len(got) != 1 || got[0] != client.AllowTunnel+" " {
+		t.Fatalf("sent %v", got)
+	}
+	if card := reachCard(t, f.admin.do("GET", path, nil).Body.String()); !strings.Contains(card, `value="`+reachPrivateValue+`" checked`) {
+		t.Errorf("not shown as chosen: %s", card)
+	}
+	// Off: neither shows for an app that is not private.
+	code, _ := netPost(f.admin, "/team", "/installs/"+f.adminIn+"/network/switch", url.Values{"enabled": {"off"}})
+	if code != http.StatusOK {
+		t.Fatal(code)
+	}
+	other, otherPath := controlApp(t, f, "uptime-kuma", "blog", "running")
+	f.g.changeApp(other, func(a *gateway.App) { a.AllowMode, a.AllowFrom = gateway.AllowAnyone, []gateway.AllowEntry{} })
+	if card := reachCard(t, f.admin.do("GET", otherPath, nil).Body.String()); strings.Contains(card, netReachChoice) {
+		t.Error("the choice shows while off")
+	}
+	if list := f.admin.do("GET", "/installs/"+f.adminIn+"/apps", nil).Body.String(); strings.Contains(list, `pill-plain">`+netPrivateBadge+`</span>`) {
+		t.Error("the badge shows while off")
+	}
+}
+
+// Removing a member revokes their VPN devices on every server, as the
+// console's own call, at once and again in the member drop sweep.
+func TestNetworkMemberRemovalRevokesVPN(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	tok := f.admin.csrf("/team")
+	rec := f.admin.do("POST", "/team/members/"+strconv.FormatInt(f.devID, 10)+"/remove", url.Values{"csrf": {tok}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("remove: %d", rec.Code)
+	}
+	want := "DELETE /api/network/people?member=" + subjectOf(f.devID)
+	if !slices.Contains(f.g.netCalls(), want) {
+		t.Fatalf("no revoke: %v", f.g.netCalls())
+	}
+	if slices.ContainsFunc(f.g.netNow().People, func(d client.Device) bool { return d.Member == subjectOf(f.devID) }) {
+		t.Error("their device is left")
+	}
+	before := len(f.g.netCalls())
+	f.e.srv.SweepIssuers(t.Context())
+	if calls := f.g.netCalls()[before:]; !slices.Contains(calls, want) {
+		t.Errorf("the sweep did not revoke: %v", calls)
+	}
+}
+
+// A server too old for the network says so, with no switch.
+func TestNetworkOldGateway(t *testing.T) {
+	f := newAppTeam(t)
+	f.g.mu.Lock()
+	f.g.net.none = true
+	f.g.mu.Unlock()
+	card := between(f.admin.do("GET", "/team", nil).Body.String(), `id="h-team-network"`, "</section>")
+	if !strings.Contains(card, "has no private network yet") || strings.Contains(card, "Turn on") {
+		t.Errorf("the card: %s", card)
+	}
+	if rec := f.admin.do("GET", f.netPath(), nil); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "has no private network yet") {
+		t.Errorf("the page: %d", rec.Code)
+	}
+}
+
+// Customer words on every network page and card: connector, VPN, office
+// network, private; never the machinery's names.
+func TestNetworkCustomerWords(t *testing.T) {
+	f := netTeam(t)
+	turnOn(t, f)
+	banned := regexp.MustCompile(`(?i)\bpeers?\b|wireguard|tunnel|netstack|droplet|bundle|operator|gateway`)
+	var pages []string
+	pages = append(pages, f.admin.do("GET", "/team", nil).Body.String(), f.admin.do("GET", f.netPath(), nil).Body.String(),
+		f.dev.do("GET", f.netPath(), nil).Body.String(), f.admin.do("GET", f.netPath()+"?remove=conn-a", nil).Body.String())
+	_, joined := netPost(f.admin, f.netPath(), f.netPath()+"/connectors", url.Values{"name": {"Branch"}})
+	_, setup := netPost(f.dev, f.netPath(), f.netPath()+"/vpn", url.Values{"name": {"Phone"}})
+	pages = append(pages, joined, setup)
+	for i, p := range pages {
+		text := html.UnescapeString(visibleText(p))
+		// The docker run line is the server's own words, to paste.
+		text = strings.ReplaceAll(text, "docker run -d --network host -e HATCHYARD_JOIN="+fakeJoinCode+" ghcr.io/example/connector", "")
+		if m := banned.FindAllString(text, -1); len(m) > 0 {
+			t.Errorf("page %d says %v", i, m)
+		}
+	}
+	for _, w := range []string{netTitle, netConnected, netNotConnected, netVPNConnected, netVPNNot, netReachChoice, netNoDevicesText, netOffText, netOldText,
+		stepUpWords[stepUpNetwork].Text} {
+		if m := banned.FindString(w); m != "" {
+			t.Errorf("%q says %q", w, m)
+		}
+	}
+}
+
+// The QR code drawn is exactly the code rsc.io/qr encodes, with its quiet
+// zone, in attributes only (the console's CSP allows no inline style).
+func TestQRSVGIsTheCode(t *testing.T) {
+	svg, err := qrSVG(fakeVPNConfig, `a "label" <here>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(svg)
+	if strings.Contains(s, "style") || strings.Contains(s, "<script") || !strings.Contains(s, `aria-label="a &#34;label&#34; &lt;here&gt;"`) {
+		t.Fatalf("svg: %.200s", s)
+	}
+	code, _ := qr.Encode(fakeVPNConfig, qr.M)
+	side := code.Size + 2*qrQuiet
+	dark := make([]bool, side*side)
+	d := strings.TrimPrefix(between(s, `<path fill="#000" d="`, `"/>`), `<path fill="#000" d="`)
+	for _, m := range regexp.MustCompile(`M(\d+) (\d+)h(\d+)v1h-(\d+)z`).FindAllStringSubmatch(d, -1) {
+		x, _ := strconv.Atoi(m[1])
+		y, _ := strconv.Atoi(m[2])
+		n, _ := strconv.Atoi(m[3])
+		for i := 0; i < n; i++ {
+			dark[y*side+x+i] = true
+		}
+	}
+	for y := 0; y < side; y++ {
+		for x := 0; x < side; x++ {
+			want := x >= qrQuiet && y >= qrQuiet && code.Black(x-qrQuiet, y-qrQuiet)
+			if dark[y*side+x] != want {
+				t.Fatalf("module %d,%d: drawn %v, code %v", x, y, dark[y*side+x], want)
+			}
+		}
+	}
+}
+
+// The card with the front door: Only through your network is a box
+// beside Only these networks, never both, and keeps the app's access.
+func TestNetworkReachChoiceWithDoor(t *testing.T) {
+	f := newAppTeam(t)
+	appID, path := controlApp(t, f, "uptime-kuma", "crm", "running")
+	f.g.changeApp(appID, func(a *gateway.App) { a.Access, a.AllowMode = gateway.AccessAnyone, gateway.AllowAnyone })
+	f.g.setNet(client.Network{People: []client.Device{{ID: "v1", Name: "Laptop", Kind: client.DevicePerson, Member: "1"}}})
+	if card := reachCard(t, f.admin.do("GET", path, nil).Body.String()); strings.Contains(card, netReachChoice) {
+		t.Fatal("the box shows while off")
+	}
+	turnOn(t, f)
+	card := reachCard(t, f.admin.do("GET", path, nil).Body.String())
+	if !strings.Contains(card, `name="`+reachPrivateValue+`" value="on"> `+netReachChoice) {
+		t.Fatalf("no box: %s", card)
+	}
+	if r := reachPost(f.admin, path, url.Values{"action": {"who"}, "access": {"anyone"}, "networks": {"on"}, reachPrivateValue: {"on"}}); r.code != http.StatusBadRequest {
+		t.Errorf("both: %d", r.code)
+	}
+	if r := reachPost(f.admin, path, url.Values{"action": {"who"}, "access": {"anyone"}, reachPrivateValue: {"on"}}); r.code != http.StatusSeeOther {
+		t.Fatalf("private: %d %s", r.code, r.body)
+	}
+	// Saving again with the box ticked changes nothing; unticked loosens.
+	if r := reachPost(f.admin, path, url.Values{"action": {"who"}, "access": {"anyone"}, reachPrivateValue: {"on"}}); r.code != http.StatusSeeOther {
+		t.Fatalf("again: %d", r.code)
+	}
+	if r := reachPost(f.admin, path, url.Values{"action": {"who"}, "access": {"anyone"}}); r.code != http.StatusSeeOther {
+		t.Fatalf("anyone: %d", r.code)
+	}
+	if got := f.g.allowChanges(); !slices.Equal(got, []string{client.AllowTunnel + " ", gateway.AllowAnyone + " "}) {
+		t.Errorf("sent %v", got)
+	}
+}

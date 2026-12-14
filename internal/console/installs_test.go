@@ -205,6 +205,8 @@ type fakeGateway struct {
 	env fakeEnvRoutes
 	// chg is the change queue (changequeue_fake_test.go).
 	chg fakeChangeRoutes
+	// net is the private network (network_fake_test.go).
+	net fakeNetRoutes
 	// incidents is GET /api/incidents; noIncidents leaves the route out,
 	// like a gateway older than the uptime probe.
 	incidents   []gateway.Incident
@@ -1025,6 +1027,7 @@ func newFakeGateway(t *testing.T, key, installID string) *fakeGateway {
 	g.signInRoutes(mux, authed)
 	g.envRoutes(mux, authed)
 	g.changeRoutes(mux, authed)
+	g.netRoutes(mux, authed)
 	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.hits.Add(1)
 		g.mu.Lock()

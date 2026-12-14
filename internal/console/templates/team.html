@@ -49,7 +49,22 @@
     {{end}}<button type="submit" class="secondary">Save team settings</button>
   </form>
 </section>
-{{with .TeamChanges}}<section class="card" aria-labelledby="h-team-changes">
+{{with .TeamNet}}<section class="card" aria-labelledby="h-team-network">
+  <div class="card-head"><div><h2 id="h-team-network">Private network</h2><p class="card-sub">Lets your offices, through a connector, and your people's devices, through a VPN, reach the apps you keep private. Off by default; while it is off, no device gets in, and turning it off removes none.</p></div></div>
+  {{if .StepUp}}<p class="callout callout-warn">{{.StepUp}} <a href="{{.StepUpHref}}">Sign in again</a></p>{{end}}
+  <div class="table-wrap"><table>
+    <tr><th>Workspace</th><th>Private network</th><th></th></tr>
+    {{range .Rows}}<tr data-network="{{.ID}}"><td><strong>{{.Name}}</strong>{{with .Short}} <span class="short-id">{{.}}</span>{{end}}</td>
+      <td>{{if .Known}}<span class="pill pill-{{if .On}}ok{{else}}neutral{{end}} pill-plain">{{if .On}}On{{else}}Off{{end}}</span>{{else}}<span class="muted">{{.Note}}</span>{{end}}</td>
+      <td class="actions">{{if .Known}}<form method="post" action="/installs/{{.ID}}/network/switch">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="hidden" name="enabled" value="{{if .On}}off{{else}}on{{end}}">
+        <button type="submit" class="secondary"{{if $.TeamNet.StepUp}} disabled{{end}}>{{if .On}}Turn off{{else}}Turn on{{end}}</button>
+      </form>{{end}}</td></tr>
+    {{end}}
+  </table></div>
+</section>
+{{end}}{{with .TeamChanges}}<section class="card" aria-labelledby="h-team-changes">
   <div class="card-head"><div><h2 id="h-team-changes">Changes</h2><p class="card-sub">Changes from members wait for approval. Admins and the members you let approve decide. Approved changes, admins' too, go live in the windows you set here, never during a freeze.</p></div></div>
   {{if .StepUp}}<p class="callout callout-warn">{{.StepUp}} <a href="{{.StepUpHref}}">Sign in again</a></p>{{end}}
   <form method="post" action="/team/changes" class="form">

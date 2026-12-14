@@ -36,6 +36,10 @@
 // address the page was drawn with stays, beside the pattern.
 // [data-tz-default] is a time zone field: left empty, it takes the
 // browser's own zone (the Team page's Changes section).
+// [data-vpn] is the header's VPN line (network.go): every data-vpn-every
+// ms, while the tab is shown, it asks its address for the viewer's own
+// VPN state and shows data-vpn-on or data-vpn-off with its dot, with no
+// page reload. With no device, or the network off, it hides.
 (function () {
   "use strict";
 
@@ -803,4 +807,61 @@
       fields[i].value = zone;
     }
   }
+})();
+
+(function () {
+  "use strict";
+
+  var box = document.querySelector("[data-vpn]");
+  if (!box || !window.fetch) {
+    return;
+  }
+  var url = box.getAttribute("data-vpn");
+  var every = Number(box.getAttribute("data-vpn-every")) || 30000;
+  var word = box.querySelector("[data-vpn-word]");
+  // Not the person's activity: it does not keep the session alive.
+  var PASSIVE = { "X-Hatchyard-Passive": "1" };
+  var busy = false;
+
+  function show(d) {
+    if (!d || !d.on || !d.devices) {
+      box.hidden = true;
+      return;
+    }
+    var on = d.connected === true;
+    box.hidden = false;
+    box.classList.toggle("st-run", on);
+    box.classList.toggle("st-off", !on);
+    box.setAttribute("data-state", on ? "connected" : "not-connected");
+    if (word) {
+      word.textContent = box.getAttribute(on ? "data-vpn-on" : "data-vpn-off") || "";
+    }
+  }
+
+  function poll() {
+    if (busy || document.hidden) {
+      return;
+    }
+    busy = true;
+    fetch(url, { cache: "no-store", credentials: "same-origin", headers: PASSIVE })
+      .then(function (r) {
+        if (!r.ok) {
+          throw new Error("vpn " + r.status);
+        }
+        return r.json();
+      })
+      .then(show, function () {
+        // Unknown right now: keep what is shown.
+      })
+      .then(function () {
+        busy = false;
+      });
+  }
+
+  setInterval(poll, every);
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) {
+      poll();
+    }
+  });
 })();

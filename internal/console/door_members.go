@@ -1,6 +1,7 @@
 package console
 
-// People who leave a team come off its private apps' lists. A membership
+// People who leave a team come off its private apps' lists, and their VPN
+// devices on every server are revoked (network.go). A membership
 // that ends for any reason leaves a row in door_member_drops (a trigger,
 // door_store.go); the push sweep (SweepIssuers) takes the person off
 // every app of the team's servers that lists them, as a removal each
@@ -148,17 +149,20 @@ func (s *Server) dropFromTeamApps(ctx context.Context, d memberDrop) bool {
 	ok := true
 	for i := range ins {
 		in := &ins[i]
+		c, opened := s.installClient(in)
+		// Their VPN devices on every server, front door or not (network.go):
+		// a private network turned off keeps its devices.
+		if !opened || !s.revokeMemberVPNs(ctx, c, d.AccountID) {
+			s.log.WarnContext(ctx, "a person who left the team could not have their VPN devices revoked on a server yet; the sweep tries again", "install", in.ID)
+			ok = false
+			continue
+		}
 		// A server without a front door lets no one in by these lists.
 		if _, ready, err := s.store.doorReadyFor(in.ID); err != nil {
 			s.log.ErrorContext(ctx, "a server's front door could not be read", "err", err)
 			ok = false
 			continue
 		} else if !ready {
-			continue
-		}
-		c, opened := s.installClient(in)
-		if !opened {
-			ok = false
 			continue
 		}
 		if !s.dropFromServer(ctx, c, d.AccountID) {

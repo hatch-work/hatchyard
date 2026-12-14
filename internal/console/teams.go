@@ -165,6 +165,7 @@ func (s *Server) renderTeamWith(w http.ResponseWriter, r *http.Request, status i
 		if p.TeamSettings, err = s.teamSettingRows(me.TeamID); err != nil {
 			panic(err)
 		}
+		p.TeamNet = s.teamNetworkOf(r, me.TeamID)
 		if p.TeamChanges = changes; changes == nil {
 			if p.TeamChanges, err = s.teamChangesOf(r, me.TeamID); err != nil {
 				panic(err)
@@ -294,6 +295,9 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, m *Members
 		panic(err)
 	}
 	s.pushChangePolicyAll(r.Context(), m.TeamID)
+	// Their VPN devices stop working now; the member drop sweep tries
+	// again on a server that did not answer (door_members.go).
+	s.revokeMemberVPNsAll(r.Context(), m.TeamID, m.AccountID)
 	notice := m.Email + " was removed from the team and signed out."
 	if n > 0 {
 		notice += fmt.Sprintf(" %d personal credential(s) of theirs are kept sealed and can no longer be used. Delete them on the Credentials page, and revoke them at the provider: Hatchyard cannot do that.", n)

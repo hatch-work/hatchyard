@@ -142,7 +142,26 @@ func (s *Server) reachWho(w http.ResponseWriter, r *http.Request, in *Install, c
 		}
 	}
 	networks := r.PostForm.Get("networks") == "on"
-	allowChange := networks != (a.AllowMode == gateway.AllowNetworks)
+	// Only through your network is read only where the card offers it.
+	private := false
+	if choice, _ := s.reachNetOf(r.Context(), in, a); choice {
+		private = r.PostForm.Get(reachPrivateValue) == "on"
+	}
+	if networks && private {
+		s.renderApp(w, r, in, c, a, http.StatusBadRequest, "Choose Only these networks or "+netReachChoice+", not both. Nothing was changed.", "")
+		return
+	}
+	mode := gateway.AllowAnyone
+	switch {
+	case networks:
+		mode = gateway.AllowNetworks
+	case private:
+		mode = client.AllowTunnel
+	}
+	allowChange := mode != a.AllowMode
+	if allowChange && private && !s.reachPrivateOK(w, r, in, c, a) {
+		return
+	}
 	accessChange := access != a.Access
 	if !allowChange && !accessChange {
 		http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"?done="+reachDone(gateway.AllowUnchanged), http.StatusSeeOther)
@@ -153,9 +172,9 @@ func (s *Server) reachWho(w http.ResponseWriter, r *http.Request, in *Install, c
 	applies := gateway.AllowUnchanged
 	account := stateOf(r).account.ID
 	if allowChange {
-		mode, list := gateway.AllowAnyone, []gateway.AllowEntry(nil)
+		list := []gateway.AllowEntry(nil)
 		if networks {
-			mode, list = gateway.AllowNetworks, slices.Clone(a.AllowFrom)
+			list = slices.Clone(a.AllowFrom)
 		}
 		res, err := c.SetAppAllow(ctx, a.ID, mode, list)
 		if err != nil {

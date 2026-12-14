@@ -1,0 +1,92 @@
+{{/* The Private network page (network.go): connectors, people's VPN devices and the office systems apps reach. A
+join code and a VPN setup are drawn only in the answer to the POST that made them, never again. */}}
+{{define "content"}}{{$n := .Net}}<div class="net">
+<p class="lead">Your offices and your people's devices reach the apps you keep private on {{.Install.Name}} through it. A connector joins an office network; a VPN setup joins one person's laptop or phone.</p>
+{{with $n.Join}}<section class="card" aria-labelledby="h-join">
+  <p class="callout callout-warn"><strong>Copy it now; it is not shown again.</strong> The join code works once and expires in {{$n.JoinLife}}.</p>
+  <h2 id="h-join">Set up {{.Name}}</h2>
+  <div class="code">
+    <div class="code-label">Join code <button type="button" class="btn btn-ghost btn-sm" data-copy="{{.Code}}" aria-label="Copy the join code">Copy</button></div>
+    <pre class="code-hero secret">{{.Code}}</pre>
+  </div>
+  <div class="code">
+    <div class="code-label">Run this on a machine in your office that stays on <button type="button" class="btn btn-ghost btn-sm" data-copy="{{.DockerRun}}" aria-label="Copy the docker run line">Copy</button></div>
+    <pre class="secret">{{.DockerRun}}</pre>
+  </div>
+  <p class="hint">On Docker Desktop for Mac or Windows, put -p 443:443 -p 80:80 in place of --network host, and add -e HATCHYARD_LAN_ADDR= with the machine's address in your office. Ports 443 and 80 must be free on that machine.</p>
+</section>
+{{end}}{{with $n.Setup}}<section class="card" aria-labelledby="h-setup">
+  <p class="callout callout-warn"><strong>Save it now; it is not shown again.</strong> It holds this device's key: keep it to yourself. Lost it? Revoke {{.Name}} below and get a new one.</p>
+  <h2 id="h-setup">VPN setup for {{.Name}}</h2>
+  <div class="vpn-setup">
+    <figure class="qr-box">{{.QR}}<figcaption>On a phone: scan this with your VPN app.</figcaption></figure>
+    <div>
+      <p>On a computer: download the file, then open it with your VPN app.</p>
+      <p><a class="btn" href="{{.Download}}" download="{{.File}}">Download {{.File}}</a></p>
+    </div>
+  </div>
+</section>
+{{end}}<section class="card" aria-labelledby="h-connectors">
+  <div class="card-head"><div><h2 id="h-connectors">Connectors</h2><p class="card-sub">A connector runs in one of your offices and lets the office reach your private apps, and your apps reach the office systems you list.</p></div></div>
+  {{with $n.Overlap}}<p class="callout callout-warn" role="status">{{.}}</p>{{end}}
+  {{if $n.Connectors}}<div class="table-wrap"><table>
+    <tr><th>Name</th><th>State</th><th>Version</th><th>Office address</th>{{if $n.Admin}}<th></th>{{end}}</tr>
+    {{range $n.Connectors}}<tr data-key="c-{{.ID}}" data-state="{{.Word}}"><td><strong>{{.Name}}</strong></td>
+      <td>{{template "netstate" .}}</td>
+      <td>{{with .Version}}<span class="mono">{{.}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+      <td>{{with .Office}}<span class="mono">{{.}}</span>{{else}}<span class="muted">Not reported</span>{{end}}</td>
+      {{if $n.Admin}}<td class="actions">{{if .Confirm}}<div class="stopq" role="group" aria-labelledby="rm-{{.ID}}"><p id="rm-{{.ID}}">Remove {{.Name}}? The office stops reaching your private apps at once.</p>
+        <div class="btns"><form method="post" action="{{$n.Base}}/connectors/{{.ID}}/remove"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="btn btn-danger btn-sm">Remove {{.Name}}</button></form><a class="btn btn-secondary btn-sm" href="{{$n.Base}}">Cancel</a></div></div>
+      {{else}}<a class="btn btn-danger-ghost btn-sm" href="{{$n.Base}}?remove={{.ID}}">Remove</a>{{end}}</td>{{end}}</tr>
+    {{end}}
+  </table></div>{{else}}<div class="empty"><p>No connector yet.</p></div>{{end}}
+  {{if $n.Admin}}<form method="post" action="{{$n.Base}}/connectors" class="form" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="conn-name">Name</label>
+      <input id="conn-name" name="name" type="text" maxlength="{{$n.NameMax}}" required placeholder="Head office">
+    </div>
+    <button type="submit" class="secondary">Add connector</button>
+    <p class="help">You get a join code and a docker run line to start it with. The code works once and expires in {{$n.JoinLife}}.</p>
+  </form>{{else}}<p class="hint">Only a team admin can add or remove connectors.</p>{{end}}
+</section>
+<section class="card" aria-labelledby="h-people">
+  <div class="card-head"><div><h2 id="h-people">People's VPN</h2><p class="card-sub">{{if $n.Admin}}Everyone's VPN devices on the team. Each person gets their own setup.{{else}}Your VPN devices. Each one gets its own setup.{{end}}</p></div></div>
+  {{if $n.People}}<div class="table-wrap"><table>
+    <tr><th>Device</th>{{if $n.Admin}}<th>Person</th>{{end}}<th>State</th><th></th></tr>
+    {{range $n.People}}<tr data-key="p-{{.ID}}" data-state="{{.Word}}"><td><strong>{{.Name}}</strong></td>{{if $n.Admin}}<td>{{.Owner}}</td>{{end}}
+      <td>{{template "netstate" .}}</td>
+      <td class="actions">{{if .CanRemove}}{{if .Confirm}}<div class="stopq" role="group" aria-labelledby="rv-{{.ID}}"><p id="rv-{{.ID}}">Revoke {{.Name}}? Its VPN setup stops working at once.</p>
+        <div class="btns"><form method="post" action="{{$n.Base}}/vpn/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="btn btn-danger btn-sm">Revoke {{.Name}}</button></form><a class="btn btn-secondary btn-sm" href="{{$n.Base}}">Cancel</a></div></div>
+      {{else}}<a class="btn btn-danger-ghost btn-sm" href="{{$n.Base}}?revoke={{.ID}}">Revoke</a>{{end}}{{end}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<div class="empty"><p>{{if $n.Admin}}Nobody has a VPN setup yet.{{else}}You have no VPN setup yet.{{end}}</p></div>{{end}}
+  <form method="post" action="{{$n.Base}}/vpn" class="form" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="vpn-name">This device's name</label>
+      <input id="vpn-name" name="name" type="text" maxlength="{{$n.NameMax}}" required value="{{$n.VPNName}}">
+    </div>
+    <button type="submit">Get my VPN setup</button>
+    <p class="help">It is shown once, as a QR code for a phone and a file for a computer. Only your private apps go through it; the rest of your browsing does not.</p>
+  </form>
+</section>
+<section class="card" aria-labelledby="h-office">
+  <div class="card-head"><div><h2 id="h-office">Office systems your apps can reach</h2><p class="card-sub">Listed on each connector, in your office. Your private apps reach these and nothing else there.</p></div></div>
+  {{if $n.Targets}}<div class="table-wrap"><table>
+    <tr><th>Connector</th><th>System</th><th>Name</th></tr>
+    {{range $n.Targets}}<tr><td>{{with .ConnectorName}}{{.}}{{else}}<span class="muted">Removed connector</span>{{end}}</td><td><span class="mono">{{.Target}}</span></td>
+      <td>{{if $n.Admin}}<form method="post" action="{{$n.Base}}/office" class="row-form row-form-name">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="hidden" name="connector" value="{{.Connector}}">
+        <input type="hidden" name="target" value="{{.Target}}">
+        <div class="field"><label for="ot-{{.Connector}}-{{.Target}}">Name</label><input id="ot-{{.Connector}}-{{.Target}}" name="name" type="text" maxlength="{{$n.NameMax}}" required value="{{.Name}}"></div>
+        <button type="submit" class="secondary">Save</button>
+      </form>{{else}}{{with .Name}}{{.}}{{else}}<span class="muted">—</span>{{end}}{{end}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<div class="empty"><p>No office systems are listed yet. They are listed on the connector in your office.</p></div>{{end}}
+</section>
+</div>{{end}}
+
+{{/* netstate is a device's dot and words: Connected (fast path or fallback) or Not connected, and when it was last seen. */}}
+{{define "netstate"}}<span class="st {{if .Connected}}st-run{{else}}st-off{{end}}"><span class="dot" aria-hidden="true"></span>{{.Word}}{{with .How}} <span class="muted">({{.}})</span>{{end}}</span>{{with .Seen}}<span class="sub">{{.}}</span>{{end}}{{end}}

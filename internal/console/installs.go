@@ -181,7 +181,7 @@ func installRoutes(s *Server) []installRoute {
 		{"POST /installs/{id}/stop", s.serverStop},
 		{"GET /installs/{id}/start", s.serverStartPage},
 		{"POST /installs/{id}/start", s.serverStart},
-	}, changeRoutes(s)...)
+	}, append(changeRoutes(s), networkRoutes(s)...)...)
 }
 
 // withInstall signs the request in and loads the install named by {id} for

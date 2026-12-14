@@ -489,6 +489,8 @@ type Server struct {
 	// settingsUnoffered are the servers that take no team settings yet
 	// (teamsettings.go).
 	settingsUnoffered teamSettingsUnoffered
+	// netReads are each server's last private network read (network.go).
+	netReads netReads
 	// policyUnoffered are the servers that take no change policy yet
 	// (changequeue_policy.go).
 	policyUnoffered teamSettingsUnoffered
@@ -764,7 +766,7 @@ func New(cfg Config) (*Server, error) {
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains", "app_env", "confirm",
 		"template_new", "template_run", "templates", "upload_result", "overview", "backups",
 		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing",
-		"domains", "domains_buy", "domain", "suggest", "admin_testruns", "admin_testrun", "access", "changes", "change"} {
+		"domains", "domains_buy", "domain", "suggest", "admin_testruns", "admin_testrun", "access", "changes", "change", "network"} {
 		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -1752,6 +1754,10 @@ type page struct {
 	ChangeQ *changeQueueView
 	// TeamChanges is the Team page's Changes section, for team admins.
 	TeamChanges *teamChangesView
+	// Net is the Private network page; TeamNet the Team page's Private
+	// network card, for team admins (network.go).
+	Net     *networkView
+	TeamNet *teamNetworkView
 	// Client is the sign-in client a sign-up started from, nil for a plain
 	// sign-up; TeamName is the sign-up form's team name (signup.go).
 	Client   *signUpClient

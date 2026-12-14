@@ -32,7 +32,8 @@
       {{end}}<li><a href="{{if $b}}{{$b}}/changes{{else}}/changes{{end}}"{{if eq $s "changes"}} aria-current="page"{{end}}>{{template "icon" "changes"}}Changes</a></li>
       <li><a href="{{if $b}}{{$b}}/calls{{else}}/activity{{end}}"{{if eq $s "activity"}} aria-current="page"{{end}}>{{template "icon" "activity"}}Activity</a></li>
       <li><a href="{{if $b}}{{$b}}/backups{{else}}/backups{{end}}"{{if eq $s "backups"}} aria-current="page"{{end}}>{{template "icon" "backups"}}Backups</a></li>
-    </ul>
+      {{if .Nav.Network}}<li><a href="{{$b}}/network"{{if eq $s "network"}} aria-current="page"{{end}}>{{template "icon" "lock"}}Private network</a></li>
+    {{end}}</ul>
   </nav>
   <nav class="nav-group" aria-label="Team">
     <p class="nav-label">Team</p>
@@ -59,7 +60,8 @@
     {{template "icon" "search"}}<input id="top-q" name="q" type="search" maxlength="100" autocomplete="off" placeholder="Search your apps and the marketplace"{{with .Search}} value="{{.Query}}"{{end}}>
   </form>
   <div class="topbar-end">
-    <a class="bell" href="{{.Nav.Overview}}#input">{{template "icon" "bell"}}<span class="sr-only">{{if .Nav.Attention}}Needs your input: something is waiting{{else}}Nothing needs your input{{end}}</span>{{if .Nav.Attention}}<span class="bell-dot" aria-hidden="true"></span>{{end}}</a>
+    {{with .Nav.VPN}}<a class="vpn st {{if .Connected}}st-run{{else}}st-off{{end}}" href="{{$.Nav.Base}}/network" data-vpn="{{.URL}}" data-vpn-on="{{.OnWord}}" data-vpn-off="{{.OffWord}}" data-vpn-every="{{.Every}}" data-state="{{if .Connected}}connected{{else}}not-connected{{end}}"><span class="dot" aria-hidden="true"></span><span data-vpn-word>{{if .Connected}}{{.OnWord}}{{else}}{{.OffWord}}{{end}}</span></a>
+    {{end}}    <a class="bell" href="{{.Nav.Overview}}#input">{{template "icon" "bell"}}<span class="sr-only">{{if .Nav.Attention}}Needs your input: something is waiting{{else}}Nothing needs your input{{end}}</span>{{if .Nav.Attention}}<span class="bell-dot" aria-hidden="true"></span>{{end}}</a>
     <details class="profile">
       <summary>{{template "avatar" .Nav.Avatar}}<span class="sr-only">Your account</span></summary>
       <div class="menu">
@@ -244,6 +246,7 @@ its own head and has a freshness line (the app page), that line instead. */}}
 <symbol id="i-backups" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="8" ry="2.5"/><path d="M4 5.5v6c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5v-6"/><path d="M4 11.5v6c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5v-6"/></symbol>
 <symbol id="i-changes" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v12"/><path d="M18 15.5V10a3 3 0 0 0-3-3h-4"/><path d="m13 4-3 3 3 3"/></symbol>
 <symbol id="i-activity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></symbol>
 <symbol id="i-key" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9"/><path d="m17 6 3 3"/><path d="m15 8 2 2"/></symbol>
 <symbol id="i-plug" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0V8Z"/><path d="M12 17v4"/></symbol>
 <symbol id="i-card" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/><path d="M7 15h4"/></symbol>
