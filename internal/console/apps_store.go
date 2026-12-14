@@ -36,8 +36,6 @@ type appCred struct {
 // errAppTaken is a stack app the team already recorded.
 var errAppTaken = errors.New("the app is already recorded")
 
-// StackApp loads the team's record of an app on a stack. Another team's
-// app is ErrNotFound.
 // heldForgetMigration: held_forgets is the change a forget of an app's
 // record waits for (the workspace held it for approval): the console
 // keeps the record until that change is live. kind is who settles it: a
@@ -125,6 +123,8 @@ func (s *Store) settleHeldForget(ctx context.Context, h heldForgetRow) (done boo
 	return done, err
 }
 
+// StackApp loads the team's record of an app on a stack. Another team's
+// app is ErrNotFound.
 func (s *Store) StackApp(teamID int64, stackID, appID string) (stackApp, error) {
 	var a stackApp
 	var created string
