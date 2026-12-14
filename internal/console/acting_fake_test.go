@@ -38,6 +38,10 @@ type fakeActingCall struct {
 	Acting       *gateway.ChangeActing
 	// Refused is a call the fake answered 428 acting_required (requires).
 	Refused bool
+	// Old is a call made while the fake was a gateway from before acting
+	// (oldLocked): judged by the release at the time of the call, not by
+	// a release the fake moved to later.
+	Old bool
 }
 
 // serveActing records the call's acting, then serves it with next; a held
@@ -76,9 +80,10 @@ func (g *fakeGateway) serveActing(next http.Handler, w http.ResponseWriter, r *h
 	// The fake's handlers that record acting read it here (actingOfCall).
 	r = r.WithContext(context.WithValue(r.Context(), fakeActingKey{}, who))
 	g.mu.Lock()
-	hold, requires := g.act.hold, g.act.requires && !g.oldLocked()
+	old := g.oldLocked()
+	hold, requires := g.act.hold, g.act.requires && !old
 	refuse := requires && who == nil && isActingRoute(r.Method, r.URL.Path)
-	g.act.seen = append(g.act.seen, fakeActingCall{r.Method, r.URL.Path, who, refuse})
+	g.act.seen = append(g.act.seen, fakeActingCall{r.Method, r.URL.Path, who, refuse, old})
 	g.mu.Unlock()
 	if refuse {
 		w.Header().Set("Content-Type", "application/json")
@@ -157,25 +162,18 @@ func isActingRoute(method, path string) bool { return client.ActingRoute(method,
 var envRoute = regexp.MustCompile(`^/api/apps/[^/]+/env(/use)?$`)
 
 // guardActing fails t, at its end, for every call to an acting route that
-// went without acting, unless the fake is an older gateway (old). Every
+// went without acting, unless the fake was an older gateway at that call (Old). Every
 // fake gateway has it (newFakeGateway): no call the console makes, for a
 // person or for itself, may reach those routes without saying for whom.
 func (g *fakeGateway) guardActing(t *testing.T) {
-	t.Cleanup(func() {
-		g.mu.Lock()
-		old := g.oldLocked()
-		g.mu.Unlock()
-		if !old {
-			g.checkActing(t)
-		}
-	})
+	t.Cleanup(func() { g.checkActing(t) })
 }
 
 // checkActing reports each call to an acting route that went without
 // acting.
 func (g *fakeGateway) checkActing(t interface{ Errorf(string, ...any) }) {
 	for _, c := range g.actingSeen() {
-		if c.Acting == nil && !c.Refused && isActingRoute(c.Method, c.Path) {
+		if c.Acting == nil && !c.Refused && !c.Old && isActingRoute(c.Method, c.Path) {
 			t.Errorf("%s %s went without acting, on a gateway that takes it", c.Method, c.Path)
 		}
 	}
