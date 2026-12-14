@@ -54,6 +54,9 @@ type reachBox struct {
 	// PrivateValue are the choice's words and form value (network.go).
 	Private, NetChoice, NetReady        bool
 	NetNone, PrivateLabel, PrivateValue string
+	// NetLocked: the app is private and its server's release has no
+	// network (or is not known): the choice stays, and can't be changed.
+	NetLocked bool
 }
 
 // reachRow is one network: its address or range and its name.
@@ -71,6 +74,9 @@ func (s *Server) reachBoxOf(r *http.Request, in *Install, a gateway.App, ours bo
 	b.NetChoice, b.NetReady = s.reachNetOf(r.Context(), in, a)
 	if b.NetChoice && !b.NetReady {
 		b.NetNone = netNoDevicesText
+	}
+	if b.NetLocked = netLocked(s, in, a); b.NetLocked {
+		b.NetNone = netLockedText
 	}
 	for _, e := range a.AllowFrom {
 		b.Rows = append(b.Rows, reachRow{CIDR: e.CIDR, Label: e.Label})
@@ -97,6 +103,11 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 	}
 	if a.AllowMode == "" || a.AllowFixed {
 		s.renderApp(w, r, in, c, a, http.StatusConflict, oldGatewayText, "")
+		return
+	}
+	switch action := r.PostForm.Get("action"); {
+	case netLocked(s, in, a) && (action == "mode" || action == "add" || action == "remove"):
+		s.renderApp(w, r, in, c, a, http.StatusConflict, netLockedText+" Nothing was changed.", "")
 		return
 	}
 	mode, list := a.AllowMode, slices.Clone(a.AllowFrom)
@@ -151,6 +162,13 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"?done="+reachDone(res.Applies), http.StatusSeeOther)
 }
 
+// netLocked says app a is reached only through the private network while
+// in's server release has none, or is not known: nothing may change how
+// it is reached until the server is updated.
+func netLocked(s *Server, in *Install, a gateway.App) bool {
+	return a.AllowMode == client.AllowTunnel && !s.networkReady(in)
+}
+
 // reachNetOf says whether the card offers Only through your network
 // (choice: the private network is on, or the app already is private) and
 // whether it may be chosen (ready: the network is on and has a connector
@@ -158,6 +176,9 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 // costs no gateway call.
 func (s *Server) reachNetOf(ctx context.Context, in *Install, a gateway.App) (choice, ready bool) {
 	private := a.AllowMode == client.AllowTunnel
+	if private && !s.networkReady(in) {
+		return true, false // stays shown and chosen: never public by accident
+	}
 	if !s.networkReady(in) || !private && !s.store.networkOn(in.ID) {
 		return false, false
 	}

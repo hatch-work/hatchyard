@@ -104,6 +104,10 @@ const (
 	netOnceStale     = "The form is out of date. Reload the page and try again. Nothing was changed."
 	netOnceFull      = "Try again in a minute."
 	netMaybeMade     = "We could not tell whether it was made. Check the list below before trying again."
+	// netLockedText is an app already reached only through the network on
+	// a server whose release does not have it (or is not known): it stays
+	// private.
+	netLockedText    = "It stays reachable only through your network. Its network settings can't be changed until this server is updated."
 	netOffConfirmPre = "Turning it off leaves these apps reachable by nobody until it is on again: "
 	netOffConfirmAny = "Apps set to Only through your network become reachable by nobody until it is on again. Their list could not be read just now."
 	// reachPrivateValue is the Who can reach it form's value for the

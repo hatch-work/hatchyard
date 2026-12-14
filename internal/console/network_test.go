@@ -693,7 +693,14 @@ func TestNetworkReachChoiceWithDoor(t *testing.T) {
 	if r := reachPost(f.admin, path, url.Values{"action": {"who"}, "access": {"anyone"}, reachPrivateValue: {"on"}}); r.code != http.StatusSeeOther {
 		t.Fatalf("again: %d", r.code)
 	}
+	// A form that did not draw the box (no private_shown) keeps it private.
 	if r := reachPost(f.admin, path, url.Values{"action": {"who"}, "access": {"anyone"}}); r.code != http.StatusSeeOther {
+		t.Fatalf("no box: %d", r.code)
+	}
+	if !strings.Contains(reachCard(t, f.admin.do("GET", path, nil).Body.String()), `name="private_shown" value="1"`) {
+		t.Error("the card does not say it drew the box")
+	}
+	if r := reachPost(f.admin, path, url.Values{"action": {"who"}, "access": {"anyone"}, "private_shown": {"1"}}); r.code != http.StatusSeeOther {
 		t.Fatalf("anyone: %d", r.code)
 	}
 	if got := f.g.allowChanges(); !slices.Equal(got, []string{client.AllowTunnel + " ", gateway.AllowAnyone + " "}) {
@@ -1338,7 +1345,7 @@ func networkAt(t *testing.T, f *appTeam, version string) {
 		f.e.srv.uncheckedGatewayVersion = ""
 		return
 	}
-	if err := f.e.store.recordCheckin(installOf(t, f).ID, version, f.e.clock.Now()); err != nil {
+	if err := f.e.store.recordCheckin(f.adminIn, version, f.e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1441,4 +1448,126 @@ func TestNetworkLeaverCaughtWhenServerUpgrades(t *testing.T) {
 	if !slices.ContainsFunc(f.g.netNow().People, func(d client.Device) bool { return d.Member == subjectOf(f.adminID) }) {
 		t.Error("a member's device was revoked")
 	}
+}
+
+// An app already reached only through the network, on a server whose
+// release has no network or is not known, never becomes public by
+// accident: its card keeps the choice, locked, with why; saving the card
+// for anything else sends no change of how it is reached; and its other
+// reach forms are refused.
+func TestNetworkPrivateAppLockedOnOldServer(t *testing.T) {
+	for _, version := range []string{"v8.9.9", ""} {
+		t.Run("version "+version, func(t *testing.T) {
+			for _, door := range []bool{true, false} {
+				f := newAppTeam(t)
+				appID, path := controlApp(t, f, "uptime-kuma", "crm", "running")
+				f.g.changeApp(appID, func(a *gateway.App) {
+					a.AllowMode, a.AllowFrom = client.AllowTunnel, []gateway.AllowEntry{}
+					if door {
+						a.Access = gateway.AccessAnyone
+					}
+				})
+				if door {
+					readyDoor(t, f.e, teamOf(t, f.e, f.adminID), f.adminIn)
+				}
+				networkAt(t, f, version)
+				card := html.UnescapeString(reachCard(t, f.admin.do("GET", path, nil).Body.String()))
+				if !strings.Contains(card, netReachChoice) || !strings.Contains(card, netLockedText) || !strings.Contains(card, "checked disabled> "+netReachChoice) {
+					t.Errorf("door %v: the card: %s", door, card)
+				}
+				if strings.Contains(card, "private_shown") {
+					t.Errorf("door %v: a locked box says it was drawn", door)
+				}
+				if door {
+					// Saving the card for its access only; and a forged
+					// explicit Anyone: neither changes how it is reached.
+					for _, form := range []url.Values{
+						{"action": {"who"}, "access": {"members"}},
+						{"action": {"who"}, "access": {"anyone"}, "private_shown": {"1"}},
+						{"action": {"who"}, "access": {"anyone"}, "networks": {"on"}, "private_shown": {"1"}},
+					} {
+						reachPost(f.admin, path, form)
+					}
+				}
+				for _, form := range []url.Values{
+					{"action": {"mode"}, "mode": {gateway.AllowAnyone}},
+					{"action": {"add"}, "cidr": {"203.0.113.0/24"}},
+				} {
+					if r := reachPost(f.admin, path, form); r.code != http.StatusConflict {
+						t.Errorf("door %v: %v: %d", door, form, r.code)
+					}
+				}
+				if got := f.g.allowChanges(); len(got) != 0 {
+					t.Errorf("door %v: sent %v", door, got)
+				}
+			}
+		})
+	}
+}
+
+// The member drop sweep counts a server whose release is known to be
+// older as done for VPN devices, and tries one whose release is not known
+// again.
+func TestMemberDropOldDoneUnknownRetried(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		done    bool
+	}{{"v8.9.9", true}, {"", false}, {"not-a-release", false}} {
+		t.Run("version "+tc.version, func(t *testing.T) {
+			f := netTeam(t)
+			if tc.version == "not-a-release" {
+				if err := f.e.store.recordCheckin(f.adminIn, tc.version, f.e.clock.Now()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				networkAt(t, f, tc.version)
+			}
+			_, vpnOK := f.e.srv.dropFromTeamApps(t.Context(), memberDrop{TeamID: teamOf(t, f.e, f.adminID), AccountID: f.devID})
+			if vpnOK != tc.done {
+				t.Errorf("done %v, want %v", vpnOK, tc.done)
+			}
+			if len(f.g.netCalls()) != 0 {
+				t.Errorf("calls %v", f.g.netCalls())
+			}
+		})
+	}
+}
+
+// The release that gates the network is read from this team's own rows
+// of the server: another team's check-in never decides it.
+func TestNetworkVersionFromOwnTeam(t *testing.T) {
+	f := netTeam(t)
+	f.e.srv.uncheckedGatewayVersion = ""
+	f.e.addAccount("other@example.test", "the other lead's long password", false)
+	other := f.e.browser("192.0.2.90")
+	other.mustSignIn("other@example.test", "the other lead's long password")
+	otherIn := other.mustAddInstall("Their box", f.g.URL(), gwKeyA)
+	if err := f.e.store.recordCheckin(otherIn, minNetworkGatewayVersion, f.e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if f.e.srv.networkReady(ownIn(t, f)) {
+		t.Error("another team's check-in made this team's server ready")
+	}
+	networkAt(t, f, "v8.9.9")
+	f.e.clock.Advance(time.Minute)
+	if err := f.e.store.recordCheckin(otherIn, minNetworkGatewayVersion, f.e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if f.e.srv.networkReady(ownIn(t, f)) {
+		t.Error("another team's later check-in decided this team's release")
+	}
+	networkAt(t, f, minNetworkGatewayVersion)
+	if !f.e.srv.networkReady(ownIn(t, f)) {
+		t.Error("its own check-in at the minimum is not ready")
+	}
+}
+
+// ownIn is the admin's own row of the server.
+func ownIn(t *testing.T, f *appTeam) *Install {
+	t.Helper()
+	in, err := f.e.store.Install(teamOf(t, f.e, f.adminID), f.adminIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &in
 }

@@ -143,9 +143,21 @@ func (s *Server) reachWho(w http.ResponseWriter, r *http.Request, in *Install, c
 	}
 	networks := r.PostForm.Get("networks") == "on"
 	// Only through your network is read only where the card offers it.
+	// An app already private stays so unless the form shows it drew the
+	// box (private_shown) and the box was cleared: a disabled box, a form
+	// from before it, or a server whose release has no network never
+	// makes it public.
 	private := false
 	if choice, _ := s.reachNetOf(r.Context(), in, a); choice {
 		private = r.PostForm.Get(reachPrivateValue) == "on"
+	}
+	if a.AllowMode == client.AllowTunnel {
+		switch {
+		case netLocked(s, in, a):
+			private, networks = true, false
+		case r.PostForm.Get("private_shown") != "1":
+			private = !networks
+		}
 	}
 	if networks && private {
 		s.renderApp(w, r, in, c, a, http.StatusBadRequest, "Choose Only these networks or "+netReachChoice+", not both. Nothing was changed.", "")

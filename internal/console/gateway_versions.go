@@ -1,6 +1,9 @@
 package console
 
-import "errors"
+import (
+	"database/sql"
+	"errors"
+)
 
 // The first gateway release each console feature needs. Each is a
 // placeholder until that release ships: the gateway owner sets the real
@@ -16,14 +19,28 @@ const (
 // network, or whose release is not known: no call is made.
 var errNetworkTooOld = errors.New("console: the server's release has no private network")
 
+// teamCheckinVersion is the release the latest check-in of in's server
+// said, among the rows of in's own team only (install id and address): another
+// team's row never decides this team's. "" when none checked in.
+func (s *Store) teamCheckinVersion(in *Install) (string, error) {
+	var version string
+	err := s.db.QueryRow(`SELECT checkin_version FROM installs
+		WHERE team_id = ? AND install_id = ? AND url = ? AND last_checkin_at IS NOT NULL
+		ORDER BY last_checkin_at DESC, id LIMIT 1`, in.TeamID, in.InstallID, in.URL).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return version, err
+}
+
 // gatewayVersionOf is the release in's server last said it runs (the
-// latest check-in of any row of it), or uncheckedGatewayVersion for a
-// server that never checked in; "" when not known.
+// latest check-in of a row of it in in's team), or uncheckedGatewayVersion
+// for a server that never checked in; "" when not known.
 func (s *Server) gatewayVersionOf(in *Install) string {
 	if in.InstallID == "" || in.URL == "" {
 		return "" // not a whole row: not known
 	}
-	_, version, _, err := s.store.gatewayCheckin(*in)
+	version, err := s.store.teamCheckinVersion(in)
 	if err != nil {
 		return ""
 	}
@@ -33,14 +50,37 @@ func (s *Server) gatewayVersionOf(in *Install) string {
 	return version
 }
 
-// networkReady is the one check for the private network: in's server runs
+// Answers of networkStatus.
+const (
+	networkUnknown  = iota // the release is not known
+	networkOld             // known, and older than minNetworkGatewayVersion
+	networkReadyNow        // minNetworkGatewayVersion or later
+)
+
+// networkStatus is whether in's server release has the private network:
+// the one check, which networkReady and the member drop sweep read.
+func (s *Server) networkStatus(in *Install) int {
+	v := s.gatewayVersionOf(in)
+	switch {
+	case v == "":
+		return networkUnknown
+	case versionAtLeast(v, minNetworkGatewayVersion):
+		return networkReadyNow
+	}
+	if _, _, ok := parseRelease(v); !ok {
+		return networkUnknown // not a release: not known
+	}
+	return networkOld
+}
+
+// networkReady is the private network's gate: in's server runs
 // minNetworkGatewayVersion or later. Below it, or when its release is not
 // known, nothing of the network shows and nothing calls it: no Team
-// switch, tab, header line, badge or reach choice, its routes answer 404,
-// and no read, reconcile or revoke goes to it.
+// switch, tab, header line, badge or reach choice (an app already private
+// stays so, locked), its routes answer 404, and no read, reconcile or
+// revoke goes to it.
 func (s *Server) networkReady(in *Install) bool {
-	v := s.gatewayVersionOf(in)
-	return v != "" && versionAtLeast(v, minNetworkGatewayVersion)
+	return s.networkStatus(in) == networkReadyNow
 }
 
 // networkShown is networkReady and the console's copy of in's network
