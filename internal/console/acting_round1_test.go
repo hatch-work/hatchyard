@@ -179,6 +179,17 @@ func TestActingTemplateForgetWithoutThePerson(t *testing.T) {
 	}
 }
 
+// The single-app forget step does the same: without the run's person it
+// sends no delete (which would be refused, 428) and says why.
+func TestActingTemplateForgetOneWithoutThePerson(t *testing.T) {
+	e := newEnv(t, "")
+	ops := &forgetOps{}
+	res := e.srv.stepForget(context.Background(), &templateInstall{AppID: "a1"}, ops, nil, templateStep{})
+	if res.state != "failed" || res.detail != sentence(errNoRunMember.Error()) || ops.deletes != 0 {
+		t.Fatalf("%+v, %d deletes", res, ops.deletes)
+	}
+}
+
 // A save that went live at once while a change to the settings waits
 // says so after Saved, in the gateway's words, linked to that change;
 // once the change no longer waits, the line goes.
