@@ -88,6 +88,9 @@ const (
 	tunnelReadTimeout = 5 * time.Second
 	// joinCodeKeep is how long a used or expired join code's row is kept.
 	joinCodeKeep = 24 * time.Hour
+	// unjoinedConnectorKeep is how long a connector that never joined
+	// stays listed after its join code ends; then it is removed.
+	unjoinedConnectorKeep = 7 * 24 * time.Hour
 )
 
 // Transports of a connected device, as the console shows them.

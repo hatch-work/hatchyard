@@ -136,6 +136,7 @@ func (g *Gateway) NetworkTick(ctx context.Context) bool {
 	if _, perr := g.store.PruneJoinCodes(g.now().Add(-joinCodeKeep)); perr != nil {
 		g.networkLog().WarnContext(ctx, "network: old join codes could not be removed", "err", perr.Error())
 	}
+	g.pruneUnjoinedConnectors(ctx)
 	// While the network is off, or there is no sign-in to read members
 	// from, nothing is read: people's devices wait for the next read once
 	// it is on.
@@ -178,6 +179,22 @@ func (g *Gateway) NetworkTick(ctx context.Context) bool {
 	}
 	g.net.mu.Unlock()
 	return true
+}
+
+// pruneUnjoinedConnectors removes the connectors whose join code ended
+// unjoinedConnectorKeep ago without being used, so a connector added and
+// never started does not stay listed for ever. It runs whether the
+// network is on or off.
+func (g *Gateway) pruneUnjoinedConnectors(ctx context.Context) {
+	now := g.now()
+	gone, err := g.store.PruneUnjoinedConnectors(now.Add(-JoinCodeTTL-unjoinedConnectorKeep), now)
+	if err != nil {
+		g.networkLog().WarnContext(ctx, "network: connectors that never joined could not be removed", "err", err.Error())
+		return
+	}
+	for _, p := range gone {
+		g.audit(ctx, "", "network.connector.prune", `{"connector":"`+p.ID+`"}`, StatusOK, "")
+	}
 }
 
 // RunNetwork checks the members at start and every networkPruneEvery

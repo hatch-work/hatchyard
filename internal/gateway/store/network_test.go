@@ -223,3 +223,45 @@ func TestAllowTunnelRoundTrip(t *testing.T) {
 		t.Fatalf("%s", got)
 	}
 }
+
+func TestPruneUnjoinedConnectors(t *testing.T) {
+	s := open(t)
+	now := time.Unix(1_800_000_000, 0)
+	old := now.Add(-10 * 24 * time.Hour)
+	if err := s.AddConnector("never", "Never started", old, "h1", old.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddConnector("fresh", "Just added", now.Add(-time.Hour), "h2", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddConnector("joined", "Front office", old, "h3", old.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.JoinConnector(JoinInput{CodeHash: "h3", PublicKey: "KEY3"}, old.Add(time.Minute), seq()); err != nil {
+		t.Fatal(err)
+	}
+	_, rev, _ := s.NetworkSettings()
+
+	gone, err := s.PruneUnjoinedConnectors(now.Add(-7*24*time.Hour), now)
+	if err != nil || len(gone) != 1 || gone[0].ID != "never" || gone[0].RevokedAt.IsZero() {
+		t.Fatalf("%+v %v", gone, err)
+	}
+	peers, _ := s.TunnelPeers()
+	if len(peers) != 2 || peers[0].ID != "joined" || peers[1].ID != "fresh" {
+		t.Fatalf("left %+v", peers)
+	}
+	if ok, _ := s.JoinCodeKnown("h1"); ok {
+		t.Fatal("the removed connector's code is still kept")
+	}
+	if _, rev2, _ := s.NetworkSettings(); rev2 <= rev {
+		t.Fatalf("rev %d -> %d", rev, rev2)
+	}
+	// Nothing left to remove: no write, rev stays.
+	_, rev, _ = s.NetworkSettings()
+	if gone, err := s.PruneUnjoinedConnectors(now.Add(-7*24*time.Hour), now); err != nil || len(gone) != 0 {
+		t.Fatalf("%+v %v", gone, err)
+	}
+	if _, rev2, _ := s.NetworkSettings(); rev2 != rev {
+		t.Fatalf("an empty prune moved rev %d -> %d", rev, rev2)
+	}
+}

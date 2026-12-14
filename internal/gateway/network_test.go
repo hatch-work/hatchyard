@@ -807,3 +807,28 @@ func TestJoinRefusalSamplerIsBounded(t *testing.T) {
 		t.Fatalf("%d sources kept after they all aged out", n)
 	}
 }
+
+// A connector added and never started is removed a week after its code
+// ends, whether the network is on or not; one that joined stays.
+func TestNetworkTickRemovesConnectorsThatNeverJoined(t *testing.T) {
+	h := newNetHarness(t)
+	never := h.addConnector(t, "Never started")
+	used := h.addConnector(t, "Front office")
+	if code, raw := h.join(t, map[string]any{"code": used.JoinCode, "public_key": newPub(t)}); code != 200 {
+		t.Fatalf("join: %d %s", code, raw)
+	}
+	h.advance(JoinCodeTTL + unjoinedConnectorKeep - time.Minute)
+	h.g.NetworkTick(context.Background())
+	if v := h.network(t); len(v.Connectors) != 2 {
+		t.Fatalf("removed too early: %+v", v.Connectors)
+	}
+	h.advance(2 * time.Minute)
+	h.g.NetworkTick(context.Background())
+	v := h.network(t)
+	if len(v.Connectors) != 1 || v.Connectors[0].ID != used.ID {
+		t.Fatalf("left %+v", v.Connectors)
+	}
+	if a := h.auditText(t); !strings.Contains(a, "network.connector.prune") || !strings.Contains(a, never.ID) {
+		t.Fatalf("no audit of the removal: %s", a)
+	}
+}

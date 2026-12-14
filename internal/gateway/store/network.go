@@ -429,6 +429,47 @@ func (s *Store) CountMemberPeers(member string) (int, error) {
 	return n, err
 }
 
+// PruneUnjoinedConnectors revokes the connectors that never joined and
+// were made before before, with their join codes, and returns them. A
+// connector that joined is never touched here.
+func (s *Store) PruneUnjoinedConnectors(before, at time.Time) ([]TunnelPeer, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT `+peerCols+` FROM tunnel_peers WHERE kind = ? AND public_key IS NULL AND revoked_at = 0 AND created_at < ? ORDER BY created_at, rowid`, PeerConnector, before.Unix())
+	if err != nil {
+		return nil, err
+	}
+	var out []TunnelPeer
+	var ids []string
+	for rows.Next() {
+		p, err := scanPeer(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		p.RevokedAt = at.UTC().Truncate(time.Second)
+		out = append(out, p)
+		ids = append(ids, p.ID)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if err := revokeIn(tx, ids, at); err != nil {
+		return nil, err
+	}
+	if err := bumpNetwork(tx); err != nil {
+		return nil, err
+	}
+	return out, tx.Commit()
+}
+
 // PruneJoinCodes deletes the join codes that ended before before, and
 // returns how many.
 func (s *Store) PruneJoinCodes(before time.Time) (int64, error) {
