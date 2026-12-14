@@ -11,6 +11,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -28,6 +29,14 @@ const ActingHeader = "X-Hatchyard-Acting"
 // was held as.
 type Acting struct {
 	Who gateway.ChangeActing
+	// OnRequest sends Who in a JSON body only when the gateway asks for
+	// it: the call goes without acting, and a 428 acting_required answer
+	// is sent again, once, with it. For a gateway whose release is not
+	// known, which may be one from before acting, whose stricter routes
+	// refuse a field they do not know. A route that carries acting in
+	// ActingHeader sends it at once: a header an older gateway does not
+	// know is ignored.
+	OnRequest bool
 	// mu guards held: calls made at once with one context may each
 	// answer with a change.
 	mu   sync.Mutex
@@ -42,11 +51,26 @@ func (a *Acting) Held() Held {
 	return a.held
 }
 
+// OperatorActing is the Acting of the console's own work, such as a sweep
+// or a backup: {"operator":true}, sent at once.
+func OperatorActing() *Acting { return &Acting{Who: gateway.ChangeActing{Operator: true}} }
+
+// actingRequiredWord is the error of the 428 a gateway that requires
+// acting answers a call on an acting route without it.
+const actingRequiredWord = "acting_required"
+
+// ActingRequired reports whether err is a gateway's 428 acting_required.
+func ActingRequired(err error) bool {
+	var e *apiError
+	return errors.As(err, &e) && e.Status == http.StatusPreconditionRequired && e.Message == actingRequiredWord
+}
+
 // ActingFrom is the Acting on ctx, nil when none.
 func ActingFrom(ctx context.Context) *Acting { return actingIn(ctx) }
 
-// WithoutActing is ctx without an Acting: for a call the caller makes on
-// its own behalf, inside a person's request (an undo, a backup).
+// WithoutActing is ctx without an Acting, such as a person's: its calls
+// send none (to a gateway from before acting), or the caller puts another
+// on it with WithActing.
 func WithoutActing(ctx context.Context) context.Context {
 	if actingIn(ctx) == nil {
 		return ctx
@@ -117,26 +141,34 @@ func (h *heldInto) UnmarshalJSON(data []byte) error {
 
 // doActing is do for a route that takes acting: with an Acting on ctx, in
 // gets an "acting" field (or, with a nil in, the ActingHeader), and the
-// answer's change fields go in the Acting (Held).
+// answer's change fields go in the Acting (Held). An Acting sent
+// OnRequest goes in the body only after a 428 acting_required: the one
+// place that answer is handled.
 func (c *Client) doActing(ctx context.Context, h *http.Client, method, path string, in, out any) (int, error) {
 	a := actingIn(ctx)
 	if a == nil {
 		return c.doWith(ctx, h, method, path, in, out)
 	}
+	route, _, _ := strings.Cut(path, "?")
+	dest := &heldInto{out: out, acting: a, path: route}
 	if in == nil {
 		var err error
 		if ctx, err = withActingHeader(ctx, a); err != nil {
 			return 0, err
 		}
-	} else {
-		body, err := withActingField(in, a.Who)
-		if err != nil {
-			return 0, err
-		}
-		in = body
+		return c.doWith(ctx, h, method, path, nil, dest)
 	}
-	route, _, _ := strings.Cut(path, "?")
-	return c.doWith(ctx, h, method, path, in, &heldInto{out: out, acting: a, path: route})
+	if a.OnRequest {
+		status, err := c.doWith(ctx, h, method, path, in, dest)
+		if !ActingRequired(err) {
+			return status, err
+		}
+	}
+	body, err := withActingField(in, a.Who)
+	if err != nil {
+		return 0, err
+	}
+	return c.doWith(ctx, h, method, path, body, dest)
 }
 
 // withActingHeader is ctx with a's JSON for send to put in ActingHeader.

@@ -106,3 +106,78 @@ func TestActingNotHeld(t *testing.T) {
 		t.Fatalf("held %+v", a.Held())
 	}
 }
+
+// An Acting sent only on request (a gateway whose release is not known)
+// goes without acting first; a 428 acting_required answer is retried once
+// with it. A route that carries acting in a header sends it at once: an
+// older gateway ignores a header it does not know.
+func TestActingOnRequest(t *testing.T) {
+	var (
+		mu  sync.Mutex
+		got []seen
+	)
+	require := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		json.Unmarshal(b, &body)
+		mu.Lock()
+		got = append(got, seen{r.Method, r.URL.Path, r.Header.Get(ActingHeader), body})
+		mu.Unlock()
+		_, has := body["acting"]
+		if require && !has && r.Header.Get(ActingHeader) == "" {
+			w.WriteHeader(http.StatusPreconditionRequired)
+			io.WriteString(w, `{"error":"acting_required","message":"say for whom"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"change":3,"state":"waiting_approval","done":false}`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "k")
+	a := &Acting{Who: gateway.ChangeActing{Member: "12", Role: "developer"}, OnRequest: true}
+	ctx := WithActing(context.Background(), a)
+	if _, err := c.PatchAppEnv(ctx, "app1", "web", gateway.EnvPatch{}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if len(got) != 2 || got[0].body["acting"] != nil || got[1].body["acting"] == nil {
+		t.Fatalf("calls %+v", got)
+	}
+	got = nil
+	mu.Unlock()
+	if !a.Held().Waiting() || a.Held().Change != 3 {
+		t.Fatalf("held %+v", a.Held())
+	}
+	// An older gateway answers without asking: one call, no acting.
+	require = false
+	if _, err := c.PatchAppEnv(ctx, "app1", "web", gateway.EnvPatch{}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if len(got) != 1 || got[0].body["acting"] != nil {
+		t.Fatalf("older gateway: %+v", got)
+	}
+	got = nil
+	mu.Unlock()
+	// The header goes at once.
+	require = true
+	if err := c.DeleteApp(ctx, "app1"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if len(got) != 1 || got[0].header == "" {
+		t.Fatalf("delete: %+v", got)
+	}
+	got = nil
+	mu.Unlock()
+	// Without an Acting, a 428 is the caller's error, not retried.
+	_, err := c.PatchAppEnv(context.Background(), "app1", "web", gateway.EnvPatch{})
+	if !ActingRequired(err) || len(got) != 1 {
+		t.Fatalf("no acting: %v, %d calls", err, len(got))
+	}
+	// The console's own work says so.
+	if op := OperatorActing(); op.Who != (gateway.ChangeActing{Operator: true}) || op.OnRequest {
+		t.Fatalf("operator %+v", op.Who)
+	}
+}
