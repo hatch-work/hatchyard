@@ -84,7 +84,8 @@ components:
     size: small
     expose: { port: 8080 }   # <install name>.<domain>; no expose = a background worker. With
                              # own_dockerfile, port may be left out: it is the input port_input
-                             # names when given, else the Dockerfile's first TCP EXPOSE (>= 1024)
+                             # names when given, else the Dockerfile's first TCP EXPOSE (>= 1024),
+                             # else 8080; the component's -env sets PORT to it, and wiring may not
     health: { path: /healthz }   # or { tcp: true }: the port takes a connection
     run: { user: 10001, readOnlyRoot: false, tmp: [] }
 

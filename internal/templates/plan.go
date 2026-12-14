@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -787,6 +788,9 @@ func (t *Template) componentEnv(built []Component, hosts map[string]string) ([]C
 				}
 			}
 		}
+		if t.SetsPort(c) && c.Expose.Port > 0 { // 0: a preview, planned without code
+			e.Env[PortEnv] = strconv.Itoa(c.Expose.Port)
+		}
 		if len(e.Env)+len(e.Creds) > 0 {
 			out = append(out, e)
 		}
@@ -997,6 +1001,11 @@ func (t *Template) WiredEnvNames(component string) []string {
 			for v := range cr.Env {
 				set[v] = true
 			}
+		}
+	}
+	for _, c := range t.Components {
+		if c.Name == component && t.SetsPort(c) {
+			set[PortEnv] = true
 		}
 	}
 	out := make([]string, 0, len(set))

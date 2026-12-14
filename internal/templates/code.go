@@ -23,6 +23,17 @@ const (
 	MaxPort = 65535
 )
 
+// DefaultPort is the port of a component whose port comes from the team's
+// code (Expose.FromCode) when its Dockerfile EXPOSEs no TCP port and no
+// input gives one. PortEnv is the variable that tells the app the port it
+// is served on: the template's own <component>-env sets it for every
+// exposed component of a template that builds the team's own Dockerfile,
+// so a server that listens on $PORT just works.
+const (
+	DefaultPort = 8080
+	PortEnv     = "PORT"
+)
+
 // CodeRefusal is code that cannot be installed or uploaded, in a plain
 // sentence that says what to do.
 type CodeRefusal struct{ Msg string }
@@ -114,12 +125,12 @@ func finalStage(data []byte) []dockerLine {
 }
 
 // ExposedPort is the first TCP port the Dockerfile's last stage EXPOSEs,
-// or a plain refusal: none, only UDP, a variable, or a port below
-// MinPort. input, when not empty, is the input that can give the port
-// instead, named in the refusal.
+// DefaultPort when it EXPOSEs none (or only UDP ports), or a plain
+// refusal of an EXPOSE that cannot be read before the build (a variable,
+// not a number) or of a port below MinPort. input, when not empty, is the
+// input that can give the port instead, named in the refusal.
 func ExposedPort(dockerfile []byte, input string) (int, error) {
 	hint := portInputHint(input)
-	udp := false
 	for _, in := range finalStage(dockerfile) {
 		if in.cmd != "EXPOSE" {
 			continue
@@ -127,7 +138,6 @@ func ExposedPort(dockerfile []byte, input string) (int, error) {
 		for _, a := range in.args {
 			port, proto, _ := strings.Cut(a, "/")
 			if strings.EqualFold(proto, "udp") {
-				udp = true
 				continue
 			}
 			if strings.Contains(a, "$") {
@@ -147,10 +157,7 @@ func ExposedPort(dockerfile []byte, input string) (int, error) {
 			return p, nil
 		}
 	}
-	if udp {
-		return 0, refuseCode("Your Dockerfile EXPOSEs only UDP ports, and your app is served over HTTPS, which needs a TCP port. EXPOSE the port your server listens on, such as EXPOSE 8080%s.", hint)
-	}
-	return 0, refuseCode("Your Dockerfile has no EXPOSE line, so the port your server listens on is not known. Add one, such as EXPOSE 8080%s.", hint)
+	return DefaultPort, nil
 }
 
 // RootUser is the user the Dockerfile's last stage ends with when it is
@@ -188,7 +195,7 @@ func dockerfileOf(c Component) string {
 // CodePorts are the ports of the components whose port comes from the
 // team's code (Expose.FromCode), by component: the template input that
 // gives it when inputs hold it, else the first TCP port the component's
-// Dockerfile EXPOSEs. r is the code, nil when it cannot be read before
+// Dockerfile EXPOSEs, else DefaultPort. r is the code, nil when it cannot be read before
 // the install runs (a repository copied by the install): then the input
 // is needed. Its errors are CodeRefusals.
 func (t *Template) CodePorts(r RepoFiles, inputs map[string]string) (map[string]int, error) {
@@ -231,6 +238,14 @@ func (t *Template) CodePorts(r RepoFiles, inputs map[string]string) (map[string]
 		out[c.Name] = p
 	}
 	return out, nil
+}
+
+// SetsPort reports whether the template's own env (<component>-env) sets
+// PortEnv for c to the port it is served on: every exposed component of a
+// template that builds the team's own Dockerfile. The team's Environment
+// cannot set it then (WiredEnvNames).
+func (t *Template) SetsPort(c Component) bool {
+	return t.OwnDockerfile() && c.Built() && c.Expose != nil
 }
 
 // OwnDockerfile reports whether the template builds the Dockerfile of the

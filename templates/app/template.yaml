@@ -6,7 +6,7 @@ title: App from your Dockerfile
 summary: Your own app, built from the Dockerfile in your code, with a build and security scan on every change and blue/green releases to a public address with HTTPS.
 headline: Your own app, built from your Dockerfile
 category: web-app
-use_when: An app that runs on a server, with a Dockerfile that starts it and listens on the port it EXPOSEs. Never run a database inside it; use the template with one.
+use_when: A server app whose Dockerfile starts it, listening on the port in PORT (8080 unless it EXPOSEs another). Never a database inside; use the template with one.
 tags: [web-app, dockerfile, server, build-step, blue-green]
 listing:
   icon: icon.svg
@@ -25,14 +25,14 @@ source:
   own_dockerfile: true    # built with its own Dockerfile; no starter, no build files added
 
 inputs:
-  port: { default: "", pattern: "[0-9]{4,5}", describe: "The port your server listens on. Leave it empty to use the first port your Dockerfile EXPOSEs." }
+  port: { default: "", pattern: "[0-9]{4,5}", describe: "The port your server listens on. Leave it empty to use the first port your Dockerfile EXPOSEs, or 8080 without one. Hatchyard sets PORT to it." }
 
 components:
   - name: web
     build: { from: source, dockerfile: Dockerfile, context: . }
     note: your app, live on HTTPS
     size: small
-    expose: { port_input: port }  # the port: the input, else the Dockerfile's EXPOSE
+    expose: { port_input: port }  # the port: the input, else the Dockerfile's EXPOSE, else 8080
     health: { tcp: true }
     run: { user: 10001 }    # never root, whatever the Dockerfile's USER
 

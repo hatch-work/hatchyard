@@ -30,9 +30,9 @@ func TestExposedPort(t *testing.T) {
 		{"a range: its first", "FROM x\nEXPOSE 8000-8010\n", 8000, ""},
 		{"continued line and comments", "# build\nFROM x\nEXPOSE \\\n  # the web port\n  7000\n", 7000, ""},
 		{"last stage only", "FROM x AS build\nEXPOSE 9999\nFROM y\nEXPOSE 8080\n", 8080, ""},
-		{"only an earlier stage", "FROM x AS build\nEXPOSE 9999\nFROM y\nCMD [\"srv\"]\n", 0, "has no EXPOSE line"},
-		{"none", "FROM x\nCMD [\"srv\"]\n", 0, "has no EXPOSE line, so the port your server listens on is not known. Add one, such as EXPOSE 8080 or give the input port."},
-		{"only udp", "FROM x\nEXPOSE 5353/udp\n", 0, "only UDP ports"},
+		{"only an earlier stage: the default", "FROM x AS build\nEXPOSE 9999\nFROM y\nCMD [\"srv\"]\n", templates.DefaultPort, ""},
+		{"none: the default", "FROM x\nCMD [\"srv\"]\n", templates.DefaultPort, ""},
+		{"only udp: the default", "FROM x\nEXPOSE 5353/udp\n", templates.DefaultPort, ""},
 		{"a variable", "FROM x\nARG PORT=8080\nEXPOSE $PORT\n", 0, "Your Dockerfile's EXPOSE $PORT uses a variable, so the port is not known before the build. Write the port as a number, such as EXPOSE 8080 or give the input port."},
 		{"a braced variable", "FROM x\nENV PORT=8080\nEXPOSE ${PORT}/tcp\n", 0, "uses a variable"},
 		{"below 1024", "FROM x\nEXPOSE 80\n", 0, "Your Dockerfile EXPOSEs port 80, but apps here never run as root, and only root can listen below 1024."},
@@ -56,7 +56,7 @@ func TestExposedPort(t *testing.T) {
 		})
 	}
 	// Without an input to name, the refusal does not name one.
-	if _, err := templates.ExposedPort([]byte("FROM x\n"), ""); err == nil || strings.Contains(err.Error(), "input") {
+	if _, err := templates.ExposedPort([]byte("FROM x\nEXPOSE $PORT\n"), ""); err == nil || strings.Contains(err.Error(), "input") {
 		t.Fatalf("refusal: %v", err)
 	}
 }
@@ -84,6 +84,7 @@ func TestCodePorts(t *testing.T) {
 		want   string
 	}{
 		{"from EXPOSE", code, nil, 3000, ""},
+		{"no EXPOSE: the default", templates.FileMap{"Dockerfile": []byte("FROM x\nCMD [\"node\", \"server.js\"]\n")}, nil, templates.DefaultPort, ""},
 		{"the input wins", code, map[string]string{"port": "8080"}, 8080, ""},
 		{"an empty input is left out", code, map[string]string{"port": " "}, 3000, ""},
 		{"ARG refused", argCode, nil, 0, "uses a variable"},
@@ -255,8 +256,33 @@ func TestPlanApp(t *testing.T) {
 		t.Errorf("done: %s", p.Done)
 	}
 	env := planStep(p, templates.StepComponents).Components.Env
-	if len(env) != 1 || env[0].Env["PUBLIC_URL"] != "https://acme.example.com" {
+	// PORT tells the app the port it is served on, in the template's own env.
+	if len(env) != 1 || env[0].Env["PUBLIC_URL"] != "https://acme.example.com" || env[0].Env[templates.PortEnv] != "3000" {
 		t.Errorf("env %+v", env)
+	}
+	// A preview, planned without code, sets no port.
+	pv, err := shippedTemplate(t, "app").Plan(templates.PlanInput{Name: "acme", Domain: "example.com", Catalog: catalog(t), Preview: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := planStep(pv, templates.StepComponents).Components.Env; len(e) != 1 || e[0].Env[templates.PortEnv] != "" {
+		t.Errorf("preview env %+v", e)
+	}
+}
+
+// A template that builds the team's own Dockerfile cannot wire PORT: the
+// install sets it to the port the app is served on.
+func TestParsePortWiringRefused(t *testing.T) {
+	src, err := templatesfs.FS.ReadFile("app/template.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	y := strings.Replace(string(src), "wiring:\n", "wiring:\n  web.env.PORT: \"3000\"\n", 1)
+	if y == string(src) {
+		t.Fatal("no wiring block")
+	}
+	if _, err := templates.Parse("app/template.yaml", []byte(y), recipes.BuiltinTypes); err == nil || !strings.Contains(err.Error(), "Hatchyard sets PORT to the port web is served on") {
+		t.Fatalf("parse: %v", err)
 	}
 }
 
@@ -271,7 +297,11 @@ func TestPlanAppPostgres(t *testing.T) {
 	if len(cs.Env) != 1 || cs.Env[0].Secret != "web-env" || cs.Env[0].Env["DATABASE_URL"] != "${dep.db.url}" {
 		t.Fatalf("env %+v", cs.Env)
 	}
-	if got := tm.WiredEnvNames("web"); !slices.Equal(got, []string{"DATABASE_URL", "PUBLIC_URL"}) {
+	if cs.Env[0].Env[templates.PortEnv] != "8080" {
+		t.Fatalf("PORT %q", cs.Env[0].Env[templates.PortEnv])
+	}
+	// PORT is the template's: the team's Environment cannot set it.
+	if got := tm.WiredEnvNames("web"); !slices.Equal(got, []string{"DATABASE_URL", "PORT", "PUBLIC_URL"}) {
 		t.Fatalf("wired names %v", got)
 	}
 }

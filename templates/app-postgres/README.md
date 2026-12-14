@@ -4,8 +4,9 @@ Your own app, built from the `Dockerfile` in your code and run as one
 service at `https://<install name>.<your domain>`, with its own PostgreSQL
 database next to it.
 
-Your Dockerfile must start your server and listen on the port it EXPOSEs.
-Don't put a database inside it: a database in the app's container loses
+Your Dockerfile must start your server. Your server must listen on the
+port in the PORT environment variable (8080 unless you EXPOSE another or
+set port). Don't put a database inside it: a database in the app's container loses
 its data on every release, has no backups, and cannot be seen. This
 template's database is kept and backed up.
 
@@ -17,8 +18,8 @@ The same as the `app` template:
   is. Code that runs on a server and has no Dockerfile is refused: "This is
   an app that runs on a server. Add a Dockerfile that starts it, or ask
   Hatch to write one."
-- One server, listening on the first TCP port the Dockerfile EXPOSEs (from
-  1024 up), or on the port given in the `port` input, which wins.
+- One server, listening on the port in `PORT`: the `port` input, else the
+  first TCP port the Dockerfile EXPOSEs (from 1024 up), else 8080.
 - Nothing that needs root: the app runs as user 10001, with no extra
   privileges.
 
@@ -32,8 +33,9 @@ template or in the console. The database is part of your workspace's
 backups.
 
 Add your own settings on the app's Environment page in the console, or ask
-your AI; a restart loads them. Hatchyard sets `PUBLIC_URL` to the app's
-address.
+your AI; a restart loads them. Hatchyard sets `PORT` to the port the app
+is served on, `PUBLIC_URL` to its address and `DATABASE_URL`; your own
+variables cannot change them.
 
 ## Where the code comes from
 

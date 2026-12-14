@@ -25,7 +25,7 @@ source:
   own_dockerfile: true    # built with its own Dockerfile; no starter, no build files added
 
 inputs:
-  port: { default: "", pattern: "[0-9]{4,5}", describe: "The port your server listens on. Leave it empty to use the first port your Dockerfile EXPOSEs." }
+  port: { default: "", pattern: "[0-9]{4,5}", describe: "The port your server listens on. Leave it empty to use the first port your Dockerfile EXPOSEs, or 8080 without one. Hatchyard sets PORT to it." }
 
 components:
   - name: db
@@ -38,7 +38,7 @@ components:
     build: { from: source, dockerfile: Dockerfile, context: . }
     note: your app, live on HTTPS
     size: small
-    expose: { port_input: port }  # the port: the input, else the Dockerfile's EXPOSE
+    expose: { port_input: port }  # the port: the input, else the Dockerfile's EXPOSE, else 8080
     health: { tcp: true }
     run: { user: 10001 }    # never root, whatever the Dockerfile's USER
 

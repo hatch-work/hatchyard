@@ -156,6 +156,32 @@ func TestTemplatesInstallApp(t *testing.T) {
 			t.Errorf("the rollout lacks %q", want)
 		}
 	}
+	// PORT is the port the app is served on, in the template's own env.
+	if cs := planStep(run.Plan, templates.StepComponents, 0).Components; len(cs.Env) != 1 || cs.Env[0].Env[templates.PortEnv] != "3000" {
+		t.Fatalf("env: %+v", cs.Env)
+	}
+}
+
+// A Dockerfile without EXPOSE is served on DefaultPort, and PORT says so,
+// so a server that listens on $PORT just works.
+func TestTemplatesInstallAppNoExpose(t *testing.T) {
+	h, _ := templateHarness(t)
+	run := installApp(t, h, "app", map[string]any{"files": withDockerfile(nodeAPI(), "FROM x\nCMD [\"node\", \"server.js\"]\n")}, runDone)
+	if ns := planStep(run.Plan, templates.StepNamespace, 0); !slices.Equal(ns.Namespace.IngressPorts, []int{templates.DefaultPort}) {
+		t.Fatalf("ports %v", ns.Namespace.IngressPorts)
+	}
+	if cs := planStep(run.Plan, templates.StepComponents, 0).Components; cs.Env[0].Env[templates.PortEnv] != "8080" {
+		t.Fatalf("env: %+v", cs.Env)
+	}
+	// The team's Environment cannot set PORT apart from the port served.
+	if err := h.g.RegisterBundle(context.Background(), EnvBundle(h.g)); err != nil {
+		t.Fatal(err)
+	}
+	ai := appsSession(t, h, "env:write")
+	text, isErr := callText(t, ai, EnvSetTool, map[string]any{"app": "acme", "base_version": 0, "set": map[string]any{"PORT": map[string]any{"value": "3000"}}})
+	if !isErr || !strings.Contains(text, "PORT is set by Hatchyard for this app, so it can't be set here.") {
+		t.Fatalf("env.set PORT: %s", text)
+	}
 }
 
 // The port input wins over EXPOSE; a repository copied by the install
@@ -185,7 +211,6 @@ func TestTemplatesInstallAppRefusals(t *testing.T) {
 		{"no code", map[string]any{}, "The app template builds your own code: send its files, or give source_repo, the https address of its public Git repository."},
 		{"a repository without the port", map[string]any{"inputs": map[string]any{"source_repo": ownSite}},
 			"The app template copies your repository after the install starts, so it cannot read your Dockerfile's EXPOSE first: give the input port, the port your server listens on."},
-		{"no EXPOSE", map[string]any{"files": docker("FROM x\n")}, "Your Dockerfile has no EXPOSE line"},
 		{"a variable", map[string]any{"files": docker("FROM x\nARG PORT=3000\nEXPOSE $PORT\n")}, "uses a variable"},
 		{"below 1024", map[string]any{"files": docker("FROM x\nEXPOSE 80\n")}, "only root can listen below 1024"},
 		{"a bad port input", map[string]any{"files": docker("FROM x\nEXPOSE 3000\n"), "inputs": map[string]any{"port": "80"}}, "the input port is not in the form"},

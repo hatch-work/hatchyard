@@ -69,7 +69,7 @@ func sitesUploadTool(g *Gateway) Tool {
 			"The push builds, scans and deploys it as any push does. The answer's build is the build of the upload's commit (state waiting when it has not started within seconds); " +
 			"follow it with apps.get, whose build shows its state and, when it failed, the end of its log (the site keeps the version before). " +
 			"The website template serves files: an npm project with a build script is built first, and an upload that looks like a server app rather than a website is refused, with what to do instead. " +
-			"An install of the app or app-postgres template builds the upload's own Dockerfile: an upload without one is refused, and it should EXPOSE the same port as before. " +
+			"An install of the app or app-postgres template builds the upload's own Dockerfile: an upload without one is refused, and its server keeps listening on the port in PORT, which an upload does not change. " +
 			"It is refused while the site is still being set up. To change a few files, use sites.publish. " +
 			"app is the install's name (from apps.list or hatchyard.where) or its id. " + uploadFilesHelp +
 			" It needs gitea:write and builds:build as well.",

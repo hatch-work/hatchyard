@@ -39,7 +39,7 @@ Automatic: Hatchyard does the first-run setup.
 Asked at install:
 
 - **Name**: lower-case letters, digits and dashes, starting with a letter. It names the install and its repository, and becomes part of its address.
-- **Port**: The port your server listens on. Leave it empty to use the first port your Dockerfile EXPOSEs.
+- **Port**: The port your server listens on. Leave it empty to use the first port your Dockerfile EXPOSEs, or 8080 without one. Hatchyard sets PORT to it.
 
 ## What it can access
 

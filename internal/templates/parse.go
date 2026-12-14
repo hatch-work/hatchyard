@@ -901,6 +901,8 @@ func (p *parser) checkWiring(t *Template) {
 			p.at(RuleWiring, fmt.Sprintf("%s: %s is a recipe; its environment is the recipe's. Set its settings with %s.config.<setting>", key, c.Name, c.Name), loc...)
 		case parts[1] == "env" && !envNameRe.MatchString(parts[2]):
 			p.at(RuleWiring, fmt.Sprintf("%s is not an environment variable name", parts[2]), loc...)
+		case parts[1] == "env" && parts[2] == PortEnv && t.SetsPort(c):
+			p.at(RuleWiring, fmt.Sprintf("%s: Hatchyard sets %s to the port %s is served on; leave it out of wiring", key, PortEnv, c.Name), loc...)
 		case parts[1] == "config" && c.Built():
 			p.at(RuleWiring, fmt.Sprintf("%s: %s is built; set its environment with %s.env.<VARIABLE>", key, c.Name, c.Name), loc...)
 		}

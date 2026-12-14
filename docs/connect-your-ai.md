@@ -480,9 +480,10 @@ team's code, as it is, and run it as one service at
 and blue/green releases. Hatchyard never looks at the code's language and
 adds no build files; there is no starter.
 
-Your Dockerfile must start your server and listen on the port it EXPOSEs.
-Don't put a database inside it; pick the database option, which is kept and
-backed up: `app-postgres` adds PostgreSQL from Hatchyard's own building
+Your Dockerfile must start your server. Your server must listen on the port
+in the PORT environment variable (8080 unless you EXPOSE another or set
+port). Don't put a database inside it; pick the database option, which is
+kept and backed up: `app-postgres` adds PostgreSQL from Hatchyard's own building
 block, never reachable from the internet, and gives the app its address as
 `DATABASE_URL`. A database inside the app's container loses its data on
 every release, has no backups, and cannot be seen. One Dockerfile is one
@@ -495,13 +496,16 @@ connected through settings the console shows.
   it is refused: "The app template builds your own code: send its files, or
   give source_repo, the https address of its public Git repository." Code
   without a Dockerfile is refused too.
-- **The port.** The first TCP port the Dockerfile EXPOSEs (`EXPOSE 8080`;
-  UDP ports are skipped; in a multi-stage Dockerfile, the last stage's), or
-  the input `port`, which wins: `"inputs": {"port": "8080"}`. It must be
-  from 1024 to 65535, since the app never runs as root. A port written with
-  a variable (`EXPOSE $PORT`, set by `ARG` or `ENV`) is not known before the
-  build, so it is refused unless `port` is given. A repository given as
-  `source_repo` is copied after the install starts, so with it `port` is
+- **The port.** The input `port`, which wins: `"inputs": {"port": "3000"}`;
+  else the first TCP port the Dockerfile EXPOSEs (`EXPOSE 3000`; UDP ports
+  are skipped; in a multi-stage Dockerfile, the last stage's); else 8080.
+  Hatchyard sets the environment variable `PORT` to that port, so a server
+  that listens on `process.env.PORT` (or its language's equivalent) just
+  works, with or without EXPOSE. It must be from 1024 to 65535, since the
+  app never runs as root. A port written with a variable (`EXPOSE $PORT`,
+  set by `ARG` or `ENV`) is not known before the build, so it is refused
+  unless `port` is given. A repository given as `source_repo` is copied
+  after the install starts, so its EXPOSE cannot be read: with it `port` is
   needed. Hatchyard checks that the port takes a connection before a new
   release gets visitors.
 - **Never root.** The app runs as user 10001 with no extra privileges,
@@ -510,10 +514,13 @@ connected through settings the console shows.
   `/tmp`, or in folders its Dockerfile gives to that user.
 - **Settings.** The app reads its settings from its environment. The
   team's own variables go on the app's Environment page in the console or
-  through `env.set`; a restart loads them. Hatchyard sets `PUBLIC_URL`, and
-  `app-postgres` `DATABASE_URL`, which no variable of the team's may take.
+  through `env.set`; a restart loads them. Hatchyard sets `PORT` and
+  `PUBLIC_URL`, and `app-postgres` `DATABASE_URL`, which no variable of the
+  team's may take: setting one is refused with "PORT is set by Hatchyard
+  for this app, so it can't be set here."
 - **A new version.** `sites.upload` replaces the files: the upload must
-  hold the Dockerfile, which should EXPOSE the same port as before. A push
+  hold the Dockerfile, and the server keeps listening on `PORT`, which an
+  upload does not change. A push
   to the repository builds it the same way.
 
 `templates.find` lists both with `kind` `"template"`, `installable` `true`,

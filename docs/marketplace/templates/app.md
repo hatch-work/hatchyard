@@ -5,7 +5,7 @@
 
 Your own app, built from the Dockerfile in your code, with a build and security scan on every change and blue/green releases to a public address with HTTPS.
 
-**Use this when** an app that runs on a server, with a Dockerfile that starts it and listens on the port it EXPOSEs. Never run a database inside it; use the template with one.
+**Use this when** a server app whose Dockerfile starts it, listening on the port in PORT (8080 unless it EXPOSEs another). Never a database inside; use the template with one.
 
 - Kind: Template
 - Publisher: [Hatch Work](https://github.com/hatch-work)
@@ -37,7 +37,7 @@ Automatic: Hatchyard does the first-run setup.
 Asked at install:
 
 - **Name**: lower-case letters, digits and dashes, starting with a letter. It names the install and its repository, and becomes part of its address.
-- **Port**: The port your server listens on. Leave it empty to use the first port your Dockerfile EXPOSEs.
+- **Port**: The port your server listens on. Leave it empty to use the first port your Dockerfile EXPOSEs, or 8080 without one. Hatchyard sets PORT to it.
 
 ## What it can access
 
