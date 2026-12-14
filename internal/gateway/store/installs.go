@@ -115,14 +115,14 @@ func (s *Store) InsertInstallRequest(r model.InstallRequest) error {
 	}
 	// A template removal waits for the gateway to remove the install's
 	// ArgoCD applications before an agent is handed it (ArgoClearing).
-	clear := 0
+	clear, progress := 0, r.Progress
 	if kind == "template" && r.Action == "remove" {
-		clear = 1
+		clear, progress = 1, model.InstallArgoClearing
 	}
-	_, err := s.db.Exec(`INSERT INTO install_requests (id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, created_at, updated_at, kind, app_id, recipe, target, payload_json, trace_id, recipe_sha256, request_id, change_id, argo_clear)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.Exec(`INSERT INTO install_requests (id, nonce, action, bundle, set_json, purge, requested_by, key_name, state, created_at, updated_at, kind, app_id, recipe, target, payload_json, trace_id, recipe_sha256, request_id, change_id, argo_clear, progress)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Nonce, r.Action, r.Bundle, string(sj), purge, r.RequestedBy, r.KeyName, r.State, fmtTime(r.CreatedAt), fmtTime(r.CreatedAt),
-		kind, r.App, r.Recipe, target, payload, r.TraceID, r.RecipeSHA256, r.RequestID, r.ChangeID, clear)
+		kind, r.App, r.Recipe, target, payload, r.TraceID, r.RecipeSHA256, r.RequestID, r.ChangeID, clear, progress)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: install_requests.target") {
 		return ErrOpenRequest
 	}
@@ -368,7 +368,7 @@ func (s *Store) ArgoClearing() ([]model.InstallRequest, error) {
 // ArgoCleared hands pending request id on to the agents: its install's
 // ArgoCD applications are gone. ok is false when it is not waiting so.
 func (s *Store) ArgoCleared(id string, at time.Time) (ok bool, err error) {
-	res, err := s.db.Exec(`UPDATE install_requests SET argo_clear = 0, updated_at = ? WHERE id = ? AND state = 'pending' AND argo_clear = 1`, fmtTime(at), id)
+	res, err := s.db.Exec(`UPDATE install_requests SET argo_clear = 0, progress = '', updated_at = ? WHERE id = ? AND state = 'pending' AND argo_clear = 1`, fmtTime(at), id)
 	if err != nil {
 		return false, err
 	}

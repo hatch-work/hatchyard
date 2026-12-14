@@ -546,6 +546,9 @@ func (s *Server) waitRequest(ctx context.Context, ops templateOps, sp templateSt
 			}
 			return stepResult{state: "running", detail: d, ref: sp.Ref}
 		}
+		if q.Progress != "" { // a removal stopping what ArgoCD runs first
+			return stepResult{state: "running", detail: shorten(q.Progress), ref: sp.Ref}
+		}
 		return stepResult{state: "running", detail: "Waiting for the workspace's installer to pick it up.", ref: sp.Ref}
 	}
 	return stepResult{state: "running", detail: "Waiting for the workspace's queue.", ref: sp.Ref}
@@ -554,8 +557,10 @@ func (s *Server) waitRequest(ctx context.Context, ops templateOps, sp templateSt
 // stepUndeploy checks the install's ArgoCD applications before the
 // removal is asked for. It deletes nothing: the workspace's removal of
 // the install (the next step, asked as the person, held for approval by
-// the team's rules) deletes the applications with cascade before it takes
-// the namespace away, so nothing stops before the removal is approved.
+// the team's rules) removes the applications once it is accepted, before
+// it takes the namespace away: with purge by cascade, keeping the data
+// only forgotten (what ran is stopped and its volumes kept). Nothing
+// stops before the removal is approved.
 //
 // An application is the install's only when the plan names it and ArgoCD's
 // record of it is what the plan's deploy step made (argoAppIs). One that

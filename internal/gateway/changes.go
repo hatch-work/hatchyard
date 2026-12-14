@@ -91,6 +91,12 @@ type changeState struct {
 	// pusherNoAccess is set while Gitea's admin access for crediting a
 	// push fails, so that is logged once (pusherAccount).
 	pusherNoAccess atomic.Bool
+	// pusherUnreachable is set while Gitea cannot be asked who pushed.
+	pusherUnreachable atomic.Bool
+	// clearedMu guards clearedApps: per removal request, the ArgoCD
+	// applications it forgot (no cascade), said if it fails.
+	clearedMu   sync.Mutex
+	clearedApps map[string][]string
 }
 
 // init readies the queue, releasing through g (changes_release.go).
@@ -130,6 +136,31 @@ func (g *Gateway) RunChanges(ctx context.Context) {
 		case <-g.chg.kick:
 		}
 	}
+}
+
+// noteCleared records that removal request forgot ArgoCD application name.
+func (c *changeState) noteCleared(request, name string) {
+	c.clearedMu.Lock()
+	defer c.clearedMu.Unlock()
+	if c.clearedApps == nil {
+		c.clearedApps = map[string][]string{}
+	}
+	if !slices.Contains(c.clearedApps[request], name) {
+		c.clearedApps[request] = append(c.clearedApps[request], name)
+	}
+}
+
+// cleared are the ArgoCD applications removal request forgot.
+func (c *changeState) cleared(request string) []string {
+	c.clearedMu.Lock()
+	defer c.clearedMu.Unlock()
+	return slices.Clone(c.clearedApps[request])
+}
+
+func (c *changeState) forgetCleared(request string) {
+	c.clearedMu.Lock()
+	defer c.clearedMu.Unlock()
+	delete(c.clearedApps, request)
 }
 
 func (g *Gateway) changeLog() *slog.Logger { return slog.Default().With("kind", "changes") }

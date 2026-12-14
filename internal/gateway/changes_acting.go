@@ -569,23 +569,28 @@ func (g *Gateway) dropHeldValue(ctx context.Context, rp *model.ChangeReplay) {
 	_ = g.secrets.Delete(ctx, heldValuesBundle, in.Held)
 }
 
-// sweepHeldValues deletes the kept values whose change ended without
-// going live: rejected, cancelled, superseded or failed. A live change's
-// release deletes its own after the call is made.
+// sweepHeldValues deletes the kept values no open change needs: its
+// change ended without going live (rejected, cancelled, superseded,
+// failed), or went live and its release's own delete did not get through.
+// A value no change holds (the gateway stopped between keeping it and
+// opening its change) goes once it is older than any change can stay
+// open.
 func (g *Gateway) sweepHeldValues(ctx context.Context) {
 	if g.secrets == nil {
 		return
 	}
-	refs, err := g.store.SecretNames(heldValuesBundle)
+	refs, err := g.store.SecretAges(heldValuesBundle)
 	if err != nil {
 		return
 	}
-	for _, ref := range refs {
-		st, found, err := g.store.HeldValueChangeState(ref)
-		if err != nil || !found || st.Open() || st == model.ChangeLive {
+	for ref, at := range refs {
+		st, found, err := g.store.HeldValueChangeState(blockSecretPutRoute, ref)
+		switch {
+		case err != nil:
 			continue
+		case found && !st.Open(), !found && g.now().Sub(at) > model.HeldValueOrphanAge:
+			_ = g.secrets.Delete(ctx, heldValuesBundle, ref)
 		}
-		_ = g.secrets.Delete(ctx, heldValuesBundle, ref)
 	}
 }
 

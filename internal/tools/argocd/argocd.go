@@ -292,7 +292,8 @@ func (c *client) deleteApp(ctx context.Context, name string, cascade bool) (json
 		return nil, err
 	}
 	if status == 404 {
-		return nil, fmt.Errorf("there is no application %q; argocd.app_list shows the ones that exist", name)
+		// A 404, so callers can tell "already gone" from a failure.
+		return nil, &gateway.UpstreamError{Status: 404, Body: fmt.Sprintf("there is no application %q; argocd.app_list shows the ones that exist", name)}
 	}
 	note := "The application is removed from ArgoCD; what it deployed keeps running in the cluster."
 	if cascade {

@@ -224,6 +224,9 @@ const (
 	// ChangeLiveTimeout: going_live longer than this has failed, and what
 	// ran before still runs.
 	ChangeLiveTimeout = 15 * time.Minute
+	// HeldValueOrphanAge: a held value no change holds is deleted after
+	// this, longer than any change can stay open.
+	HeldValueOrphanAge = ChangeAwaitMaxAge + ChangeScheduledMaxAge + ChangeLiveTimeout
 	// ChangeSearchDays is how far ahead the next window is looked for.
 	ChangeSearchDays = 400
 
@@ -452,6 +455,12 @@ const (
 	// install's ArgoCD applications to go before it fails, nothing of it
 	// carried out.
 	InstallArgoClearLimit = 30 * time.Minute
+	// InstallArgoClearBudget is how long one tick spends removing
+	// ArgoCD applications, so it never holds up the queue's other work.
+	InstallArgoClearBudget = 10 * time.Second
+	// InstallArgoClearing is a removal's progress while it waits for its
+	// ArgoCD applications to go.
+	InstallArgoClearing = "Stopping what ArgoCD runs for this install."
 	// ChangeRequesterUnknown is who pushed a commit no member of the team
 	// is known by.
 	ChangeRequesterUnknown = "someone the team's members list doesn't name"

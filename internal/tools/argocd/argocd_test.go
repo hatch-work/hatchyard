@@ -349,7 +349,7 @@ func TestAppDeleteValidatesAndExplains(t *testing.T) {
 	if len(f.deletes) != 0 {
 		t.Fatalf("deleted on bad arguments: %+v", f.deletes)
 	}
-	if _, err := invoke(t, srv, "app_delete", `{"name":"gone"}`); err == nil || !strings.Contains(err.Error(), "no application") {
+	if _, err := invoke(t, srv, "app_delete", `{"name":"gone"}`); !errors.As(err, new(*gateway.UpstreamError)) || !strings.Contains(err.Error(), "no application") || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("missing app: %v", err)
 	}
 	f.fail = 403

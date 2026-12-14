@@ -214,7 +214,7 @@ func (g *Gateway) installApproval(in ConsoleDeployRequest, appID string, actor m
 
 // starterKeyRe is a console template install's own key (its install id's
 // start, then its person): the key that pushes the install's starter code.
-var starterKeyRe = regexp.MustCompile(`^tmpl-([0-9a-z]{12})-m[0-9]+-`)
+var starterKeyRe = regexp.MustCompile(`^tmpl-([0-9a-z]{12})-m([0-9]+)-`)
 
 // noteStarter records the commit a console template install's own key
 // pushed (gitea.repo_change_files): its starter code, the one commit whose
@@ -222,6 +222,12 @@ var starterKeyRe = regexp.MustCompile(`^tmpl-([0-9a-z]{12})-m[0-9]+-`)
 func (g *Gateway) noteStarter(ctx context.Context, key Key, name string, args, out json.RawMessage) {
 	m := starterKeyRe.FindStringSubmatch(key.Name)
 	if name != "gitea.repo_change_files" || m == nil {
+		return
+	}
+	// Only a real console install key: expiring, owned by the person its
+	// name says, in request mode. Any other key with such a name pushes
+	// nothing an install's approval covers.
+	if key.ExpiresAt.IsZero() || !key.ExpiresAt.After(g.now()) || key.Owner != m[2] || key.ChangeMode != model.ChangeModeRequest {
 		return
 	}
 	var a struct {

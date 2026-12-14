@@ -392,15 +392,35 @@ func (s *Store) HasRelease(app, argoApp string) (bool, error) {
 	return n > 0, err
 }
 
-// HeldValueChangeState is the state of the change holding held value ref
-// (its release replays {"held": ref}); found is false when none does.
-func (s *Store) HeldValueChangeState(ref string) (state model.ChangeState, found bool, err error) {
+// HeldValueChangeState is the state of the change holding held value ref:
+// a call on route whose release replays {"held": ref}. found is false
+// when none does.
+func (s *Store) HeldValueChangeState(route, ref string) (state model.ChangeState, found bool, err error) {
 	var st string
-	err = s.db.QueryRow(`SELECT state FROM changes WHERE release_json LIKE ? ORDER BY id DESC LIMIT 1`, `%"held":"`+ref+`"%`).Scan(&st)
+	err = s.db.QueryRow(`SELECT state FROM changes WHERE release_json LIKE ? AND release_json LIKE ? ORDER BY id DESC LIMIT 1`,
+		`%"route":"`+route+`"%`, `%"held":"`+ref+`"%`).Scan(&st)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
 	return model.ChangeState(st), err == nil, err
+}
+
+// SecretAges are bundle's secrets by name, with when each was written.
+func (s *Store) SecretAges(bundle string) (map[string]time.Time, error) {
+	rows, err := s.db.Query(`SELECT name, updated_at FROM secrets WHERE bundle = ?`, bundle)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var n, at string
+		if err := rows.Scan(&n, &at); err != nil {
+			return nil, err
+		}
+		out[n], _ = time.Parse(timeLayout, at)
+	}
+	return out, rows.Err()
 }
 
 // PutStarterCommit records commit of repo as console template install

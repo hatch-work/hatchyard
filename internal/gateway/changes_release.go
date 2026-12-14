@@ -419,7 +419,11 @@ func (g *Gateway) clearRemovals(ctx context.Context) {
 		g.changeLog().WarnContext(ctx, "changes: the removals waiting for ArgoCD could not be read", "err", err.Error())
 		return
 	}
+	start := time.Now()
 	for _, r := range list {
+		if time.Since(start) > model.InstallArgoClearBudget {
+			return // the rest next tick
+		}
 		g.clearRemoval(ctx, r)
 	}
 }
@@ -433,14 +437,15 @@ func (g *Gateway) clearRemoval(ctx context.Context, r InstallRequest) {
 	if r.Kind != "template" || r.Action != "remove" || r.State != "pending" {
 		return
 	}
-	left, err := g.removeInstallArgoApps(ctx, r.App, r.Purge)
+	left, err := g.removeInstallArgoApps(ctx, r.ID, r.App, r.Purge)
 	if err == nil && left > 0 {
 		// A delete without cascade, or one ArgoCD finished at once, is
 		// gone on a second look.
-		left, err = g.removeInstallArgoApps(ctx, r.App, r.Purge)
+		left, err = g.removeInstallArgoApps(ctx, r.ID, r.App, r.Purge)
 	}
 	if err == nil && left == 0 {
 		if ok, _ := g.store.ArgoCleared(r.ID, g.now()); ok {
+			g.chg.forgetCleared(r.ID)
 			g.wakeWaiters()
 		}
 		return
@@ -448,11 +453,26 @@ func (g *Gateway) clearRemoval(ctx context.Context, r InstallRequest) {
 	if g.now().Sub(r.UpdatedAt) < model.InstallArgoClearLimit {
 		return // the next tick looks again
 	}
-	why := "ArgoCD was still removing the install's applications after 30 minutes, so nothing else of the removal was done; ask for it again."
-	if err != nil {
-		why = "ArgoCD could not remove the install's applications within 30 minutes (" + strings.TrimSuffix(sentenceOf(err), ".") + "), so nothing else of the removal was done; ask for it again once ArgoCD answers."
+	if ok, _ := g.store.FailClearing(r.ID, clearFailWords(r.Purge, err, g.chg.cleared(r.ID)), g.now()); ok {
+		g.chg.forgetCleared(r.ID)
 	}
-	_, _ = g.store.FailClearing(r.ID, why, g.now())
+}
+
+// clearFailWords says why a removal stopped waiting for its ArgoCD
+// applications, and what of it ArgoCD may still do or has done.
+func clearFailWords(purge bool, err error, forgot []string) string {
+	what := "ArgoCD was still removing the install's applications after 30 minutes"
+	if err != nil {
+		what = "ArgoCD could not remove the install's applications within 30 minutes (" + strings.TrimSuffix(sentenceOf(err), ".") + ")"
+	}
+	what += ", so the removal stopped: the install's namespace, project and record were kept."
+	if purge {
+		return what + " ArgoCD may still finish deleting what the install ran. Ask for the removal again once ArgoCD answers."
+	}
+	if len(forgot) == 0 {
+		return what + " No application was forgotten in ArgoCD yet. Ask for the removal again once ArgoCD answers."
+	}
+	return what + " Already forgotten in ArgoCD (what they ran keeps running, with its data): " + strings.Join(forgot, ", ") + ". Ask for the removal again once ArgoCD answers."
 }
 
 // removeInstallArgoApps removes template install app's ArgoCD
@@ -462,13 +482,22 @@ func (g *Gateway) clearRemoval(ctx context.Context, r InstallRequest) {
 // only forgotten, and the box stops what they ran and keeps the volumes.
 // One ArgoCD is already deleting is not asked again. A server without
 // ArgoCD has none.
-func (g *Gateway) removeInstallArgoApps(ctx context.Context, appID string, purge bool) (int, error) {
+//
+// request names the removal, so the applications it forgot are said if it
+// fails (changeState.cleared).
+func (g *Gateway) removeInstallArgoApps(ctx context.Context, request, appID string, purge bool) (int, error) {
 	if _, ok := g.Tool("argocd.app_list"); !ok {
 		return 0, nil
 	}
 	a, err := g.GetApp(ctx, appID)
-	if err != nil || a.Namespace == "" {
+	if isNotFound(err) {
 		return 0, nil // gone already: nothing of it runs
+	}
+	if err != nil {
+		return 0, fmt.Errorf("the install's record could not be read: %w", err) // tried again next tick
+	}
+	if a.Namespace == "" {
+		return 0, nil
 	}
 	out, err := g.runTool(ctx, model.ChangeGatewayClient, "argocd.app_list", map[string]any{})
 	if err != nil {
@@ -503,8 +532,12 @@ func (g *Gateway) removeInstallArgoApps(ctx context.Context, appID string, purge
 		if cm, _ := cur["metadata"].(map[string]any); cm["deletionTimestamp"] != nil {
 			continue // ArgoCD is deleting it
 		}
-		if _, err := g.runTool(ctx, model.ChangeGatewayClient, "argocd.app_delete", map[string]any{"name": name, "cascade": purge}); err != nil && !isNotThere(err) {
+		_, err = g.runTool(ctx, model.ChangeGatewayClient, "argocd.app_delete", map[string]any{"name": name, "cascade": purge})
+		if err != nil && !isNotThere(err) {
 			return 0, fmt.Errorf("ArgoCD did not remove the application %s: %s", name, sentenceOf(err))
+		}
+		if !purge {
+			g.chg.noteCleared(request, name)
 		}
 	}
 	return left, nil
@@ -545,9 +578,18 @@ func (g *Gateway) pusherAccount(ctx context.Context, p CodePush) string {
 	g.chg.pusherNoAccess.Store(false)
 	var u giteaUser
 	if err := g.appCallAuth(ctx, http.MethodGet, base+"/api/v1/users/"+url.PathEscape(login), auth, nil, &u); err != nil {
-		g.changeLog().WarnContext(ctx, "changes: the pusher's Gitea account could not be read; the push's change needs approval", "login", login, "err", err.Error())
+		var se *appStatusError
+		if errors.As(err, &se) && se.status == http.StatusNotFound {
+			g.chg.pusherUnreachable.Store(false)
+			return "" // no such account: no one's
+		}
+		// Said once per outage: every push's change needs approval meanwhile.
+		if !g.chg.pusherUnreachable.Swap(true) {
+			g.changeLog().WarnContext(ctx, "changes: Gitea could not be asked who pushed, so pushes are credited to no one and their changes need approval until it answers", "err", err.Error())
+		}
 		return ""
 	}
+	g.chg.pusherUnreachable.Store(false)
 	if !strings.EqualFold(u.Login, login) || u.SourceID != src || u.ProhibitLogin || !memberSubRe.MatchString(u.LoginName) {
 		return ""
 	}

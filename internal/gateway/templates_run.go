@@ -17,11 +17,12 @@ package gateway
 //     box runs; then each ArgoCD application (argocd.app_create, pinned to
 //     the built commit and its images by digest: the release's own call);
 //     then each is followed until it runs, Healthy and Synced.
-//   - remove: the remove waits for its change; then ArgoCD's applications
-//     of the install are deleted with
-//     cascade and waited for (only then may the namespace's limits and
-//     network rules go); then the {kind: template} remove request, with
-//     purge or not; then a purged install's record is forgotten. A remove
+//   - remove: the remove waits for its change; then the {kind: template}
+//     remove request, with purge or not. Once it is accepted the gateway
+//     removes the install's ArgoCD applications (clearRemoval: with purge
+//     by cascade, waited for; keeping the data they are only forgotten)
+//     before an agent is handed it, so its project and namespace go only
+//     after them; then a purged install's record is forgotten. A remove
 //     that keeps the data leaves the record, which holds the kept data.
 //
 // The run is kept in the gateway's store (template_runs), step by step,
@@ -602,6 +603,9 @@ func (g *Gateway) waitRequest(sp *templateStep, failWhat string) runResult {
 		}
 		return runResult{state: runRunning, detail: d, ref: sp.Ref}
 	}
+	if q.Progress != "" { // a removal waiting for ArgoCD (InstallArgoClearing)
+		return runResult{state: runRunning, detail: capText(q.Progress, 300), ref: sp.Ref}
+	}
 	return runResult{state: runRunning, detail: "Waiting for the server's installer to pick it up.", ref: sp.Ref}
 }
 
@@ -875,10 +879,9 @@ func (g *Gateway) stepAppLive(ctx context.Context, run *templateRun, sp *templat
 // the one removal path every removal takes (clearRemoval): with purge
 // what they deployed goes with them; keeping the data they are only
 // forgotten, and the box stops what ran and keeps the volumes.
-func (g *Gateway) stepUndeployArgo(_ context.Context, run *templateRun, sp *templateStep) runResult {
-	if run.Plan == nil {
-		return runResult{state: runFailed, detail: "This install has no plan in the gateway, so which ArgoCD applications are its own is not known; a person removes it in the console."}
-	}
+// It needs no plan: the removal tells the install's applications by its
+// own project and namespace.
+func (g *Gateway) stepUndeployArgo(_ context.Context, _ *templateRun, sp *templateStep) runResult {
 	return runResult{state: runDone, ref: sp.Ref, detail: "Its ArgoCD applications are removed with the install, once the removal is accepted."}
 }
 

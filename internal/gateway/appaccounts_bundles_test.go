@@ -52,6 +52,7 @@ type fakeBlocks struct {
 	teamPOST int              // the answer to making a team, 0: 201
 	jusers   []string         // Jenkins' users
 	revoke   int              // the answer to revokeAll, 0: 200
+	userGET  int              // the answer to reading an account, 0: as found
 }
 
 const (
@@ -108,6 +109,10 @@ func newBlockHarness(t *testing.T) *blockHarness {
 			w.WriteHeader(http.StatusCreated)
 			json.NewEncoder(w).Encode(in)
 		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/v1/users/"):
+			if fb.userGET != 0 {
+				w.WriteHeader(fb.userGET)
+				return
+			}
 			for _, u := range fb.users {
 				if "/api/v1/users/"+u["login"].(string) == r.URL.Path {
 					json.NewEncoder(w).Encode(u)
@@ -692,9 +697,27 @@ func TestPusherByExternalLogin(t *testing.T) {
 	if m := who("cy"); m != "" {
 		t.Fatalf("an account switched off: %q", m)
 	}
-	// Without Gitea's admin token nothing is credited, and that is said
-	// once, not on every push.
+	// Gitea failing to answer, or without its admin token, nothing is
+	// credited, and that is said once, not on every push.
 	logs := captureLogs(t)
+	h.blocks.mu.Lock()
+	h.blocks.users[0]["prohibit_login"] = false
+	h.blocks.userGET = http.StatusBadGateway
+	h.blocks.mu.Unlock()
+	for range 3 {
+		if m := who("cy"); m != "" {
+			t.Fatalf("credited while Gitea failed: %q", m)
+		}
+	}
+	if n := strings.Count(logs.String(), "Gitea could not be asked who pushed"); n != 1 {
+		t.Fatalf("the outage said %d times: %s", n, logs.String())
+	}
+	h.blocks.mu.Lock()
+	h.blocks.userGET = 0
+	h.blocks.mu.Unlock()
+	if m := who("cy"); m != "3" {
+		t.Fatalf("after Gitea answered again: %q", m)
+	}
 	if err := h.g.secrets.Delete(ctx, "gitea", "api-token"); err != nil {
 		t.Fatal(err)
 	}

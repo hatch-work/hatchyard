@@ -314,10 +314,55 @@ func TestTemplateRemovalWaitsForArgoCD(t *testing.T) {
 	if _, _, err := h.g.store.NextInstallRequest(time.Now(), time.Now().Add(time.Minute)); err == nil {
 		t.Fatal("an agent was handed the removal before its ArgoCD applications went")
 	}
+	if r, _ := h.g.store.InstallRequest(q.ID); r.Progress != model.InstallArgoClearing {
+		t.Fatalf("progress while clearing: %q", r.Progress)
+	}
 	r, _ := h.g.store.InstallRequest(q.ID)
 	r.UpdatedAt = r.UpdatedAt.Add(-model.InstallArgoClearLimit - time.Minute)
 	h.g.clearRemoval(ctx, r)
-	if r, _ := h.g.store.InstallRequest(q.ID); r.State != "failed" || !strings.Contains(r.Message, "ArgoCD could not remove") {
+	if r, _ := h.g.store.InstallRequest(q.ID); r.State != "failed" || !strings.Contains(r.Message, "ArgoCD could not remove") || !strings.Contains(r.Message, "may still finish deleting") {
 		t.Fatalf("after the limit: %s %q", r.State, r.Message)
+	}
+}
+
+// A removal that keeps the data and stops waiting names what ArgoCD
+// already forgot; one with purge says ArgoCD may still finish.
+func TestClearFailWords(t *testing.T) {
+	if w := clearFailWords(false, nil, []string{"acme-web", "acme-api"}); !strings.Contains(w, "acme-web, acme-api") || !strings.Contains(w, "keeps running") {
+		t.Fatal(w)
+	}
+	if w := clearFailWords(false, nil, nil); !strings.Contains(w, "No application was forgotten") {
+		t.Fatal(w)
+	}
+	if w := clearFailWords(true, nil, nil); !strings.Contains(w, "may still finish deleting") {
+		t.Fatal(w)
+	}
+}
+
+// A held value no change holds goes once it is older than any change can
+// stay open; one an open change holds stays however old.
+func TestHeldValuesOrphansGoAfterTheirAge(t *testing.T) {
+	h := newAppsHarness(t)
+	putPolicy(t, h.apiHarness, 1, func(p *model.ChangePolicy) {
+		p.AnyTime = true
+		p.Members = append(p.Members, model.ChangeMember{Account: "3", Role: model.RoleDeveloper})
+	})
+	clk := &fakeClock{t: time.Now().UTC()}
+	h.g.opts.Now = clk.Now
+	ctx := t.Context()
+	if code, _, raw := h.do(t, h.operator, "PUT", "/api/secrets/gitea/api-token", map[string]any{"value": "held", "acting": dev3}); code != http.StatusAccepted {
+		t.Fatalf("held write: %d %s", code, raw)
+	}
+	if err := h.g.secrets.Put(ctx, heldValuesBundle, "orphan", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	h.g.sweepHeldValues(ctx)
+	if names, _ := h.g.store.SecretNames(heldValuesBundle); len(names) != 2 {
+		t.Fatalf("young values: %v", names)
+	}
+	clk.Add(model.HeldValueOrphanAge + time.Hour)
+	h.g.sweepHeldValues(ctx)
+	if names, _ := h.g.store.SecretNames(heldValuesBundle); len(names) != 1 || names[0] == "orphan" {
+		t.Fatalf("after the age: %v", names)
 	}
 }

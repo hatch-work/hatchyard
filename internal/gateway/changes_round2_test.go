@@ -237,7 +237,21 @@ func TestInstallApprovalCoversTheFirstDeployOnly(t *testing.T) {
 	// change says which commit. The starter is recorded when the
 	// install's own key pushes it.
 	codeChange("yard/a", c1)
-	h.g.noteStarter(t.Context(), Key{Name: "tmpl-insta0000000-m3-abcdef"}, "gitea.repo_change_files",
+	// Only a real console install key records one: expiring, owned by
+	// the person its name says, in request mode.
+	starterKey := Key{Name: "tmpl-insta0000000-m3-abcdef", ExpiresAt: now.Add(time.Hour), Owner: "3", ChangeMode: model.ChangeModeRequest}
+	for _, k := range []Key{
+		{Name: starterKey.Name, Owner: "3", ChangeMode: model.ChangeModeRequest},
+		{Name: starterKey.Name, ExpiresAt: now.Add(time.Hour), Owner: "4", ChangeMode: model.ChangeModeRequest},
+		{Name: starterKey.Name, ExpiresAt: now.Add(time.Hour), Owner: "3", ChangeMode: model.ChangeModeAdmin},
+		{Name: starterKey.Name, ExpiresAt: now.Add(-time.Hour), Owner: "3", ChangeMode: model.ChangeModeRequest},
+	} {
+		h.g.noteStarter(t.Context(), k, "gitea.repo_change_files", json.RawMessage(`{"owner":"yard","repo":"a"}`), json.RawMessage(`{"commit":{"sha":"`+c1+`"}}`))
+		if of, _ := h.g.store.StarterCommitOf("yard/a", c1); of != "" {
+			t.Fatalf("key %+v recorded a starter", k)
+		}
+	}
+	h.g.noteStarter(t.Context(), starterKey, "gitea.repo_change_files",
 		json.RawMessage(`{"owner":"yard","repo":"a"}`), json.RawMessage(`{"commit":{"sha":"`+c1+`"}}`))
 	first := deploy("insta0000000", "yard/a", c1, request("insta0000000", "app-insta0000000"))
 	if first.ApprovalNeeded || first.Commit != c1 || !strings.Contains(first.Summary, shortCommit(c1)) {
