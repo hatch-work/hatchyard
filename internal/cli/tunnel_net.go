@@ -124,6 +124,21 @@ func (p peerFlags) Set(v string) error {
 	return nil
 }
 
+// trustWarning explains, in plain words, why a fallback listener reachable
+// from other machines needs a trusted proxy, or is empty when there's
+// nothing to say.
+func trustWarning(proxies []netip.Prefix, listen net.Addr) string {
+	if len(proxies) > 0 {
+		return ""
+	}
+	if ta, ok := listen.(*net.TCPAddr); ok && ta.IP.IsLoopback() {
+		return ""
+	}
+	return "no trusted proxy is set (--trusted-proxy), so every fallback connection counts as coming from the proxy in front " +
+		"of this listener, and the per-source limit of " + strconv.Itoa(tunnel.MaxWebSocketConnsPerSource) +
+		" connections applies to all offices together. Set it to the pod network, and only when a NetworkPolicy lets nothing but Traefik reach this port."
+}
+
 // runTunnel runs the server side: the UDP transport, the fallback's
 // WebSocket listener (for Traefik to route to), and the two forwards.
 func runTunnel(args []string, io IO) int {
@@ -136,7 +151,8 @@ func runTunnel(args []string, io IO) int {
 		"where the fallback's WebSocket is served, at "+tunnel.WebSocketPath+", over plain HTTP (or HATCHYARD_TUNNEL_LISTEN). "+
 			"Put it behind the HTTPS entrypoint; never expose it directly on a public address")
 	trusted := fs.String("trusted-proxy", envOr("HATCHYARD_TUNNEL_TRUSTED_PROXY", ""),
-		"comma-separated networks of the proxy in front of the fallback, whose X-Forwarded-For names the client (or HATCHYARD_TUNNEL_TRUSTED_PROXY)")
+		"comma-separated networks whose X-Forwarded-For names the client, for the per-source cap (or HATCHYARD_TUNNEL_TRUSTED_PROXY). "+
+			"Example: the pod network, such as 10.42.0.0/16, only when a NetworkPolicy lets nothing but Traefik reach this port")
 	peers := peerFlags{}
 	fs.Var(peers, "peer", "<public key>=<address>: a device allowed in, for testing by hand; repeatable. Devices normally come from the gateway")
 	if err := fs.Parse(args); err != nil {
@@ -156,7 +172,7 @@ func runTunnel(args []string, io IO) int {
 		}
 		pfx, err := netip.ParsePrefix(p)
 		if err != nil {
-			return fail(io, fmt.Errorf("--trusted-proxy %q is not a network like 10.42.0.0/16", p))
+			return fail(io, fmt.Errorf("--trusted-proxy %q is not a network such as 10.42.0.0/16", p))
 		}
 		proxies = append(proxies, pfx)
 	}
@@ -174,6 +190,9 @@ func runTunnel(args []string, io IO) int {
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return fail(io, fmt.Errorf("the tunnel could not listen on %s: %w", *listen, err))
+	}
+	if w := trustWarning(proxies, ln.Addr()); w != "" {
+		log.Warn(w)
 	}
 	mux := http.NewServeMux()
 	mux.Handle(tunnel.WebSocketPath, srv.WebSocketHandler())

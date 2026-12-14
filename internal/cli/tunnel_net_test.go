@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"net"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -102,6 +104,21 @@ func TestTunnelCommandStartsAndStops(t *testing.T) {
 	errb.Reset()
 	if code := Run([]string{"tunnel", "--udp", "127.0.0.1:0"}, &out, &errb); code == 0 || !strings.Contains(errb.String(), "key") {
 		t.Fatalf("no key file: exit %d, %s", code, errb.String())
+	}
+}
+
+func TestTrustWarning(t *testing.T) {
+	pod := []netip.Prefix{netip.MustParsePrefix("10.42.0.0/16")}
+	all := &net.TCPAddr{IP: net.IPv4zero, Port: 8080}
+	loop := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080}
+	if w := trustWarning(nil, all); !strings.Contains(w, "NetworkPolicy") || !strings.Contains(w, "--trusted-proxy") {
+		t.Fatalf("no warning for an open listener with nothing trusted: %q", w)
+	}
+	if w := trustWarning(nil, loop); w != "" {
+		t.Fatalf("warning on loopback: %q", w)
+	}
+	if w := trustWarning(pod, all); w != "" {
+		t.Fatalf("warning with a trusted proxy: %q", w)
 	}
 }
 
