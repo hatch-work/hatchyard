@@ -31,7 +31,7 @@ import (
 
 // RoutesAction is the action of a request that applies an app's routes
 // again and nothing else.
-const RoutesAction = "routes"
+const RoutesAction = model.RoutesAction
 
 // The key name and the words on the routes requests.
 const (
@@ -59,11 +59,8 @@ func (g *Gateway) routesStale(id string) {
 // route: only a placed app that runs, sleeps or is stopped has routes.
 // One waiting for its setup keeps its address held back.
 func routable(a App) error {
-	switch a.State {
-	case "running", "sleeping", "stopped":
-		if a.Placed {
-			return nil
-		}
+	if model.HasRoutes(a.State, a.Placed) {
+		return nil
 	}
 	return refuse(http.StatusConflict, "app %s is %s, so it has no routes to apply; its next deploy applies them", a.Name, a.State)
 }

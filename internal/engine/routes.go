@@ -15,17 +15,18 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/engine/generate"
 	"github.com/hatch-work/hatchyard/internal/gateway"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
 // routes runs render for app's routes only, if it has any to apply.
 func (e *Engine) routes(ctx context.Context, r *run, app gateway.App, render func() (Result, error)) (Result, error) {
-	switch app.State {
-	case "running", "sleeping", "stopped":
-	default:
-		return Result{}, fmt.Errorf("%s is %s, so it has no routes to apply; its next deploy applies them", app.Name, app.State)
+	if !model.HasRoutes(app.State, app.Placed) {
+		return Result{}, fmt.Errorf("%s is %s and not ready to route, so it has no routes to apply; its next deploy applies them", app.Name, app.State)
 	}
-	if !app.Placed {
-		return Result{}, fmt.Errorf("%s is not on the server, so it has no routes to apply", app.Name)
+	if app.AllowMode == model.AllowTunnel && app.TunnelBlock == "" {
+		// Rendered now it would be closed to everyone, and a run that
+		// succeeds is not sent again: failing, it is (network_routes.go).
+		return Result{}, fmt.Errorf("the private network's address range for %s could not be read, so its routes were not changed; Hatchyard tries again within a minute", app.Name)
 	}
 	r.routesOnly = true
 	res, err := render()

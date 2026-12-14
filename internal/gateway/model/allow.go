@@ -221,3 +221,20 @@ func (a App) AllowCIDRs() []string {
 	}
 	return out
 }
+
+// RoutesAction is the action of an install request that applies an app's
+// routes again and nothing else (gateway/network_routes.go,
+// engine/routes.go).
+const RoutesAction = "routes"
+
+// HasRoutes reports whether an app in state, placed or not, has routes a
+// routes request may apply: only a placed app that runs, sleeps or is
+// stopped. One waiting for its setup keeps its address held back, and
+// the engine refuses it too. The gateway and the engine both ask this.
+func HasRoutes(state string, placed bool) bool {
+	switch state {
+	case "running", "sleeping", "stopped":
+		return placed
+	}
+	return false
+}

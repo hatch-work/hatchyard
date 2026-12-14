@@ -84,3 +84,28 @@ func TestRoutesRefusedWithoutRoutes(t *testing.T) {
 		}
 	}
 }
+
+// A routes run for a tunnel-only app whose block could not be read fails
+// and applies nothing: rendered, it would lock in the closed routes, and
+// only a failed run is sent again (gateway/network_routes.go).
+func TestRoutesWithoutBlockFails(t *testing.T) {
+	app := testApp(t, "status", "uptime-kuma")
+	app.State, app.Placed = "running", true
+	app.AllowMode, app.TunnelWorkspace = gateway.AllowTunnel, "hatchyard"
+	h := newHarness(t, app)
+	h.g.secrets.Generated["status."+recipes.SetupConfirmed] = "2026-12-04T00:00:00Z"
+	_, err := h.e.Run(context.Background(), request(gateway.RoutesAction, app))
+	if err == nil || !strings.Contains(err.Error(), "tries again") {
+		t.Fatalf("%v", err)
+	}
+	if len(h.c.applies) != 0 || len(h.g.reports) != 0 {
+		t.Fatalf("applied %d, reported %d", len(h.c.applies), len(h.g.reports))
+	}
+	// Any other mode needs no block.
+	app.AllowMode, app.TunnelWorkspace = gateway.AllowAnyone, ""
+	h = newHarness(t, app)
+	h.g.secrets.Generated["status."+recipes.SetupConfirmed] = "2026-12-04T00:00:00Z"
+	if _, err := h.e.Run(context.Background(), request(gateway.RoutesAction, app)); err != nil {
+		t.Fatal(err)
+	}
+}

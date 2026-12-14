@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
@@ -225,5 +227,34 @@ func TestApplyTunnelHostsComparesTheWorkspace(t *testing.T) {
 	}
 	if err := applyTunnelHosts(ctx, "", []string{"wiki.example.com"}, get, set); err != nil || len(sets) != 2 || sets[1] != ":" {
 		t.Fatalf("no workspace: %v", sets)
+	}
+}
+
+// A template install's plan is found behind any number of routes
+// requests: each carries the plan it was given.
+func TestLastTemplateWorkSeesRoutesRequests(t *testing.T) {
+	h := newNetHarness(t)
+	id := strings.Repeat("e", 32)
+	put := func(i int, action, install, state string) {
+		t.Helper()
+		at := h.now.Add(time.Duration(i) * time.Second)
+		if err := h.g.store.InsertInstallRequest(model.InstallRequest{ID: fmt.Sprintf("r%04d", i), Kind: "template", Action: action, App: id,
+			Template: &model.TemplateWork{Template: "web-app-postgres", Install: install}, State: state, CreatedAt: at, UpdatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(0, "add", "first", "done")
+	if w := h.g.lastTemplateWork(id); w == nil || w.Install != "first" {
+		t.Fatalf("add: %+v", w)
+	}
+	for i := 1; i <= templateWorkLookback+20; i++ {
+		put(i, RoutesAction, "routed", "done")
+	}
+	if w := h.g.lastTemplateWork(id); w == nil || w.Install != "routed" {
+		t.Fatalf("behind routes requests: %+v", w)
+	}
+	put(templateWorkLookback+21, RoutesAction, "failed-one", "failed")
+	if w := h.g.lastTemplateWork(id); w == nil || w.Install != "routed" {
+		t.Fatalf("a failed routes request's plan was taken: %+v", w)
 	}
 }

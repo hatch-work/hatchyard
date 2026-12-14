@@ -234,15 +234,17 @@ func (g *Gateway) deployAllow(ctx context.Context, p allowPlan) error {
 	return err
 }
 
-// lastTemplateWork is the plan of the template install's newest add request
-// that finished, to run it again as it is; nil when there is none.
+// lastTemplateWork is the plan of the template install's newest add or
+// routes request that finished, to run it again as it is; nil when there
+// is none. A routes request carries the plan it was given, so routes
+// requests never push the plan out of the window looked at.
 func (g *Gateway) lastTemplateWork(appID string) *TemplateWork {
 	reqs, err := g.store.ListInstallRequests(templateWorkLookback)
 	if err != nil {
 		return nil
 	}
 	for _, r := range reqs {
-		if r.Kind == "template" && r.App == appID && r.Action == "add" && r.State == "done" && r.Template != nil {
+		if r.Kind == "template" && r.App == appID && (r.Action == "add" || r.Action == RoutesAction) && r.State == "done" && r.Template != nil {
 			return r.Template
 		}
 	}
