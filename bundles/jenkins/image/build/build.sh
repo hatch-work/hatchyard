@@ -25,6 +25,8 @@ set -euo pipefail
 AUDIT=${AUDIT:-/opt/hatchyard-audit}
 BUILD=${BUILD:-/opt/hatchyard-build}
 PY=${PY:-/opt/semgrep/bin/python}
+# shellcheck source=../audit/trivy.sh
+. "$AUDIT/trivy.sh"
 OUT=out
 mkdir -p "$OUT"
 
@@ -144,10 +146,10 @@ scan_image() {
   ref=$(cat "$OUT/image-ref.txt")
   cfg="$PWD/.scan-docker"
   registry_token pull "$cfg/config.json"
-  export TRIVY_CACHE_DIR=/var/jenkins_home/trivy-cache DOCKER_CONFIG=$cfg
+  export DOCKER_CONFIG=$cfg
   # The registry answers plain http inside the cluster; --insecure is for that.
   # Every severity: the policy decides only what blocks, never what is reported.
-  trivy image --image-src=remote --insecure --scanners vuln --ignorefile "$AUDIT/empty.trivyignore" --timeout 10m --exit-code 0 --quiet \
+  trivy_locked image --image-src=remote --insecure --scanners vuln --ignorefile "$AUDIT/empty.trivyignore" --timeout 10m --exit-code 0 --quiet \
     --format json --output "$OUT/trivy-image.json" "$ref" || { rm -rf "$cfg"; die "the image could not be scanned"; }
   rm -rf "$cfg"
   trivy convert --quiet --format table --output "$OUT/trivy-image.txt" "$OUT/trivy-image.json"

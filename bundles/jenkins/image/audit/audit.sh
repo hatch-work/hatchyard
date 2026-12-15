@@ -21,6 +21,8 @@ set -euo pipefail
 AUDIT=${AUDIT:-/opt/hatchyard-audit}
 PY=${PY:-/opt/semgrep/bin/python}
 RULES=/opt/semgrep-rules
+# shellcheck source=trivy.sh
+. "$AUDIT/trivy.sh"
 SRC=src
 OUT=out
 mkdir -p "$OUT"
@@ -88,9 +90,8 @@ secrets() {
 }
 
 deps() {
-  export TRIVY_CACHE_DIR=/var/jenkins_home/trivy-cache
   # Every severity: the policy decides only what blocks, never what is reported.
-  trivy fs --scanners vuln,misconfig --ignorefile "$AUDIT/empty.trivyignore" \
+  trivy_locked fs --scanners vuln,misconfig --ignorefile "$AUDIT/empty.trivyignore" \
     --skip-dirs node_modules --timeout 10m --exit-code 0 --quiet \
     --format json --output "$OUT/trivy.json" "$SRC"
   trivy convert --quiet --format table --output "$OUT/trivy.txt" "$OUT/trivy.json"
