@@ -136,10 +136,14 @@ type rigOpts struct {
 
 const workspace = "team-a"
 
+// fastTimings are the connector's timings for the end-to-end tests. The two
+// windows in which it judges a path (first handshake, dead path) stretch by
+// slowdown like every test wait: under the race detector a first handshake
+// can take longer than 1.5s, and auto would leave a working fast path.
 func fastTimings() *timings {
 	return &timings{
-		firstWait: 1500 * time.Millisecond, udpRetry: time.Hour,
-		probeEvery: 200 * time.Millisecond, deadAfter: time.Second,
+		firstWait: 1500 * time.Millisecond * slowdown, udpRetry: time.Hour,
+		probeEvery: 200 * time.Millisecond, deadAfter: time.Second * slowdown,
 		tick: 100 * time.Millisecond, serverDial: 2 * time.Second,
 		backoffMin: 200 * time.Millisecond, backoffMax: time.Second, fallbackDial: time.Second,
 		keepalive: 1, // so an idle path keeps sending with no answer
