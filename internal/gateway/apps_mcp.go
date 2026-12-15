@@ -486,6 +486,12 @@ func (g *Gateway) viewOf(a App) appView {
 		State: a.State, Message: a.Message, URLs: a.URLs(), Credentials: needs, Health: a.Health}
 	if a.Template != "" {
 		v.Template, v.Progress = a.Template, g.progressOf(a.ID)
+		// An install whose run stopped is not still setting up: it waits
+		// for the same tool to be called again, so it needs input, and
+		// the run's reason says what to do.
+		if p := v.Progress; p != nil && p.Action == runInstall && p.State == runFailed {
+			v.State, v.Message = appNeedsInput, p.Detail
+		}
 	}
 	if a.State == "removed" && a.DataKept {
 		v.DataKept = true

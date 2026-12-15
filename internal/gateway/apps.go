@@ -62,8 +62,14 @@ var (
 	appIDRe        = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	appGeneratedRe = regexp.MustCompile(appGeneratedName)
 	hostRe         = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
-	appStates      = map[string]bool{"installing": true, "running": true, "needs-setup": true, "failed": true, "removing": true, "removed": true}
+	appStates      = map[string]bool{"installing": true, "running": true, appNeedsInput: true, "failed": true, "removing": true, "removed": true}
 )
+
+// appNeedsInput is the app state that only the customer can move on from:
+// the console shows it as Needs your input. An app's own first-run setup
+// is one; a template install whose run stopped is shown as one too
+// (viewOf), with the run's reason as its message.
+const appNeedsInput = "needs-setup"
 
 // IsAgent reports whether the key carries the agent grant.
 func IsAgent(k Key) bool {

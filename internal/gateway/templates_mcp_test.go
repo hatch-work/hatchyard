@@ -708,6 +708,77 @@ func TestTemplatesInstallNeedsItsBuildingBlocks(t *testing.T) {
 	}
 }
 
+// A template install whose run stopped is not left looking like it is
+// still setting up: apps.get and apps.list give the app the state that
+// asks for the customer's input, with the run's reason as its message.
+// Once templates.install starts the run again, and after it finishes, the
+// app's own state is back.
+func TestTemplatesStoppedInstallNeedsInput(t *testing.T) {
+	h, f := templateHarness(t)
+	ctx := context.Background()
+	ai := appsSession(t, h, "templates:deploy", "apps:read")
+	if text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme"}); isErr {
+		t.Fatalf("install: %s", text)
+	}
+	a, _ := h.g.AppByName(ctx, "acme")
+	h.g.TemplateTick(ctx)
+	f.mu.Lock()
+	f.built = false
+	f.mu.Unlock()
+	for range 5 {
+		h.g.TemplateTick(ctx)
+	}
+	clock := time.Now().Add(31 * time.Minute)
+	h.g.opts.Now = func() time.Time { return clock }
+	run := h.ticksUntil(t, a.ID, runFailed)
+
+	type view struct {
+		State    string `json:"state"`
+		Message  string `json:"message"`
+		Progress *struct {
+			State string `json:"state"`
+		} `json:"progress"`
+	}
+	get := func() view {
+		t.Helper()
+		text, isErr := callText(t, ai, "apps.get", map[string]any{"name": "acme"})
+		var v view
+		if isErr || json.Unmarshal([]byte(text), &v) != nil {
+			t.Fatalf("apps.get: %s", text)
+		}
+		return v
+	}
+	text, isErr := callText(t, ai, "apps.list", map[string]any{})
+	var list struct {
+		Apps []view `json:"apps"`
+	}
+	if isErr || json.Unmarshal([]byte(text), &list) != nil || len(list.Apps) != 1 {
+		t.Fatalf("apps.list: %s", text)
+	}
+	for name, v := range map[string]view{"apps.get": get(), "apps.list": list.Apps[0]} {
+		if v.State != appNeedsInput || v.Message != run.Detail || v.Progress == nil || v.Progress.State != runFailed {
+			t.Fatalf("%s of a stopped install: %+v, want state %s and message %q", name, v, appNeedsInput, run.Detail)
+		}
+	}
+
+	// Tried again: the app is setting up again under its own state.
+	f.mu.Lock()
+	f.built = true
+	f.mu.Unlock()
+	if text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme"}); isErr || !strings.Contains(text, "starts again") {
+		t.Fatalf("again: %s", text)
+	}
+	a, _ = h.g.AppByName(ctx, "acme")
+	if v := get(); v.State != a.State || v.State == appNeedsInput || v.Message == run.Detail {
+		t.Fatalf("apps.get of a retried install: %+v, want its own state %q", v, a.State)
+	}
+	h.ticksUntil(t, a.ID, runDone)
+	a, _ = h.g.AppByName(ctx, "acme")
+	if v := get(); v.State != a.State || v.State == appNeedsInput || v.Progress == nil || v.Progress.State != runDone {
+		t.Fatalf("apps.get of a finished install: %+v, want its own state %q", v, a.State)
+	}
+}
+
 // apps.remove deletes only the ArgoCD applications the install made: an
 // application under a name the plan holds that deploys something else
 // (another install's, made under the same name meanwhile), and one that
