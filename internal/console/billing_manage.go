@@ -61,7 +61,7 @@ const (
 	switchTitle        = "Switch plan"
 	cancelTitle        = "Cancel plan"
 	cancelButton       = "Cancel at the end of the period"
-	keepButton         = "Keep my plan"
+	keepTitle          = "Undo the cancel"
 	cancelKeptNote     = "Your workspace keeps running until then, and its data is kept. You can undo this on Billing until that day."
 	cancelNothingMore  = "Nothing more is charged."
 	switchFailedNote   = "If the payment does not go through, your plan stays as it is and nothing changes."
@@ -664,7 +664,7 @@ func (s *Server) setPlanEnds(w http.ResponseWriter, r *http.Request, cancel bool
 	st := stateOf(r)
 	title, action, done := cancelTitle, "billing_cancel", doneCancel
 	if !cancel {
-		title, action, done = keepButton, "billing_resume", doneResume
+		title, action, done = keepTitle, "billing_resume", doneResume
 	}
 	key := postedKey(r)
 	if key == "" {

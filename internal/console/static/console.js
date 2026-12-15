@@ -50,6 +50,19 @@
 (function () {
   "use strict";
 
+  var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var els = document.querySelectorAll("time[data-local-date]");
+  for (var i = 0; i < els.length; i++) {
+    var d = new Date(els[i].getAttribute("datetime"));
+    if (!isNaN(d.getTime())) {
+      els[i].textContent = d.getDate() + " " + months[d.getMonth()] + " " + d.getFullYear();
+    }
+  }
+})();
+
+(function () {
+  "use strict";
+
   var MENUS = "header details.profile, header details.switcher";
 
   function closeAll(except) {
@@ -901,17 +914,4 @@
       }
     }, 0);
   });
-})();
-
-(function () {
-  "use strict";
-
-  var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  var els = document.querySelectorAll("time[data-local-date]");
-  for (var i = 0; i < els.length; i++) {
-    var d = new Date(els[i].getAttribute("datetime"));
-    if (!isNaN(d.getTime())) {
-      els[i].textContent = d.getDate() + " " + months[d.getMonth()] + " " + d.getFullYear();
-    }
-  }
 })();

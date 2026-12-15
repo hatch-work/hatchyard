@@ -32,7 +32,7 @@ const (
 	lineNoPlanAdmin  = "Your team has no hosting plan yet. Choose one in Billing."
 	lineNoPlanMember = "Your team has no hosting plan yet. Ask a team admin to choose one in Billing."
 
-	linePastDueAdmin  = "Your last payment didn't go through. Update your card to keep your workspace running."
+	linePastDueAdmin  = "Your payment didn't go through. Update your card to keep your apps running."
 	linePastDueMember = "Your team's last payment didn't go through. Ask a team admin to update the card in Billing."
 	lineUnpaidAdmin   = "Your workspace is stopped because the plan is unpaid. Your data is kept. Update your card to start it again."
 	lineUnpaidMember  = "Your workspace is stopped because the plan is unpaid. Your data is kept. Ask a team admin to update the card in Billing."

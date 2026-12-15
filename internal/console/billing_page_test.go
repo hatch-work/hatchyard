@@ -119,7 +119,7 @@ func TestBillingPageStates(t *testing.T) {
 			}
 			// Each fact once, and no status badge.
 			for _, once := range []string{"Plus", "12 Jan 2027", "$490 a year"} {
-				if n := strings.Count(body[strings.Index(body, "Sign out"):], once); n > 1 {
+				if n := strings.Count(pageContent(t, body), once); n > 1 {
 					t.Errorf("%q is stated %d times:\n%s", once, n, body)
 				}
 			}
@@ -145,7 +145,7 @@ func TestBillingPageStates(t *testing.T) {
 			}
 			for _, bad := range []string{"GB", "CPU", "memory", "droplet", "bundle", "failed", "past_due", "canceled", "unpaid ",
 				"sleeping", "portal", "Portal", "Manage payment", "proration", "setup intent", "Running", "Needs your input", " · "} {
-				if strings.Contains(body[strings.Index(body, "Sign out"):], bad) {
+				if strings.Contains(pageContent(t, body), bad) {
 					t.Errorf("the page shows %q", bad)
 				}
 			}
@@ -608,4 +608,15 @@ func TestBillingLinkOnlyForAdmins(t *testing.T) {
 			}
 		}
 	}
+}
+
+// pageContent is body after the account menu, where the page's own content
+// starts; the test fails when the menu's "Sign out" is not found.
+func pageContent(t *testing.T, body string) string {
+	t.Helper()
+	i := strings.Index(body, "Sign out")
+	if i < 0 {
+		t.Fatalf("no account menu on the page:\n%s", body)
+	}
+	return body[i:]
 }

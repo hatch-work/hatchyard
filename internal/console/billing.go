@@ -145,10 +145,6 @@ const (
 	// its date. Nothing stops the workspace at the period end until holds
 	// are built (Task 9), so it promises no stop.
 	linePlanEnds = "Your plan ends on"
-	// linePastDue is Billing's line after a payment did not go through. It
-	// gives no date: nothing stops the workspace on one until holds are
-	// built (Task 9).
-	linePastDue = "Your payment didn't go through. Update your card to keep your apps running."
 	// undoButton undoes a pending cancel (POST /billing/resume).
 	undoButton = "Undo"
 )
@@ -484,7 +480,7 @@ func billingAlert(sub billingSub, held string) *alertLine {
 		// Not held yet, so the apps still run: never "stopped" (ruling I1).
 		return &alertLine{Tone: "warn", Text: lineCanceledAdmin}
 	case sub.Status == subPastDue || sub.Status == subUnpaid:
-		return &alertLine{Tone: "warn", Text: linePastDue}
+		return &alertLine{Tone: "warn", Text: linePastDueAdmin}
 	case sub.CancelAtPeriodEnd:
 		d := localDateOf(sub.PeriodEnd)
 		return &alertLine{Tone: "plain", Text: linePlanEnds, Date: &d}

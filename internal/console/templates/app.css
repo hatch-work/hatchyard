@@ -451,9 +451,9 @@ details.advanced[open] > summary { border-bottom: 1px solid var(--border); margi
 .bill-invoices td { white-space: nowrap; }
 .inv-links { text-align: right; }
 .inv-links a + a { margin-left: 0.75rem; }
-.tone-bad { color: var(--destructive-text); }
+.bill-invoices .tone-bad { color: var(--destructive-text); }
 .bill-foot { display: flex; justify-content: flex-end; }
-.bill-quiet { color: var(--muted-foreground); font-size: 0.8125rem; text-decoration: none; }
+.bill-quiet { color: var(--muted-foreground); font-size: var(--text-compact); text-decoration: none; }
 .bill-quiet:hover, .bill-quiet:focus-visible { color: var(--destructive-text); text-decoration: underline; }
 @media (max-width: 640px) {
   .bill-head, .bill-row, .bill-alert { flex-direction: column; align-items: stretch; }

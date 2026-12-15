@@ -103,8 +103,8 @@ func TestBillingPagesAndMailsUseCustomerWords(t *testing.T) {
 		// the line never says it stops.
 		{"cancel at period end", "Plus plan", "Your plan ends on 12 Jan 2027.",
 			func(s *billingSub) { s.CancelAtPeriodEnd = true }},
-		{"past due", "Plus plan", linePastDue, func(s *billingSub) { s.Status = subPastDue }},
-		{"unpaid", "Plus plan", linePastDue, func(s *billingSub) { s.Status = subUnpaid }},
+		{"past due", "Plus plan", linePastDueAdmin, func(s *billingSub) { s.Status = subPastDue }},
+		{"unpaid", "Plus plan", linePastDueAdmin, func(s *billingSub) { s.Status = subUnpaid }},
 		{"canceled", "Plus plan", lineCanceledAdmin, func(s *billingSub) { s.Status = subCanceled }},
 	} {
 		se := newBillingEnv(t)
