@@ -867,7 +867,9 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 		case build == "failure" || build == "error":
 			return runResult{state: runFailed, ref: sp.Ref, detail: "The build of " + b.Repo + " did not pass (" + capText(strings.TrimSuffix(buildWhy, "."), 200) + ").",
 				next: "Find it with builds.list and read its log with builds.log, fix it and push, then call templates.install again."}
-		case build == "success":
+		case build == "success" || build == "warning":
+			// warning: the scan found things to review, and the version
+			// can go live all the same.
 			return runResult{state: runDone, ref: "built:" + sha, detail: "Built and scanned " + b.Component + "."}
 		case build != "":
 			return runResult{state: runRunning, ref: sp.Ref, detail: "Building, scanning and releasing."}

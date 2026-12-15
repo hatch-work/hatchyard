@@ -1054,3 +1054,39 @@ func TestTemplatesRemoveKeepingDataForgetsArgoApps(t *testing.T) {
 		t.Fatalf("the removal handed on: %+v %v %v", r, ok, err)
 	}
 }
+
+// A build whose scan found things to review posts "warning" on its commit:
+// the version can go live, so the install's build step is done, not left
+// waiting.
+func TestTemplatesInstallBuildWarningIsBuilt(t *testing.T) {
+	h, f := templateHarness(t)
+	ctx := context.Background()
+	ai := appsSession(t, h, "templates:deploy", "apps:read")
+	f.mu.Lock()
+	f.built = false
+	f.mu.Unlock()
+	if text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme"}); isErr {
+		t.Fatalf("install: %s", text)
+	}
+	a, _ := h.g.AppByName(ctx, "acme")
+	var sha string
+	for range 20 {
+		h.g.TemplateTick(ctx)
+		h.serveAgent(t)
+		run, _ := h.g.loadRun(a.ID)
+		if i := slices.IndexFunc(run.Steps, func(s templateStep) bool { return s.Kind == stepBuild }); i >= 0 && strings.HasPrefix(run.Steps[i].Ref, "sha:") {
+			sha = strings.TrimPrefix(run.Steps[i].Ref, "sha:")
+			break
+		}
+	}
+	if sha == "" {
+		t.Fatal("the build step follows no commit")
+	}
+	f.mu.Lock()
+	f.buildOf = map[string]string{sha: "warning"}
+	f.built = true
+	f.mu.Unlock()
+	if run := h.ticksUntil(t, a.ID, runDone); run.State != runDone {
+		t.Fatalf("run: %+v", run)
+	}
+}
