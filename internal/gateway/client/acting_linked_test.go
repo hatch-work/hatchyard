@@ -76,13 +76,29 @@ func TestLinkedGatewayRefusesCallsWithoutActing(t *testing.T) {
 			return err
 		},
 	}
+	// stripped is the gateway behind a server's HTTPS entry point, whose
+	// door strip removes every X-Hatchyard- header a request brings: acting
+	// must reach the gateway another way.
+	stripped := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for h := range r.Header {
+			if strings.HasPrefix(strings.ToLower(h), "x-hatchyard-") {
+				r.Header.Del(h)
+			}
+		}
+		g.Handler().ServeHTTP(w, r)
+	}))
+	t.Cleanup(stripped.Close)
 	plain, own := client.New(srv.URL, operator), client.New(srv.URL, operator, client.AsOperator())
+	ownStripped := client.New(stripped.URL, operator, client.AsOperator())
 	for name, call := range calls {
 		if err := call(plain); client.StatusCode(err) != http.StatusPreconditionRequired || !strings.Contains(err.Error(), gateway.ActingRequired) {
 			t.Errorf("%s without acting: %v", name, err)
 		}
 		if err := call(own); client.StatusCode(err) == http.StatusPreconditionRequired {
 			t.Errorf("%s as the operator: %v", name, err)
+		}
+		if err := call(ownStripped); client.StatusCode(err) == http.StatusPreconditionRequired {
+			t.Errorf("%s as the operator, its headers stripped on the way: %v", name, err)
 		}
 	}
 }

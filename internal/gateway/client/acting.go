@@ -187,19 +187,38 @@ func heldOf(data []byte) (Held, bool) {
 // answer's change fields go in the Acting (Held). An Acting sent
 // OnRequest goes in the body only after a 428 acting_required: the one
 // place that answer is handled.
+//
+// The header alone is not enough: a server's HTTPS entry point removes
+// every X-Hatchyard- header a request brings (the door's strip), so a call
+// through it arrives without acting and is answered 428 acting_required.
+// That answer means nothing was done, so the call is sent again, once,
+// with acting in a JSON body (an empty object's, for a call without one).
+// The operator (AsOperator, WithOperator) sends {"operator": true} the
+// same way, on the routes that take acting.
 func (c *Client) doActing(ctx context.Context, h *http.Client, method, path string, in, out any) (int, error) {
 	a := actingIn(ctx)
+	if a == nil && (c.operator || operatorIn(ctx)) && actingRoute(method, path) {
+		a = &Acting{Who: gateway.ChangeActing{Operator: true}, OnRequest: true}
+	}
 	if a == nil {
 		return c.doWith(ctx, h, method, path, in, out)
 	}
 	route, _, _ := strings.Cut(path, "?")
 	dest := &heldInto{out: out, acting: a, path: route}
 	if in == nil {
-		var err error
-		if ctx, err = withActingHeader(ctx, a); err != nil {
+		hctx, err := withActingHeader(ctx, a)
+		if err != nil {
 			return 0, err
 		}
-		return c.doWith(ctx, h, method, path, nil, dest)
+		status, err := c.doWith(hctx, h, method, path, nil, dest)
+		if !ActingRequired(err) {
+			return status, err
+		}
+		body, err := withActingField(map[string]any{}, a.Who)
+		if err != nil {
+			return 0, err
+		}
+		return c.doWith(ctx, h, method, path, body, dest)
 	}
 	if a.OnRequest {
 		status, err := c.doWith(ctx, h, method, path, in, dest)
