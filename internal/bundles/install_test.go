@@ -415,6 +415,8 @@ type fakeGW struct {
 	// values is every secret value the gateway was ever given or made.
 	values []string
 	n      int
+	// putErr, when set, is what PutSecret answers.
+	putErr error
 }
 
 func (g *fakeGW) GetSecret(_ context.Context, bundle, name string) ([]byte, error) {
@@ -431,6 +433,9 @@ func (g *fakeGW) PutSecret(_ context.Context, bundle, name string, value []byte)
 	g.rec.add("gw.PutSecret %s/%s", bundle, name)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.putErr != nil {
+		return g.putErr
+	}
 	g.secrets[bundle+"/"+name] = append([]byte(nil), value...)
 	g.values = append(g.values, string(value))
 	return nil
@@ -1772,5 +1777,33 @@ func TestAddInternalWithoutTools(t *testing.T) {
 	}
 	if !strings.Contains(logs, "[6/7] skipped: ctl is reached only inside the cluster") {
 		t.Errorf("the log does not say the web check was skipped:\n%s", logs)
+	}
+}
+
+// A run that makes a key again but cannot store it revokes the new key, so
+// the stored value (the old, revoked key) is not taken as current next
+// time: the next run makes the key again and stores it.
+func TestAddGrantsSecretStoreFailsKeyNotLeftActive(t *testing.T) {
+	e := newEnv(t, testFS(nil))
+	e.mustAdd("git")
+	e.mustAdd("ci", "git")
+	old := e.gw.secret("ci", "scans-key")
+	e.gw.grants["ci-scans-key"] = []string{"scans:report"}
+	e.gw.putErr = errors.New("acting_required")
+	if err := e.add("ci", "git"); err == nil {
+		t.Fatal("the add passed though the secret could not be stored")
+	}
+	if got := e.gw.keys["ci-scans-key"]; got != "revoked" {
+		t.Fatalf("the key made in the failed run is %q, want revoked", got)
+	}
+	e.gw.putErr = nil
+	e.rec.reset()
+	e.mustAdd("ci", "git")
+	plain := e.gw.secret("ci", "scans-key")
+	if plain == old {
+		t.Fatal("the next run kept the old stored value")
+	}
+	if e.gw.keys["ci-scans-key"] != "active" {
+		t.Fatal("the next run left no active key")
 	}
 }

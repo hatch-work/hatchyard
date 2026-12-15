@@ -683,6 +683,15 @@ func (r *addRun) secrets() error {
 			r.keep(value)
 		}
 		if err := gw.PutSecret(r.ctx, r.m.Name, s.Name, []byte(value)); err != nil {
+			if len(s.Grants) > 0 {
+				// The new key's plain value is lost with this run. Left
+				// active, the next run would take it as current and keep
+				// the stored value, the old revoked key; revoked, the next
+				// run makes it again.
+				if rerr := gw.RevokeKey(r.ctx, r.m.Name+"-"+s.Name); rerr != nil {
+					return fmt.Errorf("could not store secret %s in the gateway (%w), and the gateway key made for it could not be revoked: %v", s.Name, err, rerr)
+				}
+			}
 			return fmt.Errorf("could not store secret %s in the gateway: %w", s.Name, err)
 		}
 	}
