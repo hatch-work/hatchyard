@@ -9,6 +9,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -55,7 +56,50 @@ func (g *Gateway) latestBuild(ctx context.Context, keyName, repo string) *model.
 		}
 	}
 	b.Next = buildNext(b)
-	return withWords(b)
+	withWords(b)
+	if words := g.buildStatusWords(ctx, keyName, repo, b.Commit, strOf(newest, "component"), b.State); words != "" {
+		b.Message = words
+	}
+	return b
+}
+
+// buildStatusWords is what an ended build posted on its commit for a
+// person (its hatchyard/build-<component> status, else hatchyard/build),
+// as one sentence; "" when it posted nothing, Gitea cannot be read, or
+// the status says otherwise than how the build ended (a report that
+// passed before the build broke).
+func (g *Gateway) buildStatusWords(ctx context.Context, keyName, repo, commit, component, state string) string {
+	const tool = "gitea.repo_get_combined_status_by_ref"
+	if commit == "" || (state != model.BuildFailed && state != model.BuildSucceeded) {
+		return ""
+	}
+	if _, ok := g.Tool(tool); !ok {
+		return ""
+	}
+	owner, name, _ := strings.Cut(repo, "/")
+	out, err := g.runTool(ctx, keyName, tool, map[string]any{"owner": owner, "repo": name, "ref": commit})
+	if err != nil {
+		return ""
+	}
+	var st, why string
+	if component != "" {
+		st, why = statusOf(out, "hatchyard/build-"+component)
+	}
+	if st == "" {
+		st, why = statusOf(out, "hatchyard/build")
+	}
+	agrees := false
+	switch state {
+	case model.BuildFailed:
+		agrees = st == "failure" || st == "error"
+	case model.BuildSucceeded:
+		agrees = st == "success" || st == "warning"
+	}
+	why = strings.TrimSpace(why)
+	if !agrees || why == "" {
+		return ""
+	}
+	return sentenceOf(errors.New(scrubText(why, 500)))
 }
 
 // withWords is b with its Message, for a person, set from its state.

@@ -30,9 +30,11 @@ type fakeBuilds struct {
 	result string
 	// listed is the state builds.list shows the head's build in;
 	// running when empty.
-	listed  string
-	started []map[string]any
-	waits   int
+	listed string
+	// listedMsg is the message builds.list shows the head's build with.
+	listedMsg string
+	started   []map[string]any
+	waits     int
 }
 
 const fakeBuildID = 41
@@ -62,7 +64,7 @@ func (b *fakeBuilds) bundle() Bundle {
 		tool("builds.list", func(a map[string]any) any {
 			var list []any
 			if b.webhook || len(b.started) > 0 {
-				list = append(list, map[string]any{"id": fakeBuildID, "repo": "yard/site", "commit": a["_head"], "state": cmp.Or(b.listed, "running"), "trigger": "push"})
+				list = append(list, map[string]any{"id": fakeBuildID, "repo": "yard/site", "commit": a["_head"], "state": cmp.Or(b.listed, "running"), "trigger": "push", "message": b.listedMsg})
 			}
 			// A build of another commit is never taken for this one.
 			list = append(list, map[string]any{"id": 3, "repo": "yard/site", "commit": strings.Repeat("9", 40), "state": "running"})

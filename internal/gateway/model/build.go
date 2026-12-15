@@ -101,7 +101,8 @@ type AppBuild struct {
 	State  string `json:"state"` // a build state, BuildUnknown or BuildWaiting
 	Commit string `json:"commit,omitempty"`
 	// Message is one plain sentence for a person: where the build
-	// stands, with no tool names or ids (BuildWords).
+	// stands, with no tool names or ids: the words the build posted on
+	// its commit when they agree with how it ended, else BuildWords.
 	Message string `json:"message"`
 	// Reason is the build's own account of how it ended, or why the
 	// builds could not be read: for an AI, not shown to a person as is.

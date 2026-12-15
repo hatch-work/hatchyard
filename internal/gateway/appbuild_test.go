@@ -50,6 +50,57 @@ func TestAppsGetShowsBuild(t *testing.T) {
 	}
 }
 
+// apps.get's build.message is the words the build posted on its commit
+// (its hatchyard/build status) when that status agrees with how the build
+// ended; else plain words for its state, never a raw log line.
+func TestAppsGetBuildMessageFromCommitStatus(t *testing.T) {
+	h, f, fb := siteHarness(t)
+	reader := appsSession(t, h, "apps:read")
+	get := func() *model.AppBuild {
+		t.Helper()
+		text, isErr := callText(t, reader, "apps.get", map[string]any{"name": "acme"})
+		if isErr {
+			t.Fatalf("apps.get: %s", text)
+		}
+		var v struct {
+			Build *model.AppBuild `json:"build"`
+		}
+		if err := json.Unmarshal([]byte(text), &v); err != nil || v.Build == nil {
+			t.Fatalf("apps.get: %s", text)
+		}
+		return v.Build
+	}
+	set := func(listed, status, why string) {
+		head := fb.head()
+		fb.mu.Lock()
+		fb.listed, fb.listedMsg = listed, "Finished: FAILURE"
+		fb.mu.Unlock()
+		f.mu.Lock()
+		f.buildOf = map[string]string{head: status}
+		f.buildWhy = map[string]string{head: why}
+		f.mu.Unlock()
+	}
+	for _, c := range []struct {
+		listed, status, why, want string
+	}{
+		{model.BuildFailed, "error", "Hatchyard could not finish building this version; the build will be looked at",
+			"Hatchyard could not finish building this version; the build will be looked at."},
+		{model.BuildSucceeded, "success", "A newer version replaced this one; it was not deployed",
+			"A newer version replaced this one; it was not deployed."},
+		{model.BuildSucceeded, "warning", "This version can go live; found 2 problems.", "This version can go live; found 2 problems."},
+		// A status that says otherwise than the build is not taken.
+		{model.BuildFailed, "success", "This version can go live; found 0 problems", model.BuildWords(model.BuildFailed)},
+		// No words posted: plain words for the state.
+		{model.BuildFailed, "failure", "", model.BuildWords(model.BuildFailed)},
+	} {
+		set(c.listed, c.status, c.why)
+		b := get()
+		if b.Message != c.want || strings.Contains(b.Message, "Finished:") {
+			t.Errorf("%s/%s %q: message %q, want %q", c.listed, c.status, c.why, b.Message, c.want)
+		}
+	}
+}
+
 // lastLogLines keeps the end of a log.
 func TestLastLogLines(t *testing.T) {
 	var lines []string

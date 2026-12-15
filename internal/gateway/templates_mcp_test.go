@@ -30,6 +30,9 @@ type fakeForge struct {
 	// buildOf, when it has a commit, is that commit's hatchyard/build
 	// status, whatever built says.
 	buildOf map[string]string
+	// buildWhy, when it has a commit, is the description of that commit's
+	// buildOf status; else "the build of <commit>".
+	buildWhy map[string]string
 	// commits counts the commits repo_change_files made; lastChange is
 	// the last one's body.
 	commits    int
@@ -395,7 +398,11 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 		}),
 		f.tool("gitea.repo_get_combined_status_by_ref", func(a map[string]any) (any, error) {
 			if st, ok := f.buildOf[str(a, "ref")]; ok {
-				return map[string]any{"statuses": []any{map[string]any{"context": "hatchyard/build", "status": st, "description": "the build of " + str(a, "ref")}}}, nil
+				why, ok := f.buildWhy[str(a, "ref")]
+				if !ok {
+					why = "the build of " + str(a, "ref")
+				}
+				return map[string]any{"statuses": []any{map[string]any{"context": "hatchyard/build", "status": st, "description": why}}}, nil
 			}
 			if !f.built {
 				return map[string]any{"statuses": []any{}}, nil
