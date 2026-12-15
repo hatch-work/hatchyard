@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -66,10 +67,51 @@ func (s *Server) notFound(w http.ResponseWriter) {
 // withBrowserSession finds the session of a GET on one of ssoRoutes through
 // the Lax sign-in cookie when the Strict cookie is missing, as it is when
 // the browser comes back from Stripe (another site).
+//
+// When neither cookie finds a session on a request that came from another
+// site, the browser gets a page that opens the same address again (sameSiteHop): that
+// second request is same-site, so the Strict cookie goes with it. Some
+// browsers send neither cookie on the way back from Stripe, and the owner
+// was signed out after paying. The page does nothing else; what the route
+// does happens only on the second request.
 func (s *Server) withBrowserSession(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		h(w, withState(r, s.browserSession(w, r)))
+		st := s.browserSession(w, r)
+		if st.session == nil && needsHop(r) {
+			sameSiteHop(w, r)
+			return
+		}
+		h(w, withState(r, st))
 	}
+}
+
+// hopParam marks the second request of sameSiteHop, so a browser that
+// still sends no cookie is not sent round again.
+const hopParam = "hop"
+
+// needsHop reports whether r, a GET without a session, may be the
+// browser coming back from another site: not already hopped, and not a
+// request the browser says came from this site.
+func needsHop(r *http.Request) bool {
+	if r.Method != http.MethodGet || r.URL.Query().Get(hopParam) != "" {
+		return false
+	}
+	site := r.Header.Get("Sec-Fetch-Site")
+	return site != "same-origin" && site != "same-site"
+}
+
+// sameSiteHop answers with a page that opens r's own address again, with
+// hopParam added: a navigation this site starts, so the browser sends the
+// Strict session cookie with it.
+func sameSiteHop(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	q.Set(hopParam, "1")
+	u := url.URL{Path: r.URL.Path, RawQuery: q.Encode()}
+	target := html.EscapeString(u.String())
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=%s"><title>Returning to Hatchyard</title></head><body><p>Returning to Hatchyard… <a href="%s">Continue</a></p></body></html>`, target, target)
 }
 
 // billingCSP is the policy of billing pages whose forms end at Stripe.

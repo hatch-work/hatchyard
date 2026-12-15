@@ -219,6 +219,9 @@ func (b *browser) do(method, path string, form url.Values) *httptest.ResponseRec
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
+	// A browser clicking through the console's own pages; a test sets
+	// another Sec-Fetch-Site in b.header for a request from another site.
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	for k, v := range b.header {
 		req.Header[k] = v
 	}
