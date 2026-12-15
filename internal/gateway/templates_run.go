@@ -781,7 +781,8 @@ func statusOf(out map[string]any, context string) (string, string) {
 // stepFirstBuild follows the build the starter push started; no build is
 // started here, except for a copied repository's commit that no push built
 // (startImportBuild, ref "started:<commit>"). It reads the head of main
-// once (ref "sha:<commit>"),
+// (ref "sha:<commit>"), and again on each turn until that commit's build
+// succeeds: a newer push is followed instead. It
 // waits for that commit's build status in Gitea (hatchyard/build-<component>,
 // else hatchyard/build), then (ref "built:<commit>") for the ArgoCD
 // application to run a commit, Healthy and Synced.
@@ -802,6 +803,14 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 		return runResult{state: runRunning, detail: "Waiting for the build to start.", ref: "sha:" + sha}
 	case strings.HasPrefix(sp.Ref, "sha:") || strings.HasPrefix(sp.Ref, "started:"):
 		sha := sp.Ref[strings.Index(sp.Ref, ":")+1:]
+		// A newer push (an AI uploading its files right after the
+		// install) is followed instead, as retryRun does: its build is the
+		// one that counts, not the starter's.
+		if br, err := g.runTool(ctx, run.Key, "gitea.repo_get_branch", map[string]any{"owner": owner, "repo": repo, "branch": templates.SiteBranch}); err == nil {
+			if head := commitOf(br, "id"); head != "" && head != sha {
+				return runResult{state: runRunning, detail: "A newer commit was pushed; waiting for its build.", ref: "sha:" + head}
+			}
+		}
 		out, err := g.runTool(ctx, run.Key, "gitea.repo_get_combined_status_by_ref", map[string]any{"owner": owner, "repo": repo, "ref": sha})
 		if err != nil {
 			return runResult{state: runRunning, ref: sp.Ref, detail: "Gitea could not be read just now; trying again."}

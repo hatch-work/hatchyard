@@ -27,6 +27,9 @@ type fakeForge struct {
 	// forgot are applications deleted without cascade.
 	forgot []string
 	built  bool
+	// buildOf, when it has a commit, is that commit's hatchyard/build
+	// status, whatever built says.
+	buildOf map[string]string
 	// commits counts the commits repo_change_files made; lastChange is
 	// the last one's body.
 	commits    int
@@ -391,6 +394,9 @@ func (f *fakeForge) bundles(t *testing.T) []Bundle {
 			return map[string]any{"name": str(body, "new_branch_name")}, nil
 		}),
 		f.tool("gitea.repo_get_combined_status_by_ref", func(a map[string]any) (any, error) {
+			if st, ok := f.buildOf[str(a, "ref")]; ok {
+				return map[string]any{"statuses": []any{map[string]any{"context": "hatchyard/build", "status": st, "description": "the build of " + str(a, "ref")}}}, nil
+			}
 			if !f.built {
 				return map[string]any{"statuses": []any{}}, nil
 			}
@@ -705,6 +711,58 @@ func TestTemplatesInstallNeedsItsBuildingBlocks(t *testing.T) {
 	}
 	if _, err := h.g.AppByName(context.Background(), "acme"); err == nil {
 		t.Fatal("a refused install was recorded")
+	}
+}
+
+// A commit pushed to the branch while the install still follows the
+// starter's build (an AI uploading its files right after the install) is
+// the one the install follows: the starter's failed check does not stop
+// the run.
+func TestTemplatesInstallFollowsTheNewestPush(t *testing.T) {
+	h, f := templateHarness(t)
+	ctx := context.Background()
+	ai := appsSession(t, h, "templates:deploy", "apps:read")
+	f.mu.Lock()
+	f.built = false
+	f.mu.Unlock()
+	if text, isErr := callText(t, ai, "templates.install", map[string]any{"template": "website", "name": "acme"}); isErr {
+		t.Fatalf("install: %s", text)
+	}
+	a, _ := h.g.AppByName(ctx, "acme")
+	buildStep := func() templateStep {
+		run, err := h.g.loadRun(a.ID)
+		if err != nil || run == nil {
+			t.Fatalf("run: %+v %v", run, err)
+		}
+		i := slices.IndexFunc(run.Steps, func(s templateStep) bool { return s.Kind == stepBuild })
+		if i < 0 {
+			t.Fatalf("no build step: %+v", run.Steps)
+		}
+		return run.Steps[i]
+	}
+	for range 20 {
+		h.g.TemplateTick(ctx)
+		h.serveAgent(t)
+		if strings.HasPrefix(buildStep().Ref, "sha:") {
+			break
+		}
+	}
+	sp := buildStep()
+	starter := strings.TrimPrefix(sp.Ref, "sha:")
+	if !strings.HasPrefix(sp.Ref, "sha:") || len(starter) != 40 {
+		t.Fatalf("the build step follows no commit: %+v", sp)
+	}
+	newer := strings.Repeat("e", 40)
+	f.mu.Lock()
+	f.head["yard/site"] = [2]string{newer, "Upload the site"}
+	f.buildOf = map[string]string{starter: "failure", newer: "success"}
+	f.built = true
+	f.mu.Unlock()
+	if run := h.ticksUntil(t, a.ID, runDone); run.State != runDone {
+		t.Fatalf("run: %+v", run)
+	}
+	if sp := buildStep(); sp.Ref != "built:"+newer {
+		t.Fatalf("the build step followed %q, want the newest push %s", sp.Ref, newer)
 	}
 }
 
