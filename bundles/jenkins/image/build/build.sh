@@ -13,7 +13,8 @@
 #   scan            trivy over the pushed image (out/image-ref.txt), to out/trivy-image.json
 #   report          verdict under the policy; hatchyard/build commit status; fails when blocked
 #   candidate       send the pushed, scanned image to the gateway for this commit's change;
-#                   only the change puts it live (Jenkins holds no ArgoCD token)
+#                   only the change puts it live (Jenkins holds no ArgoCD token); when a
+#                   newer commit's change replaced this one's, the build ends cleanly
 #   notify          send out/summary.json to the gateway; best effort
 #   unposted-error  a build that broke before report: tell Gitea
 #
@@ -204,8 +205,38 @@ PYEOF
     -H 'Content-Type: application/json' --data-binary @"$OUT/candidate.json" "$HATCHYARD_CANDIDATES_URL" || echo 000)
   case "$code" in
     2*) echo "build: built and scanned; it goes live when its change does" ;;
+    409)
+      if [ "$(candidate_refusal_reason)" = replaced ]; then
+        replaced
+      else
+        die "the gateway did not take the image for its change (status $code)"
+      fi ;;
     *) die "the gateway did not take the image for its change (status $code)" ;;
   esac
+}
+
+# candidate_refusal_reason: the "reason" of the gateway's refusal in
+# out/candidate-answer.json, or nothing.
+candidate_refusal_reason() {
+  "$PY" -c 'import json,sys
+try:
+    r = json.load(open(sys.argv[1])).get("reason", "")
+except Exception:
+    r = ""
+print(r if isinstance(r, str) else "")' "$OUT/candidate-answer.json" 2>/dev/null || true
+}
+
+# replaced: a newer commit's change replaced this commit's while it built.
+# That is normal, not a failure: the build ends cleanly and its status says
+# so. A status the report already set to failure or error stays as it is.
+replaced() {
+  local posted=""
+  [ -f "$OUT/status-posted" ] && posted=$(cat "$OUT/status-posted")
+  case "$posted" in
+    failure|error) ;;
+    *) status success "A newer version replaced this one; it was not deployed" ;;
+  esac
+  echo "build: a newer version replaced this one; it was not deployed"
 }
 
 notify() {

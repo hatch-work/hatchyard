@@ -982,6 +982,11 @@ const changeWaitPoll = 250 * time.Millisecond
 // scan}]}. The commit's change gets them as a build of the queue's would.
 const CandidatesPath = "/api/changes/candidates"
 
+// ReasonReplaced is the "reason" of a 409 to a pipeline's report when the
+// commit's change was replaced by a newer one: a normal end of that build,
+// not a failure.
+const ReasonReplaced = "replaced"
+
 // apiPostCandidates is POST CandidatesPath.
 func (g *Gateway) apiPostCandidates(w http.ResponseWriter, r *http.Request) {
 	key, _ := keyFrom(r.Context())
@@ -1006,6 +1011,10 @@ func (g *Gateway) apiPostCandidates(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		row.Status, row.Error = StatusHandlerError, err.Error()
 		_ = g.Record(r.Context(), row)
+		if reason := RefusalReason(err); reason != "" {
+			writeJSON(w, status, map[string]string{"error": sentenceOf(err), "reason": reason})
+			return
+		}
 		writeError(w, status, sentenceOf(err))
 		return
 	}
@@ -1047,6 +1056,8 @@ func (g *Gateway) reportCandidates(ctx context.Context, repo, commit string, can
 		}
 	}
 	switch {
+	case !building && past.State == model.ChangeSuperseded:
+		return http.StatusConflict, refuseFor(ReasonReplaced, http.StatusConflict, "change #%d of this commit is past building (%s), so it takes no more images; push again to make a new change", past.Number, past.State.Words())
 	case !building && past.Number > 0:
 		return http.StatusConflict, fmt.Errorf("change #%d of this commit is past building (%s), so it takes no more images; push again to make a new change", past.Number, past.State.Words())
 	case !building:

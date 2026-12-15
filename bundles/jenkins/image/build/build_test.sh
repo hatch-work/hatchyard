@@ -112,6 +112,26 @@ start_fake "$tmp/verr.jsonl"
   || { echo "build_test: candidate failed for verdict error"; stop_fake; exit 1; }
 stop_fake
 grep -q '"scan": "error"' "$tmp/verr.jsonl" || { echo "build_test: verdict error under critical must go as error"; cat "$tmp/verr.jsonl"; exit 1; }
+# A commit whose change a newer one replaced: the gateway answers 409 with
+# reason replaced. That is a normal end: the step passes and the build's
+# status says a newer version replaced this one, never an error.
+echo '{"verdict": "clean", "blocking": false}' > "$tmp/out/summary.json"
+echo success > "$tmp/out/status-posted"
+FAKE_CANDIDATE_409=replaced start_fake "$tmp/replaced.jsonl"
+( cd "$tmp" && env "${base[@]}" GITEA_URL="http://127.0.0.1:$port" GITEA_TOKEN=gt-secret-1 HATCHYARD_CANDIDATES_URL="http://127.0.0.1:$port/api/changes/candidates" HATCHYARD_SCANS_KEY=k POLICY_BLOCK_ON=critical \
+    bash "$here/build.sh" candidate unposted-error > "$tmp/replaced.log" 2>&1 ) \
+  || { echo "build_test: a replaced build must end cleanly"; cat "$tmp/replaced.log"; stop_fake; exit 1; }
+stop_fake
+grep -q 'A newer version replaced this one' "$tmp/replaced.jsonl" || { echo "build_test: the replaced status is not said"; cat "$tmp/replaced.jsonl"; exit 1; }
+grep -q '"state": "success"' "$tmp/replaced.jsonl" || { echo "build_test: replaced state"; cat "$tmp/replaced.jsonl"; exit 1; }
+grep -q '"state": "error"' "$tmp/replaced.jsonl" && { echo "build_test: a replaced build posted an error"; cat "$tmp/replaced.jsonl"; exit 1; }
+# Other 409s (no change waits yet) still fail the step.
+FAKE_CANDIDATE_409=waiting start_fake "$tmp/waiting.jsonl"
+( cd "$tmp" && env "${base[@]}" GITEA_URL="http://127.0.0.1:$port" GITEA_TOKEN=gt-secret-1 HATCHYARD_CANDIDATES_URL="http://127.0.0.1:$port/api/changes/candidates" HATCHYARD_SCANS_KEY=k POLICY_BLOCK_ON=critical \
+    bash "$here/build.sh" candidate > "$tmp/waiting.log" 2>&1 ) \
+  && { echo "build_test: a 409 without reason replaced must fail the step"; cat "$tmp/waiting.log"; stop_fake; exit 1; }
+stop_fake
+grep -q 'A newer version replaced this one' "$tmp/waiting.jsonl" && { echo "build_test: a waiting 409 said replaced"; exit 1; }
 # A gateway that does not take the candidate fails the step.
 ( cd "$tmp" && env "${base[@]}" GITEA_URL=http://127.0.0.1:1 HATCHYARD_CANDIDATES_URL=http://127.0.0.1:1/x HATCHYARD_SCANS_KEY=k bash "$here/build.sh" candidate > /dev/null 2>&1 ) \
   && { echo "build_test: candidate must fail when the gateway is unreachable"; exit 1; }

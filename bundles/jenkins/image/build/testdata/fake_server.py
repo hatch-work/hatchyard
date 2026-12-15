@@ -12,6 +12,8 @@ Every request is appended to the log as one JSON line {"method", "path",
   GET  .../branches/<branch>         {"commit": {"id": FAKE_HEAD}} when that is set; else {}
   GET  .../commits/<sha>/statuses    the statuses posted so far, newest first
   POST /api/registry/build-tokens    {"token": "reg-tok-1"}
+  POST /api/changes/candidates       with FAKE_CANDIDATE_409=replaced: 409 with reason
+                                     "replaced"; =waiting: 409 without a reason
   anything else                      200 with {}; POST /__stop stops the server.
 """
 import json
@@ -80,6 +82,12 @@ class Handler(BaseHTTPRequestHandler):
         body = self._record()
         if self.path == "/api/registry/build-tokens":
             self._answer({"token": "reg-tok-1", "expires": "2099-01-01T00:00:00Z"})
+            return
+        if self.path == "/api/changes/candidates" and os.environ.get("FAKE_CANDIDATE_409"):
+            if os.environ["FAKE_CANDIDATE_409"] == "replaced":
+                self._answer({"error": "Change #24 of this commit is past building (replaced by a newer change), so it takes no more images; push again to make a new change.", "reason": "replaced"}, 409)
+            else:
+                self._answer({"error": "No change waits for this commit yet: the push's change opens when Gitea reports the push. Send the report again shortly."}, 409)
             return
         if "/statuses/" in self.path and isinstance(body, dict):
             statuses.append({"context": body.get("context"), "status": body.get("state")})

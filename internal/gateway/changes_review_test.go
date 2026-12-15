@@ -315,6 +315,44 @@ func TestCandidatesReportChecks(t *testing.T) {
 	}
 }
 
+// A build of a commit whose change a newer one replaced gets a 409 with
+// reason "replaced", so the pipeline ends cleanly; a commit with no change
+// yet gets a 409 without it.
+func TestCandidatesReplacedReason(t *testing.T) {
+	h := newChangesHarness(t)
+	ctx := context.Background()
+	push := func(commit string) model.Change {
+		t.Helper()
+		ch, err := h.g.OpenCodeChange(ctx, CodePush{Repo: "yard/site", Commit: commit, Ref: "refs/heads/main", PusherLogin: templates.GiteaAdmin, Push: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ch
+	}
+	first := push(commitA)
+	push(commitB)
+	if v := h.get(t, first.Number); v.Change.State != model.ChangeSuperseded {
+		t.Fatalf("not superseded: %+v", v.Change)
+	}
+	key, _, err := h.g.CreateKey(ctx, "ci", []string{model.ChangesReportGrant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	org, name, _ := strings.Cut(first.Repo, "/")
+	img, _ := templates.PipelineImage(org, name, "")
+	body := func(commit string) map[string]any {
+		return map[string]any{"repo": first.Repo, "commit": commit, "candidates": []map[string]any{{"image": img, "digest": "sha256:" + strings.Repeat("d", 64), "scan": "passed"}}}
+	}
+	code, ans, raw := h.do(t, key, "POST", CandidatesPath, body(commitA))
+	if code != http.StatusConflict || ans["reason"] != ReasonReplaced || !strings.Contains(raw, "replaced by a newer change") {
+		t.Fatalf("replaced: %d %s", code, raw)
+	}
+	code, ans, raw = h.do(t, key, "POST", CandidatesPath, body(strings.Repeat("c", 40)))
+	if code != http.StatusConflict || ans["reason"] != nil {
+		t.Fatalf("no change yet: %d %s", code, raw)
+	}
+}
+
 // The answer contract: goes_live_at only once approved and scheduled, as
 // RFC3339 UTC; done tells waiting from live.
 func TestChangeAnswerContract(t *testing.T) {
