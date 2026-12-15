@@ -533,6 +533,14 @@ func (c *Connector) supervise(ctx context.Context) {
 	// restart the wait forever, and the lost server would never be
 	// noticed.
 	rearmed := false
+	// joinGrace is the extra wait of a run that has just joined: the
+	// tunnel may not know this key yet. It holds through the first round,
+	// a fallback connection coming up included, and ends once the path
+	// first works or the round fails.
+	var joinGrace time.Duration
+	if c.cfg.Joined {
+		joinGrace = c.t.joinWait
+	}
 	start := func(t tunnel.Transport) {
 		current = t
 		c.switchTo(ctx, t)
@@ -543,11 +551,9 @@ func (c *Connector) supervise(ctx context.Context) {
 			// wsReady arrives, so a slow dial is no false alarm.
 			h.grace = c.t.fallbackDial
 		}
+		h.grace += joinGrace
 	}
 	start(first)
-	if c.cfg.Joined {
-		h.grace += c.t.joinWait // the tunnel may not know this key yet
-	}
 	connected, warned := false, false
 	backoff := c.t.backoffMin
 	var waitUntil time.Time
@@ -583,6 +589,7 @@ func (c *Connector) supervise(ctx context.Context) {
 		}
 		switch v {
 		case working:
+			joinGrace = 0
 			waitUntil, backoff = time.Time{}, c.t.backoffMin
 			if !connected {
 				connected, warned = true, false
@@ -598,6 +605,7 @@ func (c *Connector) supervise(ctx context.Context) {
 				}
 			}
 		case failed:
+			joinGrace = 0 // past the join's wait: the tunnel has read the gateway by now
 			if connected {
 				connected = false
 				c.log.Warn("lost the connection to your Hatchyard server; trying again")

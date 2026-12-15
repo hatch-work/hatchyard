@@ -194,11 +194,11 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		sees = connAddr
 	}
 	r.sees = sees
-	device := tunnel.Device{PublicKey: connKey.Public(), Addr: sees, Workspace: workspace, Kind: tunnel.KindConnector}
+	dev := tunnel.Device{PublicKey: connKey.Public(), Addr: sees, Workspace: workspace, Kind: tunnel.KindConnector}
 	if o.deviceLate > 0 {
-		late := time.AfterFunc(o.deviceLate, func() { _ = srv.SetDevice(device) })
+		late := time.AfterFunc(o.deviceLate, func() { _ = srv.SetDevice(dev) })
 		t.Cleanup(func() { late.Stop() })
-	} else if err := srv.SetDevice(device); err != nil {
+	} else if err := srv.SetDevice(dev); err != nil {
 		t.Fatal(err)
 	}
 	udpAddr, _ := srv.UDPAddr()
@@ -571,6 +571,18 @@ func TestJustJoinedWaitsForTheServerToLearnIt(t *testing.T) {
 	waitConnected(t, r, tunnel.TransportUDP)
 	if strings.Contains(r.logs.String(), "switching to the fallback") {
 		t.Fatalf("a just-joined connector fell back while the server was still learning it:\n%s", r.logs)
+	}
+	checkVisit(t, r)
+}
+
+// The same holds on the fallback: its connection coming up restarts the
+// wait, and the join's extra time must survive that.
+func TestJustJoinedOnTheFallbackWaitsToo(t *testing.T) {
+	late := fastTimings().firstWait + fastTimings().fallbackDial + time.Second*slowdown
+	r := newRig(t, rigOpts{mode: ModeTCP, joined: true, deviceLate: late})
+	waitConnected(t, r, tunnel.TransportWebSocket)
+	if logs := r.logs.String(); strings.Contains(logs, "not connected") {
+		t.Fatalf("a just-joined connector warned while the server was still learning it:\n%s", logs)
 	}
 	checkVisit(t, r)
 }
