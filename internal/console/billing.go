@@ -141,10 +141,16 @@ const (
 	lineUpdateCardFirst = "Update your card first, then change the plan."
 	lineChangeOff       = "Your plan was not changed, and nothing was charged. Please try again later."
 	lineCardDeclined    = "Your card was declined, so your plan was not changed. Update your card on Billing, then try again."
-	// linePlanEnds is a plan set to end at the end of its period. Nothing
-	// stops the workspace at the period end until holds are built (Task
-	// 9), so it promises no stop.
-	linePlanEnds = "Your plan ends on %s and is not renewed. Choose " + keepButton + " to have it renew as usual."
+	// linePlanEnds is a plan set to end at the end of its period, before
+	// its date. Nothing stops the workspace at the period end until holds
+	// are built (Task 9), so it promises no stop.
+	linePlanEnds = "Your plan ends on"
+	// linePastDue is Billing's line after a payment did not go through. It
+	// gives no date: nothing stops the workspace on one until holds are
+	// built (Task 9).
+	linePastDue = "Your payment didn't go through. Update your card to keep your apps running."
+	// undoButton undoes a pending cancel (POST /billing/resume).
+	undoButton = "Undo"
 )
 
 // checkoutExpiry is how long a Checkout Session stays open. Stripe refuses
@@ -464,24 +470,44 @@ func (s *Server) teamUnplaced(teamID int64) (bool, error) {
 // nothing until held workspaces exist (Task 9 releases the hold here).
 func (s *Server) afterPayment(ctx context.Context, teamID int64) {}
 
-// billingLine is the Billing page's status word and line for sub, held as
-// teamBilling gives it (spec §5.6). An ended plan's data is never deleted
-// automatically (owner, 2026-12-11), so no line gives a delete date.
-func billingLine(sub billingSub, held string) (status, line string) {
+// billingAlert is the line Billing shows above the plan when the admin must
+// act or the plan is ending, nil when all is well (spec §5.6). An ended
+// plan's data is never deleted automatically (owner, 2026-12-11), so no line
+// gives a delete date.
+func billingAlert(sub billingSub, held string) *alertLine {
 	switch {
 	case held == holdEnded:
-		return shownLabel(shownStopped), lineEndedAdmin
+		return &alertLine{Tone: "warn", Text: lineEndedAdmin}
 	case held == holdUnpaid:
-		return shownLabel(shownStopped), lineUnpaidAdmin
+		return &alertLine{Tone: "warn", Text: lineUnpaidAdmin}
 	case sub.Status == subCanceled:
-		// Not held yet, so the apps still run: never "Stopped" (ruling I1).
-		return shownLabel(shownNeedsInput), lineCanceledAdmin
+		// Not held yet, so the apps still run: never "stopped" (ruling I1).
+		return &alertLine{Tone: "warn", Text: lineCanceledAdmin}
 	case sub.Status == subPastDue || sub.Status == subUnpaid:
-		return shownLabel(shownNeedsInput), linePastDueAdmin
+		return &alertLine{Tone: "warn", Text: linePastDue}
 	case sub.CancelAtPeriodEnd:
-		return shownLabel(shownRunning), fmt.Sprintf(linePlanEnds, sub.PeriodEnd.Format(billingDate))
+		d := localDateOf(sub.PeriodEnd)
+		return &alertLine{Tone: "plain", Text: linePlanEnds, Date: &d}
 	}
-	return shownLabel(shownRunning), "Your plan renews on " + sub.PeriodEnd.Format(billingDate) + "."
+	return nil
+}
+
+// alertLine is a line that asks for the admin's attention: Text, then Date
+// and a full stop when Date is set. Tone is its callout's tone (plain or
+// warn).
+type alertLine struct {
+	Tone, Text string
+	Date       *localDate
+}
+
+// localDate is a day as the page shows it: Text is the day in UTC
+// (billingDate), which console.js redraws in the viewer's time zone from
+// ISO, the moment itself.
+type localDate struct{ ISO, Text string }
+
+// localDateOf is t as a localDate.
+func localDateOf(t time.Time) localDate {
+	return localDate{ISO: t.UTC().Format(time.RFC3339), Text: t.UTC().Format(billingDate)}
 }
 
 // liveSubscription is teamID's subscription unless it is canceled, nil
@@ -527,30 +553,31 @@ func (s *Server) teamBilling(teamID int64) (*billingSub, string, error) {
 	return &sub, held, nil
 }
 
-// billingView is the Billing page.
+// billingView is the Billing page: one column that states each fact once.
 type billingView struct {
 	// Enterprise teams see only enterpriseLine.
 	Enterprise bool
-	Plan       string
-	Price      string // "$19 a month"
-	Status     string // the status word
-	StClass    string // its dot (stClass)
-	Line       string
-	// NextPayment is the next payment's date, "" when none is due; EndsOn
-	// the day a plan set to end ends, "" otherwise.
-	NextPayment, EndsOn string
+	Plan       string // "Standard"
+	Line       string // Enterprise's line
+	// Price is the live plan's price ("$19 a month"), "" when the plan
+	// has ended; RenewsOn the next payment's day, nil when none is due.
+	Price    string
+	RenewsOn *localDate
+	// Alert is the line above the plan when the admin must act or the plan
+	// is ending (billingAlert), nil when all is well.
+	Alert *alertLine
 	// Card is the card on file in words ("Visa ending in 4242"), "" when
 	// it is not known.
 	Card string
-	// The buttons, in this order. ChoosePlan and ChangePlan link to the
-	// plans; UpdateCard posts to the card page (a primary button when
-	// CardFirst, as when a payment did not go through); Resume undoes a
-	// pending cancel; Cancel links to Cancel plan.
+	// The buttons. ChoosePlan and ChangePlan link to the plans; UpdateCard
+	// posts to the card page (a primary button when CardFirst, as when a
+	// payment did not go through); Resume undoes a pending cancel; Cancel
+	// links to Cancel plan, quietly, at the bottom.
 	ChoosePlan, ChangePlan, UpdateCard, CardFirst, Resume, Cancel bool
 	// Key is the forms' key (formKey).
 	Key string
-	// The buttons' words, and the note under them.
-	KeepLabel, CancelLabel, CardLabel, Note string
+	// The buttons' words.
+	UndoLabel, CancelLabel, CardLabel string
 	// Invoices is the Invoices section, nil for a team with no Stripe
 	// customer.
 	Invoices *invoicesView
@@ -558,32 +585,26 @@ type billingView struct {
 
 // billingViewOf is the Billing page of sub, held as teamBilling gives it.
 func billingViewOf(sub billingSub, held string) billingView {
-	status, line := billingLine(sub, held)
-	v := billingView{Status: status, Line: line, KeepLabel: keepButton, CancelLabel: cancelTitle, CardLabel: cardTitle, Note: billingCardsLine}
+	v := billingView{Alert: billingAlert(sub, held), UndoLabel: undoButton, CancelLabel: cancelTitle, CardLabel: cardTitle}
+	ended := held == holdEnded || sub.Status == subCanceled
 	if p, ok := planByID(sub.Plan); ok {
 		v.Plan = p.Name
-		v.Price = intervalPrice(p, sub.Interval)
-	}
-	switch status {
-	case shownLabel(shownRunning):
-		v.StClass = stClass(shownRunning)
-	case shownLabel(shownNeedsInput):
-		v.StClass = stClass(shownNeedsInput)
-	default:
-		v.StClass = stClass(shownStopped)
+		if !ended {
+			v.Price = intervalPrice(p, sub.Interval)
+		}
 	}
 	switch {
-	case held == holdEnded || sub.Status == subCanceled:
+	case ended:
 		v.ChoosePlan = true
 	case held == holdUnpaid || sub.Status == subPastDue || sub.Status == subUnpaid:
 		v.UpdateCard, v.CardFirst = true, true
 	case sub.CancelAtPeriodEnd:
 		// Undo is offered only while the cancel is pending.
 		v.Resume, v.UpdateCard = true, true
-		v.EndsOn = sub.PeriodEnd.Format(billingDate)
 	default:
 		v.ChangePlan, v.UpdateCard, v.Cancel = true, true, true
-		v.NextPayment = sub.PeriodEnd.Format(billingDate)
+		d := localDateOf(sub.PeriodEnd)
+		v.RenewsOn = &d
 	}
 	return v
 }

@@ -370,8 +370,8 @@ func TestCancelAtPeriodEndAndUndo(t *testing.T) {
 	e.subEvent("evt_cancel", "customer.subscription.updated", subID, e.clock.Now())
 	raw := b.do("GET", "/billing?done=cancel", nil).Body.String()
 	body := plainText(raw)
-	if !strings.Contains(body, "Your plan ends on "+ends+" and is not renewed.") || strings.Contains(body, noticeUpdating) ||
-		formsTo(raw, "/billing/resume") != 1 || strings.Contains(raw, `href="/billing/cancel"`) || !strings.Contains(raw, "<dt>Ends on</dt><dd>"+ends+"</dd>") {
+	if !strings.Contains(body, "Your plan ends on "+ends+".") || strings.Contains(body, noticeUpdating) ||
+		formsTo(raw, "/billing/resume") != 1 || strings.Contains(raw, `href="/billing/cancel"`) || strings.Contains(body, "Renews on") {
 		t.Errorf("after the event:\n%s", body)
 	}
 	if rec := b.do("GET", "/billing/cancel", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/billing" {
@@ -394,7 +394,7 @@ func TestCancelAtPeriodEndAndUndo(t *testing.T) {
 	e.clock.Advance(time.Second)
 	e.subEvent("evt_resume", "customer.subscription.updated", subID, e.clock.Now())
 	raw = b.do("GET", "/billing?done=resume", nil).Body.String()
-	if body := plainText(raw); !strings.Contains(body, "Your plan renews on "+ends+".") || strings.Contains(body, noticeUpdating) ||
+	if body := plainText(raw); !strings.Contains(body, "Renews on "+ends+".") || strings.Contains(body, noticeUpdating) ||
 		formsTo(raw, "/billing/resume") != 0 || !strings.Contains(raw, `href="/billing/cancel"`) {
 		t.Errorf("after the resume event:\n%s", body)
 	}
@@ -446,7 +446,7 @@ func TestSwitchNoticeBeforeSync(t *testing.T) {
 
 // rowsOf counts the invoice rows on Billing.
 func rowsOf(raw string) int {
-	return strings.Count(raw, `<span class="pill pill-`)
+	return strings.Count(raw, `<td class="inv-links">`)
 }
 
 func TestInvoicesListAndLoadMore(t *testing.T) {
@@ -533,7 +533,7 @@ func TestInvoicesListAndLoadMore(t *testing.T) {
 	e.stripe.FailNext(http.StatusInternalServerError, "api_error", "", "Something went wrong.")
 	e.stripe.FailNext(http.StatusInternalServerError, "api_error", "", "Something went wrong.")
 	rec = b.do("GET", "/billing", nil)
-	if body := plainText(rec.Body.String()); rec.Code != http.StatusOK || !strings.Contains(body, lineInvoicesOff) || !strings.Contains(body, "Running") {
+	if body := plainText(rec.Body.String()); rec.Code != http.StatusOK || !strings.Contains(body, lineInvoicesOff) || !strings.Contains(body, "Renews on") {
 		t.Errorf("Stripe down: %d\n%s", rec.Code, body)
 	}
 }
@@ -542,7 +542,7 @@ func TestInvoiceRows(t *testing.T) {
 	in := stripe.Invoice{ID: "in_test1", Number: "TEST-1", Status: "paid", Total: -950, Currency: "usd", Created: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).Unix(),
 		HostedInvoiceURL: "https://invoice.stripe.com/i/acct_1/test", InvoicePDF: "https://pay.stripe.com/invoice/acct_1/test/pdf"}
 	row, ok := invoiceRowOf(in)
-	if !ok || row.Amount != "-$9.50" || row.Date != "1 Dec 2026" || row.Status != "Paid" || row.Tone != "ok" || row.View == "" || row.PDF == "" || row.Period != "" {
+	if !ok || row.Amount != "-$9.50" || row.Date != (localDate{ISO: "2026-12-01T00:00:00Z", Text: "1 Dec 2026"}) || row.Status != "Paid" || row.Tone != "" || row.View == "" || row.PDF == "" || row.From != nil {
 		t.Errorf("row %+v", row)
 	}
 	for _, bad := range []string{"http://invoice.stripe.com/i/x", "https://stripe.com.example.com/i/x", "https://evil.example.com/stripe.com",
@@ -551,6 +551,15 @@ func TestInvoiceRows(t *testing.T) {
 		if row, _ := invoiceRowOf(in); row.View != "" || row.PDF != "" {
 			t.Errorf("%q is linked", bad)
 		}
+	}
+	// Stripe tried an open invoice and the payment did not go through.
+	in.Status = "open"
+	if row, _ := invoiceRowOf(in); row.Status != "Due" || row.Tone != "" {
+		t.Errorf("an open invoice not tried yet: %+v", row)
+	}
+	in.AttemptCount = 1
+	if row, _ := invoiceRowOf(in); row.Status != "Not paid" || row.Tone != "bad" {
+		t.Errorf("an open invoice whose payment did not go through: %+v", row)
 	}
 	in.Status = "draft"
 	if _, ok := invoiceRowOf(in); ok {

@@ -437,6 +437,29 @@ details.advanced[open] > summary { border-bottom: 1px solid var(--border); margi
 /* A card of actions that cannot be undone: set apart by its rule, not colour. */
 .card-danger { border-color: color-mix(in oklab, var(--foreground) 22%, var(--border)); }
 
+/* Billing: one column at one width; each fact once; Cancel plan quiet at the foot. */
+.card-billing { max-width: 48rem; }
+.bill-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+.bill-head h2 { margin: 0; }
+.bill-sum { color: var(--muted-foreground); margin: 0.25rem 0 0; }
+.bill-alert { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.bill-alert p { margin: 0; }
+.bill-row, .bill-foot { border-top: 1px solid var(--border); margin-top: 1.25rem; padding-top: 1rem; }
+.bill-row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.bill-sub { margin: 1.75rem 0 0.75rem; }
+.card > .bill-invoices { margin-bottom: 0; }
+.bill-invoices td { white-space: nowrap; }
+.inv-links { text-align: right; }
+.inv-links a + a { margin-left: 0.75rem; }
+.tone-bad { color: var(--destructive-text); }
+.bill-foot { display: flex; justify-content: flex-end; }
+.bill-quiet { color: var(--muted-foreground); font-size: 0.8125rem; text-decoration: none; }
+.bill-quiet:hover, .bill-quiet:focus-visible { color: var(--destructive-text); text-decoration: underline; }
+@media (max-width: 640px) {
+  .bill-head, .bill-row, .bill-alert { flex-direction: column; align-items: stretch; }
+  .inv-period { display: none; }
+}
+
 .grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); margin: 0 0 1.25rem; }
 .grid > .card { margin: 0; }
 /* v4 pages: .v4cols is two columns from 1200px; the rail stacks below, and from 1000px its

@@ -11,6 +11,8 @@
 // after the last key, a select as soon as it changes. Without this script the
 // form still works with its own button and Enter. After a search reloads the
 // page the box gets the cursor back, at the end of its text.
+// <time data-local-date datetime="..."> shows its day in this browser's time
+// zone ("15 Jan 2027"); without this script it keeps the server's UTC day.
 // [data-copy] buttons put their value on the clipboard and say "Copied" for
 // 2 seconds; without a clipboard they select the text beside them instead.
 // [data-logs] is an app's log: new lines arrive from its live tail (an
@@ -899,4 +901,17 @@
       }
     }, 0);
   });
+})();
+
+(function () {
+  "use strict";
+
+  var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var els = document.querySelectorAll("time[data-local-date]");
+  for (var i = 0; i < els.length; i++) {
+    var d = new Date(els[i].getAttribute("datetime"));
+    if (!isNaN(d.getTime())) {
+      els[i].textContent = d.getDate() + " " + months[d.getMonth()] + " " + d.getFullYear();
+    }
+  }
 })();

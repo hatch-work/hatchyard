@@ -696,7 +696,7 @@ func TestSweepEveryRouteWithBillingOn(t *testing.T) {
 	if after := teamBillingRows(t, w.e.store.db, team); after != before {
 		t.Errorf("the first team's billing rows changed:\n%s\n---\n%s", before, after)
 	}
-	if rec := w.a.do("GET", "/billing", nil); rec.Code != http.StatusOK || !strings.Contains(plainText(rec.Body.String()), "Running") {
+	if rec := w.a.do("GET", "/billing", nil); rec.Code != http.StatusOK || !strings.Contains(plainText(rec.Body.String()), "Renews on") {
 		t.Errorf("the first team's Billing page after the sweep: %d", rec.Code)
 	}
 }

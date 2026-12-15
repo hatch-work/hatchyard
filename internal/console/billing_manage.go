@@ -65,8 +65,7 @@ const (
 	cancelKeptNote     = "Your workspace keeps running until then, and its data is kept. You can undo this on Billing until that day."
 	cancelNothingMore  = "Nothing more is charged."
 	switchFailedNote   = "If the payment does not go through, your plan stays as it is and nothing changes."
-	switchCancelNote   = "Your plan is still set to end on %s. Choose Keep my plan on Billing to have it renew."
-	billingCardsLine   = "Payments are handled by Stripe. Your card is entered on Stripe's page; we never see its number."
+	switchCancelNote   = "Your plan is still set to end on %s. Undo the cancel on Billing to have it renew."
 	billingCurrencyUSD = "usd"
 )
 
@@ -85,14 +84,19 @@ var invoiceIDPattern = regexp.MustCompile(`^in_[A-Za-z0-9]{1,64}$`)
 // formKeyPattern is a form key: newRowID's 32 hex characters.
 var formKeyPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// invoiceStatuses are the words and tones of an invoice's status. A draft
-// is never listed: it is not final and has no page to open.
+// invoiceStatuses are the words and tones of an invoice's status, as plain
+// text: only an invoice the admin must look at gets a tone. A draft is never
+// listed: it is not final and has no page to open. An open invoice that
+// Stripe already tried to charge is invoiceNotPaid instead of Due.
 var invoiceStatuses = map[string]struct{ Word, Tone string }{
-	"paid":          {"Paid", "ok"},
-	"open":          {"Due", "warn"},
-	"uncollectible": {"Not paid", "bad"},
-	"void":          {"Cancelled", "plain"},
+	"paid":          {"Paid", ""},
+	"open":          {"Due", ""},
+	"uncollectible": invoiceNotPaid,
+	"void":          {"Cancelled", ""},
 }
+
+// invoiceNotPaid is an invoice whose payment did not go through.
+var invoiceNotPaid = struct{ Word, Tone string }{"Not paid", "bad"}
 
 // formKey is a new key for one rendering of a form that changes the plan
 // at Stripe. The form posts it back, and it is part of the idempotency key:
@@ -382,7 +386,11 @@ type invoicesView struct {
 
 // invoiceRow is one invoice.
 type invoiceRow struct {
-	Number, Date, Period, Amount, Status, Tone string
+	Number, Amount, Status, Tone string
+	// Date is when the invoice was made; From and To the time it bills,
+	// nil for an invoice without a line period.
+	Date     localDate
+	From, To *localDate
 	// View is Stripe's page of the invoice, PDF its PDF: https on
 	// stripe.com only, else "".
 	View, PDF string
@@ -426,11 +434,15 @@ func invoiceRowOf(in stripe.Invoice) (invoiceRow, bool) {
 	if !known {
 		return invoiceRow{}, false
 	}
-	row := invoiceRow{Number: in.Number, Date: time.Unix(in.Created, 0).UTC().Format(billingDate),
+	if in.Status == "open" && in.AttemptCount > 0 {
+		st = invoiceNotPaid
+	}
+	row := invoiceRow{Number: in.Number, Date: localDateOf(time.Unix(in.Created, 0)),
 		Amount: money(in.Total, in.Currency), Status: st.Word, Tone: st.Tone,
 		View: stripePage(in.HostedInvoiceURL), PDF: stripePage(in.InvoicePDF)}
 	if start, end, ok := in.ServicePeriod(); ok {
-		row.Period = time.Unix(start, 0).UTC().Format(billingDate) + " to " + time.Unix(end, 0).UTC().Format(billingDate)
+		from, to := localDateOf(time.Unix(start, 0)), localDateOf(time.Unix(end, 0))
+		row.From, row.To = &from, &to
 	}
 	return row, true
 }

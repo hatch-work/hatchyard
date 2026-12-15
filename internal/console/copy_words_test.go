@@ -96,14 +96,16 @@ func TestBillingPagesAndMailsUseCustomerWords(t *testing.T) {
 		name, shown, line string
 		set               func(*billingSub)
 	}{
-		{"active", "Running", "Your plan renews on 12 Jan 2027.", func(s *billingSub) {}},
+		// Billing shows no status word: a line only when the admin must act
+		// or the plan is ending.
+		{"active", "Plus plan", "$490 a year. Renews on 12 Jan 2027.", func(s *billingSub) {}},
 		// Nothing stops the workspace at the period end until Task 9, so
 		// the line never says it stops.
-		{"cancel at period end", "Running", "Your plan ends on 12 Jan 2027 and is not renewed. Choose Keep my plan to have it renew as usual.",
+		{"cancel at period end", "Plus plan", "Your plan ends on 12 Jan 2027.",
 			func(s *billingSub) { s.CancelAtPeriodEnd = true }},
-		{"past due", "Needs your input", linePastDueAdmin, func(s *billingSub) { s.Status = subPastDue }},
-		{"unpaid", "Needs your input", linePastDueAdmin, func(s *billingSub) { s.Status = subUnpaid }},
-		{"canceled", "Needs your input", lineCanceledAdmin, func(s *billingSub) { s.Status = subCanceled }},
+		{"past due", "Plus plan", linePastDue, func(s *billingSub) { s.Status = subPastDue }},
+		{"unpaid", "Plus plan", linePastDue, func(s *billingSub) { s.Status = subUnpaid }},
+		{"canceled", "Plus plan", lineCanceledAdmin, func(s *billingSub) { s.Status = subCanceled }},
 	} {
 		se := newBillingEnv(t)
 		team, _ := se.subscribed("plus", intervalYear)

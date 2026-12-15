@@ -70,30 +70,32 @@ func (e *billingEnv) keyOn(b *browser, path string) string {
 
 func TestBillingPageStates(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		set    func(*billingSub)
-		held   string
-		status string
-		line   string
+		name string
+		set  func(*billingSub)
+		held string
+		// summary is the line under the plan's name, "" when the plan has
+		// ended; alert the line above it, "" when all is well, and warn
+		// whether that line has the warning tone.
+		summary, alert string
+		warn           bool
 		// The buttons: Choose or Change plan link to the plans, card and
 		// resume post, cancel links to Cancel plan.
 		choose, change, card, resume, cancel bool
-		next, ends                           bool
 	}{
-		{"active", func(s *billingSub) {}, "", "Running", "Your plan renews on 12 Jan 2027.", false, true, true, false, true, true, false},
-		{"cancel at period end", func(s *billingSub) { s.CancelAtPeriodEnd = true }, "", "Running",
-			"Your plan ends on 12 Jan 2027 and is not renewed. Choose Keep my plan to have it renew as usual.", false, false, true, true, false, false, true},
-		{"past due", func(s *billingSub) { s.Status = subPastDue }, "", "Needs your input",
-			"Your last payment didn't go through. Update your card to keep your workspace running.", false, false, true, false, false, false, false},
-		{"unpaid in the grace period", func(s *billingSub) { s.Status = subUnpaid }, "", "Needs your input",
-			"Your last payment didn't go through. Update your card to keep your workspace running.", false, false, true, false, false, false, false},
-		{"unpaid, held", func(s *billingSub) { s.Status = subUnpaid }, holdUnpaid, "Stopped",
-			"Your workspace is stopped because the plan is unpaid. Your data is kept. Update your card to start it again.", false, false, true, false, false, false, false},
+		{"active", func(s *billingSub) {}, "", "$490 a year. Renews on 12 Jan 2027.", "", false, false, true, true, false, true},
+		{"cancel at period end", func(s *billingSub) { s.CancelAtPeriodEnd = true }, "", "$490 a year.",
+			"Your plan ends on 12 Jan 2027.", false, false, false, true, true, false},
+		{"past due", func(s *billingSub) { s.Status = subPastDue }, "", "$490 a year.",
+			"Your payment didn't go through. Update your card to keep your apps running.", true, false, false, true, false, false},
+		{"unpaid in the grace period", func(s *billingSub) { s.Status = subUnpaid }, "", "$490 a year.",
+			"Your payment didn't go through. Update your card to keep your apps running.", true, false, false, true, false, false},
+		{"unpaid, held", func(s *billingSub) { s.Status = subUnpaid }, holdUnpaid, "$490 a year.",
+			"Your workspace is stopped because the plan is unpaid. Your data is kept. Update your card to start it again.", true, false, false, true, false, false},
 		// Canceled but not held yet: the apps still run (ruling I1).
-		{"canceled, not held", func(s *billingSub) { s.Status = subCanceled }, "", "Needs your input",
-			"Your plan has ended. Choose a plan to keep your workspace running.", true, false, false, false, false, false, false},
-		{"canceled, held", func(s *billingSub) { s.Status = subCanceled }, holdEnded, "Stopped",
-			"Your plan has ended, so your workspace's apps are stopped. Their data is kept. Choose a plan to start them again.", true, false, false, false, false, false, false},
+		{"canceled, not held", func(s *billingSub) { s.Status = subCanceled }, "", "",
+			"Your plan has ended. Choose a plan to keep your workspace running.", true, true, false, false, false, false},
+		{"canceled, held", func(s *billingSub) { s.Status = subCanceled }, holdEnded, "",
+			"Your plan has ended, so your workspace's apps are stopped. Their data is kept. Choose a plan to start them again.", true, true, false, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newBillingEnv(t)
@@ -110,31 +112,40 @@ func TestBillingPageStates(t *testing.T) {
 			}
 			raw := rec.Body.String()
 			body := plainText(raw)
-			for _, want := range []string{"Billing", "Plus", "$490 a year", tc.status, tc.line, "Invoices", "No invoices yet."} {
+			for _, want := range []string{"Billing", "Plus plan", tc.summary, tc.alert, "Invoices", "No invoices yet."} {
 				if !strings.Contains(body, want) {
 					t.Errorf("the page lacks %q:\n%s", want, body)
+				}
+			}
+			// Each fact once, and no status badge.
+			for _, once := range []string{"Plus", "12 Jan 2027", "$490 a year"} {
+				if n := strings.Count(body[strings.Index(body, "Sign out"):], once); n > 1 {
+					t.Errorf("%q is stated %d times:\n%s", once, n, body)
 				}
 			}
 			for what, got := range map[string][2]bool{
 				// The card paying for a live plan (Checkout set it on the
 				// plan); an ended plan pays with nothing.
-				"the card":        {!tc.choose, strings.Contains(raw, "<dt>Card</dt><dd>Visa ending in 4242</dd>")},
-				"Choose a plan":   {tc.choose, strings.Contains(raw, `<a class="btn" href="/billing/plans">Choose a plan</a>`)},
-				"Change plan":     {tc.change, strings.Contains(raw, `<a class="btn" href="/billing/plans">Change plan</a>`)},
-				"Update card":     {tc.card, formsTo(raw, "/billing/card") == 1},
-				"Keep my plan":    {tc.resume, formsTo(raw, "/billing/resume") == 1},
-				"Cancel plan":     {tc.cancel, strings.Contains(raw, `href="/billing/cancel"`)},
-				"Next payment":    {tc.next, strings.Contains(raw, "<dt>Next payment</dt><dd>12 Jan 2027</dd>")},
-				"Ends on":         {tc.ends, strings.Contains(raw, "<dt>Ends on</dt><dd>12 Jan 2027</dd>")},
-				"card is primary": {tc.card && !tc.change && !tc.resume, strings.Contains(raw, `<button type="submit">Update card</button>`)},
+				"the card":          {!tc.choose, strings.Contains(raw, "<span>Visa ending in 4242</span>")},
+				"Choose a plan":     {tc.choose, strings.Contains(raw, `<a class="btn" href="/billing/plans">Choose a plan</a>`)},
+				"Change plan":       {tc.change, strings.Contains(raw, `<a class="btn" href="/billing/plans">Change plan</a>`)},
+				"Update card":       {tc.card, formsTo(raw, "/billing/card") == 1},
+				"Undo":              {tc.resume, formsTo(raw, "/billing/resume") == 1 && strings.Contains(raw, `class="secondary">Undo</button>`)},
+				"Cancel plan":       {tc.cancel, strings.Contains(raw, `<a class="bill-quiet" href="/billing/cancel">Cancel plan</a>`)},
+				"an alert":          {tc.alert != "", strings.Contains(raw, `bill-alert" role="status"`)},
+				"the warning tone":  {tc.warn, strings.Contains(raw, `callout-warn bill-alert`)},
+				"card is primary":   {tc.card && !tc.change && !tc.resume, strings.Contains(raw, `<button type="submit">Update card</button>`)},
+				"a local date":      {strings.Contains(tc.summary, "Renews") || tc.resume, strings.Contains(raw, `<time datetime="2027-01-12T00:00:00Z" data-local-date>12 Jan 2027</time>`)},
+				"a status badge":    {false, strings.Contains(raw, `class="st st-`) || strings.Contains(raw, `class="pill`)},
+				"Stripe's reassure": {false, strings.Contains(body, "never see")},
 			} {
 				if got[0] != got[1] {
 					t.Errorf("%s shown %t, want %t", what, got[1], got[0])
 				}
 			}
 			for _, bad := range []string{"GB", "CPU", "memory", "droplet", "bundle", "failed", "past_due", "canceled", "unpaid ",
-				"sleeping", "portal", "Portal", "Manage payment", "proration", "setup intent"} {
-				if strings.Contains(body, bad) {
+				"sleeping", "portal", "Portal", "Manage payment", "proration", "setup intent", "Running", "Needs your input", " · "} {
+				if strings.Contains(body[strings.Index(body, "Sign out"):], bad) {
 					t.Errorf("the page shows %q", bad)
 				}
 			}

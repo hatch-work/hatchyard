@@ -206,20 +206,22 @@ type Charge struct {
 // basil API version the subscription is at
 // parent.subscription_details.subscription; use SubscriptionID.
 type Invoice struct {
-	ID            string         `json:"id"`
-	Number        string         `json:"number"`
-	Status        string         `json:"status"` // draft, open, paid, uncollectible, void
-	Customer      ID             `json:"customer"`
-	AmountDue     int64          `json:"amount_due"`
-	AmountPaid    int64          `json:"amount_paid"`
-	Total         int64          `json:"total"`
-	Currency      string         `json:"currency"`
-	BillingReason string         `json:"billing_reason"`
-	Created       int64          `json:"created"`
-	PeriodStart   int64          `json:"period_start"`
-	PeriodEnd     int64          `json:"period_end"`
-	Livemode      bool           `json:"livemode"`
-	Parent        *InvoiceParent `json:"parent"`
+	ID            string `json:"id"`
+	Number        string `json:"number"`
+	Status        string `json:"status"` // draft, open, paid, uncollectible, void
+	Customer      ID     `json:"customer"`
+	AmountDue     int64  `json:"amount_due"`
+	AmountPaid    int64  `json:"amount_paid"`
+	Total         int64  `json:"total"`
+	Currency      string `json:"currency"`
+	BillingReason string `json:"billing_reason"`
+	// AttemptCount is how many times Stripe tried to charge the invoice.
+	AttemptCount int64          `json:"attempt_count"`
+	Created      int64          `json:"created"`
+	PeriodStart  int64          `json:"period_start"`
+	PeriodEnd    int64          `json:"period_end"`
+	Livemode     bool           `json:"livemode"`
+	Parent       *InvoiceParent `json:"parent"`
 	// HostedInvoiceURL is Stripe's page of the invoice, InvoicePDF its PDF;
 	// both are "" for a draft.
 	HostedInvoiceURL string `json:"hosted_invoice_url"`

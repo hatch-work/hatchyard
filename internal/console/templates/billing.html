@@ -1,38 +1,22 @@
-{{define "content"}}{{with .Billing}}{{if .Enterprise}}<section class="card card-narrow" aria-labelledby="h-plan">
-  <div class="card-head"><h2 id="h-plan">{{.Plan}}</h2></div>
-  <p>{{.Line}}</p>
-</section>{{else}}<section class="card card-narrow" aria-labelledby="h-plan">
-  <div class="card-head">
-    <div><h2 id="h-plan">{{.Plan}}</h2>{{if .Price}}<p class="card-sub">{{.Price}}</p>{{end}}</div>
-    <span class="st st-{{.StClass}}"><span class="dot" aria-hidden="true"></span>{{.Status}}</span>
+{{define "localdate"}}<time datetime="{{.ISO}}" data-local-date>{{.Text}}</time>{{end}}
+{{define "content"}}{{with .Billing}}<section class="card card-billing" aria-labelledby="h-plan">
+{{if .Enterprise}}  <div class="bill-head"><div><h2 id="h-plan">{{.Plan}} plan</h2><p class="bill-sum">{{.Line}}</p></div></div>
+{{else}}{{with .Alert}}  <div class="callout{{if eq .Tone "warn"}} callout-warn{{end}} bill-alert" role="status"><p>{{.Text}}{{with .Date}} {{template "localdate" .}}.{{end}}</p>{{if $.Billing.Resume}}<form method="post" action="/billing/resume"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="key" value="{{$.Billing.Key}}"><button type="submit" class="secondary">{{$.Billing.UndoLabel}}</button></form>{{end}}</div>
+{{end}}  <div class="bill-head">
+    <div><h2 id="h-plan">{{.Plan}} plan</h2>{{if .Price}}<p class="bill-sum">{{.Price}}.{{with .RenewsOn}} Renews on {{template "localdate" .}}.{{end}}</p>{{end}}</div>
+    {{if .ChangePlan}}<a class="btn" href="/billing/plans">Change plan</a>{{end}}{{if .ChoosePlan}}<a class="btn" href="/billing/plans">Choose a plan</a>{{end}}
   </div>
-  <p>{{.Line}}</p>
-  <dl class="meta">
-    <dt>Plan</dt><dd>{{.Plan}}</dd>
-    {{if .Price}}<dt>Price</dt><dd>{{.Price}}</dd>{{end}}
-    <dt>Status</dt><dd>{{.Status}}</dd>
-    {{if .NextPayment}}<dt>Next payment</dt><dd>{{.NextPayment}}</dd>{{end}}
-    {{if .EndsOn}}<dt>Ends on</dt><dd>{{.EndsOn}}</dd>{{end}}
-    {{if .Card}}<dt>Card</dt><dd>{{.Card}}</dd>{{end}}
-  </dl>
-  <div class="form">
-  <div class="btn-row">
-    {{if .ChoosePlan}}<a class="btn" href="/billing/plans">Choose a plan</a>{{end}}
-    {{if .Resume}}<form method="post" action="/billing/resume"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="key" value="{{.Key}}"><button type="submit">{{.KeepLabel}}</button></form>{{end}}
-    {{if .ChangePlan}}<a class="btn" href="/billing/plans">Change plan</a>{{end}}
+  {{if or .Card .UpdateCard}}<div class="bill-row">
+    <span>{{if .Card}}{{.Card}}{{else}}Your card{{end}}</span>
     {{if .UpdateCard}}<form method="post" action="/billing/card"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="key" value="{{.Key}}"><button type="submit"{{if not .CardFirst}} class="secondary"{{end}}>{{.CardLabel}}</button></form>{{end}}
-    {{if .Cancel}}<a class="btn btn-danger-ghost" href="/billing/cancel">{{.CancelLabel}}</a>{{end}}
-  </div>
-  <p class="help">{{.Note}}</p>
-  </div>
-</section>
-{{with .Invoices}}<section class="card" id="invoices" aria-labelledby="h-invoices">
-  <div class="card-head"><div><h2 id="h-invoices">Invoices</h2><p class="card-sub">Newest first. Each opens on Stripe in a new tab.</p></div></div>
-  {{if .Rows}}<div class="table-wrap"><table>
-    <tr><th>Date</th><th>Period</th><th class="num">Amount</th><th>Status</th><th>Invoice</th></tr>
-    {{range .Rows}}<tr><td>{{.Date}}</td><td>{{.Period}}</td><td class="num">{{.Amount}}</td><td><span class="pill pill-{{.Tone}}">{{.Status}}</span></td><td>{{if .View}}<a href="{{.View}}" target="_blank" rel="noopener noreferrer">View{{with .Number}}<span class="sr-only"> invoice {{.}}</span>{{end}}</a>{{end}}{{if and .View .PDF}} · {{end}}{{if .PDF}}<a href="{{.PDF}}" target="_blank" rel="noopener noreferrer">PDF{{with .Number}}<span class="sr-only"> of invoice {{.}}</span>{{end}}</a>{{end}}</td></tr>
+  </div>{{end}}
+  {{with .Invoices}}<h3 id="h-invoices" class="bill-sub">Invoices</h3>
+  {{if .Rows}}<div class="table-wrap bill-invoices"><table>
+    <tr><th>Date</th><th class="inv-period">Period</th><th class="num">Amount</th><th>Status</th><th><span class="sr-only">Invoice</span></th></tr>
+    {{range .Rows}}<tr><td>{{template "localdate" .Date}}</td><td class="inv-period">{{if .From}}{{template "localdate" .From}} to {{template "localdate" .To}}{{end}}</td><td class="num">{{.Amount}}</td><td{{with .Tone}} class="tone-{{.}}"{{end}}>{{.Status}}</td><td class="inv-links">{{if .View}}<a href="{{.View}}" target="_blank" rel="noopener noreferrer">View{{with .Number}}<span class="sr-only"> invoice {{.}}</span>{{end}}</a>{{end}}{{if .PDF}}<a href="{{.PDF}}" target="_blank" rel="noopener noreferrer">PDF{{with .Number}}<span class="sr-only"> of invoice {{.}}</span>{{end}}</a>{{end}}</td></tr>
     {{end}}
   </table></div>
   {{else}}<p class="hint">{{.Message}}</p>{{end}}
-  {{if or .More .Newest}}<div class="btn-row">{{with .More}}<a class="btn btn-secondary" href="{{.}}">Load more</a>{{end}}{{with .Newest}}<a class="lnk" href="{{.}}">Newest invoices</a>{{end}}</div>{{end}}
-</section>{{end}}{{end}}{{end}}{{end}}
+  {{if or .More .Newest}}<div class="btn-row">{{with .More}}<a class="btn btn-secondary" href="{{.}}">Load more</a>{{end}}{{with .Newest}}<a class="lnk" href="{{.}}">Newest invoices</a>{{end}}</div>{{end}}{{end}}
+  {{if .Cancel}}<div class="bill-foot"><a class="bill-quiet" href="/billing/cancel">{{.CancelLabel}}</a></div>{{end}}
+{{end}}</section>{{end}}{{end}}
