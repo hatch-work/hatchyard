@@ -87,7 +87,7 @@ Example call:
 
 #### `apps.get`
 
-One app's state, addresses, recipe, size and settings, and which credentials are bound (never their values). For a site built from its own code (a template install), build is the newest build of its repository: state (queued, running, succeeded, failed, cancelled), commit, and for a failed one the end of its log in log\_tail; next says what to do. Check it after sites.upload or a push.
+One app's state, addresses, recipe, size and settings, and which credentials are bound (never their values). For a site built from its own code (a template install), build is the newest build of its repository: state (queued, running, succeeded, failed, cancelled), commit, and for a failed one the end of its log in log\_tail; next says what to do. Check it after sites.upload or a push. An install whose setup stopped has state needs-setup: message says why, in words to show the person, and next what you do about it.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |

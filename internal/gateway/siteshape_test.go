@@ -108,7 +108,7 @@ func TestTemplatesInstallOwnRepoRefusesServerApp(t *testing.T) {
 	h, f := ownRepoHarness(t)
 	f.sources[ownSite] = fakeSource{files: map[string]string{"server.js": "x", "package.json": `{"dependencies":{"koa":"^2"}}`}}
 	run := installOwn(t, h, map[string]any{"source_repo": ownSite}, runFailed)
-	if run.Detail != needsDockerfileSite+" Remove this install with apps.remove first." {
+	if run.Detail != needsDockerfileSite || run.Next != "Remove this install with apps.remove first." {
 		t.Fatalf("run: %+v", run)
 	}
 	f.mu.Lock()

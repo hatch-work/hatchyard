@@ -46,7 +46,7 @@ func (g *Gateway) openRunChange(ctx context.Context, run *templateRun, a App) er
 		}
 		for i := range run.Steps {
 			if run.Steps[i].Kind == stepAwait {
-				run.Steps[i].State, run.Steps[i].Started, run.Steps[i].Detail = runWaiting, time.Time{}, ""
+				run.Steps[i].State, run.Steps[i].Started, run.Steps[i].Detail, run.Steps[i].Next = runWaiting, time.Time{}, "", ""
 			}
 		}
 	}
@@ -74,7 +74,7 @@ func (g *Gateway) openRunChange(ctx context.Context, run *templateRun, a App) er
 // stepAwaitChange waits for the run's change to go live.
 func (g *Gateway) stepAwaitChange(ctx context.Context, run *templateRun, sp *templateStep) runResult {
 	if run.Change == 0 {
-		return runResult{state: runFailed, detail: "This run has no change to wait for. Call the same tool again to ask for one."}
+		return runResult{state: runFailed, detail: "This run has no change to wait for.", next: callAgain(run) + " to ask for one."}
 	}
 	ch, err := g.store.Change(run.Change)
 	if err != nil {
@@ -84,7 +84,7 @@ func (g *Gateway) stepAwaitChange(ctx context.Context, run *templateRun, sp *tem
 	case ch.State == model.ChangeLive:
 		return runResult{state: runDone, detail: fmt.Sprintf("Change #%d is live.", ch.Number)}
 	case !ch.State.Open():
-		return runResult{state: runFailed, detail: fmt.Sprintf("Change #%d didn't go live (%s). Call the same tool again to ask again.", ch.Number, strings.TrimSuffix(ch.StateReason, "."))}
+		return runResult{state: runFailed, detail: fmt.Sprintf("Change #%d didn't go live (%s).", ch.Number, strings.TrimSuffix(ch.StateReason, ".")), next: callAgain(run) + " to ask again."}
 	}
 	return runResult{state: runRunning, detail: fmt.Sprintf("Waits for change #%d: %s", ch.Number, model.AnswerOf(ch).Words)}
 }

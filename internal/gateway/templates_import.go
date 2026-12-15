@@ -180,7 +180,7 @@ func (g *Gateway) stepImportRepo(ctx context.Context, run *templateRun, sp *temp
 		case ok && job.err != nil && !ours:
 			g.forgetCopy(run.App)
 			if gerr == nil {
-				return runResult{state: runFailed, detail: "Gitea already has a repository called " + full + " that this install did not make, so it was left alone. Remove the install and choose another name."}
+				return repoTaken(full)
 			}
 			return importFailed(rs.Import, job.err)
 		case !ours:
@@ -226,7 +226,8 @@ func (g *Gateway) stepImportRepo(ctx context.Context, run *templateRun, sp *temp
 			if defSHA, _, derr := g.branchHead(ctx, run.Key, rs, def); derr != nil || defSHA == "" {
 				return runResult{state: runRunning, ref: sp.Ref, detail: "Gitea is still copying " + rs.Import + "."}
 			}
-			return runResult{state: runFailed, ref: sp.Ref, detail: "The repository " + rs.Import + " has no branch " + src + ". Remove this install with apps.remove, then install it again with source_ref set to one of its branches, or without source_ref to use its default branch."}
+			return runResult{state: runFailed, ref: sp.Ref, detail: "The repository " + rs.Import + " has no branch " + src + ".",
+				next: "Remove this install with apps.remove, then install it again with source_ref set to one of its branches, or without source_ref to use its default branch."}
 		}
 		if err != nil || srcSHA == "" {
 			return retry(sp.Ref)
@@ -235,8 +236,8 @@ func (g *Gateway) stepImportRepo(ctx context.Context, run *templateRun, sp *temp
 			_, _, merr := g.branchHead(ctx, run.Key, rs, templates.SiteBranch)
 			switch {
 			case merr == nil:
-				return runResult{state: runFailed, ref: sp.Ref, detail: "The repository " + rs.Import + " has a branch main as well as " + src + ". Hatchyard builds and deploys the branch main, so it would not run " + src +
-					". Merge " + src + " into main, or use main, then remove this install with apps.remove and install it again."}
+				return runResult{state: runFailed, ref: sp.Ref, detail: "The repository " + rs.Import + " has a branch main as well as " + src + ". Hatchyard builds and deploys the branch main, so it would not run " + src + ".",
+					next: "Merge " + src + " into main, or use main, then remove this install with apps.remove and install it again."}
 			case !isNotThere(merr):
 				return retry(sp.Ref)
 			}
@@ -291,7 +292,8 @@ func (g *Gateway) addImportFiles(ctx context.Context, run *templateRun, sp *temp
 	hasMain := merr == nil && mainSHA != ""
 	if hasMain && mainSHA != base {
 		if !strings.HasPrefix(strings.TrimSpace(mainMsg), message) || !g.parentIs(ctx, run.Key, rs, mainSHA, base) {
-			return runResult{state: runFailed, ref: sp.Ref, detail: "The branch main of " + full + " changed while the install was adding its build files, so nothing was added. Remove this install with apps.remove and install it again."}
+			return runResult{state: runFailed, ref: sp.Ref, detail: "The branch main of " + full + " changed while the install was adding its build files, so nothing was added.",
+				next: "Remove this install with apps.remove and install it again."}
 		}
 		// Added by an earlier turn that did not record it.
 		return g.finishImport(ctx, run, sp, rs, mainSHA, "Your code is in "+full+", with its build files.")
@@ -316,7 +318,7 @@ func (g *Gateway) addImportFiles(ctx context.Context, run *templateRun, sp *temp
 		err = t.RefuseCode(&giteaFiles{g: g, tree: tree})
 		var se *templates.CodeRefusal
 		if errors.As(err, &se) {
-			return runResult{state: runFailed, ref: sp.Ref, detail: se.Error() + " Remove this install with apps.remove first."}
+			return runResult{state: runFailed, ref: sp.Ref, detail: se.Error(), next: "Remove this install with apps.remove first."}
 		}
 		if err != nil {
 			return retry
@@ -462,8 +464,9 @@ func importFailed(addr string, err error) runResult {
 	switch toolStatus(err) {
 	case http.StatusUnprocessableEntity, http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden:
 		return runResult{state: runFailed, detail: "The repository " + addr + " could not be copied: it is private, it is not there, or this server cannot reach that address. " +
-			"Hatchyard copies public repositories only for now. If the address is right, make the repository public and call templates.install again with the same name; " +
-			"if it is wrong, remove this install with apps.remove and install it again with the right address."}
+			"Hatchyard copies public repositories only for now.",
+			next: "If the address is right, make the repository public and call templates.install again with the same name; " +
+				"if it is wrong, remove this install with apps.remove and install it again with the right address."}
 	}
 	return toolProblem("Gitea could not copy "+addr, err)
 }

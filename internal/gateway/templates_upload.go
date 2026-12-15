@@ -328,7 +328,8 @@ func (g *Gateway) stepUploadRepo(ctx context.Context, run *templateRun, sp *temp
 	case sp.Ref == "":
 		cur, err := g.runTool(ctx, run.Key, "gitea.repo_get", map[string]any{"owner": rs.Org, "repo": rs.Name})
 		if isNotThere(err) || err == nil && !strings.Contains(strOf(cur, "description"), repoMarker(run.App)) {
-			return runResult{state: runFailed, detail: "The repository " + full + " with your upload is gone from Gitea, or is not this install's. Remove this install with apps.remove and install it again."}
+			return runResult{state: runFailed, detail: "The repository " + full + " with your upload is gone from Gitea, or is not this install's.",
+				next: "Remove this install with apps.remove and install it again."}
 		}
 		if err != nil {
 			return runResult{state: runRunning, detail: "Gitea could not be read just now; trying again."}

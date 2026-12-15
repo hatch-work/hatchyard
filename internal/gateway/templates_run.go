@@ -108,12 +108,17 @@ type templateRun struct {
 	Change int64 `json:"change,omitempty"`
 	// Actor and Client are who asked for the run: its in-process calls
 	// (builds.start, the commits) act as them, never as the operator.
-	Actor   *model.ChangeActor `json:"actor,omitempty"`
-	Client  string             `json:"client,omitempty"`
-	State   string             `json:"state"`
-	Detail  string             `json:"detail,omitempty"`
-	Started time.Time          `json:"started"`
-	Updated time.Time          `json:"updated"`
+	Actor  *model.ChangeActor `json:"actor,omitempty"`
+	Client string             `json:"client,omitempty"`
+	State  string             `json:"state"`
+	// Detail is the run's news in plain words a customer reads; Next,
+	// on a run that stopped, is what the AI does about it (which tools,
+	// what to fix, which tool to call again). Runs saved before Next
+	// existed have it all in Detail.
+	Detail  string    `json:"detail,omitempty"`
+	Next    string    `json:"next,omitempty"`
+	Started time.Time `json:"started"`
+	Updated time.Time `json:"updated"`
 }
 
 // templateStep is one step of a run.
@@ -126,6 +131,7 @@ type templateStep struct {
 	State   string    `json:"state"`
 	Ref     string    `json:"ref,omitempty"`
 	Detail  string    `json:"detail,omitempty"`
+	Next    string    `json:"next,omitempty"`
 	Started time.Time `json:"started,omitzero"`
 }
 
@@ -203,7 +209,7 @@ func (g *Gateway) turnTemplate(ctx context.Context, run *templateRun) {
 	ctx = runCaller(ctx, run)
 	now := g.now().UTC()
 	if now.Sub(run.Started) > templateRunDeadline {
-		g.stopRun(ctx, run, "This did not finish within two hours, so it stopped. Call the same tool again to try again from the failed step.")
+		g.stopRun(ctx, run, "This did not finish within two hours, so it stopped.", callAgain(run)+" to try again from the failed step.")
 		return
 	}
 	for range maxStepsPerTurn {
@@ -214,7 +220,7 @@ func (g *Gateway) turnTemplate(ctx context.Context, run *templateRun) {
 		}
 		sp := &run.Steps[i]
 		if sp.State == runFailed {
-			g.stopRun(ctx, run, sp.Detail)
+			g.stopRun(ctx, run, sp.Detail, sp.Next)
 			return
 		}
 		if sp.State == runWaiting {
@@ -225,8 +231,8 @@ func (g *Gateway) turnTemplate(ctx context.Context, run *templateRun) {
 			if sp.Detail != "" {
 				why += " (last news: " + strings.TrimSuffix(sp.Detail, ".") + ")"
 			}
-			sp.State, sp.Detail = runFailed, why+"."
-			g.stopRun(ctx, run, why+". Call the same tool again to try again from this step.")
+			sp.State, sp.Detail, sp.Next = runFailed, why+".", callAgain(run)+" to try again from this step."
+			g.stopRun(ctx, run, sp.Detail, sp.Next)
 			return
 		}
 		res := g.runTemplateStep(ctx, run, sp)
@@ -237,15 +243,15 @@ func (g *Gateway) turnTemplate(ctx context.Context, run *templateRun) {
 		if ctx.Err() != nil && res.state != runDone {
 			return
 		}
-		sp.State, sp.Detail, sp.Ref = res.state, res.detail, res.ref
-		run.Detail = res.detail
+		sp.State, sp.Detail, sp.Next, sp.Ref = res.state, res.detail, res.next, res.ref
+		run.Detail, run.Next = res.detail, res.next
 		if err := g.saveRun(run); err != nil {
 			g.templateLog().ErrorContext(ctx, "template runs: a run could not be saved; it is tried again next tick", "app", run.App, "err", err.Error())
 			return
 		}
 		switch res.state {
 		case runFailed:
-			g.stopRun(ctx, run, res.detail)
+			g.stopRun(ctx, run, res.detail, res.next)
 			return
 		case runRunning:
 			return
@@ -253,9 +259,23 @@ func (g *Gateway) turnTemplate(ctx context.Context, run *templateRun) {
 	}
 }
 
-// runResult is what one step did this turn.
+// callAgain is the start of the AI's next step for a run that it carries
+// on by calling the tool that started it again: templates.install for an
+// install, apps.remove for a remove.
+func callAgain(run *templateRun) string {
+	if run.Action == runRemove {
+		return "Call apps.remove again"
+	}
+	return "Call " + TemplatesInstallTool + " again with the same name"
+}
+
+// runResult is what one step did this turn. detail is in plain words a
+// customer reads (apps.get shows it as the app's message): what happened
+// and why, never a tool name. next, on a failed step, is what the AI does
+// about it: the tools to use, what to fix, the tool to call again; empty
+// when there is nothing for it to say.
 type runResult struct {
-	state, detail, ref string
+	state, detail, next, ref string
 	// forgotten says the step forgot the install's record and its run:
 	// there is nothing left to save.
 	forgotten bool
@@ -313,7 +333,7 @@ func (g *Gateway) loadRun(id string) (*templateRun, error) {
 }
 
 func (g *Gateway) finishRun(ctx context.Context, run *templateRun) {
-	run.State = runDone
+	run.State, run.Next = runDone, ""
 	if run.Action == runInstall && run.Plan != nil && run.Plan.Done != "" {
 		run.Detail = run.Plan.Done
 	}
@@ -324,19 +344,20 @@ func (g *Gateway) finishRun(ctx context.Context, run *templateRun) {
 	g.audit(ctx, run.Key, "templates."+run.Action, fmt.Sprintf(`{"app":%q,"state":"done"}`, run.App), StatusOK, "")
 }
 
-// stopRun marks the run failed with its plain reason. The same tool
-// called again tries again from the failed step.
-func (g *Gateway) stopRun(ctx context.Context, run *templateRun, reason string) {
+// stopRun marks the run failed with its plain reason, for the customer,
+// and next, what the AI does about it. The same tool called again tries
+// again from the failed step.
+func (g *Gateway) stopRun(ctx context.Context, run *templateRun, reason, next string) {
 	if reason == "" {
 		reason = "A step failed."
 	}
-	run.State, run.Detail = runFailed, reason
+	run.State, run.Detail, run.Next = runFailed, reason, next
 	if err := g.saveRun(run); err != nil {
 		g.templateLog().ErrorContext(ctx, "template runs: a stopped run could not be saved", "app", run.App, "err", err.Error())
 		return
 	}
-	g.audit(ctx, run.Key, "templates."+run.Action, fmt.Sprintf(`{"app":%q,"state":"failed"}`, run.App), StatusRefused, reason)
-	g.templateLog().WarnContext(ctx, "template runs: a template run stopped on a failed step", "app", run.App, "action", run.Action, "reason", reason)
+	g.audit(ctx, run.Key, "templates."+run.Action, fmt.Sprintf(`{"app":%q,"state":"failed"}`, run.App), StatusRefused, withNext(reason, next))
+	g.templateLog().WarnContext(ctx, "template runs: a template run stopped on a failed step", "app", run.App, "action", run.Action, "reason", reason, "next", next)
 }
 
 // retryRun starts a failed run again from its failed step.
@@ -346,7 +367,7 @@ func (g *Gateway) retryRun(run *templateRun) error {
 		if sp.State != runFailed {
 			continue
 		}
-		sp.State, sp.Started = runWaiting, time.Time{}
+		sp.State, sp.Started, sp.Next = runWaiting, time.Time{}, ""
 		// A request that failed is queued again, and a build is followed
 		// from the newest push (the fix); a repository that was made
 		// carries on from its ref.
@@ -358,7 +379,7 @@ func (g *Gateway) retryRun(run *templateRun) error {
 			sp.Ref = ""
 		}
 	}
-	run.State, run.Detail, run.Started = runRunning, "", g.now().UTC()
+	run.State, run.Detail, run.Next, run.Started = runRunning, "", "", g.now().UTC()
 	return g.saveRun(run)
 }
 
@@ -507,6 +528,25 @@ func (g *Gateway) runToolWait(ctx context.Context, keyName, name string, args ma
 	return m, nil
 }
 
+// withNext is a stopped run's reason with the AI's next step after it, for
+// the audit log: it keeps both.
+func withNext(detail, next string) string {
+	if next == "" {
+		return detail
+	}
+	if detail == "" {
+		return next
+	}
+	return detail + " " + next
+}
+
+// repoTaken is a step that found the repository's name taken by one this
+// install did not make.
+func repoTaken(full string) runResult {
+	return runResult{state: runFailed, detail: "Gitea already has a repository called " + full + " that this install did not make, so it was left alone.",
+		next: "Remove the install with apps.remove and install it again with another name."}
+}
+
 // toolProblem is a failed step that names what did not happen.
 func toolProblem(what string, err error) runResult {
 	return runResult{state: runFailed, detail: what + ": " + sentenceOf(err)}
@@ -618,7 +658,7 @@ func (g *Gateway) stepArgoApp(ctx context.Context, run *templateRun, sp *templat
 	}
 	d := st.Deploy
 	if run.Change == 0 {
-		return runResult{state: runFailed, detail: "This install started before changes went through the change queue, so it can't make its application now. Call templates.install again to carry on."}
+		return runResult{state: runFailed, detail: "This install started before changes went through the change queue, so it can't make its application now.", next: "Call templates.install again to carry on."}
 	}
 	commit, images, err := g.runRelease(ctx, run, sp.N)
 	if err != nil {
@@ -699,7 +739,7 @@ func (g *Gateway) stepStarterRepo(ctx context.Context, run *templateRun, sp *tem
 			cur, gerr := g.runTool(ctx, run.Key, "gitea.repo_get", map[string]any{"owner": rs.Org, "repo": rs.Name})
 			if desc, _ := cur["description"].(string); gerr != nil || !strings.Contains(desc, repoMarker(run.App)) {
 				if gerr == nil {
-					return runResult{state: runFailed, detail: "Gitea already has a repository called " + full + " that this install did not make, so it was left alone. Remove the install and choose another name."}
+					return repoTaken(full)
 				}
 				return toolProblem("Gitea did not create the repository "+full, err)
 			}
@@ -822,11 +862,11 @@ func (g *Gateway) stepFirstBuild(ctx context.Context, run *templateRun, sp *temp
 		}
 		switch {
 		case audit == "failure" || audit == "error":
-			return runResult{state: runFailed, ref: sp.Ref, detail: "The security check of the code did not pass (" + capText(strings.TrimSuffix(auditWhy, "."), 200) +
-				"). Read it with scans.latest, fix it and push, then call templates.install again."}
+			return runResult{state: runFailed, ref: sp.Ref, detail: "The security check of the code did not pass (" + capText(strings.TrimSuffix(auditWhy, "."), 200) + ").",
+				next: "Read it with scans.latest, fix it and push, then call templates.install again."}
 		case build == "failure" || build == "error":
-			return runResult{state: runFailed, ref: sp.Ref, detail: "The build of " + b.Repo + " did not pass (" + capText(strings.TrimSuffix(buildWhy, "."), 200) +
-				"). Find it with builds.list and read its log with builds.log, fix it and push, then call templates.install again."}
+			return runResult{state: runFailed, ref: sp.Ref, detail: "The build of " + b.Repo + " did not pass (" + capText(strings.TrimSuffix(buildWhy, "."), 200) + ").",
+				next: "Find it with builds.list and read its log with builds.log, fix it and push, then call templates.install again."}
 		case build == "success":
 			return runResult{state: runDone, ref: "built:" + sha, detail: "Built and scanned " + b.Component + "."}
 		case build != "":
@@ -857,7 +897,8 @@ func (g *Gateway) stepAppLive(ctx context.Context, run *templateRun, sp *templat
 	{
 		out, err := g.runTool(ctx, run.Key, "argocd.app_get", map[string]any{"name": d.App})
 		if isNotThere(err) {
-			return runResult{state: runFailed, ref: sp.Ref, detail: "ArgoCD has no application " + d.App + ". If it was deleted, remove the install and install it again."}
+			return runResult{state: runFailed, ref: sp.Ref, detail: "ArgoCD has no application " + d.App + ".",
+				next: "If it was deleted, remove the install with apps.remove and install it again."}
 		}
 		if err != nil {
 			return runResult{state: runRunning, ref: sp.Ref, detail: "ArgoCD could not be read just now; trying again."}

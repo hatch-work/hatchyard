@@ -479,12 +479,18 @@ type App struct {
 	// DeployPending says a change saved while the app was stopped (its
 	// domains, or a deploy that was refused) is deployed once a start
 	// brings it back; the gateway queues that deploy itself.
-	DeployPending bool      `json:"deploy_pending,omitempty"`
-	Message       string    `json:"message,omitempty"`
-	Hosts         []string  `json:"hosts"`
-	CreatedBy     string    `json:"created_by,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	DeployPending bool `json:"deploy_pending,omitempty"`
+	// SetupStopped is set on the API's reads of a template install that
+	// an AI started (templates.install) whose install run stopped on a
+	// failed step: why, in the customer's words. It needs their input
+	// then, whatever State says, until the install is tried again. It
+	// never holds what the AI does about it, and is never stored.
+	SetupStopped string    `json:"setup_stopped,omitempty"`
+	Message      string    `json:"message,omitempty"`
+	Hosts        []string  `json:"hosts"`
+	CreatedBy    string    `json:"created_by,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 	// Credentials lists the names of the credential fields stored for the
 	// app ("<need>.<field>"), never their values.
 	Credentials []string `json:"credentials"`

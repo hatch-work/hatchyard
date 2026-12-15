@@ -677,11 +677,14 @@ func (g *Gateway) removeTemplateApp(ctx context.Context, keyName string, a App, 
 	return g.templateAnswer(ctx, a.ID, msg, nil)
 }
 
-// templateProgress is what an AI sees of an install's run.
+// templateProgress is what an AI sees of an install's run. Detail is in
+// the customer's words; Next, on a run that stopped, is what the AI does
+// about it.
 type templateProgress struct {
 	Action string   `json:"action"`
 	State  string   `json:"state"`
 	Detail string   `json:"detail,omitempty"`
+	Next   string   `json:"next,omitempty"`
 	Steps  []string `json:"steps"`
 }
 
@@ -691,7 +694,7 @@ func (g *Gateway) progressOf(id string) *templateProgress {
 	if err != nil || run == nil {
 		return nil
 	}
-	p := &templateProgress{Action: run.Action, State: run.State, Detail: run.Detail}
+	p := &templateProgress{Action: run.Action, State: run.State, Detail: run.Detail, Next: run.Next}
 	for _, s := range run.Steps {
 		p.Steps = append(p.Steps, s.State+": "+s.Title)
 	}

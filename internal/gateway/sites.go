@@ -462,8 +462,11 @@ func (g *Gateway) siteOf(ctx context.Context, keyName string, a App, need []stri
 		return site{}, asServerError("the setup of "+a.Name+" could not be read", err)
 	}
 	if run != nil && run.Action == runInstall && run.State == runFailed {
-		return site{}, refuse(http.StatusConflict, "the site's setup stopped: %s; retry it with templates.install using the same name, or remove it with apps.remove",
-			strings.TrimSuffix(cmp.Or(run.Detail, "no reason was recorded"), "."))
+		why := strings.TrimSuffix(cmp.Or(run.Detail, "no reason was recorded"), ".")
+		if run.Next != "" {
+			return site{}, refuse(http.StatusConflict, "the site's setup stopped: %s. %s", why, run.Next)
+		}
+		return site{}, refuse(http.StatusConflict, "the site's setup stopped: %s; retry it with templates.install using the same name, or remove it with apps.remove", why)
 	}
 	if run != nil && run.Action == runInstall && run.State != runDone {
 		return site{}, refuse(http.StatusConflict, "the site is still being set up; try again when apps.get shows it running")

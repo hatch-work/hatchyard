@@ -90,7 +90,8 @@ func AppsBundle(g *Gateway) Bundle {
 				}},
 			{Name: "apps.get", Description: "One app's " + getWords + ", and which credentials are bound (never their values). " +
 				"For a site built from its own code (a template install), build is the newest build of its repository: state (queued, running, succeeded, failed, cancelled), commit, " +
-				"and for a failed one the end of its log in log_tail; next says what to do. Check it after sites.upload or a push.", InputSchema: nameSchema,
+				"and for a failed one the end of its log in log_tail; next says what to do. Check it after sites.upload or a push. " +
+				"An install whose setup stopped has state needs-setup: message says why, in words to show the person, and next what you do about it.", InputSchema: nameSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Name string `json:"name"`
@@ -426,16 +427,21 @@ func strictJSON(args json.RawMessage, v any) error {
 // appView is what an AI sees of an app: no ids that open anything, no
 // values.
 type appView struct {
-	Name        string            `json:"name"`
-	Recipe      string            `json:"recipe,omitempty"`
-	Template    string            `json:"template,omitempty"`
-	Version     string            `json:"version"`
-	Size        string            `json:"size,omitempty"`
-	Config      map[string]string `json:"config"`
-	State       string            `json:"state"`
-	Message     string            `json:"message,omitempty"`
-	URLs        []string          `json:"urls"`
-	Credentials []string          `json:"credentials_bound"`
+	Name     string            `json:"name"`
+	Recipe   string            `json:"recipe,omitempty"`
+	Template string            `json:"template,omitempty"`
+	Version  string            `json:"version"`
+	Size     string            `json:"size,omitempty"`
+	Config   map[string]string `json:"config"`
+	State    string            `json:"state"`
+	Message  string            `json:"message,omitempty"`
+	// Next is what the AI does about an install whose run stopped: the
+	// tools to use and the tool to call again. Message is for the
+	// customer and never names a tool; a client shows Message and passes
+	// Next to its AI.
+	Next        string   `json:"next,omitempty"`
+	URLs        []string `json:"urls"`
+	Credentials []string `json:"credentials_bound"`
 	// DataKept says a removed app's data is kept. It has no day: the
 	// data stays until the app is removed again with purge.
 	DataKept bool `json:"data_kept,omitempty"`
@@ -487,10 +493,11 @@ func (g *Gateway) viewOf(a App) appView {
 	if a.Template != "" {
 		v.Template, v.Progress = a.Template, g.progressOf(a.ID)
 		// An install whose run stopped is not still setting up: it waits
-		// for the same tool to be called again, so it needs input, and
-		// the run's reason says what to do.
+		// for the same tool to be called again, so it needs input. The
+		// run's reason, in the customer's words, is its message; what the
+		// AI does about it is Next.
 		if p := v.Progress; p != nil && p.Action == runInstall && p.State == runFailed {
-			v.State, v.Message = appNeedsInput, p.Detail
+			v.State, v.Message, v.Next = appNeedsInput, p.Detail, p.Next
 		}
 	}
 	if a.State == "removed" && a.DataKept {

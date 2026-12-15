@@ -392,7 +392,7 @@ func deployNeedsAttention(d snapDeploy) bool {
 func (a snapApp) needsAttention() bool { return a.shown() == shownNeedsInput }
 
 // notAnswering is appNotAnswering for a stored read's app.
-func (a snapApp) notAnswering() bool { return runsNotAnswering(a.State, a.Health) }
+func (a snapApp) notAnswering() bool { return !a.SetupStopped && runsNotAnswering(a.State, a.Health) }
 
 // snapNeedsAttention reports whether a stack's read has anything for a
 // customer's Needs attention. Deploy health is for site admins only, so it

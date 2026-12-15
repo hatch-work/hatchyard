@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"net/http"
 )
 
@@ -256,7 +257,26 @@ func (g *Gateway) apiListApps(w http.ResponseWriter, r *http.Request) {
 			apps[i].Roles = map[string]string{}
 		}
 	}
+	for i := range apps {
+		g.fillSetupStopped(&apps[i])
+	}
 	writeJSON(w, http.StatusOK, apps)
+}
+
+// fillSetupStopped sets a.SetupStopped when a is a template install whose
+// install run stopped (the run an AI's templates.install started): the
+// run's reason, in the customer's words, never its next step for the AI.
+// The console shows such an app as needing input, as apps.get does
+// (viewOf).
+func (g *Gateway) fillSetupStopped(a *App) {
+	if a.Template == "" {
+		return
+	}
+	run, err := g.loadRun(a.ID)
+	if err != nil || run == nil || run.Action != runInstall || run.State != runFailed {
+		return
+	}
+	a.SetupStopped = cmp.Or(run.Detail, "A step of its setup failed.")
 }
 
 func (g *Gateway) apiGetApp(w http.ResponseWriter, r *http.Request) {
@@ -269,6 +289,7 @@ func (g *Gateway) apiGetApp(w http.ResponseWriter, r *http.Request) {
 	// app's block goes with this read only (fillTunnel), never with the
 	// app lists or the MCP tools.
 	g.fillTunnel(r.Context(), &a)
+	g.fillSetupStopped(&a)
 	writeJSON(w, http.StatusOK, a)
 }
 

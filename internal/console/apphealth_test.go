@@ -35,6 +35,8 @@ func TestShownStateOfHealth(t *testing.T) {
 		{"stopped stays stopped", gateway.App{State: "stopped", Health: healthOf(model.HealthDown, model.ProbeCauseRefused, 0, at)}, shownStopped},
 		{"setting up stays setting up", gateway.App{State: "installing", Health: healthOf(model.HealthDown, model.ProbeCauseNoDeploy, 404, at)}, shownSettingUp},
 		{"first-run setup", gateway.App{State: "needs-setup"}, shownNeedsInput},
+		{"setup stopped", gateway.App{State: "new", Template: "website", SetupStopped: "The build did not pass."}, shownNeedsInput},
+		{"setup stopped, not answering", gateway.App{State: "running", Template: "website", SetupStopped: "The build did not pass.", Health: healthOf(model.HealthDown, "", 0, at)}, shownNeedsInput},
 	} {
 		if got := shownStateOf(c.app); got != c.shown {
 			t.Errorf("%s: shownStateOf = %q, want %q", c.name, got, c.shown)
@@ -45,6 +47,27 @@ func TestShownStateOfHealth(t *testing.T) {
 	}
 	if !appNotAnswering(gateway.App{State: "running", Health: healthOf(model.HealthDown, "", 0, at)}) || appNotAnswering(gateway.App{State: "needs-setup"}) {
 		t.Error("appNotAnswering tells a first-run setup from an address that is not answering")
+	}
+}
+
+// A template install an AI started whose setup stopped shows on its card
+// as needing the customer's input, with the gateway's reason in their
+// words, never as setting up.
+func TestAppTileSetupStopped(t *testing.T) {
+	s := &Server{}
+	in := &Install{ID: "w1"}
+	why := "The build of yard/site did not pass (npm run build failed)."
+	a := gateway.App{ID: strings.Repeat("a", 32), Name: "acme", Template: "website", State: "new", SetupStopped: why}
+	tile := s.appTileOf(in, a, time.Now())
+	if tile.State != shownNeedsInput || tile.Word != "Needs your input" || tile.NotAnswering {
+		t.Fatalf("tile: %+v", tile)
+	}
+	if !strings.Contains(tile.Why, why) || tile.Todo == "" || tile.Line == "" || tile.Open != "" {
+		t.Fatalf("tile: %+v", tile)
+	}
+	a.SetupStopped = ""
+	if tile := s.appTileOf(in, a, time.Now()); tile.State != shownSettingUp || strings.Contains(tile.Why, why) {
+		t.Fatalf("tile of an install still setting up: %+v", tile)
 	}
 }
 

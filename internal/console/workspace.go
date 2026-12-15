@@ -128,6 +128,17 @@ func (s *Server) appTileOf(in *Install, a gateway.App, now time.Time) appTile {
 			t.Line = "Last used " + agoText(now, a.LastRequest)
 		}
 		t.Address = liveAddress(urls)
+	case a.SetupStopped != "":
+		// A template install an AI started whose setup stopped: the
+		// gateway's reason, in the customer's words.
+		why := []rune(a.SetupStopped)
+		if len(why) > 300 {
+			why = append(why[:300], '…')
+		}
+		t.Line = "Its setup stopped."
+		t.Address = "None until its setup is done"
+		t.Todo = "Its setup stopped"
+		t.Why = string(why) + " The AI that started it can fix this and try again."
 	case t.State == shownNeedsInput:
 		t.Line = "One step is waiting on you."
 		t.Address = "Private until its setup is done"

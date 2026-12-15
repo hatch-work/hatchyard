@@ -163,10 +163,18 @@ type snapApp struct {
 	// Health is whether its address answers, when the gateway says
 	// (shownStateWith). Reads stored before it have none.
 	Health *gateway.AppHealth `json:"health,omitempty"`
+	// SetupStopped: a template install whose setup stopped
+	// (gateway.App.SetupStopped) needs the customer's input.
+	SetupStopped bool `json:"setup_stopped,omitempty"`
 }
 
 // shown is the app's state as a customer sees it, health included.
-func (a snapApp) shown() string { return shownStateWith(a.State, a.Health) }
+func (a snapApp) shown() string {
+	if a.SetupStopped {
+		return shownNeedsInput
+	}
+	return shownStateWith(a.State, a.Health)
+}
 
 type snapCall struct {
 	At     time.Time `json:"at"`
@@ -317,7 +325,7 @@ func (s *Server) readStack(ctx context.Context, in *Install) (*stackSnap, error)
 func (s *Server) snapAppsOf(apps []gateway.App) []snapApp {
 	var out []snapApp
 	for _, a := range shownApps(apps) {
-		app := snapApp{Name: shorten(a.Name), Recipe: shorten(s.recipeTitle(a.Recipe)), Version: shorten(a.RecipeVersion), State: shorten(a.State), At: a.UpdatedAt, Health: snapHealth(a.Health)}
+		app := snapApp{Name: shorten(a.Name), Recipe: shorten(s.recipeTitle(a.Recipe)), Version: shorten(a.RecipeVersion), State: shorten(a.State), At: a.UpdatedAt, Health: snapHealth(a.Health), SetupStopped: a.SetupStopped != ""}
 		if isInstallID(a.ID) {
 			app.ID = a.ID
 		}

@@ -169,7 +169,7 @@ func TestTemplatesInstallOwnRepoBranchProblems(t *testing.T) {
 	h2, f2 := ownRepoHarness(t)
 	f2.sources[ownSite] = fakeSource{files: map[string]string{"index.html": "x"}, branch: "master", otherMain: true}
 	run = installOwn(t, h2, map[string]any{"source_repo": ownSite}, runFailed)
-	if !strings.Contains(run.Detail, "has a branch main as well as master") || !strings.Contains(run.Detail, "Merge master into main") {
+	if !strings.Contains(run.Detail, "has a branch main as well as master") || !strings.Contains(run.Next, "Merge master into main") {
 		t.Fatalf("run: %+v", run)
 	}
 	f2.mu.Lock()
@@ -184,10 +184,13 @@ func TestTemplatesInstallOwnRepoBranchProblems(t *testing.T) {
 func TestTemplatesInstallOwnRepoPrivateOrMissing(t *testing.T) {
 	h, _ := ownRepoHarness(t)
 	run := installOwn(t, h, map[string]any{"source_repo": ownSite}, runFailed)
-	for _, want := range []string{"could not be copied: it is private, it is not there, or this server cannot reach that address", "public repositories only", "make the repository public"} {
+	for _, want := range []string{"could not be copied: it is private, it is not there, or this server cannot reach that address", "public repositories only"} {
 		if !strings.Contains(run.Detail, want) {
 			t.Fatalf("detail %q lacks %q", run.Detail, want)
 		}
+	}
+	if !strings.Contains(run.Next, "make the repository public") || !strings.Contains(run.Next, "templates.install") {
+		t.Fatalf("next %q", run.Next)
 	}
 }
 

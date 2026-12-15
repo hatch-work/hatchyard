@@ -62,8 +62,15 @@ func shownState(s string) string {
 // answer, which only they can fix. A health that is unknown (settling, or
 // an app the probe cannot reach) or absent (an older gateway) changes
 // nothing. Every page, count and map that has the app reads it through
-// this; shownState stays for where only a state is known.
-func shownStateOf(a gateway.App) string { return shownStateWith(a.State, a.Health) }
+// this; shownState stays for where only a state is known. A template
+// install whose setup stopped (gateway.App.SetupStopped, one an AI
+// started) needs their input too, whatever its own state says.
+func shownStateOf(a gateway.App) string {
+	if a.SetupStopped != "" {
+		return shownNeedsInput
+	}
+	return shownStateWith(a.State, a.Health)
+}
 
 // shownStateWith is shownStateOf for a state and health read apart, such
 // as an app in the overview's stored read.
@@ -83,7 +90,9 @@ func runsNotAnswering(state string, h *gateway.AppHealth) bool {
 // appNotAnswering reports whether app a shows Needs your input only
 // because its address is not answering: it runs, as far as the server
 // knows, so Restart, Stop and Open stay offered.
-func appNotAnswering(a gateway.App) bool { return runsNotAnswering(a.State, a.Health) }
+func appNotAnswering(a gateway.App) bool {
+	return a.SetupStopped == "" && runsNotAnswering(a.State, a.Health)
+}
 
 // appAtRest says an app is not running its code now, by its choice or
 // while it sleeps: what it reads at start waits until it starts.

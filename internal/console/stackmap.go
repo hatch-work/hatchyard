@@ -263,7 +263,7 @@ func addressName(host string) string {
 // your input, also when its address is not answering; never failed. An
 // app a template will add is not deployed yet.
 func appMapState(a mapAppIn) (string, string) {
-	if a.App.State == "new" && !a.NeedsSetup {
+	if a.App.State == "new" && !a.NeedsSetup && a.App.SetupStopped == "" {
 		return "not deployed yet", "neutral"
 	}
 	if a.NeedsSetup {
