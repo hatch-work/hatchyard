@@ -218,7 +218,7 @@ func (s *Server) renderPlans(w http.ResponseWriter, r *http.Request, status int,
 	w.Header().Set("Content-Security-Policy", billingCSP)
 	p := page{Title: plansTitle, Account: st.account, CSRF: st.session.CSRF, TeamAdmin: true,
 		Notice: notice, Error: errMsg, Plans: planCards(current), Message: plansIntro, PlanNote: plansStripeNote,
-		Enterprise: s.enterpriseContact(st.member.TeamID)}
+		Enterprise: s.enterpriseContact(st.member.TeamID, st.member.TeamName)}
 	if current != nil {
 		p.Title, p.Message, p.ChangePlan = changeTitle, changeIntro, true
 	}
@@ -232,10 +232,10 @@ type enterpriseCard struct {
 	Mail string
 }
 
-// enterpriseContact is the Enterprise card for teamID, nil when the console
+// enterpriseContact is the Enterprise card for teamID, named team, nil when the console
 // has no contact address (never a dead button) or the team is already on
 // Enterprise (it sees enterpriseLine instead).
-func (s *Server) enterpriseContact(teamID int64) *enterpriseCard {
+func (s *Server) enterpriseContact(teamID int64, team string) *enterpriseCard {
 	if s.contactEmail == "" {
 		return nil
 	}
@@ -246,12 +246,8 @@ func (s *Server) enterpriseContact(teamID int64) *enterpriseCard {
 	if tier == planEnterprise {
 		return nil
 	}
-	t, err := s.store.Team(teamID)
-	if err != nil {
-		panic(err)
-	}
 	return &enterpriseCard{Name: planName(planEnterprise), Line: enterpriseCardLine, Action: enterpriseAction,
-		Mail: enterpriseMail(s.contactEmail, t.Name)}
+		Mail: enterpriseMail(s.contactEmail, team)}
 }
 
 // enterpriseMail is a mailto: to address whose subject names team. The

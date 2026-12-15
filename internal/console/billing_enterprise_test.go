@@ -2,6 +2,8 @@ package console
 
 import (
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -37,14 +39,17 @@ func TestEnterpriseCardOnPlans(t *testing.T) {
 	if !strings.Contains(raw, card) || !strings.Contains(raw, enterpriseCardLine) || !strings.Contains(raw, want) {
 		t.Errorf("Choose a plan lacks the Enterprise card %s:\n%s", want, raw)
 	}
-	if i := strings.Index(raw, card); i >= 0 && strings.Contains(raw[i:strings.Index(raw[i:], "</section>")+i], "$") {
-		t.Error("the Enterprise card shows a price")
+	if m := regexp.MustCompile(`(?s)<section class="card" aria-labelledby="plan-enterprise">.*?</section>`).FindString(raw); m == "" || strings.Contains(m, "$") {
+		t.Errorf("the Enterprise card is missing or shows a price: %q", m)
 	}
 
-	// On Change plan too.
+	// On Change plan too, and only with a contact address.
 	e2 := newBillingEnv(t)
-	e2.srv.contactEmail = "sales@example.com"
 	e2.subscribed("standard", intervalMonth)
+	if raw := page(e2, "/billing/plans"); strings.Contains(raw, card) || !strings.Contains(raw, changeIntro) {
+		t.Errorf("Change plan shows the Enterprise card without a contact address:\n%s", plainText(raw))
+	}
+	e2.srv.contactEmail = "sales@example.com"
 	if raw := page(e2, "/billing/plans"); !strings.Contains(raw, card) || !strings.Contains(raw, changeIntro) {
 		t.Errorf("Change plan lacks the Enterprise card:\n%s", plainText(raw))
 	}
@@ -53,8 +58,14 @@ func TestEnterpriseCardOnPlans(t *testing.T) {
 	if _, err := e.store.db.Exec(`UPDATE teams SET plan = 'enterprise' WHERE id = ?`, team); err != nil {
 		t.Fatal(err)
 	}
-	if c := e.srv.enterpriseContact(team); c != nil {
+	if c := e.srv.enterpriseContact(team, "Acme"); c != nil {
 		t.Errorf("an Enterprise team gets the card: %+v", c)
+	}
+	// Even on the plans page drawn again after a bad form.
+	b := e.admin()
+	rec := b.do("POST", "/billing/checkout", url.Values{"csrf": {b.csrf("/billing")}, "plan": {"nope"}})
+	if raw := rec.Body.String(); rec.Code != http.StatusBadRequest || !strings.Contains(raw, plansPickOne) || strings.Contains(raw, card) {
+		t.Errorf("a bad form from an Enterprise team: %d\n%s", rec.Code, plainText(raw))
 	}
 }
 
