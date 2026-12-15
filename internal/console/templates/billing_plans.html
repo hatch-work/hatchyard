@@ -20,4 +20,9 @@
     <p class="help">{{$.PlanNote}}</p>
   </form>
 </section>{{end}}
+{{with .Enterprise}}<section class="card" aria-labelledby="plan-enterprise">
+  <div class="card-head"><h2 id="plan-enterprise">{{.Name}}</h2></div>
+  <p>{{.Line}}</p>
+  <div class="btn-row"><a class="btn btn-secondary" href="{{.Mail}}">{{.Action}}</a></div>
+</section>{{end}}
 </div>{{end}}

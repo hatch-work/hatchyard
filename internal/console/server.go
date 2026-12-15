@@ -1798,8 +1798,10 @@ type page struct {
 	// each card's button. ChangePlan draws them as Change plan, each
 	// leading to Switch plan (GET /billing/plan). Billing is the Billing
 	// page; BillingConfirm is Switch plan or Cancel plan.
-	Plans          []planCard
-	PlanNote       string
+	Plans    []planCard
+	PlanNote string
+	// Enterprise is the Enterprise card beside the plans, nil when hidden.
+	Enterprise     *enterpriseCard
 	ChangePlan     bool
 	Billing        *billingView
 	BillingConfirm *confirmView

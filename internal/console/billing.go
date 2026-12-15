@@ -125,8 +125,14 @@ const (
 	plansCancelled  = "Nothing was charged."
 	plansPickOne    = "Choose a plan and how often to pay, then continue to payment."
 	enterpriseLine  = "Your team is on Enterprise. Billing is arranged with us directly."
-	noRoomLine      = "We can't take new workspaces right now, so nothing was charged. Please try again later."
-	paymentsOffLine = "Payments can't be taken right now. Please try again later."
+	// The Enterprise card on Choose a plan and Change plan: no price, one
+	// line, and a mail to the contact address (enterpriseContact).
+	enterpriseCardLine = "For teams that need more servers, their own limits, or billing by invoice. We set it up with you."
+	enterpriseAction   = "Contact us"
+	// enterpriseSubject is the mail's subject, before the team's name.
+	enterpriseSubject = "Enterprise for "
+	noRoomLine        = "We can't take new workspaces right now, so nothing was charged. Please try again later."
+	paymentsOffLine   = "Payments can't be taken right now. Please try again later."
 	// pendingTitle and linePaymentPending: Stripe completed a checkout whose
 	// payment is still being confirmed.
 	pendingTitle       = "Setting up"
@@ -211,11 +217,48 @@ func (s *Server) renderPlans(w http.ResponseWriter, r *http.Request, status int,
 	st := stateOf(r)
 	w.Header().Set("Content-Security-Policy", billingCSP)
 	p := page{Title: plansTitle, Account: st.account, CSRF: st.session.CSRF, TeamAdmin: true,
-		Notice: notice, Error: errMsg, Plans: planCards(current), Message: plansIntro, PlanNote: plansStripeNote}
+		Notice: notice, Error: errMsg, Plans: planCards(current), Message: plansIntro, PlanNote: plansStripeNote,
+		Enterprise: s.enterpriseContact(st.member.TeamID)}
 	if current != nil {
 		p.Title, p.Message, p.ChangePlan = changeTitle, changeIntro, true
 	}
 	s.render(w, status, "billing_plans", p)
+}
+
+// enterpriseCard is the Enterprise card on Choose a plan and Change plan.
+type enterpriseCard struct {
+	Name, Line, Action string
+	// Mail is a mailto: address with the team's name in the subject.
+	Mail string
+}
+
+// enterpriseContact is the Enterprise card for teamID, nil when the console
+// has no contact address (never a dead button) or the team is already on
+// Enterprise (it sees enterpriseLine instead).
+func (s *Server) enterpriseContact(teamID int64) *enterpriseCard {
+	if s.contactEmail == "" {
+		return nil
+	}
+	tier, err := s.store.TeamPlan(teamID)
+	if err != nil {
+		panic(err)
+	}
+	if tier == planEnterprise {
+		return nil
+	}
+	t, err := s.store.Team(teamID)
+	if err != nil {
+		panic(err)
+	}
+	return &enterpriseCard{Name: planName(planEnterprise), Line: enterpriseCardLine, Action: enterpriseAction,
+		Mail: enterpriseMail(s.contactEmail, t.Name)}
+}
+
+// enterpriseMail is a mailto: to address whose subject names team. The
+// subject is percent-encoded (spaces as %20, as mail clients expect), so a
+// name with &, ? or # cannot add a field to the mail.
+func enterpriseMail(address, team string) string {
+	return "mailto:" + address + "?subject=" + strings.ReplaceAll(url.QueryEscape(enterpriseSubject+team), "+", "%20")
 }
 
 // billingCheckout is POST /billing/checkout: a new checkout row, the team's
