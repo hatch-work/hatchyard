@@ -177,6 +177,10 @@ type NetworkView struct {
 	People              []NetworkDevice       `json:"people"`
 	OfficeTargets       []NetworkOfficeTarget `json:"office_targets"`
 	RangeOverlapWarning string                `json:"range_overlap_warning,omitempty"`
+	// TunnelReady is whether the machine's tunnel answered just now. False
+	// on a server not yet set up for the network (hatchyard upgrade
+	// --private-network), or whose tunnel is down.
+	TunnelReady bool `json:"tunnel_ready"`
 }
 
 // NetworkDevice is one connector or VPN device.
@@ -307,8 +311,8 @@ func (g *Gateway) Network(ctx context.Context) (NetworkView, error) {
 	if err != nil {
 		return NetworkView{}, asServerError("the office systems could not be read", err)
 	}
-	live := g.tunnelStatus(ctx)
-	v := NetworkView{Enabled: on, Connectors: []NetworkDevice{}, People: []NetworkDevice{}, OfficeTargets: []NetworkOfficeTarget{}}
+	live, ready := g.tunnelStatus(ctx)
+	v := NetworkView{Enabled: on, TunnelReady: ready, Connectors: []NetworkDevice{}, People: []NetworkDevice{}, OfficeTargets: []NetworkOfficeTarget{}}
 	for _, p := range peers {
 		d := NetworkDevice{ID: p.ID, Name: p.Name, Kind: p.Kind, Version: p.Version, CreatedAt: p.CreatedAt}
 		if st, ok := live[p.Address]; ok && p.Address != "" && st.Kind == p.Kind {
@@ -346,27 +350,27 @@ func transportWord(t string) string {
 	return ""
 }
 
-// tunnelStatus is the live state of the workspace's devices, by address;
-// empty when the tunnel can't be read.
-func (g *Gateway) tunnelStatus(ctx context.Context) map[string]netpeers.Status {
+// tunnelStatus is the live state of the workspace's devices, by address,
+// and whether the tunnel answered; empty and false when it can't be read.
+func (g *Gateway) tunnelStatus(ctx context.Context) (map[string]netpeers.Status, bool) {
 	out := map[string]netpeers.Status{}
 	t := g.net.tunnel.Load()
 	if t == nil {
-		return out
+		return out, false
 	}
 	cctx, cancel := context.WithTimeout(ctx, tunnelReadTimeout)
 	defer cancel()
 	list, err := t.t.Status(cctx, t.ws)
 	if err != nil {
 		g.networkLog().WarnContext(ctx, "network: the tunnel's device state could not be read; devices show as not connected", "err", err.Error())
-		return out
+		return out, false
 	}
 	for _, s := range list {
 		if s.Workspace == t.ws {
 			out[s.Address] = s
 		}
 	}
-	return out
+	return out, true
 }
 
 func (g *Gateway) apiSetNetwork(w http.ResponseWriter, r *http.Request) {

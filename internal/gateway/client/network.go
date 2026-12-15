@@ -50,6 +50,9 @@ type Network struct {
 	// RangeOverlapWarning, when set, is the gateway's sentence about an
 	// office network whose addresses overlap the private network's.
 	RangeOverlapWarning string `json:"range_overlap_warning,omitempty"`
+	// TunnelReady is whether the server's tunnel answered: false on a
+	// server not yet set up for the network, or one too old to say.
+	TunnelReady bool `json:"tunnel_ready"`
 }
 
 // Device is one connector or one person's VPN device.

@@ -403,15 +403,26 @@ func TestNetworkLiveState(t *testing.T) {
 	}
 	seen := h.now.Add(-time.Minute)
 	h.tun.status = []netpeers.Status{{Name: "Front office", Address: "100.96.5.1", Workspace: "team-a", Kind: "connector", Connected: true, Transport: tunnel.TransportWordsFallback, LastSeen: &seen}}
-	c := h.network(t).Connectors[0]
+	v := h.network(t)
+	c := v.Connectors[0]
 	if !c.Connected || c.Transport != NetworkTransportFallback || !c.LastSeen.Equal(seen) {
 		t.Fatalf("%+v", c)
 	}
-	// The tunnel can't be read: shown as not connected, never an error.
+	if !v.TunnelReady {
+		t.Fatal("the tunnel answered, but the network says it is not ready")
+	}
+	// The tunnel can't be read: shown as not connected, never an error, and
+	// the network says the tunnel isn't ready.
 	h.tun.statusErr = errors.New("down")
-	c = h.network(t).Connectors[0]
-	if c.Connected || c.Transport != "" {
-		t.Fatalf("%+v", c)
+	v = h.network(t)
+	c = v.Connectors[0]
+	if c.Connected || c.Transport != "" || v.TunnelReady {
+		t.Fatalf("%+v ready=%v", c, v.TunnelReady)
+	}
+	// No tunnel on this machine at all (no hatchyard upgrade --private-network).
+	h.g.SetNetworkTunnel(nil, "")
+	if h.network(t).TunnelReady {
+		t.Fatal("a machine with no tunnel says it is ready")
 	}
 }
 
