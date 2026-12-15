@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.zx2c4.com/wireguard/device"
 
 	"github.com/hatch-work/hatchyard/internal/tunnel"
 )
@@ -128,6 +129,11 @@ type rigOpts struct {
 	endpoint   string     // the UDP endpoint; default the server's own
 	udpRetry   time.Duration
 	noFallback bool // the fallback address answers nothing
+	// joined says the connector has just joined; deviceLate holds the
+	// server's record of it back that long, as the machine's tunnel only
+	// learns a new device at its next read of the gateway.
+	joined     bool
+	deviceLate time.Duration
 
 	allow         []string // office systems
 	dialTarget    func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -147,6 +153,9 @@ func fastTimings() *timings {
 		tick: 100 * time.Millisecond, serverDial: 2 * time.Second,
 		backoffMin: 200 * time.Millisecond, backoffMax: time.Second, fallbackDial: time.Second,
 		keepalive: 1, // so an idle path keeps sending with no answer
+		// A joined connector's extra wait: the test's stand-in for the
+		// tunnel's read, plus WireGuard's own retry, which no test shortens.
+		joinWait: 3*time.Second*slowdown + device.RekeyTimeout + device.RekeyTimeoutJitterMaxMs*time.Millisecond,
 	}
 }
 
@@ -185,7 +194,11 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		sees = connAddr
 	}
 	r.sees = sees
-	if err := srv.SetDevice(tunnel.Device{PublicKey: connKey.Public(), Addr: sees, Workspace: workspace, Kind: tunnel.KindConnector}); err != nil {
+	device := tunnel.Device{PublicKey: connKey.Public(), Addr: sees, Workspace: workspace, Kind: tunnel.KindConnector}
+	if o.deviceLate > 0 {
+		late := time.AfterFunc(o.deviceLate, func() { _ = srv.SetDevice(device) })
+		t.Cleanup(func() { late.Stop() })
+	} else if err := srv.SetDevice(device); err != nil {
 		t.Fatal(err)
 	}
 	udpAddr, _ := srv.UDPAddr()
@@ -218,6 +231,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		Logger:      slog.New(slog.NewTextHandler(logs, nil)),
 		udpLocal:    "127.0.0.1:0",
 		timing:      timing,
+		Joined:      o.joined,
 		Allow:       o.allow,
 		dialTarget:  o.dialTarget,
 	})
@@ -546,6 +560,30 @@ func relayUDP(t *testing.T, listen string, server net.Addr) {
 			_, _ = pc.WriteTo(buf[:n], server)
 		}
 	}()
+}
+
+// A connector that has just joined is not known to the server's tunnel
+// until the tunnel next reads the gateway. Its first wait covers that read,
+// so it starts on the fast path instead of falling back for UDPRetryEvery.
+func TestJustJoinedWaitsForTheServerToLearnIt(t *testing.T) {
+	late := fastTimings().firstWait + time.Second*slowdown // past the usual wait, inside the joined one
+	r := newRig(t, rigOpts{mode: ModeAuto, joined: true, deviceLate: late})
+	waitConnected(t, r, tunnel.TransportUDP)
+	if strings.Contains(r.logs.String(), "switching to the fallback") {
+		t.Fatalf("a just-joined connector fell back while the server was still learning it:\n%s", r.logs)
+	}
+	checkVisit(t, r)
+}
+
+// Without a fresh join the wait is the usual one: a server that doesn't
+// know the connector in time sends it to the fallback (the case above
+// covers the join).
+func TestNotJustJoinedKeepsTheUsualWait(t *testing.T) {
+	late := fastTimings().firstWait + time.Second*slowdown
+	r := newRig(t, rigOpts{mode: ModeAuto, deviceLate: late})
+	waitFor(t, "the switch to the fallback", 15*time.Second, func() bool {
+		return strings.Contains(r.logs.String(), "switching to the fallback")
+	})
 }
 
 func TestAutoReturnsToUDPWhenItOpensAgain(t *testing.T) {

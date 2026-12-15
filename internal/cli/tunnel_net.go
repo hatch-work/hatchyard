@@ -82,7 +82,7 @@ func connectorConfig(ctx context.Context, getenv func(string) string, createKey 
 		if err := connector.SaveState(dataDir, st); err != nil {
 			return cfg, err
 		}
-		joined = true
+		joined, cfg.Joined = true, true
 	}
 	switch {
 	case joined:
@@ -315,7 +315,7 @@ func runTunnel(args []string, io IO) int {
 	peerSync := newTunnelPeers(srv, srv.PublicKey(), log, workspaces)
 	for _, w := range workspaces {
 		src := &netpeers.HTTPSource{BaseURL: w.gateway, Token: readToken}
-		go peerSync.poll(ctx, w.name, src, tunnelPollEvery)
+		go peerSync.poll(ctx, w.name, src, netpeers.PollEvery)
 	}
 	<-ctx.Done()
 	return 0

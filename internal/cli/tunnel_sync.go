@@ -19,10 +19,6 @@ import (
 	"github.com/hatch-work/hatchyard/internal/tunnel"
 )
 
-// tunnelPollEvery is how often the tunnel reads each gateway's devices.
-// An unchanged workspace costs a 304.
-const tunnelPollEvery = 10 * time.Second
-
 // tunnelWorkspace is one --workspace: name=<ns>,gateway=<url>,range=<cidr>.
 type tunnelWorkspace struct {
 	name    string
@@ -198,9 +194,9 @@ func (p *tunnelPeers) apply(ws string, snap netpeers.Snapshot) error {
 	return errors.Join(errs...)
 }
 
-// poll reads ws's gateway every tunnelPollEvery until ctx ends. A failed
-// read keeps what the tunnel holds: a gateway restart does not cut every
-// device off.
+// poll reads ws's gateway every `every` (netpeers.PollEvery) until ctx
+// ends; an unchanged workspace costs a 304. A failed read keeps what the
+// tunnel holds: a gateway restart does not cut every device off.
 func (p *tunnelPeers) poll(ctx context.Context, ws string, src netpeers.Source, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()

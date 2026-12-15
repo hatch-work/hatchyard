@@ -54,6 +54,12 @@ const (
 	TokenHashFile = "/etc/hatchyard/tunnel-read/hash"
 )
 
+// PollEvery is how often the machine's tunnel reads each gateway's devices.
+// A device added at the gateway (a connector that just joined) is unknown
+// to the tunnel until its next read, so a just-joined connector waits this
+// much longer for its first handshake.
+const PollEvery = 10 * time.Second
+
 // The entry a request came in by. Traefik's tunnel entrypoint sets
 // EntryHeader to EntryTunnel on every request it passes on; every other
 // entrypoint (websecure) deletes the header, so a visitor can't set it.

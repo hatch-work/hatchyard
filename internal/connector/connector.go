@@ -33,6 +33,7 @@ import (
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 
+	"github.com/hatch-work/hatchyard/internal/netpeers"
 	"github.com/hatch-work/hatchyard/internal/tunnel"
 )
 
@@ -66,6 +67,11 @@ const (
 	// the fallback works. While neither works, both are retried with the
 	// back-off below, which is shorter.
 	UDPRetryEvery = 10 * time.Minute
+	// JoinedExtraWait is added to the first wait of a connector that has
+	// just joined: the machine's tunnel learns its key only at its next read
+	// of the gateway (netpeers.PollEvery), and WireGuard then sends its next
+	// handshake only after its retry time (with jitter).
+	JoinedExtraWait = netpeers.PollEvery + device.RekeyTimeout + device.RekeyTimeoutJitterMaxMs*time.Millisecond
 
 	// ProbeEvery: when nothing has come back from the server for this
 	// long, the connector pings the server's address, again every
@@ -114,6 +120,10 @@ type Config struct {
 	PrivateKey tunnel.PrivateKey // this connector's own key
 	Addr       netip.Addr        // this connector's address on the private network
 	Mode       Mode
+	// Joined says this run has just joined: the server's tunnel learns the
+	// new key only at its next read of the gateway, so the first handshake
+	// gets JoinedExtraWait longer.
+	Joined     bool
 	AllowNames []string // the app names it forwards; everything else is refused
 	// AllowSuffixes are name suffixes (".team.example.com", from the join)
 	// whose names it forwards too.
@@ -146,6 +156,7 @@ type timings struct {
 	firstWait, udpRetry, probeEvery, deadAfter, tick, serverDial time.Duration
 	backoffMin, backoffMax, fallbackDial                         time.Duration
 	keepalive                                                    int // seconds
+	joinWait                                                     time.Duration
 }
 
 var defaultTimings = timings{
@@ -158,6 +169,7 @@ var defaultTimings = timings{
 	backoffMin: RetryBackoffMin,
 	backoffMax: RetryBackoffMax,
 	keepalive:  tunnel.KeepaliveSeconds,
+	joinWait:   JoinedExtraWait,
 
 	fallbackDial: FallbackDialTimeout,
 }
@@ -533,6 +545,9 @@ func (c *Connector) supervise(ctx context.Context) {
 		}
 	}
 	start(first)
+	if c.cfg.Joined {
+		h.grace += c.t.joinWait // the tunnel may not know this key yet
+	}
 	connected, warned := false, false
 	backoff := c.t.backoffMin
 	var waitUntil time.Time
