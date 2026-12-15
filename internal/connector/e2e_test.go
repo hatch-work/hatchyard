@@ -550,7 +550,12 @@ func relayUDP(t *testing.T, listen string, server net.Addr) {
 
 func TestAutoReturnsToUDPWhenItOpensAgain(t *testing.T) {
 	blocked := closedUDPPort(t)
-	r := newRig(t, rigOpts{mode: ModeAuto, endpoint: blocked, udpRetry: 2 * time.Second})
+	// The retry clock starts when the connector does, so the retry must come
+	// after the first try (firstWait) plus the visit below: a retry sends
+	// traffic to the blocked fast path for up to firstWait, and a visit in
+	// that window times out.
+	retry := fastTimings().firstWait + 3*time.Second*slowdown
+	r := newRig(t, rigOpts{mode: ModeAuto, endpoint: blocked, udpRetry: retry})
 	waitTransport(t, r, tunnel.TransportWebSocket)
 	checkVisit(t, r)
 
