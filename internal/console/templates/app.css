@@ -438,7 +438,9 @@ details.advanced[open] > summary { border-bottom: 1px solid var(--border); margi
 .card-danger { border-color: color-mix(in oklab, var(--foreground) 22%, var(--border)); }
 
 /* Billing: one column at one width; each fact once; Cancel plan quiet at the foot. */
-.card-billing { max-width: 48rem; }
+/* Messages above the card (done, error, held, workspace lines) take its width. */
+.card-billing,
+.main-inner:has(> .card-billing) > :is(.notice, .error, .callout, .hint) { max-width: 48rem; }
 .bill-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
 .bill-head h2 { margin: 0; }
 .bill-sum { color: var(--muted-foreground); margin: 0.25rem 0 0; }
