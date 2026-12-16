@@ -72,6 +72,22 @@ const (
 // (model.TeamSettingAISecretValues off).
 const EnvAISecretRefusal = "Your team keeps secret values out of AI chats; paste it in the console under Environment."
 
+// AppAISecretRefusal is the same refusal for an app's secret setting
+// (apps.set_secret, apps.install's secrets), which a person sets on the
+// app's page.
+const AppAISecretRefusal = "Your team keeps secret values out of AI chats; ask the person to enter it in the console, on the app's page (or to install the app there)."
+
+// aiSecretsNote tells an AI, in the descriptions of apps.install and
+// apps.set_secret, what to do when its secret values are refused.
+const aiSecretsNote = "Your team may keep secret values out of AI chats: then they are refused, and the person enters them in the console on the app's page."
+
+// aiKeepsSecretsOut says who is an AI while the team keeps secret values
+// out of AI chats (model.TeamSettingAISecretValues off): then no secret
+// value it sends is taken, by any tool.
+func (g *Gateway) aiKeepsSecretsOut(who envChanger) bool {
+	return who.ai && !g.teamSetting(model.TeamSettingAISecretValues)
+}
+
 // envRuntime is the environment's in-memory part: the agent's wake-up
 // when there is something to write.
 type envRuntime struct {
@@ -434,7 +450,7 @@ func (g *Gateway) PatchAppEnv(ctx context.Context, who envChanger, id, component
 	if err := checkEnvNote(p.Note); err != nil {
 		return AppEnv{}, err
 	}
-	aiKeepsOut := who.ai && !g.teamSetting(model.TeamSettingAISecretValues)
+	aiKeepsOut := g.aiKeepsSecretsOut(who)
 	err = g.saveEnvChange(ctx, who, t, func(st store.EnvState, cur map[string]envEntry, names envNames) (map[string]envEntry, envNames, string, error) {
 		if aiKeepsOut && aiSendsSecret(p, cur) {
 			return nil, envNames{}, "", refuse(http.StatusBadRequest, "%s", EnvAISecretRefusal)

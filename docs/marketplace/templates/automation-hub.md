@@ -190,7 +190,7 @@ Needs the right `apps:deploy`. 5 tools.
 
 #### `apps.install`
 
-Install an app from a recipe, or install again an app that was removed. Changes wait for approval by an admin or an approver, unless you act as an admin; approved changes go live in the team's change windows, never during a freeze. Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.
+Install an app from a recipe, or install again an app that was removed. Changes wait for approval by an admin or an approver, unless you act as an admin; approved changes go live in the team's change windows, never during a freeze. Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. Your team may keep secret values out of AI chats: then they are refused, and the person enters them in the console on the app's page. Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -220,7 +220,7 @@ Example call:
 
 #### `apps.set_secret`
 
-Set one secret setting of an app, such as admin\_password: the value is stored sealed and never shown or logged. An app that is installed is deployed again to take it. Changes wait for approval by an admin or an approver, unless you act as an admin; approved changes go live in the team's change windows, never during a freeze.
+Set one secret setting of an app, such as admin\_password: the value is stored sealed and never shown or logged. An app that is installed is deployed again to take it. Changes wait for approval by an admin or an approver, unless you act as an admin; approved changes go live in the team's change windows, never during a freeze. Your team may keep secret values out of AI chats: then they are refused, and the person enters them in the console on the app's page.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |

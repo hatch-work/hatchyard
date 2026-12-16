@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"sort"
@@ -113,7 +114,7 @@ func AppsBundle(g *Gateway) Bundle {
 				}},
 			{Name: "apps.incidents", Description: "The times an app's public address was not answering, newest first: when each started and ended (no ended_at: still open), why (cause: not_found, server_error, client_error, timeout, tls, dns, refused or no_deploy), a sentence saying what was seen, the last HTTP status and how many checks failed. Hatchyard checks each running app's address every minute; three failed checks in a row open an incident and two good ones end it. Ended incidents are kept 90 days.", InputSchema: incidentsSchema,
 				Handler: g.mcpIncidents},
-			{Name: "apps.install", Description: "Install an app from a recipe, or install again an app that was removed. " + model.ChangeWaitsNote + " Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.", InputSchema: installSchema,
+			{Name: "apps.install", Description: "Install an app from a recipe, or install again an app that was removed. " + model.ChangeWaitsNote + " Secret settings (such as an admin password) go in secrets: they are stored sealed and never shown or logged. " + aiSecretsNote + " Credentials from the team's vault are never passed here: a recipe that needs one installs only after a person binds it in the console.", InputSchema: installSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Recipe  string            `json:"recipe"`
@@ -128,7 +129,7 @@ func AppsBundle(g *Gateway) Bundle {
 					defer clear(in.Secrets)
 					return g.mcpInstall(ctxOf(ctx), in.Recipe, in.Name, in.Size, in.Config, in.Secrets)
 				}},
-			{Name: "apps.set_secret", Description: "Set one secret setting of an app, such as admin_password: the value is stored sealed and never shown or logged. An app that is installed is deployed again to take it. " + model.ChangeWaitsNote, InputSchema: setSecretSchema,
+			{Name: "apps.set_secret", Description: "Set one secret setting of an app, such as admin_password: the value is stored sealed and never shown or logged. An app that is installed is deployed again to take it. " + model.ChangeWaitsNote + " " + aiSecretsNote, InputSchema: setSecretSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						App   string `json:"app"`
@@ -525,6 +526,9 @@ func (g *Gateway) mcpInstall(ctx context.Context, recipe, name, size string, con
 	}
 	// Every secret is checked before anything is recorded.
 	if len(secrets) > 0 {
+		if g.aiKeepsSecretsOut(mcpChanger(ctx)) {
+			return nil, refuse(http.StatusBadRequest, "%s", AppAISecretRefusal)
+		}
 		r, err := g.recipe(recipe)
 		if err != nil {
 			return nil, err
@@ -610,6 +614,9 @@ func sortedKeys(m map[string]string) []string {
 // installed is deployed again as it is, so it takes the value; a stopped
 // one is deployed when it starts.
 func (g *Gateway) mcpSetSecret(ctx context.Context, appName, name, value string) (json.RawMessage, error) {
+	if g.aiKeepsSecretsOut(mcpChanger(ctx)) {
+		return nil, refuse(http.StatusBadRequest, "%s", AppAISecretRefusal)
+	}
 	keyName := mcpKeyName(ctx)
 	a, err := g.AppByName(ctx, appName)
 	if err != nil {

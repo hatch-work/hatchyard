@@ -270,6 +270,7 @@ func TestSetSecretPendingUntilLive(t *testing.T) {
 	}
 	const pw, pw2 = "the-wiki-admin-password", "another-wiki-admin-password"
 	ctx := context.Background()
+	aiSecretValuesOn(t, h.g)
 	admin := appsSession(t, h, "apps:deploy")
 	if text, isErr := callText(t, admin, "apps.install", map[string]any{"recipe": "wiki", "name": "wiki", "secrets": map[string]any{"admin_password": pw}}); isErr {
 		t.Fatalf("install: %s", text)

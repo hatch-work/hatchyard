@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -116,6 +117,7 @@ func TestSecretSettingsOverMCP(t *testing.T) {
 	if _, err := h.g.AppByName(ctx, "wiki2"); err == nil {
 		t.Fatal("a refused install recorded its app")
 	}
+	aiSecretValuesOn(t, h.g)
 	text, isErr = callText(t, deploy, "apps.install", map[string]any{"recipe": "wiki", "name": "wiki", "secrets": map[string]any{"admin_password": pw}})
 	if isErr || !strings.Contains(text, "queued") {
 		t.Fatalf("install with the secret: %s", text)
@@ -145,6 +147,69 @@ func TestSecretSettingsOverMCP(t *testing.T) {
 	for _, c := range calls {
 		noValue(t, "audit row "+c.Tool, c.ArgsSummary+c.Error, pw)
 		noValue(t, "audit row "+c.Tool, c.ArgsSummary+c.Error, pw2)
+	}
+}
+
+// aiSecretValuesOn turns the team setting on that lets AI tools send
+// secret values, as a team admin does in the console.
+func aiSecretValuesOn(t *testing.T, g *Gateway) {
+	t.Helper()
+	cur, err := g.TeamSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := TeamSettings{Version: cur.Version + 1, ContentHash: fmt.Sprint("on-", cur.Version+1), Settings: map[string]bool{TeamSettingAISecretValues: true}}
+	if _, err := g.PutTeamSettings(context.Background(), "console", on); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// With the team setting off (its default), an AI's secret value is
+// refused on every way in: apps.install's secrets and apps.set_secret as
+// well as env.set, before anything is recorded, with words that say why
+// and what to do. With it on they are taken. A person's value through the
+// console's key is never refused.
+func TestAppSecretsFromAIFollowTeamSetting(t *testing.T) {
+	h := newAppsHarness(t)
+	h.g.opts.RecipeFS = fstest.MapFS{"wiki/recipe.yaml": {Data: []byte(wikiRecipe)}}
+	if err := h.g.initRecipes(); err != nil {
+		t.Fatal(err)
+	}
+	const pw = "the-wiki-admin-password"
+	ctx := context.Background()
+	ai := appsSession(t, h, "apps:deploy")
+	text, isErr := callText(t, ai, "apps.install", map[string]any{"recipe": "wiki", "name": "wiki", "secrets": map[string]any{"admin_password": pw}})
+	if !isErr || text != AppAISecretRefusal {
+		t.Fatalf("install with a secret, setting off: %s", text)
+	}
+	if _, err := h.g.AppByName(ctx, "wiki"); err == nil {
+		t.Fatal("a refused install recorded its app")
+	}
+	id := h.createApp(t, "wiki", "wiki")
+	if text, isErr := callText(t, ai, "apps.set_secret", map[string]any{"app": "wiki", "name": "admin_password", "value": pw}); !isErr || text != AppAISecretRefusal {
+		t.Fatalf("set_secret, setting off: %s", text)
+	}
+	if s, _ := h.g.AppSecretsFor(ctx, "agent", id); s.Creds["settings"]["admin_password"] != "" {
+		t.Fatal("a refused value was stored")
+	}
+	// The console's key, for a person: taken with the setting off.
+	if code, _, raw := h.do(t, h.operator, "PUT", "/api/apps/"+id+"/secrets/settings.admin_password", map[string]string{"value": pw}); code != http.StatusNoContent {
+		t.Fatalf("console put, setting off: %d %s", code, raw)
+	}
+	if s, _ := h.g.AppSecretsFor(ctx, "agent", id); s.Creds["settings"]["admin_password"] != pw {
+		t.Fatal("the console's value was not stored")
+	}
+
+	aiSecretValuesOn(t, h.g)
+	const pw2 = "another-wiki-admin-password"
+	if text, isErr := callText(t, ai, "apps.set_secret", map[string]any{"app": "wiki", "name": "admin_password", "value": pw2}); isErr || !strings.Contains(text, "Saved") {
+		t.Fatalf("set_secret, setting on: %s", text)
+	}
+	if s, _ := h.g.AppSecretsFor(ctx, "agent", id); s.Creds["settings"]["admin_password"] != pw2 {
+		t.Fatal("set_secret did not store the value")
+	}
+	if text, isErr := callText(t, ai, "apps.install", map[string]any{"recipe": "wiki", "name": "wiki", "secrets": map[string]any{"admin_password": pw}}); isErr || !strings.Contains(text, "queued") {
+		t.Fatalf("install with a secret, setting on: %s", text)
 	}
 }
 

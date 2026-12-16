@@ -314,6 +314,7 @@ func TestSetSecretPendingUnlessNeverPlaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := h.createApp(t, "wiki", "wiki")
+	aiSecretValuesOn(t, h.g)
 	dev := heldSession(t, h, "apps:deploy")
 	set := func(v string) string {
 		t.Helper()
