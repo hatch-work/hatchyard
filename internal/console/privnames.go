@@ -150,11 +150,12 @@ func planPrivateNames(stored []DNSRecord, want map[string]privateName, keep map[
 		}
 		w, wanted := want[r.Name]
 		ok := r.Domain == domain && r.Type == "A" && (keep[r.Name] || wanted && w.App == r.App && slices.Contains(w.Addrs, r.Data))
-		if !ok {
-			del = append(del, r)
+		key := r.Name + " " + r.Data
+		if !ok || have[key] {
+			del = append(del, r) // not wanted, or a second row of one record
 			continue
 		}
-		have[r.Name+" "+r.Data] = true
+		have[key] = true
 	}
 	names := make([]string, 0, len(want))
 	for name := range want {
@@ -230,20 +231,35 @@ func (s *Server) reconcilePrivateNames(ctx context.Context, o namedOrder) error 
 		return err
 	}
 	del, add := planPrivateNames(stored, want, keep, n.Domain)
+	// Each write has doTimeout of its own, not what is left of ctx: a
+	// create cut short after DigitalOcean took it would leave a record
+	// whose id is never stored. A run whose ctx ended stops between writes.
+	write := func(f func(context.Context) error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), doTimeout)
+		defer cancel()
+		return f(wctx)
+	}
+	// Adds first: a name is never left with no record of its own between
+	// a delete and the add replacing it (the wildcard would answer with
+	// the server's public address). The first failed add stops the run.
+	for _, r := range add {
+		if err := write(func(c context.Context) error { return s.addStoredRecord(c, n, o.ID, r) }); err != nil {
+			return err
+		}
+	}
+	var first error
 	for _, r := range del {
 		if r.Domain != n.Domain {
 			continue // under another zone: dropRecords' errDomainChanged keeps the server
 		}
-		if err := s.removeStoredRecord(ctx, n, r); err != nil {
-			return err
+		if err := write(func(c context.Context) error { return s.removeStoredRecord(c, n, r) }); err != nil && first == nil {
+			first = err
 		}
 	}
-	for _, r := range add {
-		if err := s.addStoredRecord(ctx, n, o.ID, r); err != nil {
-			return err
-		}
-	}
-	return nil
+	return first
 }
 
 // sweepPrivateNames reconciles every named workspace's private names,

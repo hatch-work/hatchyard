@@ -78,6 +78,7 @@ func TestPlanPrivateNames(t *testing.T) {
 		{ID: 5, Type: "A", Name: "gone.acme", Data: "10.0.0.1", Domain: d, App: "app-gone"},     // app left tunnel
 		{ID: 6, Type: "A", Name: "wiki.acme", Data: "10.0.0.1", Domain: d, App: "app-wiki"},     // kept: no connector
 		{ID: 7, Type: "A", Name: "crm.acme", Data: "10.0.0.1", Domain: d, App: "app-old"},       // name now another app's
+		{ID: 8, Type: "A", Name: "orders.acme", Data: "10.0.0.1", Domain: d, App: "app-orders"}, // a second row of 3
 	}
 	want := map[string]privateName{
 		"orders.acme": {App: "app-orders", Addrs: []string{"10.0.0.1", "10.0.0.2"}},
@@ -88,8 +89,8 @@ func TestPlanPrivateNames(t *testing.T) {
 	for _, r := range del {
 		delIDs = append(delIDs, r.ID)
 	}
-	if !slices.Equal(delIDs, []int64{4, 5, 7}) {
-		t.Errorf("deletes %v, want [4 5 7]", delIDs)
+	if !slices.Equal(delIDs, []int64{4, 5, 7, 8}) {
+		t.Errorf("deletes %v, want [4 5 7 8]", delIDs)
 	}
 	wantAdd := []DNSRecord{
 		{Type: "A", Name: "crm.acme", Data: "10.0.0.1", TTL: privateNameTTL, App: "app-crm"},
@@ -209,6 +210,32 @@ func TestPrivateNamesFollowTheConnectors(t *testing.T) {
 	}
 	if rs := p.storedRecords(p.order.ID); len(rs) != 2 {
 		t.Fatalf("workspace records: %+v", rs)
+	}
+}
+
+// The connector moves and the new record cannot be made: the old one
+// stays, so the name never falls to the public wildcard.
+func TestPrivateNamesAddBeforeDelete(t *testing.T) {
+	p := newPrivEnv(t)
+	if err := p.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	p.gw.setNet(client.Network{Enabled: true, Connectors: []client.Device{
+		{ID: "conn-a", Kind: client.DeviceConnector, Connected: true, LANAddress: "192.168.1.30"}}})
+	p.dns.mu.Lock()
+	p.dns.createErr[len(p.dns.creates)+1] = errors.New("DigitalOcean create record: status 500")
+	p.dns.mu.Unlock()
+	if err := p.reconcile(); err == nil {
+		t.Fatal("a failed create was not reported")
+	}
+	if got := p.appRecords(); !slices.Equal(got, []string{"orders.acme 192.168.1.20"}) {
+		t.Fatalf("after a failed add: %v", got)
+	}
+	if err := p.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.appRecords(); !slices.Equal(got, []string{"orders.acme 192.168.1.30"}) {
+		t.Fatalf("after the rerun: %v", got)
 	}
 }
 
