@@ -685,7 +685,9 @@ func (g *Gateway) rewake(ctx context.Context, id string, replicas map[string]int
 }
 
 // scaleUpLocked puts each of a waking app's workloads back to its
-// replicas, where it is below them.
+// replicas, where it is below them. Once every one it scaled up is
+// started, the settings version its new pods load is recorded, as a
+// restart's is (env.go).
 func (g *Gateway) scaleUpLocked(ctx context.Context, a App) {
 	c := g.sleep.opts.Cluster
 	ws, err := c.Workloads(ctx, a.Namespace, a.ID)
@@ -693,6 +695,8 @@ func (g *Gateway) scaleUpLocked(ctx context.Context, a App) {
 		g.appLog(g.sleepLog(), "wake", a).ErrorContext(ctx, "wake: could not read the app's workloads", "err", err.Error())
 		return
 	}
+	written := g.envWrittenNow(ctx, a)
+	scaled, failed := 0, false
 	for _, w := range ws {
 		want, ok := a.Asleep.Replicas[w.Key()]
 		if !ok {
@@ -703,7 +707,15 @@ func (g *Gateway) scaleUpLocked(ctx context.Context, a App) {
 		}
 		if err := c.Scale(ctx, a.Namespace, a.ID, w.Kind, w.Name, want); err != nil {
 			g.appLog(g.sleepLog(), "wake", a).ErrorContext(ctx, "wake: could not start a workload", "workload", w.Key(), "err", err.Error())
+			failed = true
+			continue
 		}
+		scaled++
+	}
+	// A workload that did not start is tried again by the wake watch,
+	// which records the version then.
+	if scaled > 0 && !failed {
+		g.noteRestart(ctx, a, written)
 	}
 }
 

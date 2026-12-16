@@ -888,10 +888,26 @@ func (g *Gateway) ReportAppEnv(ctx context.Context, keyName, id string, r EnvRep
 	return nil
 }
 
-// noteRestart records that a restart of a used, for each component, the
-// version written to its Secret.
-func (g *Gateway) noteRestart(ctx context.Context, a App) {
-	if err := g.store.SetEnvRestarted(a.ID); err != nil {
+// envWrittenNow is, for each component of a, the version written to its
+// Secret now: read just before a restart or a start, it is what the new
+// pods load. A version the agent writes after that is not (nil when it
+// cannot be read: then nothing is recorded).
+func (g *Gateway) envWrittenNow(ctx context.Context, a App) map[string]int {
+	written, err := g.store.EnvWritten(a.ID)
+	if err != nil {
+		g.appLog(g.sleepLog(), "env", a).WarnContext(ctx, "env: the settings version a restart uses could not be read", "err", err.Error())
+		return nil
+	}
+	return written
+}
+
+// noteRestart records that a restart or a start of a used, for each
+// component, the version envWrittenNow read before it.
+func (g *Gateway) noteRestart(ctx context.Context, a App, written map[string]int) {
+	if len(written) == 0 {
+		return
+	}
+	if err := g.store.SetEnvRestarted(a.ID, written); err != nil {
 		g.appLog(g.sleepLog(), "env", a).WarnContext(ctx, "env: the restart's settings version could not be recorded", "err", err.Error())
 	}
 }

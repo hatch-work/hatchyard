@@ -52,7 +52,11 @@ func TestEnvVersionsKeepWrittenAndRestarted(t *testing.T) {
 	if err := s.SetEnvWritten("a1", "web", 1, "mac1", time.Now(), &yes); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetEnvRestarted("a1"); err != nil {
+	written, err := s.EnvWritten("a1")
+	if err != nil || written["web"] != 1 {
+		t.Fatalf("written %v %v", written, err)
+	}
+	if err := s.SetEnvRestarted("a1", written); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetEnvWritten("a1", "web", 2, "mac2", time.Now(), nil); err != nil {

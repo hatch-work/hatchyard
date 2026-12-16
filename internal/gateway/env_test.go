@@ -443,7 +443,7 @@ func TestEnvSaveNeverCommits(t *testing.T) {
 	if env.State != model.EnvStateOK || !env.ReadOK || env.WrittenVersion != 3 {
 		t.Fatalf("state: %+v", env)
 	}
-	h.g.noteRestart(ctx, App{ID: h.id})
+	h.g.noteRestart(ctx, App{ID: h.id}, h.g.envWrittenNow(ctx, App{ID: h.id}))
 	if env, _ := h.c.AppEnv(ctx, h.id, ""); env.RestartedVersion != 3 {
 		t.Fatalf("restarted %d", env.RestartedVersion)
 	}

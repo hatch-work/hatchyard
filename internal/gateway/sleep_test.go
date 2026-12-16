@@ -31,6 +31,8 @@ type fakeSleepCluster struct {
 	servicesErr error
 	scales      []string
 	restarts    []string
+	// onRestart runs after each restart, outside the lock.
+	onRestart func()
 }
 
 func newFakeSleepCluster() *fakeSleepCluster {
@@ -59,14 +61,23 @@ func (f *fakeSleepCluster) Scale(_ context.Context, ns, _, kind, name string, n 
 
 func (f *fakeSleepCluster) Restart(_ context.Context, ns, _, kind, name string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	found := false
 	for _, w := range f.workloads[ns] {
 		if w.Kind == kind && w.Name == name {
 			f.restarts = append(f.restarts, fmt.Sprintf("%s/%s/%s", ns, kind, name))
-			return nil
+			found = true
+			break
 		}
 	}
-	return errors.New("no such workload")
+	hook := f.onRestart
+	f.mu.Unlock()
+	if !found {
+		return errors.New("no such workload")
+	}
+	if hook != nil {
+		hook()
+	}
+	return nil
 }
 
 func (f *fakeSleepCluster) IngressServices(_ context.Context, ns, _ string) ([]string, error) {

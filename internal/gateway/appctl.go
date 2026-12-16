@@ -157,8 +157,6 @@ func (g *Gateway) RestartApp(ctx context.Context, keyName, id string) error {
 	g.appControlAudit(ctx, keyName, "apps.restart", a, err)
 	if err == nil {
 		g.appLog(g.sleepLog(), "restart", a).InfoContext(ctx, "restart: restarting an app", "by", keyName)
-		// Its new pods take the settings written now (env.go).
-		g.noteRestart(ctx, a)
 	}
 	return err
 }
@@ -193,6 +191,9 @@ func (g *Gateway) restartApp(ctx context.Context, a App) error {
 	if err != nil {
 		return fmt.Errorf("the app's workloads could not be read: %w", err)
 	}
+	// Its new pods take the settings written before the restart (env.go);
+	// read now, so a version the agent writes meanwhile is not counted.
+	written := g.envWrittenNow(ctx, a)
 	var errs []error
 	restarted := 0
 	for _, w := range ws {
@@ -211,6 +212,7 @@ func (g *Gateway) restartApp(ctx context.Context, a App) error {
 	if restarted == 0 {
 		return refuseFor(ReasonNotRunning, http.StatusConflict, "%s has nothing running to restart.", a.Name)
 	}
+	g.noteRestart(ctx, a, written)
 	return nil
 }
 

@@ -222,11 +222,41 @@ func (s *Store) SetEnvWired(app, component string, at time.Time) error {
 	return s.updateEnvState(`UPDATE app_env_state SET wired_at = ? WHERE app_id = ? AND component = ?`, at.UTC().Format(timeLayout), app, component)
 }
 
-// SetEnvRestarted records that a restart of app used, for each of its
-// components, the version written to its Secret.
-func (s *Store) SetEnvRestarted(app string) error {
-	_, err := s.db.Exec(`UPDATE app_env_state SET restarted_version = written_version WHERE app_id = ?`, app)
-	return err
+// EnvWritten is, for each component of app, the version written to its
+// Secret now.
+func (s *Store) EnvWritten(app string) (map[string]int, error) {
+	rows, err := s.db.Query(`SELECT component, written_version FROM app_env_state WHERE app_id = ?`, app)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var c string
+		var v int
+		if err := rows.Scan(&c, &v); err != nil {
+			return nil, err
+		}
+		out[c] = v
+	}
+	return out, rows.Err()
+}
+
+// SetEnvRestarted records that a restart (or a start) of app used, for
+// each component in written, that version: the one EnvWritten read just
+// before the restart, not one the agent wrote after it.
+func (s *Store) SetEnvRestarted(app string, written map[string]int) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for c, v := range written {
+		if _, err := tx.Exec(`UPDATE app_env_state SET restarted_version = ? WHERE app_id = ? AND component = ?`, v, app, c); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) updateEnvState(query string, args ...any) error {
