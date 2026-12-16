@@ -3,7 +3,8 @@ package console
 // Private network problems on Health: a connector that dropped, a server
 // whose tunnel stopped, or a VPN setup that never worked. Every fresh read
 // of a server's network (readNetwork) records them as console problems,
-// only for servers we host (InstallOrdered): the health sweep alerts each
+// for every server with its network on, ordered or linked by hand (one row
+// per server and team: netProblemRow): the health sweep alerts each
 // once it has lasted alertAfter, and each read clears what no longer
 // holds. Customers never see these; they see Connected / Not connected on
 // their own page. Design: docs/superpowers/specs/2026-12-16-solo-ops-design.md.
@@ -25,9 +26,9 @@ const (
 )
 
 // netProblemPrefixes are each kind's key prefix; a key is
-// "<prefix>:<install row id>[:<device id>]", the row of the server's order
-// (only that row is InstallOrdered, so two rows of one server raise it
-// once). The network watch clears a removed server's (netClearRemoved).
+// "<prefix>:<install row id>[:<device id>]", the server's row that
+// netProblemRow picks, so two rows of one server raise it once. The
+// network watch clears a removed server's (netClearRemoved).
 var netProblemPrefixes = map[string]string{
 	problemNetConnectorOffline:  "net-conn",
 	problemNetTunnelDown:        "net-tunnel",
@@ -95,10 +96,11 @@ func networkProblemsOf(serverID, name string, n client.Network, now time.Time) [
 }
 
 // noteNetworkProblems records the problems a fresh read n of in's network
-// shows, for a server we host, and clears that server's that no longer
-// hold. teamID is the team the problems are about.
+// shows, and clears that server's that no longer hold. The team of in is
+// the team the problems are about. Only the row netProblemRow picks
+// records them.
 func (s *Server) noteNetworkProblems(ctx context.Context, in *Install, n client.Network) {
-	if ordered, err := s.store.InstallOrdered(in.TeamID, in.ID); err != nil || !ordered {
+	if !s.netProblemRow(in) {
 		return
 	}
 	now := s.now()
@@ -117,6 +119,35 @@ func (s *Server) noteNetworkProblems(ctx context.Context, in *Install, n client.
 			s.clearProblem(ctx, p.Key)
 		}
 	}
+}
+
+// netProblemRow says in is the row its server's network problems are
+// recorded under, for its team: a team may hold one server in several rows
+// (two members added it), and each problem must show once. The row of the
+// server's order when there is one, else the earliest added (the lowest id
+// on a tie). A row whose server cannot be told apart from another's
+// (stackIdentity) is its own.
+func (s *Server) netProblemRow(in *Install) bool {
+	if ordered, err := s.store.InstallOrdered(in.TeamID, in.ID); err == nil && ordered {
+		return true
+	}
+	ins, err := s.store.ListInstalls(in.TeamID)
+	if err != nil {
+		return false
+	}
+	me := s.stackIdentity(*in)
+	for _, o := range ins {
+		if o.ID == in.ID || s.stackIdentity(o) != me {
+			continue
+		}
+		if ordered, err := s.store.InstallOrdered(o.TeamID, o.ID); err != nil || ordered {
+			return false
+		}
+		if o.CreatedAt.Before(in.CreatedAt) || o.CreatedAt.Equal(in.CreatedAt) && o.ID < in.ID {
+			return false
+		}
+	}
+	return true
 }
 
 // netProblemServer is the install row id a network problem's key names.

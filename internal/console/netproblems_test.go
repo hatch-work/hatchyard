@@ -142,17 +142,40 @@ func TestNetworkProblemTunnelDown(t *testing.T) {
 	}
 }
 
-// A server the customer runs themselves raises nothing: we don't look
-// after it.
-func TestNetworkProblemsOnlyForServersWeHost(t *testing.T) {
+// A server linked by hand, not ordered, raises its network problems too:
+// an office connector that dropped matters as much there. A team that
+// holds the server in two rows sees each problem once, under the earlier.
+func TestNetworkProblemsForLinkedServersOncePerServer(t *testing.T) {
 	f := netTeam(t)
 	f.g.setNet(client.Network{Enabled: true, Connectors: []client.Device{
 		{ID: "c", Name: "Office", Kind: client.DeviceConnector, LastSeen: f.e.clock.Now().Add(-time.Hour)}}})
-	if rec := f.admin.do("GET", f.netPath(), nil); rec.Code != 200 {
-		t.Fatalf("page: %d", rec.Code)
+	// A team can hold one server in two rows only from before installs
+	// belonged to teams (insertInstall): such a row is made here directly.
+	first, err := f.e.store.Install(f.team(t), f.adminIn)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := openNetProblems(t, f.e.store); len(got) != 0 {
-		t.Fatalf("a self-run server raised %v", got)
+	second, err := newRowID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dup := first
+	dup.ID, dup.Name, dup.CreatedAt = second, "Boss box again", first.CreatedAt.Add(time.Minute)
+	if dup.SealedKey, err = f.e.srv.sealer.Seal(second, []byte(gwKeyA)); err != nil {
+		t.Fatal(err)
+	}
+	// As such a row was stored: CreateInstall refuses it today.
+	if _, err := f.e.store.db.Exec(`INSERT INTO installs (`+installInsertColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		dup.ID, dup.TeamID, f.devID, dup.Name, dup.URL, dup.InstallID, dup.SealedKey, ts(dup.CreatedAt), dup.PinIP); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []string{second, f.adminIn} {
+		if rec := f.admin.do("GET", "/installs/"+row+"/network", nil); rec.Code != 200 {
+			t.Fatalf("page of %s: %d", row, rec.Code)
+		}
+	}
+	if got := openNetProblems(t, f.e.store); !slices.Equal(got, []string{"net-conn:" + f.adminIn + ":c"}) {
+		t.Fatalf("open: %v, want the connector once, under the earlier row", got)
 	}
 }
 
