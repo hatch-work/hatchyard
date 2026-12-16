@@ -140,18 +140,37 @@ func oneLine(v string, max int) string {
 	return v
 }
 
+// reportTokenPaths are the console paths whose rest is a token (an
+// invite, a password reset): a report keeps only the prefix.
+var reportTokenPaths = []string{"/invite/", "/password/"}
+
 // reportPageOf is the console page a report was started from: the path of
 // a Referer on this console, without its query (which may hold a token),
 // or "".
 func (s *Server) reportPageOf(referer string) string {
 	u, err := url.Parse(referer)
-	if err != nil || u.Path == "" || !strings.HasPrefix(u.Path, "/") || u.Path == "/report" {
+	if err != nil {
 		return ""
 	}
 	if base, err := url.Parse(s.publicURL); err != nil || !strings.EqualFold(u.Host, base.Host) {
 		return ""
 	}
-	return oneLine(u.Path, reportPageMax)
+	return cleanReportPage(u.Path)
+}
+
+// cleanReportPage is p as a report keeps it: a path on this console ("/…",
+// not "//…"), one line of at most reportPageMax, with a token path cut to
+// its prefix; "" for anything else or the report page itself.
+func cleanReportPage(p string) string {
+	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || p == "/report" {
+		return ""
+	}
+	for _, t := range reportTokenPaths {
+		if strings.HasPrefix(p, t) {
+			return strings.TrimSuffix(t, "/")
+		}
+	}
+	return oneLine(p, reportPageMax)
 }
 
 // reportInstallOf is the workspace a page path is about (/installs/<id>/…).
@@ -191,11 +210,10 @@ func (s *Server) reportPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) reportSubmit(w http.ResponseWriter, r *http.Request) {
 	acct := stateOf(r).account
 	f := reportForm{Text: r.PostForm.Get("text"), Install: r.PostForm.Get("install"), Req: r.PostForm.Get("req")}
-	// What the hidden fields carry is checked again: a page path on this
-	// console, a request ID's shape, a workspace of the sender's team.
-	if p := r.PostForm.Get("page"); strings.HasPrefix(p, "/") {
-		f.Page = oneLine(p, reportPageMax)
-	}
+	// What the hidden fields carry is checked again: a path's shape (the
+	// sender could write any), a request ID's shape, a workspace of the
+	// sender's team.
+	f.Page = cleanReportPage(r.PostForm.Get("page"))
 	if !validRequestID(f.Req) {
 		f.Req = ""
 	}
@@ -277,7 +295,7 @@ func reportBody(r problemReport, name, email, team, workspace, agent string, pro
 		}
 		return v
 	}
-	ws := or(workspace, "(none)")
+	ws := or(oneLine(workspace, 100), "(none)")
 	if r.InstallRow != "" {
 		ws += " (" + r.InstallRow + ")"
 	}

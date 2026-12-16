@@ -199,3 +199,35 @@ func TestErrorPageLinksToReport(t *testing.T) {
 		t.Fatal("a 404 offers to report it")
 	}
 }
+
+func TestCleanReportPage(t *testing.T) {
+	for in, want := range map[string]string{
+		"/installs/x/apps":            "/installs/x/apps",
+		"/invite/SECRETTOKEN":         "/invite",
+		"/password/reset/SECRETTOKEN": "/password",
+		"//elsewhere.example.com/x":   "",
+		"https://elsewhere.example/":  "",
+		"/report":                     "",
+		"":                            "",
+		"/a\nInjected: header":        "/a Injected: header",
+		"/a\x00b":                     "/a b",
+	} {
+		if got := cleanReportPage(in); got != want {
+			t.Errorf("cleanReportPage(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// An account with no team keeps no workspace, whatever the form says.
+func TestReportWithoutTeamKeepsNoWorkspace(t *testing.T) {
+	f := newAppTeam(t)
+	b, _ := f.e.signedInBrowser("solo@example.com", "192.0.2.220")
+	v := url.Values{"csrf": {b.csrf("/report")}, "text": {reportText}, "install": {f.adminIn}}
+	if rec := b.do("POST", "/report", v); rec.Code != http.StatusOK {
+		t.Fatalf("POST: %d", rec.Code)
+	}
+	var install string
+	if err := f.e.store.db.QueryRow(`SELECT install_row FROM problem_reports`).Scan(&install); err != nil || install != "" {
+		t.Fatalf("kept install %q (%v)", install, err)
+	}
+}
