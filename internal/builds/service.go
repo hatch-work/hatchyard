@@ -45,6 +45,10 @@ type Gateway interface {
 	// BuildEnded gives the change of repo at commit what its builds made,
 	// once they all ended (Gateway.BuildEnded).
 	BuildEnded(ctx context.Context, repo, commit string) error
+	// BuildSettings are the app settings a build of repo's component is
+	// offered as build args; secrets by name only
+	// (Gateway.BuildSettings).
+	BuildSettings(ctx context.Context, repo, component string) ([]gateway.BuildSetting, error)
 }
 
 const (

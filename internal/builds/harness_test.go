@@ -41,6 +41,8 @@ type fakeGateway struct {
 	bundles map[string]bool
 	minted  []string
 	calls   []gateway.Call
+	// settings are the app settings BuildSettings answers, for any repo.
+	settings []gateway.BuildSetting
 	// real is a gateway on the harness's store: scan results go through
 	// its RecordScan, into the store the console's scans page reads.
 	real *gateway.Gateway
@@ -96,6 +98,12 @@ func (f *fakeGateway) BuildEnded(ctx context.Context, repo, commit string) error
 	return f.real.BuildEnded(ctx, repo, commit)
 }
 
+func (f *fakeGateway) BuildSettings(_ context.Context, _, _ string) ([]gateway.BuildSetting, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.settings, nil
+}
+
 func (f *fakeGateway) Record(_ context.Context, c gateway.Call) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -107,6 +115,8 @@ func (f *fakeGateway) Record(_ context.Context, c gateway.Call) error {
 type fakeAPIs struct {
 	mu       sync.Mutex
 	pipeline string // .hatchyard/pipeline.yaml, "" for none
+	// dockerfile is the commit's Dockerfile, "" for none.
+	dockerfile string
 	// branchHead is what branches/main points at; "" for testCommit.
 	branchHead string
 	statuses   []map[string]string
@@ -146,6 +156,12 @@ func (f *fakeAPIs) handler(t *testing.T) http.Handler {
 				return
 			}
 			io.WriteString(w, f.pipeline)
+		case p == "/api/v1/repos/yard/site/raw/Dockerfile":
+			if f.dockerfile == "" || r.URL.Query().Get("ref") != testCommit {
+				http.NotFound(w, r)
+				return
+			}
+			io.WriteString(w, f.dockerfile)
 		case strings.HasPrefix(p, "/api/v1/repos/yard/site/statuses/"):
 			var st map[string]string
 			json.Unmarshal(body, &st)

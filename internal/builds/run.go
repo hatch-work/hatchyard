@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/engine/build"
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/obs"
@@ -522,8 +524,13 @@ func (r *runner) buildPhase(ctx context.Context) error {
 	}
 	r.secrets = append(r.secrets, gitToken)
 	r.note("building the image")
+	buildArgs, err := r.buildArgs(ctx, gitToken)
+	if err != nil {
+		return err
+	}
 	org, repo, _ := strings.Cut(r.b.Repo, "/")
 	req, err := build.Validate(build.Request{
+		BuildArgs:    buildArgs,
 		Repo:         build.GiteaCloneBase + "/" + org + "/" + repo + ".git",
 		Ref:          r.b.Commit,
 		ContextDir:   r.b.Context,
@@ -569,6 +576,64 @@ func (r *runner) buildPhase(ctx context.Context) error {
 	}
 	r.b.Digest = digest
 	return r.s.st.SetBuildDigest(r.b.ID, digest)
+}
+
+// SecretArgWords is the build log's line for a setting the Dockerfile
+// declares with ARG that is a secret: the build never gets it.
+func SecretArgWords(name string) string {
+	return name + " is a secret, so the build doesn't get it; your app reads it when it runs."
+}
+
+// buildArgs are the app's settings the commit's Dockerfile declares with
+// ARG, as NAME=value, the way docker build --build-arg gives them: plain
+// ones only. Each declared secret gets a line in the build log, and the
+// log names the ones given; no value is ever logged. A setting the
+// Dockerfile does not declare is not given, nor said.
+func (r *runner) buildArgs(ctx context.Context, gitToken string) ([]string, error) {
+	settings, err := r.s.gw.BuildSettings(ctx, r.b.Repo, r.b.Component)
+	if err != nil {
+		st := failed("the app's settings could not be read for the build (%s); start the build again", err.Error())
+		st.status, st.platform = "error", true
+		return nil, st
+	}
+	if len(settings) == 0 {
+		return nil, nil
+	}
+	df := r.b.Dockerfile
+	if df == "" {
+		df = path.Join(r.b.Context, "Dockerfile")
+	}
+	text, found, err := r.s.gitea.rawFile(ctx, gitToken, r.b.Repo, path.Clean(df), r.b.Commit)
+	if err != nil {
+		return nil, &stop{state: model.BuildFailed, message: "could not read " + df + " from Gitea: " + r.scrub(err.Error()), status: "error", platform: true}
+	}
+	if !found {
+		// The clone says the Dockerfile is missing, in its own words.
+		return nil, nil
+	}
+	byName := make(map[string]gateway.BuildSetting, len(settings))
+	for _, s := range settings {
+		byName[s.Name] = s
+	}
+	var args, given, lines []string
+	for _, name := range build.DeclaredArgs(text) {
+		s, ok := byName[name]
+		switch {
+		case !ok:
+		case s.Secret:
+			lines = append(lines, SecretArgWords(name))
+		case s.HasValue:
+			args = append(args, name+"="+s.Value)
+			given = append(given, name)
+		}
+	}
+	if len(given) > 0 {
+		lines = append([]string{"The build gets these settings as build args: " + strings.Join(given, ", ") + "."}, lines...)
+	}
+	if len(lines) > 0 {
+		r.prefix += "== settings ==\n" + strings.Join(lines, "\n") + "\n"
+	}
+	return args, nil
 }
 
 // scanPhase scans the pushed image by digest with trivy; the install's

@@ -70,6 +70,10 @@ type Request struct {
 	Internal bool
 	// GitUser is the user name sent with GitToken; "" is x-access-token.
 	GitUser string
+	// BuildArgs are NAME=value pairs kaniko gets as --build-arg, each its
+	// own argument, never through a shell. The build queue gives only
+	// plain app settings the Dockerfile declares with ARG; never a secret.
+	BuildArgs []string
 }
 
 // GiteaCloneBase is the stack's Gitea inside the cluster (the gitea
@@ -161,6 +165,9 @@ func Validate(r Request) (Request, error) {
 		if want == "" || !strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), want) {
 			return r, fmt.Errorf("the git token was given for %q, not for the repo host %s; it is sent to no other host", r.GitTokenHost, u.Hostname())
 		}
+	}
+	if err := checkBuildArgs(r.BuildArgs); err != nil {
+		return r, err
 	}
 	return r, nil
 }

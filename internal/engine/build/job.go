@@ -433,7 +433,7 @@ func Job(r Request, build string, withToken bool) *batchv1.Job {
 	kaniko := corev1.Container{
 		Name:  "kaniko",
 		Image: KanikoImage,
-		Args: []string{
+		Args: append([]string{
 			"--context=dir://" + path.Join(srcDir, r.ContextDir),
 			"--dockerfile=" + path.Join(srcDir, r.Dockerfile),
 			"--destination=" + r.Image,
@@ -444,7 +444,7 @@ func Job(r Request, build string, withToken bool) *batchv1.Job {
 			"--push-retry=2",
 			"--image-fs-extract-retry=2",
 			"--verbosity=info",
-		},
+		}, buildArgFlags(r.BuildArgs)...),
 		Env: []corev1.EnvVar{{Name: "DOCKER_CONFIG", Value: "/kaniko/.docker"}},
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: &f,
@@ -474,6 +474,16 @@ func Job(r Request, build string, withToken bool) *batchv1.Job {
 		job.Spec.Template.Labels[LabelGit] = "gitea"
 	}
 	return job
+}
+
+// buildArgFlags are kaniko's --build-arg flags for NAME=value pairs, one
+// argument each.
+func buildArgFlags(args []string) []string {
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		out = append(out, "--build-arg="+a)
+	}
+	return out
 }
 
 // ScanJob scans image@digest with trivy (vulnerabilities and secrets, every
