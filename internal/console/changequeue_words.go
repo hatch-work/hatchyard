@@ -37,7 +37,7 @@ var changeRiskWords = map[model.ChangeRisk]string{
 
 // changeEventWords say what happened to a change, in its history.
 var changeEventWords = map[model.ChangeEventWhat]string{
-	model.ChangeEventOpened:         "Asked for",
+	model.ChangeEventOpened:         "Opened",
 	model.ChangeEventCandidates:     "Built and scanned",
 	model.ChangeEventReady:          "Ready for approval",
 	model.ChangeEventApproved:       "Approved",

@@ -1336,6 +1336,11 @@ div.stack-item { color: var(--foreground); }
   .stat { border-left: 0; border-top: 1px solid var(--border); margin: -1px 0 0; }
 }
 @media (max-width: 480px) {
+  /* The bar fits a phone: the workspace name gives way (cut with "…")
+     before anything runs past the screen. */
+  .topbar { gap: 0.5rem; }
+  .topbar-start { flex: 0 1 auto; }
+  .switcher, .switcher > summary { min-width: 0; }
   .auth-top { padding: 1rem 1.25rem; }
   .auth-box { padding: 1.5rem 1.25rem; }
   .page-actions, .page-actions .btn { width: 100%; }
