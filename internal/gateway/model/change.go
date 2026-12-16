@@ -119,7 +119,19 @@ const (
 	ChangeSuperseded      ChangeState = "superseded"
 	ChangeExpired         ChangeState = "expired"
 	ChangeRolledBack      ChangeState = "rolled_back"
+	// ChangeClosed: its app was removed (or its record deleted), so it can
+	// never go live (ChangeClosedAppRemoved).
+	ChangeClosed ChangeState = "closed"
 )
+
+// ChangeClosedAppRemoved is the reason of a change closed because its app
+// was removed.
+const ChangeClosedAppRemoved = "The app was removed, so this change was closed."
+
+// ClosableChangeStates are the open states a change is closed from when
+// its app is removed. A change going live is left to its release and its
+// time out (ChangeLiveTimeout): it ends either way.
+var ClosableChangeStates = []ChangeState{ChangeBuilding, ChangeWaitingApproval, ChangeScheduled}
 
 // OpenChangeStates are the states a change can still move on from by
 // itself or by a decision; every other state is an end (live moves on
@@ -149,6 +161,7 @@ var ChangeStateWords = map[ChangeState]string{
 	ChangeSuperseded:      "replaced by a newer change",
 	ChangeExpired:         "expired",
 	ChangeRolledBack:      "rolled back",
+	ChangeClosed:          "closed because its app was removed",
 }
 
 // Words is s in plain words.
@@ -534,6 +547,7 @@ const (
 	ChangeEventLive         ChangeEventWhat = "live"
 	ChangeEventFailed       ChangeEventWhat = "failed"
 	ChangeEventRolledBack   ChangeEventWhat = "rolled_back"
+	ChangeEventClosed       ChangeEventWhat = "closed"
 	// ChangeEventChangedOutside marks an app's latest change when what
 	// runs moved outside the queue (ArgoCD changed by hand).
 	ChangeEventChangedOutside ChangeEventWhat = "changed_outside"

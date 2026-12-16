@@ -125,6 +125,7 @@ func (g *Gateway) kickChanges() {
 // RunChanges is the scheduler: every model.ChangeTick, or when kicked, it
 // expires, schedules and puts live what is due, until ctx ends.
 func (g *Gateway) RunChanges(ctx context.Context) {
+	g.closeRemovedAppChanges(ctx)
 	t := time.NewTicker(model.ChangeTick)
 	defer t.Stop()
 	for {

@@ -472,6 +472,7 @@ func (g *Gateway) DeleteApp(ctx context.Context, keyName, id string) error {
 	}
 	g.EndSetupSessions(ctx, a.ID, "the app was deleted")
 	g.endAppDoorSessions(ctx, a.ID)
+	g.appRemovedChanges(ctx, a.ID, g.now())
 	g.audit(ctx, keyName, "apps.delete", fmt.Sprintf(`{"app":%q,"name":%q}`, a.ID, a.Name), StatusOK, "")
 	return nil
 }
@@ -777,10 +778,11 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 	now := g.now().UTC()
 	var upgrade string // "moved" or "failed": what the report did to an open upgrade
 	var from AppRevision
-	var hadAsleep bool
+	var hadAsleep, wasRemoved bool
 	a, err := g.store.UpdateApp(id, func(a *App) error {
 		var err error
 		from = AppRevision{Version: a.RecipeVersion, Revision: a.RecipeRevision, SHA256: a.RecipeSHA256}
+		wasRemoved = a.State == "removed"
 		if upgrade, err = applyUpgradeReport(a, st); err != nil {
 			return err
 		}
@@ -820,6 +822,10 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 	}
 	if st.State != "needs-setup" {
 		g.EndSetupSessions(ctx, id, "the app is "+st.State)
+	}
+	if st.State == "removed" && !wasRemoved {
+		// None of its waiting changes can go live now.
+		g.appRemovedChanges(ctx, id, now)
 	}
 	if st.State == "removed" {
 		// Nobody stays signed in to an app that is gone.

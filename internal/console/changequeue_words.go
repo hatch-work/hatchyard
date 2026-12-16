@@ -52,6 +52,7 @@ var changeEventWords = map[model.ChangeEventWhat]string{
 	model.ChangeEventLive:           "Live",
 	model.ChangeEventFailed:         "Didn't go live",
 	model.ChangeEventRolledBack:     "Rolled back",
+	model.ChangeEventClosed:         "Closed: its app was removed",
 	model.ChangeEventChangedOutside: sentenceCase(gateway.ChangedOutsideWords),
 }
 
