@@ -137,7 +137,7 @@ func (g *Gateway) uploadToSite(ctx context.Context, key Key, app string, set *up
 	if err != nil {
 		return UploadResult{}, err
 	}
-	res.Build = g.uploadBuild(ctx, key.Name, res.Repo, res.Commit, a.Name)
+	res.Build = g.uploadBuild(ctx, key.Name, res.Repo, res.Commit, a)
 	return res, nil
 }
 

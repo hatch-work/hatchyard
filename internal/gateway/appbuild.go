@@ -17,10 +17,12 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
-// latestBuild is the newest build of repo, nil when this server has no
-// builds tools or repo has never been built. A failed build carries the
-// end of its log, from builds.get.
-func (g *Gateway) latestBuild(ctx context.Context, keyName, repo string) *model.AppBuild {
+// latestBuild is the newest build of repo since an app made at since,
+// nil when this server has no builds tools or the app has not been built.
+// A build from before since (model.AppBuildClockSkew allowed) is of an
+// earlier app that had the same name, and is not the app's. A failed build
+// carries the end of its log, from builds.get.
+func (g *Gateway) latestBuild(ctx context.Context, keyName, repo string, since time.Time) *model.AppBuild {
 	if _, ok := g.Tool("builds.list"); !ok {
 		return nil
 	}
@@ -38,6 +40,9 @@ func (g *Gateway) latestBuild(ctx context.Context, keyName, repo string) *model.
 		}
 		m, _ := list[0].(map[string]any)
 		at, _ := time.Parse(time.RFC3339Nano, strOf(m, field.at))
+		if at.Before(since.Add(-model.AppBuildClockSkew)) {
+			continue
+		}
 		if newest == nil || at.After(newestAt) {
 			newest, newestAt = m, at
 		}
@@ -123,7 +128,7 @@ func (g *Gateway) appBuild(ctx context.Context, keyName string, a App) *model.Ap
 	if err != nil {
 		return nil
 	}
-	return g.latestBuild(ctx, keyName, tg.full())
+	return g.latestBuild(ctx, keyName, tg.full(), a.CreatedAt)
 }
 
 // lastLogLines is the end of log, at most n lines.
@@ -153,20 +158,20 @@ func buildNext(b *model.AppBuild) string {
 // uploadBuild is the build of an upload's commit sha in repo: it waits up
 // to the sites' find time for the push's build to show. When none has,
 // its state is waiting, and Next says where it will show.
-func (g *Gateway) uploadBuild(ctx context.Context, keyName, repo, sha, app string) *model.AppBuild {
+func (g *Gateway) uploadBuild(ctx context.Context, keyName, repo, sha string, a App) *model.AppBuild {
 	if _, ok := g.Tool("builds.list"); !ok {
 		return nil
 	}
 	tm := g.siteTimes()
 	deadline := time.Now().Add(tm.find)
 	for {
-		b := g.latestBuild(ctx, keyName, repo)
+		b := g.latestBuild(ctx, keyName, repo, a.CreatedAt)
 		if b != nil && (b.Commit == sha || b.State == model.BuildUnknown) {
 			return b
 		}
 		if time.Now().After(deadline) || !siteSleep(ctx, tm.poll) {
 			return withWords(&model.AppBuild{State: model.BuildWaiting, Commit: sha,
-				Next: fmt.Sprintf("The build of commit %s has not started yet; it starts within a minute of the push. apps.get (name %s) shows it, with the end of its log if it fails.", sha[:min(8, len(sha))], app)})
+				Next: fmt.Sprintf("The build of commit %s has not started yet; it starts within a minute of the push. apps.get (name %s) shows it, with the end of its log if it fails.", sha[:min(8, len(sha))], a.Name)})
 		}
 	}
 }

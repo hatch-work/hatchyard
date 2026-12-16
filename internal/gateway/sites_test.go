@@ -33,8 +33,13 @@ type fakeBuilds struct {
 	listed string
 	// listedMsg is the message builds.list shows the head's build with.
 	listedMsg string
-	started   []map[string]any
-	waits     int
+	// listedAt is when builds.list says its builds were made; now when
+	// zero.
+	listedAt time.Time
+	// jenkins is what builds.list shows as Jenkins' builds.
+	jenkins []any
+	started []map[string]any
+	waits   int
 }
 
 const fakeBuildID = 41
@@ -63,12 +68,13 @@ func (b *fakeBuilds) bundle() Bundle {
 	tools := []Tool{
 		tool("builds.list", func(a map[string]any) any {
 			var list []any
+			at := cmp.Or(b.listedAt, time.Now()).UTC().Format(time.RFC3339Nano)
 			if b.webhook || len(b.started) > 0 {
-				list = append(list, map[string]any{"id": fakeBuildID, "repo": "yard/site", "commit": a["_head"], "state": cmp.Or(b.listed, "running"), "trigger": "push", "message": b.listedMsg})
+				list = append(list, map[string]any{"id": fakeBuildID, "repo": "yard/site", "commit": a["_head"], "state": cmp.Or(b.listed, "running"), "trigger": "push", "message": b.listedMsg, "created_at": at})
 			}
 			// A build of another commit is never taken for this one.
-			list = append(list, map[string]any{"id": 3, "repo": "yard/site", "commit": strings.Repeat("9", 40), "state": "running"})
-			return map[string]any{"builds": list}
+			list = append(list, map[string]any{"id": 3, "repo": "yard/site", "commit": strings.Repeat("9", 40), "state": "running", "created_at": at})
+			return map[string]any{"builds": list, "jenkins_builds": b.jenkins}
 		}),
 		tool("builds.start", func(a map[string]any) any {
 			b.started = append(b.started, a)

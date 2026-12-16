@@ -90,6 +90,12 @@ const (
 // AppBuild carries: enough for the error, short enough to read.
 const AppBuildLogLines = 30
 
+// AppBuildClockSkew is how much earlier than its app's record a build may
+// say it started and still be the app's: the build queue's and Jenkins'
+// clocks may run a little behind the gateway's. A build older than that is
+// of an earlier app that had the same name (and so the same repository).
+const AppBuildClockSkew = time.Minute
+
 // AppBuild is the newest build of an app's repository, as apps.get and
 // sites.upload show it: the build queue's or Jenkins', whichever is
 // newer. An AI sees what became of its change there, without reading the

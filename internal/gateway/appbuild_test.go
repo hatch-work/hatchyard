@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
@@ -98,6 +100,58 @@ func TestAppsGetBuildMessageFromCommitStatus(t *testing.T) {
 		if b.Message != c.want || strings.Contains(b.Message, "Finished:") {
 			t.Errorf("%s/%s %q: message %q, want %q", c.listed, c.status, c.why, b.Message, c.want)
 		}
+	}
+}
+
+// An app made again under a removed app's name has the same repository:
+// the builds from before it was made are the old app's, so apps.get shows
+// no build until one of its own runs, never the old app's failure.
+func TestAppsGetIgnoresBuildsFromBeforeTheApp(t *testing.T) {
+	h, _, fb := siteHarness(t)
+	a, err := h.g.AppByName(context.Background(), "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := a.CreatedAt.Add(-24 * time.Hour)
+	reader := appsSession(t, h, "apps:read")
+	get := func() (*model.AppBuild, string) {
+		t.Helper()
+		text, isErr := callText(t, reader, "apps.get", map[string]any{"name": "acme"})
+		if isErr {
+			t.Fatalf("apps.get: %s", text)
+		}
+		var v struct {
+			Build *model.AppBuild `json:"build"`
+		}
+		if err := json.Unmarshal([]byte(text), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v.Build, text
+	}
+	fb.mu.Lock()
+	fb.listed, fb.listedAt = model.BuildFailed, before
+	fb.jenkins = []any{map[string]any{"id": -40, "jenkins_build": 40, "repo": "yard/site", "commit": strings.Repeat("8", 40),
+		"state": model.BuildFailed, "started_at": before.Add(time.Hour).UTC().Format(time.RFC3339Nano)}}
+	fb.mu.Unlock()
+	if b, text := get(); b != nil {
+		t.Fatalf("an earlier app's build is shown: %s", text)
+	}
+
+	// A Jenkins build of the app itself is shown.
+	fb.mu.Lock()
+	fb.jenkins = []any{map[string]any{"id": -42, "jenkins_build": 42, "repo": "yard/site", "commit": strings.Repeat("7", 40),
+		"state": model.BuildRunning, "started_at": time.Now().UTC().Format(time.RFC3339Nano)}}
+	fb.mu.Unlock()
+	if b, text := get(); b == nil || b.ID != -42 || b.State != model.BuildRunning {
+		t.Fatalf("the app's own Jenkins build: %s", text)
+	}
+
+	// So is a build queue build of it, the newer of the two.
+	fb.mu.Lock()
+	fb.listedAt, fb.listed = time.Now().Add(time.Second), model.BuildSucceeded
+	fb.mu.Unlock()
+	if b, text := get(); b == nil || b.ID != fakeBuildID || b.State != model.BuildSucceeded {
+		t.Fatalf("the app's own build: %s", text)
 	}
 }
 
