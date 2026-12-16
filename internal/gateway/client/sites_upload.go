@@ -164,10 +164,12 @@ func (c *Client) sendUpload(ctx context.Context, p string, fields [][2]string, n
 			return nil, werr
 		}
 	case <-ctx.Done():
-		if err == nil {
-			err = ctx.Err()
-		}
-		return nil, err
+		return nil, ctx.Err()
+	}
+	if err != nil && ctx.Err() != nil {
+		// The request failed because ctx ended (the pipe closed under it):
+		// say so, whatever words the transport used.
+		return nil, ctx.Err()
 	}
 	return ignored, err
 }
