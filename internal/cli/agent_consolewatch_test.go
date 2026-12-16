@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestConsoleHealthURL(t *testing.T) {
@@ -114,5 +115,41 @@ func TestCheckinSetsTheConsoleLink(t *testing.T) {
 	a.maybeCheckIn(context.Background())
 	if got := a.consoleLink.get(); got != "" {
 		t.Fatalf("link %q after it was removed", got)
+	}
+}
+
+// The watch runs on its own clock, stops when its context ends, and
+// probes once per tick.
+func TestWatchConsoleRunsAndStops(t *testing.T) {
+	saved := consoleWatchDeps
+	t.Cleanup(func() { consoleWatchDeps = saved })
+	ticks := make(chan time.Time)
+	consoleWatchDeps.ticker = func(d time.Duration) (<-chan time.Time, func()) {
+		if d != consoleProbeEvery {
+			t.Errorf("ticker %s", d)
+		}
+		return ticks, func() {}
+	}
+	asked := make(chan string, 4)
+	consoleWatchDeps.get = func(_ context.Context, u string) (int, error) {
+		asked <- u
+		return http.StatusOK, nil
+	}
+	a, _ := checkinAgent()
+	a.consoleLink.set(testCheckinURL)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.watchConsole(ctx); close(done) }()
+	ticks <- time.Now()
+	select {
+	case <-asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no probe after a tick")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watch did not stop")
 	}
 }

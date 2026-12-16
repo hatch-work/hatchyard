@@ -22,6 +22,8 @@ import (
 	"net/url"
 	"sync/atomic"
 	"time"
+
+	"github.com/hatch-work/hatchyard/internal/obs"
 )
 
 const (
@@ -34,10 +36,16 @@ const (
 	consoleDownAfter = 5
 )
 
-// consoleWatchDeps is how the agent asks the console. Tests replace it.
+// consoleWatchDeps is how the agent asks the console, and its own clock:
+// the watch never shares a tick with the heartbeat. Tests replace them.
 var consoleWatchDeps = struct {
-	get func(ctx context.Context, url string) (int, error)
+	get    func(ctx context.Context, url string) (int, error)
+	ticker func(d time.Duration) (<-chan time.Time, func())
 }{
+	ticker: func(d time.Duration) (<-chan time.Time, func()) {
+		t := time.NewTicker(d)
+		return t.C, t.Stop
+	},
 	get: func(ctx context.Context, u string) (int, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
@@ -113,7 +121,7 @@ func (c *consoleLinkURL) get() string {
 
 // watchConsole probes the console every consoleProbeEvery until ctx ends.
 func (a *agent) watchConsole(ctx context.Context) {
-	tick, stop := agentDeps.ticker(consoleProbeEvery)
+	tick, stop := consoleWatchDeps.ticker(consoleProbeEvery)
 	defer stop()
 	var w consoleWatch
 	for {
@@ -122,12 +130,13 @@ func (a *agent) watchConsole(ctx context.Context) {
 			return
 		case <-tick:
 		}
-		a.probeConsole(ctx, &w)
+		obs.Safely(ctx, "the check on the console", func() { a.probeConsole(ctx, &w) })
 	}
 }
 
-// probeConsole asks the console once and says what w's step says. With no
-// console link there is nothing to ask, and the count starts again.
+// probeConsole asks the console once and says what w's step says. Only a
+// 200 counts as an answer: a redirect is a miss. With no console link
+// there is nothing to ask, and the count starts again.
 func (a *agent) probeConsole(ctx context.Context, w *consoleWatch) {
 	u := consoleHealthURL(a.consoleLink.get())
 	if u == "" {
