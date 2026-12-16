@@ -29,7 +29,7 @@ import (
 const (
 	envGatewayDown   = "This server can't take changes right now. Your app keeps running with its current settings."
 	envStaleText     = "Someone else saved changes. Here is the current list; make your change again."
-	envNote          = "These are read when your app runs. Settings your code reads while it is built aren't supported yet."
+	envNote          = "These are read when your app runs. A build also gets each plain one its Dockerfile declares with ARG; secrets never go to a build. Values a build uses are stored in the app's image."
 	envNotReadText   = "This app's deploy file doesn't load its settings, so it starts without them."
 	envWhenStarts    = "It uses these when it starts."
 	envSavedText     = "Saved. Your app uses these from its next restart."

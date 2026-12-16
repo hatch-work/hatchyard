@@ -80,7 +80,7 @@ func EnvBundle(g *Gateway) Bundle {
 					return json.Marshal(map[string]any{"versions": list})
 				}},
 			{Name: EnvSetTool, InputSchema: setSchema,
-				Description: "Set or remove a site's environment variables, read by the app when it runs (not while it is built). The change is saved as a new version and put on the server when its change goes live (" + model.ChangeWaitsNote + "); the running app takes it at its next restart, which this does not do: call apps.restart when the person wants it now. " +
+				Description: "Set or remove a site's environment variables, read by the app when it runs; a build also gets each plain one its Dockerfile declares with ARG, never a secret. The change is saved as a new version and put on the server when its change goes live (" + model.ChangeWaitsNote + "); the running app takes it at its next restart, which this does not do: call apps.restart when the person wants it now. " +
 					"Names use capital letters, digits and _; names the site's template sets are refused. Names with words such as KEY, TOKEN or SECRET are secret by default; a secret's value is never shown again. " +
 					"Your team may keep secret values out of AI chats: then add the secret's name with no value and ask the person to paste it in the console under Environment.",
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
