@@ -33,7 +33,7 @@ func TestDNSRefusesBadInputBeforeCalling(t *testing.T) {
 		io.WriteString(w, `{"domain_record":{"id":7}}`)
 	})
 	ctx := context.Background()
-	for _, name := range []string{"", "a", "Acme", "acme.example", "-acme", "acme-", "1acme", "acme/../x", "*.", "**.acme", "acme corp"} {
+	for _, name := range []string{"", "a", "Acme", "a.b.acme", "-x.acme", "x-.acme", "*.x.acme", "-acme", "acme-", "1acme", "acme/../x", "*.", "**.acme", "acme corp"} {
 		if _, err := c.CreateRecord(ctx, "example.com", DNSRecord{Type: "A", Name: name, Data: "203.0.113.7", TTL: 300}); err == nil {
 			t.Errorf("created a record named %q", name)
 		}
@@ -51,6 +51,10 @@ func TestDNSRefusesBadInputBeforeCalling(t *testing.T) {
 	}
 	if len(d.reqs) != 0 {
 		t.Fatalf("%d requests reached DigitalOcean", len(d.reqs))
+	}
+	// One app's name under a workspace (privnames.go) is a name it makes.
+	if _, err := c.CreateRecord(ctx, "example.com", DNSRecord{Type: "A", Name: "orders.acme", Data: "192.168.1.20", TTL: 60}); err != nil {
+		t.Fatalf("an app's name: %v", err)
 	}
 	if _, err := c.CreateRecord(ctx, "example.com", DNSRecord{Type: "A", Name: "*.acme", Data: "203.0.113.7", TTL: 300}); err != nil {
 		t.Fatalf("wildcard name refused: %v", err)

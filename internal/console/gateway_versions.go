@@ -13,8 +13,10 @@ import (
 // release in its merge commit.
 const (
 	// minNetworkGatewayVersion is the first release with the private
-	// network's routes (network.go).
-	minNetworkGatewayVersion = "v9.0.0"
+	// network's routes (network.go) that also says whether the server's
+	// tunnel answers (tunnel_ready): one set up with
+	// hatchyard upgrade --private-network.
+	minNetworkGatewayVersion = "v0.3.45"
 	// minActingGatewayVersion is the first release that takes acting (the
 	// change queue, acting.go). Until a server runs it, no acting goes.
 	minActingGatewayVersion = "v0.3.38"

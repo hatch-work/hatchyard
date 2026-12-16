@@ -371,6 +371,8 @@ type Server struct {
 	// namesMu serialises the console's DNS writes, so two calls never make
 	// the same record twice.
 	namesMu sync.Mutex
+	// privNamesKick asks RunPrivateNames for a run now (privnames.go).
+	privNamesKick chan struct{}
 	// powerMu serialises stopping and starting servers (stopstart.go): park
 	// reports, stop and start requests, so a report sent twice, or two
 	// clicks, act once.
@@ -600,22 +602,23 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("the embedded recipes are broken: %w", err)
 	}
 	s := &Server{
-		logPing:      appLogPing,
-		recipes:      recs,
-		store:        cfg.Store,
-		sealer:       cfg.Sealer,
-		publicURL:    strings.TrimRight(u.String(), "/"),
-		origin:       u.Scheme + "://" + u.Host,
-		adminEmail:   normalizeEmail(cfg.AdminEmail),
-		contactEmail: contactEmail,
-		abuseEmail:   cfg.AbuseEmail,
-		proxyHops:    cfg.ProxyHops,
-		now:          cfg.Now,
-		log:          consoleLogger(cfg),
-		notice:       cfg.Log,
-		limits:       newLimits(),
-		pages:        map[string]*template.Template{},
-		params:       passwordParams,
+		privNamesKick: make(chan struct{}, 1),
+		logPing:       appLogPing,
+		recipes:       recs,
+		store:         cfg.Store,
+		sealer:        cfg.Sealer,
+		publicURL:     strings.TrimRight(u.String(), "/"),
+		origin:        u.Scheme + "://" + u.Host,
+		adminEmail:    normalizeEmail(cfg.AdminEmail),
+		contactEmail:  contactEmail,
+		abuseEmail:    cfg.AbuseEmail,
+		proxyHops:     cfg.ProxyHops,
+		now:           cfg.Now,
+		log:           consoleLogger(cfg),
+		notice:        cfg.Log,
+		limits:        newLimits(),
+		pages:         map[string]*template.Template{},
+		params:        passwordParams,
 
 		allowPrivateGateways: cfg.AllowPrivateGateways,
 		installAdds:          newInstallAddLimit(),

@@ -21,6 +21,9 @@ type DNSRecord struct {
 	// Domain is the zone the console made the record in. It is stored
 	// with the record and never sent to DigitalOcean in the record.
 	Domain string
+	// App is the id of the private app the record names (privnames.go);
+	// "" for the workspace's own records. Stored only, like Domain.
+	App string
 }
 
 // DNSClient is the part of the DigitalOcean domains API the console uses to
@@ -49,9 +52,10 @@ func NewDigitalOceanDNS(token string) DNSClient {
 	return newDOAPI("https://api.digitalocean.com", token, nil)
 }
 
-// dnsRecordName is a record name the console will create: a host name, or a
-// wildcard of one.
-var dnsRecordName = regexp.MustCompile(`^(\*\.)?[a-z][a-z0-9-]{1,30}[a-z0-9]$`)
+// dnsRecordName is a record name the console will create: a workspace's
+// name, a wildcard of one, or one app's name under one (<app>.<slug>,
+// privnames.go). A workspace name is checkSlug's shape.
+var dnsRecordName = regexp.MustCompile(`^(\*\.|[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)?[a-z][a-z0-9-]{1,30}[a-z0-9]$`)
 
 type doRecordRequest struct {
 	Type string `json:"type"`

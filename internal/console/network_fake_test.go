@@ -35,6 +35,9 @@ type fakeNetRoutes struct {
 	createFail int
 	// refuseMemberDrop refuses DELETE /api/network/people?member= with 403.
 	refuseMemberDrop bool
+	// noTunnel answers tunnel_ready false: a server whose release has the
+	// network but was not set up for it yet. Every other read says true.
+	noTunnel bool
 }
 
 // netCalls is a copy of the network calls the fake got.
@@ -108,6 +111,7 @@ func (g *fakeGateway) netRoutes(mux *http.ServeMux, authed func(http.HandlerFunc
 			return
 		}
 		n := g.net.n
+		n.TunnelReady = !g.net.noTunnel
 		if n.Connectors == nil {
 			n.Connectors = []client.Device{}
 		}

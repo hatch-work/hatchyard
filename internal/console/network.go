@@ -84,6 +84,9 @@ const (
 	netJoinLife      = "1 hour"
 	netNoDevicesText = "Add a connector or get a VPN setup on the Private network page first: until one exists, nobody could reach the app."
 	netOffText       = "The private network is off for this workspace. A team admin turns it on under Team & invites, Private network."
+	// netRestartText is the Private network page on a server whose
+	// release has the network but whose tunnel is not set up yet.
+	netRestartText   = "Your server needs a short restart to turn this on. We'll arrange a time with you."
 	netOldText       = "This workspace's Hatchyard version has no private network yet. A team admin can upgrade it in Workspace settings."
 	netUnreachText   = "The workspace could not be reached right now. Nothing was changed. Try again in a minute."
 	netNameMax       = 60
@@ -634,6 +637,9 @@ type networkView struct {
 	// OnceConnector and OnceVPN are each create form's own one-time value:
 	// a POST sent again with it makes nothing (netOnce).
 	OnceConnector, OnceVPN string
+	// NotReady, when set, is the page's only line: the server's tunnel is
+	// not set up yet (netRestartText), so nothing can join.
+	NotReady string
 }
 
 // netDeviceRow is one connector or VPN device.
@@ -840,6 +846,9 @@ func (s *Server) networkViewOf(r *http.Request, in *Install, n client.Network) *
 	v := &networkView{Base: "/installs/" + in.ID + "/network", Admin: admin, Overlap: strings.TrimSpace(n.RangeOverlapWarning),
 		JoinLife: netJoinLife, NameMax: netNameMax, VPNName: netDefaultDevice,
 		DockerDesktop: netDockerDesktop, AppPhone: netAppPhone, AppFile: netAppFile, AppFree: netAppFree, Ways: netWays}
+	if !n.TunnelReady {
+		v.NotReady = netRestartText
+	}
 	q := r.URL.Query()
 	names := map[string]string{}
 	for _, d := range n.Connectors {
@@ -986,6 +995,17 @@ func netChangeProblem(err error) (int, string) {
 	return http.StatusBadGateway, "The workspace could not do that right now. Nothing was changed. Try again in a minute."
 }
 
+// netJoinableFor is netEnabledFor for a new connector or VPN setup: the
+// server's tunnel must answer too, else nothing could join it.
+func (s *Server) netJoinableFor(w http.ResponseWriter, r *http.Request, in *Install) (client.Network, bool) {
+	n, ok := s.netEnabledFor(w, r, in)
+	if ok && !n.TunnelReady {
+		s.message(w, http.StatusConflict, netTitle+" is not ready yet", netRestartText+" Nothing was changed.")
+		return n, false
+	}
+	return n, ok
+}
+
 // netEnabledFor reads in's network for a change: on, or the page says
 // it is off (or could not be read) and false.
 func (s *Server) netEnabledFor(w http.ResponseWriter, r *http.Request, in *Install) (client.Network, bool) {
@@ -1062,7 +1082,7 @@ func (s *Server) networkAddConnector(w http.ResponseWriter, r *http.Request, in 
 		s.netChangeRefused(w, "add a connector")
 		return
 	}
-	prior, ok := s.netEnabledFor(w, r, in)
+	prior, ok := s.netJoinableFor(w, r, in)
 	if !ok {
 		return
 	}
@@ -1128,7 +1148,7 @@ func (s *Server) networkRemoveConnector(w http.ResponseWriter, r *http.Request, 
 // networkAddVPN is POST /installs/{id}/network/vpn: any member gets a VPN
 // setup for a device of their own, shown once.
 func (s *Server) networkAddVPN(w http.ResponseWriter, r *http.Request, in *Install) {
-	prior, ok := s.netEnabledFor(w, r, in)
+	prior, ok := s.netJoinableFor(w, r, in)
 	if !ok {
 		return
 	}

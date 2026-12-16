@@ -1409,7 +1409,7 @@ func TestNetworkFollowsGatewayVersion(t *testing.T) {
 		name, version string
 		shown         bool
 	}{
-		{"older", "v8.9.9", false},
+		{"older", "v0.3.44", false},
 		{"unknown", "", false},
 		{"minimum", minNetworkGatewayVersion, true},
 	} {
@@ -1477,7 +1477,7 @@ func TestNetworkFollowsGatewayVersion(t *testing.T) {
 // release, its next read revokes the device of anyone removed meanwhile.
 func TestNetworkLeaverCaughtWhenServerUpgrades(t *testing.T) {
 	f := netTeam(t)
-	networkAt(t, f, "v8.9.9")
+	networkAt(t, f, "v0.3.44")
 	tok := f.admin.csrf("/team")
 	if rec := f.admin.do("POST", "/team/members/"+strconv.FormatInt(f.devID, 10)+"/remove", url.Values{"csrf": {tok}}); rec.Code != http.StatusOK {
 		t.Fatalf("remove: %d", rec.Code)
@@ -1506,7 +1506,7 @@ func TestNetworkLeaverCaughtWhenServerUpgrades(t *testing.T) {
 // for anything else sends no change of how it is reached; and its other
 // reach forms are refused.
 func TestNetworkPrivateAppLockedOnOldServer(t *testing.T) {
-	for _, version := range []string{"v8.9.9", ""} {
+	for _, version := range []string{"v0.3.44", ""} {
 		t.Run("version "+version, func(t *testing.T) {
 			for _, door := range []bool{true, false} {
 				f := newAppTeam(t)
@@ -1563,7 +1563,7 @@ func TestMemberDropOldDoneUnknownRetried(t *testing.T) {
 	for _, tc := range []struct {
 		version string
 		done    bool
-	}{{"v8.9.9", true}, {"", true}, {"not-a-release", false}} {
+	}{{"v0.3.44", true}, {"", true}, {"not-a-release", false}} {
 		t.Run("version "+tc.version, func(t *testing.T) {
 			f := netTeam(t)
 			if tc.version == "not-a-release" {
@@ -1602,7 +1602,7 @@ func TestNetworkVersionFromOwnTeam(t *testing.T) {
 	if f.e.srv.networkReady(t.Context(), ownIn(t, f)) {
 		t.Error("another team's check-in made this team's server ready")
 	}
-	networkAt(t, f, "v8.9.9")
+	networkAt(t, f, "v0.3.44")
 	f.e.clock.Advance(time.Minute)
 	if err := f.e.store.recordCheckin(otherIn, minNetworkGatewayVersion, f.e.clock.Now()); err != nil {
 		t.Fatal(err)

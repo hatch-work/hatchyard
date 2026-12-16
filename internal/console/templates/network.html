@@ -3,7 +3,7 @@ join code and a VPN setup are drawn only in the answer to the POST that made the
 take them off the page when it is left, so Back cannot bring them up from the browser's memory. */}}
 {{define "content"}}{{$n := .Net}}<div class="net">
 <p class="lead">Your offices and your people's devices reach the apps you keep private on {{.Install.Name}} through it. A connector joins an office network; a VPN setup joins one person's laptop or phone.</p>
-{{with $n.Join}}<section class="card" aria-labelledby="h-join" data-once>
+{{if $n.NotReady}}<p class="callout" role="status">{{$n.NotReady}}</p>{{else}}{{with $n.Join}}<section class="card" aria-labelledby="h-join" data-once>
   <p class="callout callout-warn"><strong>Copy it now; it is not shown again.</strong> The join code works once and expires in {{$n.JoinLife}}.</p>
   <h2 id="h-join">Set up {{.Name}}</h2>
   <div class="code">
@@ -91,7 +91,7 @@ take them off the page when it is left, so Back cannot bring them up from the br
     {{end}}
   </table></div>{{else}}<div class="empty"><p>No office systems are listed yet. They are listed on the connector in your office.</p></div>{{end}}
 </section>
-</div>{{end}}
+{{end}}</div>{{end}}
 
 {{/* netstate is a device's dot and words: Connected (fast path or fallback) or Not connected, and when it was last seen. */}}
 {{define "netstate"}}<span class="st {{if .Connected}}st-run{{else}}st-off{{end}}"><span class="dot" aria-hidden="true"></span>{{.Word}}{{with .How}} <span class="muted">({{.}})</span>{{end}}</span>{{with .Seen}}<span class="sub">{{.}}</span>{{end}}{{end}}

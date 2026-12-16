@@ -225,6 +225,7 @@ a member types into are outside them. */}}
       {{with .NetNone}}<p class="l">{{.}}</p>{{end}}{{end}}
       {{if not .NetLocked}}<button type="submit" name="action" value="mode" class="btn btn-secondary btn-sm">Save</button>{{end}}
     </form>{{else}}<p class="l">{{if .Restricted}}Only these networks.{{else if .Private}}{{.PrivateLabel}}.{{else}}Anyone.{{end}}</p>{{end}}{{end}}
+    {{range .Point}}<p class="l">{{.}}</p>{{end}}
     {{if .Restricted}}{{$act := .Action}}{{$edit := .CanEdit}}{{range .Rows}}<div class="raddr"><span class="mono">{{.CIDR}}</span>{{with .Label}}<span>{{.}}</span>{{end}}{{if $edit}}<form method="post" action="{{$act}}">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="cidr" value="{{.CIDR}}">

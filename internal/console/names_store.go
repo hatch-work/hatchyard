@@ -1,6 +1,10 @@
 package console
 
-import "time"
+import (
+	"database/sql"
+	"errors"
+	"time"
+)
 
 // slugHold is how long a deleted workspace's address stays unused.
 const slugHold = 30 * 24 * time.Hour
@@ -33,8 +37,8 @@ func (s *Store) AddDNSRecord(orderID string, r DNSRecord, at time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO dns_records (record_id, order_id, name, type, domain, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		r.ID, orderID, r.Name, r.Type, r.Domain, at.Unix()); err != nil {
+	if _, err := tx.Exec(`INSERT INTO dns_records (record_id, order_id, name, type, domain, created_at, app, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, orderID, r.Name, r.Type, r.Domain, at.Unix(), r.App, r.Data); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE workspace_slugs SET named_at = ? WHERE order_id = ? AND named_at IS NULL`, at.Unix(), orderID); err != nil {
@@ -43,9 +47,10 @@ func (s *Store) AddDNSRecord(orderID string, r DNSRecord, at time.Time) error {
 	return tx.Commit()
 }
 
-// DNSRecords returns the order's stored records: id, type, name and domain.
+// DNSRecords returns the order's stored records: id, type, name, domain,
+// app and data (data is "" for a record stored before it was kept).
 func (s *Store) DNSRecords(orderID string) ([]DNSRecord, error) {
-	rows, err := s.db.Query(`SELECT record_id, type, name, domain FROM dns_records WHERE order_id = ? ORDER BY created_at, record_id`, orderID)
+	rows, err := s.db.Query(`SELECT record_id, type, name, domain, app, data FROM dns_records WHERE order_id = ? ORDER BY created_at, record_id`, orderID)
 	if err != nil {
 		return nil, err
 	}
@@ -53,12 +58,54 @@ func (s *Store) DNSRecords(orderID string) ([]DNSRecord, error) {
 	var out []DNSRecord
 	for rows.Next() {
 		var r DNSRecord
-		if err := rows.Scan(&r.ID, &r.Type, &r.Name, &r.Domain); err != nil {
+		if err := rows.Scan(&r.ID, &r.Type, &r.Name, &r.Domain, &r.App, &r.Data); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// namedOrder is a ready order whose workspace the console names: it has
+// its own stored records (privnames.go).
+type namedOrder struct {
+	ID, Slug, InstallRow string
+	TeamID               int64
+}
+
+// namedOrderWhere picks ready orders with a slug, a console install row and
+// at least one stored workspace record.
+const namedOrderWhere = `o.state = ? AND o.slug != '' AND COALESCE(o.install_row, '') != ''
+	AND EXISTS (SELECT 1 FROM dns_records d WHERE d.order_id = o.id AND d.app = '')`
+
+// namedOrders are every named workspace's orders.
+func (s *Store) namedOrders() ([]namedOrder, error) {
+	rows, err := s.db.Query(`SELECT o.id, o.slug, o.install_row, o.team_id FROM orders o WHERE `+namedOrderWhere+` ORDER BY o.id`, orderReady)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []namedOrder
+	for rows.Next() {
+		var o namedOrder
+		if err := rows.Scan(&o.ID, &o.Slug, &o.InstallRow, &o.TeamID); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// namedOrderOf is the named order whose server is install row row;
+// ErrNotFound when there is none.
+func (s *Store) namedOrderOf(row string) (namedOrder, error) {
+	var o namedOrder
+	err := s.db.QueryRow(`SELECT o.id, o.slug, o.install_row, o.team_id FROM orders o WHERE o.install_row = ? AND `+namedOrderWhere+` ORDER BY o.created_at DESC LIMIT 1`,
+		row, orderReady).Scan(&o.ID, &o.Slug, &o.InstallRow, &o.TeamID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return namedOrder{}, ErrNotFound
+	}
+	return o, err
 }
 
 // RemoveDNSRecord forgets a record once it is deleted.

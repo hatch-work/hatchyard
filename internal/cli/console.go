@@ -711,6 +711,9 @@ their owner (chmod 600); a variable below overrides its default file.
 	// The issuer sweep tells every hosted server to accept this console's
 	// sign-in tokens, every 10 minutes, and removes old MCP sign-ins.
 	background(func() { srv.RunIssuerSweep(ctx) })
+	// Private app names follow the office connectors (console/privnames.go),
+	// every minute and soon after a member changes how an app is reached.
+	background(func() { srv.RunPrivateNames(ctx) })
 	// The link sweep tells every server where to check in, so a server
 	// moved to a new domain is found again (console/checkin.go).
 	background(func() { srv.RunLinkSweep(ctx) })

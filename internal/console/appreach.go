@@ -60,6 +60,9 @@ type reachBox struct {
 	// MoveOut, on a private app, says adding a network moves it to Only
 	// these networks: the add form then asks for that choice.
 	MoveOut string
+	// Point, on a private app, are the lines for its names the console
+	// does not keep: the team points each at its office (privnames.go).
+	Point []string
 }
 
 // reachRow is one network: its address or range and its name.
@@ -83,6 +86,7 @@ func (s *Server) reachBoxOf(r *http.Request, in *Install, a gateway.App, ours bo
 	}
 	if b.Private {
 		b.MoveOut = netMoveOutText(a.Name)
+		b.Point = s.privatePointLines(r.Context(), in, a)
 	}
 	for _, e := range a.AllowFrom {
 		b.Rows = append(b.Rows, reachRow{CIDR: e.CIDR, Label: e.Label})
@@ -168,6 +172,9 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 		return
 	}
 	s.audit(stateOf(r).account.ID, "app_reach", "stack "+in.InstallID+" app "+a.ID+" "+mode+" "+reachCount(len(list)))
+	if mode != a.AllowMode && (mode == client.AllowTunnel || a.AllowMode == client.AllowTunnel) {
+		s.kickPrivateNames() // the app's name follows it (privnames.go)
+	}
 	s.freshDrop(in.ID)
 	s.readsDrop(in.ID)
 	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"?done="+reachDone(res.Applies), http.StatusSeeOther)

@@ -141,31 +141,16 @@ func (s *Server) ensureRecords(ctx context.Context, o *Order) error {
 	}
 	stored := map[string]bool{}
 	for _, r := range have {
-		stored[r.Domain+" "+r.Type+" "+r.Name] = true
+		if r.App == "" {
+			stored[r.Domain+" "+r.Type+" "+r.Name] = true
+		}
 	}
 	for _, name := range []string{slug, "*." + slug} {
 		if stored[n.Domain+" A "+name] {
 			continue
 		}
 		r := DNSRecord{Type: "A", Name: name, Data: ip.String(), TTL: workspaceTTL}
-		id, err := n.DNS.CreateRecord(ctx, n.Domain, r)
-		if err != nil {
-			// An Error, so it reaches Health: only a person can find the
-			// record in the zone. The DNS client's errors hold no token.
-			s.log.ErrorContext(ctx, fmt.Sprintf("names: a DNS record may have been created without its ID being stored; check %s.%s in the zone by hand", name, n.Domain),
-				"order_id", o.ID, "record", name, "domain", n.Domain, "err", err)
-			return err
-		}
-		r.ID = id
-		r.Domain = n.Domain
-		// The first stored record marks the address as named, so it is held
-		// for 30 days once given up.
-		if err := s.store.AddDNSRecord(o.ID, r, s.now()); err != nil {
-			// A record whose id is not stored could never be deleted: remove
-			// it now, by the id just returned.
-			if derr := n.DNS.DeleteRecord(ctx, n.Domain, id); derr != nil {
-				s.log.ErrorContext(ctx, fmt.Sprintf("names: record %d could not be stored or deleted; delete it by hand", id), "order_id", o.ID, "err", derr)
-			}
+		if err := s.addStoredRecord(ctx, n, o.ID, r); err != nil {
 			return err
 		}
 	}
@@ -196,14 +181,48 @@ func (s *Server) dropRecords(ctx context.Context, orderID string) error {
 		}
 	}
 	for _, r := range recs {
-		if err := n.DNS.DeleteRecord(ctx, r.Domain, r.ID); err != nil {
-			return err
-		}
-		if err := s.store.RemoveDNSRecord(r.ID); err != nil {
+		if err := s.removeStoredRecord(ctx, n, r); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// addStoredRecord makes r in n's zone for the order and stores its id at
+// once, so a record is never made that the console cannot later delete.
+// The caller holds namesMu.
+func (s *Server) addStoredRecord(ctx context.Context, n *WorkspaceNames, orderID string, r DNSRecord) error {
+	id, err := n.DNS.CreateRecord(ctx, n.Domain, r)
+	if err != nil {
+		// An Error, so it reaches Health: only a person can find the
+		// record in the zone. The DNS client's errors hold no token.
+		s.log.ErrorContext(ctx, fmt.Sprintf("names: a DNS record may have been created without its ID being stored; check %s.%s in the zone by hand", r.Name, n.Domain),
+			"order_id", orderID, "record", r.Name, "domain", n.Domain, "err", err)
+		return err
+	}
+	r.ID = id
+	r.Domain = n.Domain
+	// The first stored record marks the address as named, so it is held
+	// for 30 days once given up.
+	if err := s.store.AddDNSRecord(orderID, r, s.now()); err != nil {
+		// A record whose id is not stored could never be deleted: remove
+		// it now, by the id just returned.
+		if derr := n.DNS.DeleteRecord(ctx, n.Domain, id); derr != nil {
+			s.log.ErrorContext(ctx, fmt.Sprintf("names: record %d could not be stored or deleted; delete it by hand", id), "order_id", orderID, "err", derr)
+		}
+		return err
+	}
+	return nil
+}
+
+// removeStoredRecord deletes stored record r, by its stored id under its
+// stored domain, and forgets it once DigitalOcean has deleted it (or says
+// it is already gone). The caller holds namesMu.
+func (s *Server) removeStoredRecord(ctx context.Context, n *WorkspaceNames, r DNSRecord) error {
+	if err := n.DNS.DeleteRecord(ctx, r.Domain, r.ID); err != nil {
+		return err
+	}
+	return s.store.RemoveDNSRecord(r.ID)
 }
 
 // nameOrder answers the naming step: it makes the workspace's records. The
