@@ -43,7 +43,7 @@ func EnvBundle(g *Gateway) Bundle {
 	appSchema := json.RawMessage(`{"type":"object","properties":{` + envAppProps + `},"required":["app"],"additionalProperties":false}`)
 	setSchema := json.RawMessage(`{"type":"object","properties":{` + envAppProps + `,` +
 		`"base_version":{"type":"integer","minimum":0,"description":"saved_version from env.list: the change is refused as stale if another was saved since"},` +
-		`"set":{"type":"object","description":"Variables to add or change, by name (capital letters, digits and _): {\"value\": \"...\", \"secret\": true|false}. A secret with no value keeps its old one; a new secret with no value is listed as needing one.",` +
+		`"set":{"type":"object","description":"Variables to add or change, by name (letters, digits and _): {\"value\": \"...\", \"secret\": true|false}. A secret with no value keeps its old one; a new secret with no value is listed as needing one.",` +
 		`"additionalProperties":{"type":"object","properties":{"value":{"type":"string"},"secret":{"type":"boolean"}},"additionalProperties":false}},` +
 		`"remove":{"type":"array","items":{"type":"string"},"description":"Names of variables to remove"},` +
 		`"note":{"type":"string","description":"Why, for the history"}` +
@@ -81,7 +81,7 @@ func EnvBundle(g *Gateway) Bundle {
 				}},
 			{Name: EnvSetTool, InputSchema: setSchema,
 				Description: "Set or remove a site's environment variables, read by the app when it runs; a build also gets each plain one its Dockerfile declares with ARG, never a secret. The change is saved as a new version and put on the server when its change goes live (" + model.ChangeWaitsNote + "); the running app takes it at its next restart, which this does not do: call apps.restart when the person wants it now. " +
-					"Names use capital letters, digits and _; names the site's template sets are refused. Names with words such as KEY, TOKEN or SECRET are secret by default; a secret's value is never shown again. " +
+					"Names use letters, digits and _ (lower case too, such as http_proxy); names the site's template sets are refused. Names with words such as KEY, TOKEN or SECRET are secret by default; a secret's value is never shown again. " +
 					"Your team may keep secret values out of AI chats: then add the secret's name with no value and ask the person to paste it in the console under Environment.",
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {

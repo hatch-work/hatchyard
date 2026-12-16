@@ -84,9 +84,9 @@ func TestEnvUseRefusesContributor(t *testing.T) {
 func TestEnvNamesPrefill(t *testing.T) {
 	f := newAppTeam(t)
 	_, path := envApp(t, f)
-	page := f.admin.do("GET", path+"?names="+url.QueryEscape("OPENAI_API_KEY,PUBLIC_URL,lower,DATABASE_URL,SITE_TITLE,HATCHYARD_X,PUBLIC_URL, "), nil).Body.String()
+	page := f.admin.do("GET", path+"?names="+url.QueryEscape("OPENAI_API_KEY,PUBLIC_URL,9bad,DATABASE_URL,SITE_TITLE,HATCHYARD_X,PUBLIC_URL,http_proxy,database_url, "), nil).Body.String()
 	for _, want := range []string{`name="name.3" type="text"`, `value="OPENAI_API_KEY"`, `name="secret.3" value="on" checked`,
-		`value="PUBLIC_URL"`, `name="rows" value="8"`, "Some names weren&#39;t added because they can&#39;t be used here."} {
+		`value="PUBLIC_URL"`, `value="http_proxy"`, `name="rows" value="9"`, "Some names weren&#39;t added because they can&#39;t be used here."} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %q", want)
 		}
@@ -94,7 +94,7 @@ func TestEnvNamesPrefill(t *testing.T) {
 	if strings.Contains(page, `name="secret.4" value="on" checked`) {
 		t.Error("PUBLIC_URL is secret")
 	}
-	for _, bad := range []string{`value="lower"`, `value="DATABASE_URL"`, `value="HATCHYARD_X"`} {
+	for _, bad := range []string{`value="9bad"`, `value="DATABASE_URL"`, `value="database_url"`, `value="HATCHYARD_X"`} {
 		if strings.Contains(page, bad) {
 			t.Errorf("the page took %s", bad)
 		}

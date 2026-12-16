@@ -159,7 +159,8 @@ func TestEnvNameAndValueRules(t *testing.T) {
 	h := newEnvHarness(t)
 	ctx := context.Background()
 	for name, want := range map[string]string{
-		"site_title":    "SITE_TITLE",
+		"path":          "path is set by Hatchyard",
+		"hatchyard_x":   "starts with HATCHYARD_",
 		"1ABC":          "can't be a name",
 		"PATH":          "PATH is set by Hatchyard",
 		"HATCHYARD_X":   "starts with HATCHYARD_",

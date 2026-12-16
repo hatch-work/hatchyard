@@ -36,7 +36,14 @@ func TestEnvNameProblem(t *testing.T) {
 	longest := strings.Repeat("B", EnvMaxNameLen)
 	for name, want := range map[string]string{
 		"":                  "Give each variable a name",
-		"stripe_key":        "stripe_key has lower-case letters. Names use capital letters, digits and _, for example STRIPE_KEY.",
+		"stripe_key":        "",
+		"http_proxy":        "",
+		"Mixed_Case1":       "",
+		"database_url":      "database_url is set by Hatchyard for this app",
+		"path":              "path is set by Hatchyard",
+		"hatchyard_x":       "hatchyard_x starts with HATCHYARD_",
+		"Kubernetes_Port":   "starts with KUBERNETES_",
+		"9lives":            "9lives can't be a name. Names use letters, digits and _",
 		long:                "is too long: a name has at most 128 characters",
 		"9LIVES":            "9LIVES can't be a name",
 		"MY-NAME":           "MY-NAME can't be a name",

@@ -193,7 +193,7 @@ func TestEnvScriptNameCheckWithNode(t *testing.T) {
 		"data-env-reserved": strings.Join(reserved, " "), "data-env-prefixes": strings.Join(gateway.EnvReservedPrefixes, " "),
 	}
 	names := []string{"", "OK_NAME", "api_key", "1BAD", "BAD-NAME", "DATABASE_URL", "HATCHYARD_X", strings.Repeat("A", gateway.EnvMaxNameLen+1),
-		"lower_" + strings.Repeat("x", 50)}
+		"lower_" + strings.Repeat("x", 50), "http_proxy", "database_url", "path", "hatchyard_x", "Kubernetes_Port"}
 	a, _ := json.Marshal(attrs)
 	n, _ := json.Marshal(names)
 	harness := src[from:to] + "\nvar attrs = " + string(a) + ";\nvar form = {getAttribute: function (k) { return attrs[k]; }};\n" +
@@ -321,7 +321,7 @@ func TestEnvStaleDoesNotBringBackRemoved(t *testing.T) {
 func TestEnvKeptSecretMadePlainKeepsNoValue(t *testing.T) {
 	f := newAppTeam(t)
 	_, path := envApp(t, f)
-	r := envPost(f.admin, path, url.Values{"secret.1": nil, "value.1": {"plain-attempt-value"}, "name.3": {"lower"}})
+	r := envPost(f.admin, path, url.Values{"secret.1": nil, "value.1": {"plain-attempt-value"}, "name.3": {"9BAD"}})
 	if r.code != http.StatusBadRequest || strings.Contains(r.body, "plain-attempt-value") || !strings.Contains(r.body, `<input type="hidden" name="was.1" value="STRIPE_SECRET_KEY">`) {
 		t.Fatalf("refused: %d", r.code)
 	}

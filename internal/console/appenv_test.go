@@ -199,7 +199,8 @@ func TestEnvSaveRefusedEarly(t *testing.T) {
 		want   string
 	}{
 		"secret to plain":  {url.Values{"secret.1": nil}, "STRIPE_SECRET_KEY is a secret. To make it plain, type its value."},
-		"lower case":       {url.Values{"name.3": {"api_key"}}, "api_key has lower-case letters"},
+		"reserved, lower":  {url.Values{"name.3": {"database_url"}}, "database_url is set by Hatchyard for this app"},
+		"bad name":         {url.Values{"name.3": {"9lives"}}, "9lives can&#39;t be a name"},
 		"reserved by plan": {url.Values{"name.3": {"DATABASE_URL"}}, "DATABASE_URL is set by Hatchyard for this app"},
 		"prefix":           {url.Values{"name.3": {"HATCHYARD_X"}}, "HATCHYARD_X starts with HATCHYARD_"},
 		"twice":            {url.Values{"name.3": {"NEW_ONE"}, "name.4": {"NEW_ONE"}}, "NEW_ONE is in the list twice"},

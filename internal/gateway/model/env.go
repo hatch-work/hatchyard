@@ -16,9 +16,11 @@ import (
 )
 
 const (
-	// EnvNamePattern is a variable's name: capital letters, digits and _,
-	// not starting with a digit, at most EnvMaxNameLen characters.
-	EnvNamePattern = `^[A-Z_][A-Z0-9_]{0,127}$`
+	// EnvNamePattern is a variable's name, as POSIX names one: letters,
+	// digits and _, not starting with a digit, at most EnvMaxNameLen
+	// characters. Lower case is allowed: some names are read in lower case
+	// (http_proxy, no_proxy).
+	EnvNamePattern = `^[A-Za-z_][A-Za-z0-9_]{0,127}$`
 	// EnvMaxNameLen is the longest name EnvNamePattern takes.
 	EnvMaxNameLen = 128
 	// EnvMaxVars is the most variables one component may have.
@@ -52,7 +54,9 @@ var TeamSettingDefaults = map[string]bool{
 }
 
 // EnvReservedNames and EnvReservedPrefixes are the names no component's
-// variables may take, whatever its plan wires (AppEnv.Reserved adds those).
+// variables may take, whatever its plan wires (AppEnv.Reserved adds those),
+// in any case: path is refused as PATH is, so no name passes for one
+// Hatchyard sets.
 var (
 	EnvReservedNames    = []string{"PATH", "HOME", "HOSTNAME"}
 	EnvReservedPrefixes = []string{"KUBERNETES_", "HATCHYARD_"}
@@ -93,14 +97,13 @@ func EnvShownName(name string) string {
 const EnvShownNameLen = 40
 
 // EnvNameTexts are EnvNameProblem's sentences by kind, with {name} (the
-// name as shown), {max} (EnvMaxNameLen), {upper} (the name in capitals)
-// and {prefix} (the reserved prefix) to fill in. A page's script that
+// name as shown), {max} (EnvMaxNameLen) and {prefix} (the reserved
+// prefix) to fill in. A page's script that
 // checks names before a save uses these same sentences.
 var EnvNameTexts = map[string]string{
 	"empty":    "Give each variable a name.",
 	"long":     "{name} is too long: a name has at most {max} characters.",
-	"lower":    "{name} has lower-case letters. Names use capital letters, digits and _, for example {upper}.",
-	"bad":      "{name} can't be a name. Names use capital letters, digits and _, and don't start with a digit.",
+	"bad":      "{name} can't be a name. Names use letters, digits and _, and don't start with a digit.",
 	"reserved": "{name} is set by Hatchyard for this app, so it can't be set here.",
 	"prefix":   "{name} starts with {prefix}, which Hatchyard keeps for itself.",
 }
@@ -108,7 +111,7 @@ var EnvNameTexts = map[string]string{
 // envNameText is the sentence of kind for name.
 func envNameText(kind, name, prefix string) string {
 	return strings.NewReplacer("{name}", EnvShownName(name), "{max}", strconv.Itoa(EnvMaxNameLen),
-		"{upper}", EnvShownName(strings.ToUpper(name)), "{prefix}", prefix).Replace(EnvNameTexts[kind])
+		"{prefix}", prefix).Replace(EnvNameTexts[kind])
 }
 
 // EnvNameProblem is why name can't be a variable of a component whose plan
@@ -120,19 +123,22 @@ func EnvNameProblem(name string, reserved []string) string {
 		return envNameText("empty", name, "")
 	case len(name) > EnvMaxNameLen:
 		return envNameText("long", name, "")
-	case !envNameRE.MatchString(name) && envNameRE.MatchString(strings.ToUpper(name)):
-		return envNameText("lower", name, "")
 	case !envNameRE.MatchString(name):
 		return envNameText("bad", name, "")
-	case slices.Contains(EnvReservedNames, name) || slices.Contains(reserved, name):
+	case slices.ContainsFunc(EnvReservedNames, sameName(name)) || slices.ContainsFunc(reserved, sameName(name)):
 		return envNameText("reserved", name, "")
 	}
 	for _, p := range EnvReservedPrefixes {
-		if strings.HasPrefix(name, p) {
+		if len(name) >= len(p) && strings.EqualFold(name[:len(p)], p) {
 			return envNameText("prefix", name, p)
 		}
 	}
 	return ""
+}
+
+// sameName matches a name equal to name, case aside.
+func sameName(name string) func(string) bool {
+	return func(n string) bool { return strings.EqualFold(n, name) }
 }
 
 // EnvVar is one variable as read: a plain one with its value, a secret one

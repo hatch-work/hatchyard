@@ -78,7 +78,6 @@
     return (texts[kind] || "")
       .split("{name}").join(shown(name))
       .split("{max}").join(form.getAttribute("data-env-max-name") || "")
-      .split("{upper}").join(shown(name.toUpperCase()))
       .split("{prefix}").join(prefix);
   }
 
@@ -94,14 +93,19 @@
       return nameText(form, "long", name, "");
     }
     if (!re.test(name)) {
-      return nameText(form, re.test(name.toUpperCase()) ? "lower" : "bad", name, "");
+      return nameText(form, "bad", name, "");
     }
-    if (words(form, "data-env-reserved").indexOf(name) >= 0) {
-      return nameText(form, "reserved", name, "");
+    // Reserved names and prefixes count in any case, as the gateway's.
+    var upper = name.toUpperCase();
+    var reserved = words(form, "data-env-reserved");
+    for (var r = 0; r < reserved.length; r++) {
+      if (reserved[r].toUpperCase() === upper) {
+        return nameText(form, "reserved", name, "");
+      }
     }
     var prefixes = words(form, "data-env-prefixes");
     for (var i = 0; i < prefixes.length; i++) {
-      if (name.indexOf(prefixes[i]) === 0) {
+      if (upper.indexOf(prefixes[i].toUpperCase()) === 0) {
         return nameText(form, "prefix", name, prefixes[i]);
       }
     }
