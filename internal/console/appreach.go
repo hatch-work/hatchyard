@@ -172,9 +172,7 @@ func (s *Server) appReach(w http.ResponseWriter, r *http.Request, in *Install) {
 		return
 	}
 	s.audit(stateOf(r).account.ID, "app_reach", "stack "+in.InstallID+" app "+a.ID+" "+mode+" "+reachCount(len(list)))
-	if mode != a.AllowMode && (mode == client.AllowTunnel || a.AllowMode == client.AllowTunnel) {
-		s.kickPrivateNames() // the app's name follows it (privnames.go)
-	}
+	s.privateReachChanged(ctx, in, a, mode) // the app's name follows it (privnames.go)
 	s.freshDrop(in.ID)
 	s.readsDrop(in.ID)
 	http.Redirect(w, r, "/installs/"+in.ID+"/apps/"+a.ID+"?done="+reachDone(res.Applies), http.StatusSeeOther)

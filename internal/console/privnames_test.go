@@ -1,9 +1,11 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"html"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -295,6 +297,35 @@ func TestPrivateNamesReadFailureChangesNothing(t *testing.T) {
 	}
 	if got := p.appRecords(); len(got) != 1 {
 		t.Fatalf("after a failed read: %v", got)
+	}
+}
+
+// A workspace the sweep leaves as it is says why in the log, once an hour
+// per reason, so a workspace that never gets its names is not silent.
+func TestPrivateNamesSkipIsLoggedHourly(t *testing.T) {
+	p := newPrivEnv(t)
+	var out bytes.Buffer
+	p.srv.log = slog.New(slog.NewJSONHandler(&out, nil))
+	p.gw.mu.Lock()
+	p.gw.net.readFail = http.StatusInternalServerError
+	p.gw.mu.Unlock()
+	sweep := func() int {
+		p.srv.netReads.drop(p.order.InstallRow)
+		p.srv.sweepPrivateNames(context.Background())
+		return strings.Count(out.String(), skipNetworkUnread.reason)
+	}
+	if n := sweep(); n != 1 {
+		t.Fatalf("first skip logged %d times: %s", n, out.String())
+	}
+	if !strings.Contains(out.String(), `"order_id":"`+p.order.ID+`"`) {
+		t.Errorf("the line does not name the workspace: %s", out.String())
+	}
+	if n := sweep(); n != 1 {
+		t.Fatalf("the same skip within the hour logged again (%d)", n)
+	}
+	p.clock.Advance(privateNamesSkipLogEvery)
+	if n := sweep(); n != 2 {
+		t.Fatalf("after an hour: %d lines", n)
 	}
 }
 

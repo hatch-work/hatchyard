@@ -1,9 +1,11 @@
 package console
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"html"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -532,11 +534,18 @@ func TestNetworkBadgeAndReachChoice(t *testing.T) {
 	if res := reachPost(f.dev, path, url.Values{"action": {"mode"}, "mode": {reachPrivateValue}}); res.code != http.StatusForbidden {
 		t.Errorf("a developer chose it: %d", res.code)
 	}
+	var logs bytes.Buffer
+	f.e.srv.log = slog.New(slog.NewJSONHandler(&logs, nil))
 	if res := reachPost(f.admin, path, url.Values{"action": {"mode"}, "mode": {reachPrivateValue}}); res.code != http.StatusSeeOther {
 		t.Fatalf("choose: %d %s", res.code, res.body)
 	}
 	if got := f.g.allowChanges(); len(got) != 1 || got[0] != client.AllowTunnel+" " {
 		t.Fatalf("sent %v", got)
+	}
+	// This server was not ordered through the console, so no name can
+	// follow the app: the log says so instead of staying silent.
+	if !strings.Contains(logs.String(), "a server the console does not name went private") {
+		t.Errorf("no log line for an app gone private on a server the console does not name: %s", logs.String())
 	}
 	if card := reachCard(t, f.admin.do("GET", path, nil).Body.String()); !strings.Contains(card, `value="`+reachPrivateValue+`" checked`) {
 		t.Errorf("not shown as chosen: %s", card)

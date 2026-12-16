@@ -196,9 +196,7 @@ func (s *Server) reachWho(w http.ResponseWriter, r *http.Request, in *Install, c
 		}
 		applies = laterApplies(applies, res.Applies)
 		s.audit(account, "app_reach", "stack "+in.InstallID+" app "+a.ID+" "+mode+" "+reachCount(len(list)))
-		if mode != a.AllowMode && (mode == client.AllowTunnel || a.AllowMode == client.AllowTunnel) {
-			s.kickPrivateNames() // the app's name follows it (privnames.go)
-		}
+		s.privateReachChanged(ctx, in, a, mode) // the app's name follows it (privnames.go)
 	}
 	if accessChange {
 		res, err := c.SetAppAccess(ctx, a.ID, &access, nil)

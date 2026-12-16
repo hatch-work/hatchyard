@@ -170,9 +170,31 @@ func planPrivateNames(stored []DNSRecord, want map[string]privateName, keep map[
 	return del, add
 }
 
-// errPrivateNamesSkipped is a workspace whose network or apps could not
-// be read: nothing is changed, the next run tries again.
-var errPrivateNamesSkipped = errors.New("the workspace's private network or apps could not be read")
+// privateNamesSkip is a workspace a run left as it is, and why: nothing
+// is changed, the next run tries again. The sweep logs each reason at most
+// once per privateNamesSkipLogEvery per workspace, so a workspace that is
+// never brought up to date says why instead of staying silent.
+type privateNamesSkip struct{ reason string }
+
+func (e privateNamesSkip) Error() string { return "skipped: " + e.reason }
+
+// Is makes errors.Is(err, errPrivateNamesSkipped) true for any skip.
+func (e privateNamesSkip) Is(target error) bool { _, ok := target.(privateNamesSkip); return ok }
+
+// The reasons a workspace's private names are left as they are.
+var (
+	skipNetworkNotReady = privateNamesSkip{"its server has no private network yet (its release, or no tunnel)"}
+	skipNetworkUnread   = privateNamesSkip{"its private network could not be read"}
+	skipNoClient        = privateNamesSkip{"the console has no key for its server"}
+	skipAppsUnread      = privateNamesSkip{"its apps could not be listed"}
+)
+
+// errPrivateNamesSkipped matches every privateNamesSkip (errors.Is).
+var errPrivateNamesSkipped = privateNamesSkip{}
+
+// privateNamesSkipLogEvery is how often one workspace's same skip reason
+// is logged again.
+const privateNamesSkipLogEvery = time.Hour
 
 // reconcilePrivateNames brings order o's private app records in line with
 // its network and apps. A workspace whose release has no network, or
@@ -188,23 +210,23 @@ func (s *Server) reconcilePrivateNames(ctx context.Context, o namedOrder) error 
 		return err
 	}
 	if !s.networkReady(ctx, &in) {
-		return errPrivateNamesSkipped
+		return skipNetworkNotReady
 	}
 	nw, err := s.readNetwork(ctx, &in, true)
 	if err != nil {
-		return errPrivateNamesSkipped
+		return skipNetworkUnread
 	}
 	want, keep := map[string]privateName{}, map[string]bool{}
 	if nw.Enabled {
 		c, ok := s.installClient(&in)
 		if !ok {
-			return errPrivateNamesSkipped
+			return skipNoClient
 		}
 		lctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 		apps, err := c.ListApps(lctx)
 		cancel()
 		if err != nil {
-			return errPrivateNamesSkipped
+			return skipAppsUnread
 		}
 		want, keep = privateNamesWanted(apps, o.Slug, n.Domain, privateNameTargets(nw.Connectors, s.now()))
 	}
@@ -277,8 +299,13 @@ func (s *Server) sweepPrivateNames(ctx context.Context) {
 		octx, cancel := context.WithTimeout(ctx, privateNamesTimeout)
 		err := s.reconcilePrivateNames(octx, o)
 		cancel()
+		var skip privateNamesSkip
 		switch {
-		case err == nil, errors.Is(err, errPrivateNamesSkipped), errors.Is(err, ErrNotFound):
+		case errors.As(err, &skip):
+			if s.privNamesSkipNew(o.ID, skip.reason) {
+				s.log.InfoContext(ctx, "private names: a workspace's app names were left as they are; tried again in a minute", "order_id", o.ID, "why", skip.reason)
+			}
+		case err == nil, errors.Is(err, ErrNotFound):
 		default:
 			s.log.WarnContext(ctx, "private names: a workspace's app names could not be brought up to date; tried again in a minute", "order_id", o.ID, "err", err)
 		}
@@ -299,6 +326,36 @@ func (s *Server) RunPrivateNames(ctx context.Context) {
 		case <-s.privNamesKick:
 		}
 	}
+}
+
+// privNamesSkipNew says whether order id's skip reason is due to be logged
+// (first time, or not within privateNamesSkipLogEvery), and notes it. Only
+// the sweep calls it.
+func (s *Server) privNamesSkipNew(id, reason string) bool {
+	key := id + " " + reason
+	if at, ok := s.privNamesSkipped[key]; ok && s.now().Sub(at) < privateNamesSkipLogEvery {
+		return false
+	}
+	if s.privNamesSkipped == nil {
+		s.privNamesSkipped = map[string]time.Time{}
+	}
+	s.privNamesSkipped[key] = s.now()
+	return true
+}
+
+// privateReachChanged follows a member's change of how app a is reached
+// to mode: when it goes to or from the private network, the app's name
+// follows (a run now). On a server the console does not name (one set up
+// by hand), no name can follow: the log says so, and the app's reach card
+// shows the line to add to the server's DNS.
+func (s *Server) privateReachChanged(ctx context.Context, in *Install, a gateway.App, mode string) {
+	if mode == a.AllowMode || (mode != client.AllowTunnel && a.AllowMode != client.AllowTunnel) {
+		return
+	}
+	if mode == client.AllowTunnel && s.privateNameZone(in) == "" {
+		s.log.InfoContext(ctx, "private names: an app on a server the console does not name went private; its name is not changed, its reach card shows the line to add", "install_row", in.ID, "app", a.ID)
+	}
+	s.kickPrivateNames()
 }
 
 // kickPrivateNames asks RunPrivateNames for a run now: a member changed

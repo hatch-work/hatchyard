@@ -374,6 +374,9 @@ type Server struct {
 	namesMu sync.Mutex
 	// privNamesKick asks RunPrivateNames for a run now (privnames.go).
 	privNamesKick chan struct{}
+	// privNamesSkipped is when each workspace's skip reason was last
+	// logged ("<order id> <reason>"); only the private names sweep uses it.
+	privNamesSkipped map[string]time.Time
 	// powerMu serialises stopping and starting servers (stopstart.go): park
 	// reports, stop and start requests, so a report sent twice, or two
 	// clicks, act once.
