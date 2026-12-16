@@ -102,11 +102,14 @@ func (a *agent) checkIn(ctx context.Context, now time.Time) (string, error) {
 		return "", fmt.Errorf("could not read the console link from the gateway: %s", a.scrub(sentence(err)))
 	}
 	if l.CheckinURL == "" {
+		a.consoleLink.set("")
 		return "", nil
 	}
 	if err := gateway.CheckConsoleLink(l); err != nil {
+		a.consoleLink.set("")
 		return "", fmt.Errorf("the gateway's console link is not one the agent uses: %s", sentence(err))
 	}
+	a.consoleLink.set(l.CheckinURL)
 	c := gateway.Checkin{InstallID: a.installID, ConsoleInstall: l.ConsoleInstall,
 		GatewayURL: a.url, Version: Version, At: now.UTC().Truncate(time.Second)}
 	if !a.noMetrics {

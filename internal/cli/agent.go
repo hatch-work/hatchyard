@@ -178,9 +178,16 @@ func runAgent(args []string, io IO) int {
 		defer close(envDone)
 		a.runEnv(envCtx)
 	}()
+	// The outside check on the console runs beside it too.
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		a.watchConsole(envCtx)
+	}()
 	a.loop(ctx)
 	stopEnv()
 	<-envDone
+	<-watchDone
 	a.afterLoop(ctx)
 	if a.restartInto != "" && ctx.Err() == nil {
 		return a.restart(io, args, stop, shutdown)
@@ -287,6 +294,9 @@ type agent struct {
 	// checkin is when the agent next checks in with the console
 	// (agent_checkin.go).
 	checkin checkinState
+	// consoleLink is the console's check-in address, for the outside
+	// check on the console (agent_consolewatch.go).
+	consoleLink consoleLinkURL
 }
 
 // lockedWriter writes to w holding mu.
