@@ -1,2 +1,3 @@
 {{define "content"}}<p>{{.Message}}</p>
+{{with .ReportReq}}<p class="hint">If this keeps happening, <a href="/report?req={{.}}">report a problem</a>. We'll see this page's request ID.</p>{{end}}
 <div class="btn-row">{{if .ToWorkspaces}}<a class="btn" href="/workspaces">All workspaces</a>{{else}}<a class="btn" href="/">Go to the start page</a>{{end}}</div>{{end}}

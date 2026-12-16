@@ -75,6 +75,7 @@
         <ul class="menu-list menu-sub">
           <li><a href="https://github.com/hatch-work/hatchyard/tree/main/docs" rel="noreferrer">{{template "icon" "book"}}Docs</a></li>
           <li><a href="/suggest"{{if eq .Nav.Section "suggest"}} aria-current="page"{{end}}>{{template "icon" "flag"}}Suggest a feature</a></li>
+          <li><a href="/report"{{if eq .Nav.Section "report"}} aria-current="page"{{end}}>{{template "icon" "flag"}}Report a problem</a></li>
         </ul>
         {{/* Site admins only. Add new admin pages to this list. */}}{{if .Account.Admin}}<p class="menu-label">Admin</p>
         <ul class="menu-list">

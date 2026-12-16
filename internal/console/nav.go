@@ -84,6 +84,7 @@ type switchLink struct {
 var pageSections = map[string]string{
 	"home":              "overview",
 	"suggest":           "suggest",
+	"report":            "report",
 	"access":            "apps",
 	"overview":          "overview",
 	"install":           "overview",

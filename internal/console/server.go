@@ -779,7 +779,7 @@ func New(cfg Config) (*Server, error) {
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains", "app_env", "confirm",
 		"template_new", "template_run", "templates", "upload_result", "overview", "backups",
 		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing", "billing_confirm",
-		"domains", "domains_buy", "domain", "suggest", "admin_testruns", "admin_testrun", "access", "changes", "change", "network"} {
+		"domains", "domains_buy", "domain", "suggest", "report", "admin_testruns", "admin_testrun", "access", "changes", "change", "network"} {
 		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -1107,6 +1107,9 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	// Feature suggestions (suggest.go): any signed-in account.
 	handle("GET /suggest", s.requireSignedIn(s.suggestPage))
 	handle("POST /suggest", s.requireSignedIn(s.suggestSubmit))
+	// Report a problem (report.go): any signed-in account.
+	handle("GET /report", s.requireSignedIn(s.reportPage))
+	handle("POST /report", s.requireSignedIn(s.reportSubmit))
 	handle("GET /credentials", s.requireSession(s.credentialsPage))
 	handle("GET /credentials/new", s.requireSession(s.credentialNewPage))
 	handle("POST /credentials", s.requireSession(s.credentialCreate))
@@ -1606,6 +1609,11 @@ type page struct {
 	ContactEmail string
 	// Suggest is the feature suggestion form (suggest.go).
 	Suggest *suggestForm
+	// Report is the Report a problem form (report.go).
+	Report *reportForm
+	// ReportReq, on an error page, is its request ID for the Report a
+	// problem link.
+	ReportReq string
 	// Access is the request access and decide pages (access_requests.go).
 	Access *accessPage
 	// Invite sign-up. The form posts back to the page's own address, so the
@@ -1874,7 +1882,11 @@ func (s *Server) message(w http.ResponseWriter, status int, title, msg string) {
 	case status >= 500:
 		s.log.ErrorContext(logCtx(w), "a request failed: "+title, "status", status, "detail", msg)
 	}
-	s.render(w, status, "message", page{Title: title, Message: msg})
+	pg := page{Title: title, Message: msg}
+	if status >= 500 {
+		pg.ReportReq = w.Header().Get(requestIDHeader)
+	}
+	s.render(w, status, "message", pg)
 }
 
 func (s *Server) audit(accountID int64, action, detail string) {

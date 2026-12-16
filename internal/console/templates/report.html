@@ -1,0 +1,20 @@
+{{/* The Report a problem page (/report, report.go): any signed-in account tells the Hatchyard team what went wrong. */}}
+{{define "content"}}{{with .Report}}<section class="card card-narrow">
+{{if .Sent}}<p class="notice" role="status">{{.Sent}}</p>
+<div class="btn-row"><a class="btn" href="/">Go to the start page</a></div>
+{{else}}<p>Tell us what went wrong. It goes to the people who run Hatchyard, by email, with the page you were on, so we can find it.</p>
+<form method="post" action="/report" class="form">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="page" value="{{.Page}}">
+  <input type="hidden" name="install" value="{{.Install}}">
+  <input type="hidden" name="req" value="{{.Req}}">
+  <div class="field">
+    <label for="report-text">What happened?</label>
+    <textarea id="report-text" name="text" rows="8" required minlength="10" maxlength="{{.TextMax}}">{{.Text}}</textarea>
+    <p class="help">Between 10 and 2,000 characters. What you did, what you expected, and what you saw.</p>
+  </div>
+  <div class="btn-row">
+    <button type="submit">Send report</button>
+  </div>
+</form>{{end}}
+</section>{{end}}{{end}}
