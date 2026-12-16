@@ -28,19 +28,31 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
 
-// changeQueueView is the Changes page or one change's page.
+// changeQueueView is the Changes page: the list of changes, in groups,
+// beside the change that is open.
 type changeQueueView struct {
 	// Read is false when the workspace's queue could not be read.
 	Read bool
-	// The three lists. Waiting holds every change still to be decided
-	// (and those still building); a row the viewer may decide is marked
-	// Yours.
-	Waiting, Scheduled, Recent []changeRowView
+	// Groups are the list's groups in changeGroupOrder, empty ones left
+	// out.
+	Groups []changeGroup
 	// Zone is the team's time zone the times are in; NextWindow when an
 	// approved change would go live now; FreezeNow the freeze in force.
 	Zone, NextWindow, FreezeNow string
-	// One is a change's own page.
-	One *changeDetail
+	// Selected is the change open beside the list, nil for none. Picked
+	// says the address names it: a narrow screen then shows it alone,
+	// and the list otherwise.
+	Selected *changeDetail
+	Picked   bool
+	// ListHref is the Changes page; NoneText what it says with no
+	// change at all.
+	ListHref, NoneText string
+}
+
+// changeGroup is one group of the list.
+type changeGroup struct {
+	ID, Title string
+	Rows      []changeRowView
 }
 
 // changeRowView is one change in a list.
@@ -51,8 +63,9 @@ type changeRowView struct {
 	State, StateTone, Because string
 	GoesLive, Opened          string
 	By                        changePerson
-	// Yours: the viewer may approve or decline it.
-	Yours bool
+	// Yours: the viewer may approve or decline it. Current: it is the
+	// change open beside the list.
+	Yours, Current bool
 }
 
 // changePerson is who asked for or decided a change.
@@ -70,7 +83,7 @@ type changeDetail struct {
 	Repo, Commit, Ref, PRURL, PreviewURL string
 	PreviewLabel                         string
 	Pages, Checks                        []string
-	Candidates                           []model.ChangeCandidate
+	Candidates                           []changePart
 	Events                               []changeEventRow
 	DecidedBy                            *changePerson
 	DecisionNote, Error                  string
@@ -85,9 +98,24 @@ type changeDetail struct {
 	// Action is where the decisions post to: Action + "/approve" and so on.
 	Action string
 	// Reason is a decline's reason, kept when the form comes back;
-	// MaxReason its length (model.MaxChangeSummary).
-	Reason    string
-	MaxReason int
+	// MaxReason its length (model.MaxChangeSummary). DeclineOpen shows the
+	// reason box at once: the decline came back with a problem.
+	Reason      string
+	MaxReason   int
+	DeclineOpen bool
+	// StepUpApprove and StepUpGoLive are the buttons that send the person
+	// to sign in again; StepUpHelp says why.
+	StepUpApprove, StepUpGoLive, StepUpHelp string
+	// CommitShort is the commit's first 12 characters.
+	CommitShort string
+	// ConfirmedUntil is when the person's recent sign-in stops letting
+	// them decide, in the team's zone; "" when they must sign in first.
+	ConfirmedUntil string
+}
+
+// changePart is one built part of a change and its scan.
+type changePart struct {
+	Component, Digest, Scan, Tone string
 }
 
 // changeEventRow is one line of a change's history.
@@ -219,33 +247,19 @@ func (t changeTeam) mayCancel(me *Membership, ch model.Change) bool {
 	return ch.State.Cancellable() && (me.Role == RoleAdmin || countsAsApprover(me.Role, t.approvers[me.AccountID]) || ch.RequestedBy.Member == subjectOf(me.AccountID))
 }
 
-// changesPage is GET /installs/{id}/changes.
+// changesPage is GET /installs/{id}/changes: the list, with its first
+// change open beside it.
 func (s *Server) changesPage(w http.ResponseWriter, r *http.Request, in *Install) {
-	st := stateOf(r)
-	row := rowOf(*in)
-	v := &changeQueueView{}
-	p := page{Title: "Changes", Account: st.account, CSRF: st.session.CSRF, Install: &row, ChangeQ: v}
-	team, err := s.changeTeamOf(in.TeamID)
-	if err != nil {
-		panic(err)
-	}
-	v.Zone = team.zone
-	c, ok := s.installClient(in)
-	if !ok {
-		p.Reach = s.keyUnreadableNote(r, in)
-		s.render(w, http.StatusOK, "changes", p)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*gatewayTimeout)
-	defer cancel()
+	s.renderChanges(w, r, in, 0, http.StatusOK, "", "", "")
+}
+
+// loadChanges reads the workspace's queue into v's list.
+func (s *Server) loadChanges(ctx context.Context, r *http.Request, c *client.Client, in *Install, team changeTeam, v *changeQueueView) (error, error) {
 	open, err1 := c.ListChanges(ctx, "", false, model.MaxChangeList)
 	all, err2 := c.ListChanges(ctx, "", true, model.DefaultChangeList)
 	if err1 != nil || err2 != nil {
-		p.Reach = s.reachNoteOf(r, in, err1, err2)
-		s.render(w, http.StatusOK, "changes", p)
-		return
+		return err1, err2
 	}
-	v.Read = true
 	v.NextWindow = team.when(open.NextWindow)
 	if f := open.FreezeNow; f != nil {
 		v.FreezeNow = shorten(f.Reason)
@@ -253,23 +267,50 @@ func (s *Server) changesPage(w http.ResponseWriter, r *http.Request, in *Install
 			v.FreezeNow = "A freeze is on"
 		}
 	}
-	me := st.member
+	me := stateOf(r).member
+	rows := map[string][]changeRowView{}
 	for _, ch := range open.Changes {
 		rv := team.row(in.ID, ch)
+		g := changeGroupScheduled
 		switch ch.State {
-		case model.ChangeBuilding, model.ChangeWaitingApproval:
-			rv.Yours, _ = team.mayApprove(me, ch)
-			v.Waiting = append(v.Waiting, rv)
-		default:
-			v.Scheduled = append(v.Scheduled, rv)
+		case model.ChangeBuilding:
+			g = changeGroupBuilding
+		case model.ChangeWaitingApproval:
+			g = changeGroupWaiting
+			if rv.Yours, _ = team.mayApprove(me, ch); rv.Yours {
+				g = changeGroupYours
+			}
 		}
+		rows[g] = append(rows[g], rv)
 	}
 	for _, ch := range all.Changes {
 		if !ch.State.Open() {
-			v.Recent = append(v.Recent, team.row(in.ID, ch))
+			rows[changeGroupDone] = append(rows[changeGroupDone], team.row(in.ID, ch))
 		}
 	}
-	s.render(w, http.StatusOK, "changes", p)
+	for _, g := range changeGroupOrder {
+		if len(rows[g]) > 0 {
+			v.Groups = append(v.Groups, changeGroup{ID: g, Title: changeGroupTitles[g], Rows: rows[g]})
+		}
+	}
+	return nil, nil
+}
+
+// firstChange is the number of the list's first change, 0 for none.
+func (v *changeQueueView) firstChange() int64 {
+	if len(v.Groups) == 0 {
+		return 0
+	}
+	return v.Groups[0].Rows[0].Number
+}
+
+// markCurrent marks the row of change n.
+func (v *changeQueueView) markCurrent(n int64) {
+	for gi := range v.Groups {
+		for ri := range v.Groups[gi].Rows {
+			v.Groups[gi].Rows[ri].Current = v.Groups[gi].Rows[ri].Number == n
+		}
+	}
 }
 
 // changeNumberOf is the route's {n}, or false.
@@ -282,7 +323,8 @@ func (s *Server) changeNotFound(w http.ResponseWriter) {
 	s.message(w, http.StatusNotFound, "Change not found", "There is no such change in this workspace. Changes lists them.")
 }
 
-// changePage is GET /installs/{id}/changes/{n}.
+// changePage is GET /installs/{id}/changes/{n}: the list, with change n
+// open beside it.
 func (s *Server) changePage(w http.ResponseWriter, r *http.Request, in *Install) {
 	s.renderChange(w, r, in, http.StatusOK, "", "", "")
 }
@@ -295,33 +337,54 @@ func (s *Server) renderChange(w http.ResponseWriter, r *http.Request, in *Instal
 		s.changeNotFound(w)
 		return
 	}
+	s.renderChanges(w, r, in, n, status, errMsg, notice, reason)
+}
+
+// renderChanges draws the Changes page with change n open, or with the
+// list's first change open when n is 0.
+func (s *Server) renderChanges(w http.ResponseWriter, r *http.Request, in *Install, n int64, status int, errMsg, notice, reason string) {
 	st := stateOf(r)
 	row := rowOf(*in)
-	p := page{Title: "Change #" + strconv.FormatInt(n, 10), Account: st.account, CSRF: st.session.CSRF, Install: &row, Error: errMsg, Notice: notice}
-	c, ok := s.installClient(in)
-	if !ok {
-		p.Reach = s.keyUnreadableNote(r, in)
-		s.render(w, http.StatusOK, "change", p)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), gatewayTimeout)
-	defer cancel()
-	cv, err := c.GetChange(ctx, n)
-	if errors.Is(err, client.ErrNotFound) {
-		s.changeNotFound(w)
-		return
-	}
-	if err != nil {
-		p.Reach = s.reachNoteOf(r, in, err)
-		s.render(w, http.StatusOK, "change", p)
-		return
-	}
 	team, err := s.changeTeamOf(in.TeamID)
 	if err != nil {
 		panic(err)
 	}
-	p.ChangeQ = &changeQueueView{Read: true, Zone: team.zone, One: s.changeDetailOf(r, in, team, cv, reason)}
-	s.render(w, status, "change", p)
+	v := &changeQueueView{Zone: team.zone, Picked: n > 0, ListHref: "/installs/" + in.ID + "/changes", NoneText: changeNoneText}
+	p := page{Title: "Changes", Account: st.account, CSRF: st.session.CSRF, Install: &row, ChangeQ: v, Wide: true, Error: errMsg, Notice: notice}
+	c, ok := s.installClient(in)
+	if !ok {
+		p.Reach = s.keyUnreadableNote(r, in)
+		s.render(w, http.StatusOK, "changes", p)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*gatewayTimeout)
+	defer cancel()
+	if err1, err2 := s.loadChanges(ctx, r, c, in, team, v); err1 != nil || err2 != nil {
+		p.Reach = s.reachNoteOf(r, in, err1, err2)
+		s.render(w, http.StatusOK, "changes", p)
+		return
+	}
+	v.Read = true
+	open := n
+	if open == 0 {
+		open = v.firstChange()
+	}
+	if open > 0 {
+		cv, err := c.GetChange(ctx, open)
+		switch {
+		case errors.Is(err, client.ErrNotFound) && n > 0:
+			s.changeNotFound(w)
+			return
+		case err != nil && n > 0:
+			p.Reach = s.reachNoteOf(r, in, err)
+			s.render(w, http.StatusOK, "changes", p)
+			return
+		case err == nil:
+			v.Selected = s.changeDetailOf(r, in, team, cv, reason)
+			v.markCurrent(open)
+		}
+	}
+	s.render(w, status, "changes", p)
 }
 
 // changeDetailOf is cv as its page draws it for the person asking.
@@ -329,8 +392,13 @@ func (s *Server) changeDetailOf(r *http.Request, in *Install, team changeTeam, c
 	ch := cv.Change
 	me := stateOf(r).member
 	d := &changeDetail{changeRowView: team.row(in.ID, ch), Repo: shorten(ch.Repo), Commit: shorten(ch.Commit), Ref: shorten(ch.Ref),
-		Pages: shortenList(ch.Pages, model.MaxChangePages), Checks: shortenList(ch.Checks, model.MaxChangeChecks), Candidates: shortenCandidates(ch.Candidates), DecisionNote: shorten(ch.DecisionNote), Error: shorten(ch.Error), Reason: reason, MaxReason: model.MaxChangeSummary}
+		Pages: shortenList(ch.Pages, model.MaxChangePages), Checks: shortenList(ch.Checks, model.MaxChangeChecks), Candidates: changeParts(ch.Candidates), DecisionNote: shorten(ch.DecisionNote), Error: shorten(ch.Error), Reason: reason, MaxReason: model.MaxChangeSummary}
 	d.Action = d.Href
+	d.CommitShort = d.Commit
+	if len(d.CommitShort) > 12 {
+		d.CommitShort = d.CommitShort[:12]
+	}
+	d.DeclineOpen = reason != "" || model.ChangeDecision(r.PathValue("decision")) == model.ChangeDecline
 	if httpsLink(ch.PRURL) {
 		d.PRURL = ch.PRURL
 	}
@@ -357,8 +425,26 @@ func (s *Server) changeDetailOf(r *http.Request, in *Install, team changeTeam, c
 	d.Cancel = team.mayCancel(me, ch)
 	if (d.Decide || d.GoLiveNow) && !s.recentlyConfirmed(r) {
 		d.StepUp, d.StepUpHref = stepUpWords[stepUpChanges].Text, stepUpHrefFor(d.Href, stepUpChanges)
+		d.StepUpApprove, d.StepUpGoLive, d.StepUpHelp = changeStepUpApprove, changeStepUpGoLive, changeStepUpHelp
+	} else if d.Decide || d.GoLiveNow {
+		if se := stateOf(r).session; se != nil {
+			d.ConfirmedUntil = se.CreatedAt.Add(SecretStepUpWindow).In(team.loc).Format("15:04")
+		}
 	}
 	return d
+}
+
+// changeParts are a change's built parts as its page lists them.
+func changeParts(v []model.ChangeCandidate) []changePart {
+	var out []changePart
+	for _, c := range shortenCandidates(v) {
+		w, ok := changeScanWords[c.Scan]
+		if !ok {
+			w = changeScanWords[model.ChangeScanError]
+		}
+		out = append(out, changePart{Component: c.Component, Digest: c.Digest, Scan: w.Words, Tone: w.Tone})
+	}
+	return out
 }
 
 // httpsLink reports whether u is an https address the page may link to.

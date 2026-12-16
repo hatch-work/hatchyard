@@ -65,8 +65,43 @@ var changeDecisionWords = map[model.ChangeDecision]struct{ Button, Done string }
 	model.ChangeGoLiveNow: {"Go live now", "It goes live now."},
 }
 
+// changeGroupTitles head the Changes list's groups, in their order.
+var changeGroupTitles = map[string]string{
+	changeGroupYours:     "Waiting for you",
+	changeGroupWaiting:   "Waiting for approval",
+	changeGroupBuilding:  "Building",
+	changeGroupScheduled: "Scheduled",
+	changeGroupDone:      "Done",
+}
+
+// The Changes list's groups, in their order.
+const (
+	changeGroupYours     = "yours"
+	changeGroupWaiting   = "waiting"
+	changeGroupBuilding  = "building"
+	changeGroupScheduled = "scheduled"
+	changeGroupDone      = "done"
+)
+
+var changeGroupOrder = []string{changeGroupYours, changeGroupWaiting, changeGroupBuilding, changeGroupScheduled, changeGroupDone}
+
+// changeScanWords say how a part's scan went, with its pill tone.
+var changeScanWords = map[string]struct{ Words, Tone string }{
+	model.ChangeScanPassed:  {"Scan passed", "ok"},
+	model.ChangeScanBlocked: {"Scan found problems", "bad"},
+	model.ChangeScanError:   {"Scan could not run", "warn"},
+}
+
 // The change queue's sentences.
 const (
+	// changeStepUpApprove and changeStepUpGoLive are the buttons that
+	// take a person to sign in again before deciding; changeStepUpHelp
+	// says why under them.
+	changeStepUpApprove = "Sign in to approve"
+	changeStepUpGoLive  = "Sign in to go live now"
+	changeStepUpHelp    = "Approving or declining asks you to sign in again. You come back to this change after."
+	// changeNoneText is the Changes page of a workspace with no changes.
+	changeNoneText = "No changes yet. When someone or an AI asks to put new code or settings live, it waits here."
 	// changeOwnText is on an approver's own change: the button is off.
 	changeOwnText = "You asked for this change, so someone else approves it."
 	// changeAdminsOnlyText is on a change only an admin may approve.

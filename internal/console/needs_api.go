@@ -97,8 +97,12 @@ func optID(id int64) *string {
 	return &s
 }
 
-func needView(it needItem) needJSON {
-	v := needJSON{ID: it.ID, Kind: it.Kind, Title: it.Title, Link: it.Link, Source: it.Source, SourceRef: it.SourceRef,
+// needView is it as the API answers it. A link the console made to one
+// of its pages ("/installs/…") goes out as a whole https address on this
+// console, so an app that shows it, such as Hatch, opens the console and
+// not a page of its own. An app's own link stays as the app gave it.
+func (s *Server) needView(it needItem) needJSON {
+	v := needJSON{ID: it.ID, Kind: it.Kind, Title: it.Title, Link: s.needLink(it), Source: it.Source, SourceRef: it.SourceRef,
 		CreatedBy: subjectOf(it.CreatedBy), CreatedByAssistant: it.CreatedByAssistant, Assignee: optID(it.Assignee),
 		Approvers: []string{}, State: it.State, ClosedBy: optID(it.ClosedBy), ClosedByAssistant: it.ClosedByAssistant,
 		Reason: it.Reason, CreatedAt: apiTime(it.CreatedAt)}
@@ -116,10 +120,20 @@ type needsList struct {
 	Items []needJSON `json:"items"`
 }
 
-func needsListOf(items []needItem) needsList {
+// needLink is it's link as the API gives it: a console path the console
+// made ("/…", not "//…") on this console's public address; anything else
+// as it is.
+func (s *Server) needLink(it needItem) string {
+	if it.Source == sourceHatchyard && strings.HasPrefix(it.Link, "/") && !strings.HasPrefix(it.Link, "//") {
+		return strings.TrimSuffix(s.publicURL, "/") + it.Link
+	}
+	return it.Link
+}
+
+func (s *Server) needsListOf(items []needItem) needsList {
 	l := needsList{Items: []needJSON{}}
 	for _, it := range items {
-		l.Items = append(l.Items, needView(it))
+		l.Items = append(l.Items, s.needView(it))
 	}
 	return l
 }
@@ -400,7 +414,7 @@ func (s *Server) needsListAPI(w http.ResponseWriter, r *http.Request) {
 			return it.Assignee != me && !(it.Kind == needApproval && slices.Contains(it.Approvers, me))
 		})
 	}
-	b, err := json.Marshal(needsListOf(items))
+	b, err := json.Marshal(s.needsListOf(items))
 	if err != nil {
 		panic(err)
 	}
@@ -450,7 +464,7 @@ func (s *Server) needsClosedAPI(w http.ResponseWriter, r *http.Request) {
 		s.needsFailed(w, r, err)
 		return
 	}
-	writeNeedsJSON(w, http.StatusOK, needsListOf(items))
+	writeNeedsJSON(w, http.StatusOK, s.needsListOf(items))
 }
 
 // needsGetAPI is GET /api/needs/{id}: one item of the caller's team, open
@@ -471,7 +485,7 @@ func (s *Server) needsGetAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	it = s.syncBindNeeds(r.Context(), c.team(), []needItem{it})[0]
-	writeNeedsJSON(w, http.StatusOK, needView(it))
+	writeNeedsJSON(w, http.StatusOK, s.needView(it))
 }
 
 // needsCreateBody is POST /api/needs's body. There is no source field: the
@@ -522,7 +536,7 @@ func (s *Server) needsCreateAPI(w http.ResponseWriter, r *http.Request) {
 	if created {
 		status = http.StatusCreated
 	}
-	writeNeedsJSON(w, status, needView(got))
+	writeNeedsJSON(w, status, s.needView(got))
 }
 
 // checkCreate checks a create against the rules and gives the item to
@@ -747,7 +761,7 @@ func (s *Server) needsChange(w http.ResponseWriter, r *http.Request, c needsCall
 		s.needsFailed(w, r, err)
 		return
 	}
-	writeNeedsJSON(w, http.StatusOK, needView(it))
+	writeNeedsJSON(w, http.StatusOK, s.needView(it))
 }
 
 // needsDecideBody is the body of decide.

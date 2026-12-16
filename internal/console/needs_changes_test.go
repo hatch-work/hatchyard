@@ -61,6 +61,14 @@ func TestChangeNeeds(t *testing.T) {
 	if !slices.Equal(two.Approvers, []int64{f.adminID, f.devID}) {
 		t.Fatalf("item 2 approvers %v", two.Approvers)
 	}
+	// The API gives the console's own link as a whole address, so an app
+	// that shows it (Hatch) opens the console; an app's own link stays.
+	if got := f.e.srv.needView(one).Link; got != testPublicURL+"/installs/"+in.ID+"/changes/1" {
+		t.Fatalf("API link %q", got)
+	}
+	if got := f.e.srv.needView(needItem{Source: "hatch", Link: "/chat/12"}).Link; got != "/chat/12" {
+		t.Fatalf("an app's own link became %q", got)
+	}
 	if _, err := f.e.store.NeedBySourceRef(team, sourceHatchyard, changeNeedRef(in.ID, 3)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a scheduled change has an item: %v", err)
 	}

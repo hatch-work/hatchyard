@@ -113,27 +113,63 @@ func TestChangeWordsCoverEverything(t *testing.T) {
 func TestChangesPageLists(t *testing.T) {
 	f := queueTeam(t)
 	page := f.admin.do("GET", "/installs/"+f.adminIn+"/changes", nil).Body.String()
-	assertChangePage(t, "changes", page, "Waiting for approval", "Scheduled", "Recent", "New pricing page", "Footer links", "Remove old",
-		model.ChangeWaitingApproval.Words(), model.ChangeScheduled.Words(), model.ChangeDeclined.Words(), personName("dev@example.test"),
-		"through an AI app", changeRiskWords[model.ChangeRiskDesign])
-	assertHas(t, "changes", page, `href="`+changePath(f, 1)+`"`, `aria-current="page">`)
-	waiting := between(page, `id="h-chg-waiting"`, `id="h-chg-scheduled"`)
-	if !strings.Contains(waiting, `data-change="1"`) || !strings.Contains(waiting, `data-change="2"`) || strings.Contains(waiting, `data-change="3"`) {
-		t.Error("the waiting list is wrong")
+	assertChangePage(t, "changes", page, changeGroupTitles[changeGroupYours], changeGroupTitles[changeGroupScheduled], changeGroupTitles[changeGroupDone],
+		"New pricing page", "Footer links", "Remove old", model.ChangeWaitingApproval.Words(), model.ChangeScheduled.Words(), model.ChangeDeclined.Words(),
+		personName("dev@example.test"))
+	// Each row is one link, the whole row; the first change is open
+	// beside the list and its row is marked.
+	assertHas(t, "changes", page, `class="cq-row" href="`+changePath(f, 1)+`"`, `aria-current="page"`, `id="cq-title"`)
+	yours := between(page, `id="cq-g-yours"`, `</section>`)
+	if !strings.Contains(yours, `data-change="1"`) || !strings.Contains(yours, `data-change="2"`) || strings.Contains(yours, `data-change="3"`) {
+		t.Error("the admin's group is wrong")
 	}
-	if recent := between(page, `id="h-chg-recent"`, `</section>`); !strings.Contains(recent, `data-change="4"`) || strings.Contains(recent, `data-change="1"`) {
-		t.Error("the recent list is wrong")
+	if done := between(page, `id="cq-g-done"`, `</section>`); !strings.Contains(done, `data-change="4"`) || strings.Contains(done, `data-change="1"`) {
+		t.Error("the done group is wrong")
 	}
-	// The admin may decide both waiting changes; a developer who may not
-	// approve sees no mark; a contributor reads the page too.
-	if n := strings.Count(waiting, "You can decide"); n != 2 {
-		t.Errorf("the admin's marks: %d", n)
+	// No column that is empty for most rows: no risk, no "Goes live" dash.
+	list := between(page, `class="cq-list"`, `</nav>`)
+	if strings.Contains(list, changeRiskWords[model.ChangeRiskDesign]) || strings.Contains(list, "—") {
+		t.Error("the list carries the old columns")
 	}
-	if page := f.dev.do("GET", "/installs/"+f.adminIn+"/changes", nil).Body.String(); !strings.Contains(page, "Waiting for approval") || strings.Contains(page, "You can decide") {
+	// A developer who may not approve sees the changes waiting for
+	// someone else, not for them; a contributor reads the page too.
+	dev := f.dev.do("GET", "/installs/"+f.adminIn+"/changes", nil).Body.String()
+	if strings.Contains(dev, `id="cq-g-yours"`) || !strings.Contains(dev, `id="cq-g-waiting"`) {
 		t.Error("a developer who may not approve is asked")
 	}
 	if rec := f.con.do("GET", "/installs/"+f.adminIn+"/changes", nil); rec.Code != http.StatusOK {
 		t.Fatalf("contributor: %d", rec.Code)
+	}
+}
+
+// A change's own address opens it beside the list, its row marked; an
+// unknown number is not found.
+func TestChangePageOpensBesideTheList(t *testing.T) {
+	f := queueTeam(t)
+	page := f.admin.do("GET", changePath(f, 3), nil).Body.String()
+	assertHas(t, "change 3", page, `class="cq cq-picked"`, `href="`+changePath(f, 3)+`" data-change="3" aria-current="page"`, "Footer links", "All changes")
+	if strings.Contains(between(page, `data-change="1"`, `</a>`), "aria-current") {
+		t.Error("another row is marked")
+	}
+	if rec := f.admin.do("GET", changePath(f, 99), nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown change: %d", rec.Code)
+	}
+}
+
+// Decline asks for its reason only once it is chosen; a decline that
+// came back with a problem opens it again with the reason kept.
+func TestChangeDeclineAsksForItsReasonWhenChosen(t *testing.T) {
+	f := queueTeam(t)
+	page := f.admin.do("GET", changePath(f, 1), nil).Body.String()
+	if !strings.Contains(page, `<details class="cq-decline">`) {
+		t.Fatal("the reason box shows before Decline is chosen")
+	}
+	if !strings.Contains(page, "You can decide until ") {
+		t.Error("no line saying how long the sign-in lets them decide")
+	}
+	res := decide(f.admin, f, 1, model.ChangeDecline, url.Values{"reason": {strings.Repeat("x", model.MaxChangeSummary+1)}})
+	if res.code != http.StatusBadRequest || !strings.Contains(res.body, `<details class="cq-decline" open>`) {
+		t.Fatalf("decline came back: %d", res.code)
 	}
 }
 
@@ -142,12 +178,9 @@ func TestChangesPageLists(t *testing.T) {
 func TestChangeAdminApproves(t *testing.T) {
 	f := queueTeam(t)
 	page := f.admin.do("GET", changePath(f, 1), nil).Body.String()
-	assertChangePage(t, "change", page, "New pricing page", "yard/crm", changePreviewLabel, "https://preview.example.com/1",
-		changeEventWords[model.ChangeEventOpened], "Why you decline it")
+	assertChangePage(t, "change", page, "New pricing page", "yard/crm", "given by the requester", "https://preview.example.com/1",
+		changeEventWords[model.ChangeEventOpened], "Why you decline it", personName("dev@example.test"), "through an AI app", changeRiskWords[model.ChangeRiskDesign])
 	assertHas(t, "change", page, `action="`+changePath(f, 1)+`/approve"`)
-	if strings.Contains(between(page, `/approve"`, `</form>`), "disabled") {
-		t.Fatal("approve is off for an admin")
-	}
 	res := decide(f.admin, f, 1, model.ChangeApprove, nil)
 	if res.code != http.StatusOK || !strings.Contains(res.body, html.EscapeString(changeDecisionWords[model.ChangeApprove].Done)) {
 		t.Fatalf("approve: %d %s", res.code, between(res.body, "<main", "</main>"))
@@ -174,8 +207,8 @@ func TestChangeOwnIsOff(t *testing.T) {
 	}
 	page := f.dev.do("GET", changePath(f, 1), nil).Body.String()
 	assertChangePage(t, "own change", page, changeOwnText)
-	if !strings.Contains(between(page, `/approve"`, `</form>`), "disabled") {
-		t.Fatal("approve is on for the requester")
+	if strings.Contains(page, `/approve"`) || strings.Contains(page, `/decline"`) {
+		t.Fatal("the requester is offered Approve or Decline")
 	}
 	if res := decide(f.dev, f, 1, model.ChangeApprove, nil); res.code != http.StatusForbidden || !strings.Contains(res.body, html.EscapeString(changeOwnText)) {
 		t.Fatalf("forged approve: %d", res.code)
@@ -247,8 +280,19 @@ func TestChangeNeedsStepUp(t *testing.T) {
 	f.e.clock.Advance(time.Hour)
 	page := f.admin.do("GET", changePath(f, 1), nil).Body.String()
 	href := stepUpHrefFor(changePath(f, 1), stepUpChanges)
-	assertChangePage(t, "stale change", page, "Confirm it's you to approve changes.")
-	assertHas(t, "stale change", page, `href="`+html.EscapeString(href)+`"`)
+	// The main button itself says to sign in, and goes to Confirm it's
+	// you, coming back here; no Approve that would only be refused.
+	assertChangePage(t, "stale change", page, changeStepUpApprove, changeStepUpHelp)
+	assertHas(t, "stale change", page, `<a class="btn" href="`+html.EscapeString(href)+`">`+changeStepUpApprove+`</a>`)
+	if strings.Contains(page, `/approve"`) {
+		t.Error("an Approve the console would refuse is offered")
+	}
+	// Someone signed in who opens the sign-in page on the way back here
+	// is sent to Confirm it's you, not straight back.
+	signin := f.admin.do("GET", "/signin?next="+url.QueryEscape(changePath(f, 1)), nil)
+	if loc := signin.Header().Get("Location"); signin.Code != http.StatusSeeOther || loc != stepUpHref(changePath(f, 1)) {
+		t.Errorf("signed-in sign-in page: %d to %q", signin.Code, loc)
+	}
 	if res := decide(f.admin, f, 1, model.ChangeApprove, nil); res.code != http.StatusForbidden {
 		t.Fatalf("stale approve: %d", res.code)
 	}

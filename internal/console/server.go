@@ -779,7 +779,7 @@ func New(cfg Config) (*Server, error) {
 		"apps", "app_new", "app", "apps_cleanup", "market_app", "app_domains", "app_env", "confirm",
 		"template_new", "template_run", "templates", "upload_result", "overview", "backups",
 		"marketplace", "search", "abuse", "reset_request", "reset", "billing_plans", "billing", "billing_confirm",
-		"domains", "domains_buy", "domain", "suggest", "report", "admin_testruns", "admin_testrun", "access", "changes", "change", "network"} {
+		"domains", "domains_buy", "domain", "suggest", "report", "admin_testruns", "admin_testrun", "access", "changes", "network"} {
 		t, err := parsePage(page)
 		if err != nil {
 			return nil, fmt.Errorf("console template %s: %w", page, err)
@@ -1904,6 +1904,14 @@ func (s *Server) signInPage(w http.ResponseWriter, r *http.Request) {
 	// A signed-in browser goes on, unless an app asked it to sign in again
 	// (prompt=login) and it has not since the app asked.
 	if se != nil && !(next == continuePath && pending && loginDue(req, se)) {
+		// Someone signed in who comes here on the way to a page asks to
+		// sign in again: that is Confirm it's you, which a page such as
+		// approving a change needs; sending them straight on would do
+		// nothing.
+		if next != "" && next != continuePath && !s.recentlyConfirmed(r) {
+			http.Redirect(w, r, stepUpHref(next), http.StatusSeeOther)
+			return
+		}
 		http.Redirect(w, r, afterSignIn(next), http.StatusSeeOther)
 		return
 	}

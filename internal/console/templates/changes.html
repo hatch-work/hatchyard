@@ -1,22 +1,89 @@
-{{/* A workspace's change queue (changequeue_pages.go): what waits for approval, what is approved and waits to go live, and what ended lately. */}}
-{{define "changerows"}}<div class="table-wrap"><table>
-    <tr><th>Change</th><th>App</th><th>Asked by</th><th>Risk</th><th>State</th><th>Goes live</th></tr>
-    {{range .}}<tr data-change="{{.Number}}"><td><a href="{{.Href}}"><strong>#{{.Number}}</strong></a> {{.Summary}}{{if .Yours}} <span class="pill pill-warn pill-plain">You can decide</span>{{end}}<span class="sub">{{.Kind}}{{if .Opened}} · {{.Opened}}{{end}}</span></td><td>{{.App}}</td>
-      <td><span class="person">{{if .By.Known}}{{template "avatar" .By.Avatar}}{{end}}<span>{{.By.Name}}{{with .By.Via}}<span class="sub">through {{.}}</span>{{end}}</span></span></td>
-      <td>{{.Risk}}</td><td><span class="pill pill-{{.StateTone}}">{{.State}}</span>{{with .Because}}<span class="sub">{{.}}</span>{{end}}</td><td>{{if .GoesLive}}{{.GoesLive}}{{else}}<span class="muted">—</span>{{end}}</td></tr>
-    {{end}}
-  </table></div>{{end}}
-{{define "content"}}{{with .ChangeQ}}<p class="lead">Every change that puts new code or settings live on {{$.Install.Name}} waits here for approval, then goes live in your team's next window. Times are in {{.Zone}}.</p>
+{{/* A workspace's changes (changequeue_pages.go): the list in groups on the left, the open change on the right. On a narrow screen the list or the change shows alone: the change when the address names it. */}}
+{{define "content"}}{{with .ChangeQ}}
+<p class="lead">Every change that puts new code or settings live on {{$.Install.Name}} waits here for approval, then goes live in your team's next window. Times are in {{.Zone}}.</p>
 {{if .Read}}{{if or .NextWindow .FreezeNow}}<p class="hint">{{with .FreezeNow}}<strong>{{.}}.</strong> Nothing goes live until it ends. {{end}}{{with .NextWindow}}An approved change would go live at {{.}}.{{end}}</p>{{end}}
-<section class="card" aria-labelledby="h-chg-waiting">
-  <div class="card-head"><h2 id="h-chg-waiting">Waiting for approval</h2><span class="pill pill-neutral pill-plain">{{len .Waiting}}</span></div>
-  {{if .Waiting}}{{template "changerows" .Waiting}}{{else}}<div class="empty"><p>Nothing waits for approval.</p></div>{{end}}
-</section>
-<section class="card" aria-labelledby="h-chg-scheduled">
-  <div class="card-head"><h2 id="h-chg-scheduled">Scheduled</h2><span class="pill pill-neutral pill-plain">{{len .Scheduled}}</span></div>
-  {{if .Scheduled}}{{template "changerows" .Scheduled}}{{else}}<div class="empty"><p>No approved change waits to go live.</p></div>{{end}}
-</section>
-<section class="card" aria-labelledby="h-chg-recent">
-  <h2 id="h-chg-recent">Recent</h2>
-  {{if .Recent}}{{template "changerows" .Recent}}{{else}}<div class="empty"><p>No changes yet.</p></div>{{end}}
-</section>{{end}}{{end}}{{end}}
+{{if .Groups}}<div class="cq{{if .Picked}} cq-picked{{end}}">
+  <nav class="cq-list" aria-label="Changes">
+    {{range .Groups}}<section class="cq-group" aria-labelledby="cq-g-{{.ID}}">
+      <h2 class="cq-group-title" id="cq-g-{{.ID}}">{{.Title}} <span class="cq-count">{{len .Rows}}</span></h2>
+      <ul>
+        {{range .Rows}}<li><a class="cq-row" href="{{.Href}}" data-change="{{.Number}}"{{if .Current}} aria-current="page"{{end}}>
+          <span class="cq-row-top"><span class="cq-app">{{.App}}</span><span class="pill pill-{{.StateTone}}">{{.State}}</span></span>
+          <span class="cq-sum">{{.Summary}}</span>
+          <span class="cq-meta">#{{.Number}} · {{.By.Name}}{{with .Opened}} · {{.}}{{end}}</span>
+        </a></li>
+        {{end}}
+      </ul>
+    </section>{{end}}
+  </nav>
+  <div class="cq-pane">
+  {{with .Selected}}<article class="cq-detail" aria-labelledby="cq-title">
+    <a class="back cq-back" href="{{$.ChangeQ.ListHref}}">← All changes</a>
+    <header class="cq-head">
+      <div>
+        <p class="cq-eyebrow">#{{.Number}} · {{.App}} · {{.Kind}}</p>
+        <h2 id="cq-title">{{.Summary}}</h2>
+        <p class="cq-asked"><span class="person">{{if .By.Known}}{{template "avatar" .By.Avatar}}{{end}}<span>{{.By.Name}}{{with .By.Via}} <span class="muted">through {{.}}</span>{{end}}</span></span><span class="muted">asked {{.Opened}}</span></p>
+      </div>
+      <span class="pill pill-{{.StateTone}}">{{.State}}</span>
+    </header>
+    {{if .GoesLive}}<p class="cq-note">Goes live {{.GoesLive}}.</p>{{end}}
+    {{with .Error}}<p class="callout callout-warn">{{.}}</p>{{end}}
+    {{with .DecisionNote}}<p class="callout">{{with $.ChangeQ.Selected.DecidedBy}}<strong>{{.Name}}:</strong> {{end}}{{.}}</p>{{end}}
+
+    <section class="cq-section" aria-labelledby="cq-what">
+      <h3 id="cq-what">What goes live</h3>
+      <dl class="cq-facts">
+        <dt>App</dt><dd>{{.App}}</dd>
+        {{if .Repo}}<dt>Code</dt><dd>{{.Repo}}{{with .Ref}} · {{.}}{{end}}</dd>{{end}}
+        {{if .Commit}}<dt>Commit</dt><dd><code title="{{.Commit}}">{{.CommitShort}}</code></dd>{{end}}
+        {{range .Candidates}}<dt>Build: {{.Component}}</dt><dd class="cq-part"><code title="{{.Digest}}">{{.Digest}}</code><span class="pill pill-{{.Tone}}">{{.Scan}}</span></dd>{{end}}
+        {{with .PRURL}}<dt>Pull request</dt><dd><a href="{{.}}" rel="noopener noreferrer" target="_blank">{{.}}</a></dd>{{end}}
+        {{with .PreviewURL}}<dt>Preview</dt><dd><a href="{{.}}" rel="noopener noreferrer" target="_blank">{{.}}</a> <span class="muted">given by the requester</span></dd>{{end}}
+        {{if .Pages}}<dt>Pages</dt><dd>{{range $i, $p := .Pages}}{{if $i}}, {{end}}{{$p}}{{end}}</dd>{{end}}
+        {{if .Checks}}<dt>Checks run</dt><dd>{{range $i, $c := .Checks}}{{if $i}}, {{end}}{{$c}}{{end}}</dd>{{end}}
+        {{if .Risk}}<dt>Risk</dt><dd>{{.Risk}}</dd>{{end}}
+      </dl>
+    </section>
+
+    {{if or .Decide .DecideOff .GoLiveNow .Cancel}}<section class="cq-section cq-decide" aria-labelledby="cq-dec">
+      <h3 id="cq-dec">Your decision</h3>
+      {{if .Decide}}{{if .StepUp}}
+        <a class="btn" href="{{.StepUpHref}}">{{.StepUpApprove}}</a>
+        <p class="help">{{.StepUpHelp}}</p>
+      {{else}}<div class="cq-actions">
+        <form method="post" action="{{.Action}}/approve"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Approve</button></form>
+        <details class="cq-decline"{{if .DeclineOpen}} open{{end}}>
+          <summary class="btn btn-secondary"><span class="cq-closed">Decline</span><span class="cq-open">Keep it waiting</span></summary>
+          <form method="post" action="{{.Action}}/decline" class="form">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <div class="field">
+              <label for="chg-reason">Why you decline it</label>
+              <textarea id="chg-reason" name="reason" maxlength="{{.MaxReason}}" rows="3" required>{{.Reason}}</textarea>
+              <p class="help">The requester sees your reason.</p>
+            </div>
+            <button type="submit" class="secondary">Decline this change</button>
+          </form>
+        </details>
+      </div>{{with .ConfirmedUntil}}<p class="help cq-until">You can decide until {{.}}. After that we ask you to sign in again.</p>{{end}}{{end}}
+      {{else}}{{with .DecideOff}}<p class="cq-note">{{.}}</p>{{end}}{{end}}
+      {{if .GoLiveNow}}<div class="cq-golive">{{if .StepUp}}<a class="btn btn-secondary" href="{{.StepUpHref}}">{{.StepUpGoLive}}</a>{{else}}<form method="post" action="{{.Action}}/go-live-now"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="secondary">Go live now</button></form>{{end}}
+        <p class="help">Admins may skip the window. Never during a freeze.</p></div>{{end}}
+      {{if .Cancel}}<form method="post" action="{{.Action}}/cancel" class="cq-cancel">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button type="submit" class="btn-danger-ghost btn-sm">Cancel this change</button>
+        <span class="help">Nothing of it goes live.</span>
+      </form>{{end}}
+    </section>{{end}}
+
+    <section class="cq-section" aria-labelledby="cq-hist">
+      <h3 id="cq-hist">History</h3>
+      {{if .Events}}<ol class="cq-history">
+        {{range .Events}}<li><span class="muted">{{.At}}</span><span><strong>{{.What}}</strong>{{with .By}} by {{.Name}}{{end}}{{with .Detail}}<span class="sub">{{.}}</span>{{end}}</span></li>
+        {{end}}
+      </ol>{{else}}<p class="help">No history yet.</p>{{end}}
+    </section>
+  </article>{{else}}<div class="empty"><p>Pick a change to see it here.</p></div>{{end}}
+  </div>
+</div>{{else}}<div class="empty"><p>{{.NoneText}}</p></div>{{end}}
+{{end}}{{end}}{{end}}
