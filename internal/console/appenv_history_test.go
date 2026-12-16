@@ -160,7 +160,9 @@ func TestEnvParseDotenvWithNode(t *testing.T) {
 	if from < 0 || to < from {
 		t.Fatal("parseDotenv not found")
 	}
-	in := "# a comment\r\nexport A=1\r\n\r\nB = \"x=y # kept\" \nC='single'\nD=plain # note\nE=\"two\nMIIB==\nlines\"\nF=\"a\\nb\"\nG=\nno equals\nH=\"q\\\"d\"\nI=a=b=c\n"
+	// A byte order mark at the start (a file saved by some editors) is not
+	// part of the first name.
+	in := "\xef\xbb\xbfBOM=first\r\n# a comment\r\nexport A=1\r\n\r\nB = \"x=y # kept\" \nC='single'\nD=plain # note\nE=\"two\nMIIB==\nlines\"\nF=\"a\\nb\"\nG=\nno equals\nH=\"q\\\"d\"\nI=a=b=c\n"
 	harness := src[from:to] + "\nprocess.stdout.write(JSON.stringify(parseDotenv(" + jsString(in) + ")));\n"
 	file := filepath.Join(t.TempDir(), "parse.js")
 	if err := os.WriteFile(file, []byte(harness), 0o600); err != nil {
@@ -179,7 +181,7 @@ func TestEnvParseDotenvWithNode(t *testing.T) {
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	want := map[string]string{"A": "1", "B": "x=y # kept", "C": "single", "D": "plain", "G": "", "H": `q"d`, "I": "a=b=c"}
+	want := map[string]string{"BOM": "first", "A": "1", "B": "x=y # kept", "C": "single", "D": "plain", "G": "", "H": `q"d`, "I": "a=b=c"}
 	if len(got.Rows) != len(want) {
 		t.Fatalf("rows %+v", got.Rows)
 	}
@@ -188,7 +190,7 @@ func TestEnvParseDotenvWithNode(t *testing.T) {
 			t.Errorf("%s = %q", r.Name, r.Value)
 		}
 	}
-	if !slices.Equal(got.Skipped, []string{"E", "F", "line 12"}) {
+	if !slices.Equal(got.Skipped, []string{"E", "F", "line 13"}) {
 		t.Errorf("skipped %v", got.Skipped)
 	}
 }

@@ -170,7 +170,7 @@ func TestFromFilesSkips(t *testing.T) {
 	if !slices.Equal(s.Skipped, want) {
 		t.Fatalf("skipped:\n%+v\nwant\n%+v", s.Skipped, want)
 	}
-	if !slices.Equal(s.EnvKeys, []string{"API_KEY", "DB_URL", "STRIPE"}) {
+	if !slices.Equal(s.EnvKeys, []string{"API_KEY", "DB_URL", "STRIPE", "lower_ok"}) {
 		t.Fatalf("env keys: %v", s.EnvKeys)
 	}
 	if !s.Has("index.html") || s.Has(".env") {
@@ -178,6 +178,19 @@ func TestFromFilesSkips(t *testing.T) {
 	}
 	if r := s.Result("yard/acme", "abc"); r.Files != 2 || len(r.Skipped) != len(want) {
 		t.Fatalf("result: %+v", r)
+	}
+}
+
+// A .env file saved with a byte order mark keeps its first name, and
+// spaces around = are taken, as dotenv tools take them.
+func TestEnvKeysBOMAndSpaces(t *testing.T) {
+	env := "\xef\xbb\xbfFIRST=1\r\nSECOND = two\nexport THIRD\t=3\nhttp_proxy= x\n  INDENTED =4\nNOT A NAME=5\n"
+	s, err := FromFiles([]File{{Path: "a.html"}, {Path: ".env", Content: env}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"FIRST", "INDENTED", "SECOND", "THIRD", "http_proxy"}; !slices.Equal(s.EnvKeys, want) {
+		t.Fatalf("env keys %v, want %v", s.EnvKeys, want)
 	}
 }
 

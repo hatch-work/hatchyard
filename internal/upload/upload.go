@@ -262,12 +262,18 @@ func IsArchive(data []byte) bool {
 	return len(data) >= end && string(data[TarMagicOffset:end]) == TarMagic
 }
 
-var envKeyRe = regexp.MustCompile(`^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]{0,` + strconv.Itoa(MaxEnvKeyLen-1) + `})=`)
+var envKeyRe = regexp.MustCompile(`^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]{0,` + strconv.Itoa(MaxEnvKeyLen-1) + `})[ \t]*=`)
+
+// utf8BOM is the byte order mark some editors put at the start of a file.
+var utf8BOM = []byte("\xef\xbb\xbf")
 
 // envKeys adds the setting names of a .env file to keys: lines of the
-// form KEY=... (after an optional export), nothing else. Values are never
-// kept.
+// form KEY=... or KEY = ... (after an optional export), nothing else, as
+// the console's paste box (static/env.js, parseDotenv) reads them. A byte
+// order mark at the start of the file is not part of the first name.
+// Values are never kept.
 func envKeys(data []byte, keys map[string]bool) {
+	data = bytes.TrimPrefix(data, utf8BOM)
 	for line := range bytes.SplitSeq(data, []byte("\n")) {
 		if len(keys) >= MaxEnvKeys {
 			return
