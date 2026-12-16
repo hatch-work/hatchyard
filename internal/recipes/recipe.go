@@ -69,6 +69,11 @@ type Recipe struct {
 	Homepage    string   `yaml:"homepage"`
 	License     string   `yaml:"license"`
 	Maintainers []string `yaml:"maintainers"`
+	// Listed says whether the recipe is offered in the lists people and
+	// AIs browse: the marketplace, its search, the MCP recipe list and
+	// templates. Absent means true. An unlisted recipe still installs by
+	// its exact name through the gateway API; ask with Unlisted.
+	Listed *bool `yaml:"listed"`
 
 	Source Source                `yaml:"source"`
 	Run    Run                   `yaml:"run"`
@@ -122,6 +127,10 @@ type Recipe struct {
 func (r *Recipe) Verified() bool {
 	return r.shipped && r.Listing != nil && r.Listing.Verified
 }
+
+// Unlisted reports whether the recipe says listed: false, so that no list
+// a person or an AI browses offers it. It still installs by exact name.
+func (r *Recipe) Unlisted() bool { return r.Listed != nil && !*r.Listed }
 
 // Shipped reports whether the recipe was loaded from the Hatchyard binary.
 func (r *Recipe) Shipped() bool { return r.shipped }

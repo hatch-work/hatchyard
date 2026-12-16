@@ -51,9 +51,10 @@ func LoadShipped(types recipes.CredentialTypes) ([]Entry, error) {
 	return Build(Set{Recipes: recs, RecipeFS: shippedrecipes.FS, Templates: tpls, TemplateFS: shippedtemplates.FS, Bundles: bs})
 }
 
-// Build makes an entry for every template, recipe and bundle in s:
+// Build makes an entry for every template, listed recipe and bundle in s:
 // templates first, then apps, then tools, each in name order, the order
-// the marketplace lists them in.
+// the marketplace lists them in. An unlisted recipe (listed: false) gets no
+// entry: the marketplace offers it nowhere.
 func Build(s Set) ([]Entry, error) {
 	var out []Entry
 	for _, n := range sortedKeys(s.Templates) {
@@ -64,6 +65,9 @@ func Build(s Set) ([]Entry, error) {
 		out = append(out, e)
 	}
 	for _, n := range sortedKeys(s.Recipes) {
+		if s.Recipes[n].Unlisted() {
+			continue
+		}
 		e, err := FromRecipe(s.Recipes[n], s.Recipes, s.RecipeFS)
 		if err != nil {
 			return nil, err

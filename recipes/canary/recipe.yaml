@@ -1,0 +1,44 @@
+recipe: 1
+name: canary
+version: "1.37.0"
+revision: 1
+title: Test page
+summary: The console's own hourly check that installing, opening, sleeping, backing up and removing an app works. It is not offered in the marketplace.
+tags: [test]
+category: monitoring
+# Not in the marketplace, its search, the MCP recipe list or templates.
+# The console installs it by this exact name through the gateway API, so it
+# needs no listing (icon, screenshots, publisher).
+listed: false
+# The shortest idle time allowed, so the hourly check sees it sleep and wake.
+sleep: 5m
+homepage: https://busybox.net
+license: GPL-2.0
+maintainers: [hatch-work]
+source:
+  image: docker.io/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+run:
+  # nobody: busybox's own unprivileged user. It owns the data folder
+  # through fsGroup, so it can write the page there.
+  user: 65534
+  readOnlyRoot: true # it writes only its page, in /www
+  # On first start it writes a page holding a random token, so the check
+  # can tell after a restore that the data came back; then it serves the
+  # folder. A fixed command: nothing in it comes from a user.
+  command:
+    - /bin/sh
+    - -c
+    - "[ -s /www/index.html ] || (head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n' > /www/index.html); exec httpd -f -p 8080 -h /www"
+  ports:
+    - { name: http, port: 8080, public: true }
+  volumes:
+    - { name: data, path: /www, size: "${size.storage}" }
+sizes:
+  small: { cpu: 50m, memory: 32Mi, storage: 64Mi }
+health:
+  http: { port: http, path: / }
+hosts:
+  - { port: http }
+upgrade:
+  strategy: recreate
+tools: none

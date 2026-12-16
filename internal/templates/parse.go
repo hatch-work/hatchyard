@@ -1054,6 +1054,10 @@ func CheckCatalog(t *Template, catalog map[string]*recipes.Recipe) Violations {
 			add(RuleRecipe, fmt.Sprintf("component %s uses recipe %s, which is not in the catalog", c.Name, c.Recipe), append(loc, "recipe")...)
 			continue
 		}
+		if r.Unlisted() {
+			add(RuleRecipe, fmt.Sprintf("component %s uses recipe %s, which is not offered in the catalog (listed: false)", c.Name, c.Recipe), append(loc, "recipe")...)
+			continue
+		}
 		if c.Version != "" && !recipes.Satisfies(r.Version, c.Version) {
 			add(RuleRecipeVer, fmt.Sprintf("component %s wants %s %s, but the catalog has %s", c.Name, c.Recipe, c.Version, r.Version), append(loc, "version")...)
 		}

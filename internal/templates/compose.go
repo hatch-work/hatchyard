@@ -600,7 +600,8 @@ func httpHealthPath(h []string) string {
 }
 
 // catalogRecipe is the catalog recipe an image is, by the image's last
-// path part: docker.io/library/postgres:16 is postgres.
+// path part: docker.io/library/postgres:16 is postgres. An unlisted recipe
+// is never offered.
 func catalogRecipe(image string, catalog map[string]*recipes.Recipe) *recipes.Recipe {
 	repo := image
 	if i := strings.Index(repo, "@"); i >= 0 {
@@ -610,7 +611,7 @@ func catalogRecipe(image string, catalog map[string]*recipes.Recipe) *recipes.Re
 		repo = repo[:i]
 	}
 	base := path.Base(repo)
-	if r, ok := catalog[base]; ok && (repo == base || strings.HasSuffix(repo, "library/"+base) || strings.HasSuffix(repo, "/"+base)) {
+	if r, ok := catalog[base]; ok && !r.Unlisted() && (repo == base || strings.HasSuffix(repo, "library/"+base) || strings.HasSuffix(repo, "/"+base)) {
 		return r
 	}
 	return nil

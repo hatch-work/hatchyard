@@ -314,7 +314,8 @@ type Server struct {
 	photoLimits          *photoLimits
 	catalog              *hb.Catalog
 	// recipes is the embedded recipe catalog (community apps), by name;
-	// recipeNames lists it sorted.
+	// recipeNames lists the listed ones sorted: the ones the marketplace
+	// offers. An unlisted recipe is in recipes only.
 	recipes     map[string]*recipes.Recipe
 	recipeNames []string
 	// assetHashes version the marketplace's icon and screenshot addresses.
@@ -660,7 +661,10 @@ func New(cfg Config) (*Server, error) {
 		resets:           newPasswordResets(),
 	}
 	s.sshCA.certs = newRateLimit(sshCertsPerHour, time.Hour)
-	for n := range recs {
+	for n, r := range recs {
+		if r.Unlisted() {
+			continue
+		}
 		s.recipeNames = append(s.recipeNames, n)
 	}
 	if s.tmpls, err = loadShippedTemplates(recs); err != nil {

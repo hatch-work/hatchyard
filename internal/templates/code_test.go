@@ -185,6 +185,20 @@ func TestCheckCatalogRefusesRootRecipes(t *testing.T) {
 	}
 }
 
+// A template offers only listed recipes as building blocks: one that says
+// listed: false is refused.
+func TestCheckCatalogRefusesUnlistedRecipes(t *testing.T) {
+	tm := shippedTemplate(t, "app-postgres")
+	cat := catalog(t)
+	pg := *cat["postgres"]
+	no := false
+	pg.Listed = &no
+	cat["postgres"] = &pg
+	if vs := templates.CheckCatalog(tm, cat); !strings.Contains(fmt.Sprint(vs), "component db uses recipe postgres, which is not offered in the catalog (listed: false)") {
+		t.Errorf("unlisted: %v", vs)
+	}
+}
+
 func TestParseOwnDockerfileRules(t *testing.T) {
 	doc := func(source, expose string) string {
 		return "template: 1\nname: own\ntitle: Own\nsummary: An app.\nneeds_platform: [gitea, registry, argocd, rollouts]\n" + source +

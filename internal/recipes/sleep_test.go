@@ -91,6 +91,7 @@ func TestAppSleepGolden(t *testing.T) {
 	want := map[string]string{
 		"activepieces":    "never (recipe)",     // flows on schedules and webhooks
 		"anythingllm":     "30m (default)",      // answers when asked
+		"canary":          "5m (recipe)",        // the console's hourly check sees it sleep and wake
 		"ghost":           "never (category)",   // cms: a website
 		"immich":          "30m (default)",      // the phone app's sync wakes it
 		"immich-postgres": "never (no-address)", // installed for immich, sleeps with it

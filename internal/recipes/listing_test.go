@@ -142,11 +142,15 @@ func TestShippedRecipesHaveListings(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, r := range all {
-		if r.Listing == nil || r.Listing.Icon == "" || r.Listing.Publisher.Name == "" {
-			t.Errorf("%s has no listing icon or publisher", name)
-		}
 		if !r.Shipped() {
 			t.Errorf("%s is not marked shipped", name)
+		}
+		if r.Unlisted() && r.Listing == nil {
+			continue // offered in no list, so it needs no listing
+		}
+		if r.Listing == nil || r.Listing.Icon == "" || r.Listing.Publisher.Name == "" {
+			t.Errorf("%s has no listing icon or publisher", name)
+			continue
 		}
 		if r.Verified() && r.RunsAsRoot() {
 			t.Errorf("%s is verified and runs as root", name)

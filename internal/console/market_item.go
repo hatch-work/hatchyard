@@ -134,7 +134,8 @@ func partNote(rec *recipes.Recipe, whose string) string {
 	return "Part of " + strings.ToLower(whose[:1]) + whose[1:] + ": set up and kept running for you."
 }
 
-// marketItemOf finds an item by kind and name.
+// marketItemOf finds an item by kind and name. An unlisted recipe is not
+// in the marketplace.
 func (s *Server) marketItemOf(kind, name string) (marketItem, bool) {
 	if kind == kindTemplate {
 		for _, t := range s.templates {
@@ -145,7 +146,7 @@ func (s *Server) marketItemOf(kind, name string) (marketItem, bool) {
 		return nil, false
 	}
 	rec, ok := s.recipes[name]
-	if !ok {
+	if !ok || rec.Unlisted() {
 		return nil, false
 	}
 	return recipeItem{rec: rec, all: s.recipes}, true

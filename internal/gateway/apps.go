@@ -102,10 +102,15 @@ func (g *Gateway) initRecipes() error {
 	return nil
 }
 
-// RecipeNames lists the recipes this gateway can install, sorted.
+// RecipeNames lists the recipes this gateway offers, sorted. An unlisted
+// recipe (listed: false) is left out, though it still installs by its
+// exact name.
 func (g *Gateway) RecipeNames() []string {
 	out := make([]string, 0, len(g.recipes))
-	for n := range g.recipes {
+	for n, r := range g.recipes {
+		if r.Unlisted() {
+			continue
+		}
 		out = append(out, n)
 	}
 	sort.Strings(out)
