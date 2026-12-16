@@ -236,7 +236,9 @@ func (g *Gateway) mcpAllowFrom(ctx context.Context, name string, mode *string, f
 	if mode != nil {
 		m = *mode
 	}
-	if strings.EqualFold(strings.TrimSpace(m), AllowPrivateNetworkWord) {
+	// The AI's word and the stored one alike: whichever it sends, an app
+	// is made private only when someone could reach it then.
+	if w := strings.ToLower(strings.TrimSpace(m)); w == AllowPrivateNetworkWord || w == AllowTunnel {
 		if err := g.privateNetworkUsable(ctx); err != nil {
 			return nil, err
 		}

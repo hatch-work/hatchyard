@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -139,6 +140,10 @@ func TestAllowFromPrivateNetwork(t *testing.T) {
 	if !isErr || !strings.Contains(text, "nobody could reach the app through the private network") || !strings.Contains(text, "Nothing was changed") {
 		t.Fatalf("private with no network: %q", text)
 	}
+	// The stored word is no way round it.
+	if text, isErr := callText(t, admin, "apps.allow_from", map[string]any{"name": "status", "mode": "Tunnel"}); !isErr || !strings.Contains(text, "nobody could reach the app") {
+		t.Fatalf("tunnel with no network: %q", text)
+	}
 	if a, _ := h.g.AppByName(context.Background(), "status"); a.AllowMode != AllowAnyone {
 		t.Fatalf("changed anyway: %q", a.AllowMode)
 	}
@@ -152,5 +157,33 @@ func TestAllowFromPrivateNetwork(t *testing.T) {
 	}
 	if schema := fmt.Sprint(tools.Tools[i].InputSchema); !strings.Contains(schema, AllowPrivateNetworkWord) {
 		t.Fatalf("the schema does not offer %s: %s", AllowPrivateNetworkWord, schema)
+	}
+}
+
+// A team member's token holding network:admin whose person is not a team
+// admin is still refused: the grant and the role are both checked. An
+// empty connector names none, and a target must be host:port.
+func TestNetworkAdminNeedsAnAdmin(t *testing.T) {
+	h := newNetHarness(t)
+	h.addConnector(t, "Head office")
+	var remove func(HandlerContext, json.RawMessage) (json.RawMessage, error)
+	for _, tl := range NetworkBundle(h.g).Tools {
+		if tl.Name == NetworkRemoveConnectorTool {
+			remove = tl.Handler
+		}
+	}
+	dev := withCaller(context.Background(), model.ChangeActor{Member: "7", Role: model.RoleDeveloper, Key: "member:7", Client: "hatch", Mode: model.ChangeModeAdmin}, "hatch")
+	if _, err := remove(dev, json.RawMessage(`{"connector":"Head office"}`)); err == nil || !strings.Contains(err.Error(), "team admin") {
+		t.Fatalf("a developer's token removed it: %v", err)
+	}
+	if v, _ := h.g.Network(context.Background()); len(v.Connectors) != 1 {
+		t.Fatal("removed anyway")
+	}
+	admin := netSession(t, h, "network:admin")
+	if text, isErr := callText(t, admin, NetworkRemoveConnectorTool, map[string]any{"connector": "  "}); !isErr || !strings.Contains(text, "no connector") {
+		t.Fatalf("an empty connector: %q", text)
+	}
+	if text, isErr := callText(t, admin, NetworkNameOfficeSystemTool, map[string]any{"connector": "Head office", "target": "not a target", "name": "X"}); !isErr || !strings.Contains(text, "host:port") {
+		t.Fatalf("a bad target: %q", text)
 	}
 }
