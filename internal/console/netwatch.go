@@ -528,13 +528,19 @@ func (s *Server) netClearRemoved(ctx context.Context, known map[string]bool) {
 		return
 	}
 	for _, p := range ps {
-		prefix, ok := netProblemKinds[p.Kind]
-		if !ok {
+		if prefix, ok := netProblemKinds[p.Kind]; ok {
+			id, found := strings.CutPrefix(p.Key, prefix+":")
+			if found && !known[id] {
+				s.clearProblem(ctx, p.Key)
+			}
 			continue
 		}
-		id, found := strings.CutPrefix(p.Key, prefix+":")
-		if found && !known[id] {
-			s.clearProblem(ctx, p.Key)
+		// The private network's (netproblems.go): no read comes for a
+		// server that is gone.
+		if prefix, ok := netProblemPrefixes[p.Kind]; ok {
+			if id, found := netProblemServer(p.Key, prefix); found && !known[id] {
+				s.clearProblem(ctx, p.Key)
+			}
 		}
 	}
 }

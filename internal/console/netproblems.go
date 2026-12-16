@@ -25,8 +25,9 @@ const (
 )
 
 // netProblemPrefixes are each kind's key prefix; a key is
-// "<prefix>:<server install id>[:<device id>]". The server is named by its
-// gateway's install id, so two console rows of one server raise it once.
+// "<prefix>:<install row id>[:<device id>]", the row of the server's order
+// (only that row is InstallOrdered, so two rows of one server raise it
+// once). The network watch clears a removed server's (netClearRemoved).
 var netProblemPrefixes = map[string]string{
 	problemNetConnectorOffline:  "net-conn",
 	problemNetTunnelDown:        "net-tunnel",
@@ -48,7 +49,9 @@ const (
 type privNetProblem struct{ key, kind, detail string }
 
 // networkProblemsOf are the problems network n of server serverID (its
-// gateway's install id), named name, shows at now. A network that is off
+// install row id), named name, shows at now. The details hold no ages, so
+// a problem's detail does not change from read to read (Health shows
+// since when). A network that is off
 // shows none.
 func networkProblemsOf(serverID, name string, n client.Network, now time.Time) []privNetProblem {
 	if !n.Enabled {
@@ -73,10 +76,10 @@ func networkProblemsOf(serverID, name string, n client.Network, now time.Time) [
 		switch {
 		case !d.LastSeen.IsZero() && now.Sub(d.LastSeen) > connectorOfflineAfter:
 			out = append(out, privNetProblem{key(problemNetConnectorOffline, d.ID), problemNetConnectorOffline,
-				name + ": connector " + d.Name + " last seen " + agoText(now, d.LastSeen) + "."})
+				name + ": connector " + d.Name + " is not connected."})
 		case d.LastSeen.IsZero() && !d.CreatedAt.IsZero() && now.Sub(d.CreatedAt) > netSetupGrace:
 			out = append(out, privNetProblem{key(problemNetConnectorOffline, d.ID), problemNetConnectorOffline,
-				name + ": connector " + d.Name + " has never connected; it was added " + agoText(now, d.CreatedAt) + "."})
+				name + ": connector " + d.Name + " has never connected since it was added."})
 		}
 	}
 	for _, d := range n.People {
@@ -86,7 +89,7 @@ func networkProblemsOf(serverID, name string, n client.Network, now time.Time) [
 			continue
 		}
 		out = append(out, privNetProblem{key(problemNetVPNNeverConnected, d.ID), problemNetVPNNeverConnected,
-			name + ": VPN device " + d.Name + " has never connected; it was set up " + agoText(now, d.CreatedAt) + "."})
+			name + ": VPN device " + d.Name + " has never connected since it was set up."})
 	}
 	return out
 }
@@ -95,15 +98,12 @@ func networkProblemsOf(serverID, name string, n client.Network, now time.Time) [
 // shows, for a server we host, and clears that server's that no longer
 // hold. teamID is the team the problems are about.
 func (s *Server) noteNetworkProblems(ctx context.Context, in *Install, n client.Network) {
-	if in.InstallID == "" {
-		return
-	}
 	if ordered, err := s.store.InstallOrdered(in.TeamID, in.ID); err != nil || !ordered {
 		return
 	}
 	now := s.now()
 	keep := map[string]bool{}
-	for _, p := range networkProblemsOf(in.InstallID, in.Name, n, now) {
+	for _, p := range networkProblemsOf(in.ID, in.Name, n, now) {
 		keep[p.key] = true
 		s.raiseProblem(ctx, p.key, p.kind, in.TeamID, p.detail)
 	}
@@ -113,10 +113,20 @@ func (s *Server) noteNetworkProblems(ctx context.Context, in *Install, n client.
 		return
 	}
 	for _, p := range open {
-		if prefix, ok := netProblemPrefixes[p.Kind]; ok && !keep[p.Key] && isServerKey(p.Key, prefix, in.InstallID) {
+		if prefix, ok := netProblemPrefixes[p.Kind]; ok && !keep[p.Key] && isServerKey(p.Key, prefix, in.ID) {
 			s.clearProblem(ctx, p.Key)
 		}
 	}
+}
+
+// netProblemServer is the install row id a network problem's key names.
+func netProblemServer(key, prefix string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, prefix+":")
+	if !ok {
+		return "", false
+	}
+	id, _, _ := strings.Cut(rest, ":")
+	return id, true
 }
 
 // isServerKey says key is "<prefix>:<serverID>" or one of its devices'.

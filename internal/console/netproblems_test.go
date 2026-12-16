@@ -93,7 +93,7 @@ func TestNetworkProblemsRaisedAndCleared(t *testing.T) {
 		return openNetProblems(t, p.store)
 	}
 	off := client.Device{ID: "conn-a", Name: "Head office", Kind: client.DeviceConnector, LastSeen: p.clock.Now().Add(-time.Hour)}
-	if got := read(client.Network{Enabled: true, Connectors: []client.Device{off}}); !slices.Equal(got, []string{"net-conn:" + in.InstallID + ":conn-a"}) {
+	if got := read(client.Network{Enabled: true, Connectors: []client.Device{off}}); !slices.Equal(got, []string{"net-conn:" + in.ID + ":conn-a"}) {
 		t.Fatalf("offline connector: %v", got)
 	}
 	// Seen again: cleared.
@@ -131,7 +131,7 @@ func TestNetworkProblemTunnelDown(t *testing.T) {
 	if _, err := p.srv.readNetwork(context.Background(), &in, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := openNetProblems(t, p.store); !slices.Equal(got, []string{"net-tunnel:" + in.InstallID}) {
+	if got := openNetProblems(t, p.store); !slices.Equal(got, []string{"net-tunnel:" + in.ID}) {
 		t.Fatalf("tunnel down: %v", got)
 	}
 	ps, _ := p.store.OpenProblems()
@@ -153,5 +153,37 @@ func TestNetworkProblemsOnlyForServersWeHost(t *testing.T) {
 	}
 	if got := openNetProblems(t, f.e.store); len(got) != 0 {
 		t.Fatalf("a self-run server raised %v", got)
+	}
+}
+
+// A server that is gone gets no more reads: the network watch's removal
+// sweep clears its network problems, and only its own.
+func TestNetworkProblemsOfAGoneServerCleared(t *testing.T) {
+	p := newPrivEnv(t)
+	for _, k := range []string{"net-conn:row1:dev", "net-tunnel:row1", "net-vpn:row1:x", "net-conn:row10:dev"} {
+		kind := problemNetConnectorOffline
+		switch {
+		case strings.HasPrefix(k, "net-tunnel"):
+			kind = problemNetTunnelDown
+		case strings.HasPrefix(k, "net-vpn"):
+			kind = problemNetVPNNeverConnected
+		}
+		p.srv.raiseProblem(context.Background(), k, kind, 0, "x")
+	}
+	p.srv.netClearRemoved(context.Background(), map[string]bool{"row10": true})
+	if got := openNetProblems(t, p.store); !slices.Equal(got, []string{"net-conn:row10:dev"}) {
+		t.Fatalf("left open: %v", got)
+	}
+}
+
+// The network's problems wait alertAfter before they alert.
+func TestNetworkProblemsWaitBeforeAlerting(t *testing.T) {
+	for kind := range netProblemPrefixes {
+		if consoleHealthProblem(consoleProblemRow{key: "k", kind: kind}).now {
+			t.Errorf("%s alerts at once", kind)
+		}
+	}
+	if !consoleHealthProblem(consoleProblemRow{key: "k", kind: problemMailOff}).now {
+		t.Error("other console problems no longer alert at once")
 	}
 }

@@ -194,12 +194,22 @@ func (s *Server) consoleProblemRows(now time.Time) (rows []consoleProblemRow, ok
 	return rows, true
 }
 
+// alertAfterKinds are the console problem kinds raised the moment a read
+// sees them, which the health sweep alerts only once they have lasted
+// alertAfter: a tunnel that blips during a restart pages nobody.
+var alertAfterKinds = map[string]bool{
+	problemNetConnectorOffline:  true,
+	problemNetTunnelDown:        true,
+	problemNetVPNNeverConnected: true,
+}
+
 // consoleHealthProblem is the health sweep's watch on one open console
-// problem: it alerts at once, as the code that raised it already waited.
+// problem: it alerts at once, as the code that raised it already waited,
+// except a kind in alertAfterKinds, which waits alertAfter.
 func consoleHealthProblem(p consoleProblemRow) healthProblem {
 	attrs := []slog.Attr{slog.String("problem_key", p.key), slog.String("kind", p.kind), slog.String("message", p.Detail)}
 	if p.teamID != 0 {
 		attrs = append(attrs, slog.Int64("team_id", p.teamID))
 	}
-	return healthProblem{"health: the console raised a problem: " + p.Label, consoleProblemKey(p.key), attrs, true}
+	return healthProblem{"health: the console raised a problem: " + p.Label, consoleProblemKey(p.key), attrs, !alertAfterKinds[p.kind]}
 }
