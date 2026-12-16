@@ -119,13 +119,13 @@ Example call:
 
 #### `apps.allow_from`
 
-Read or set who can reach an app's addresses: anyone, or only the networks listed (a client's office, for example). With only name it reads the setting. With mode it sets it: networks with allow\_from replaces the list, networks alone keeps it, and an empty allow\_from means nobody yet. The app is deployed again to apply it, so a stopped app must be started first. Ranges wider than /8 (IPv4) or /16 (IPv6) are refused; only a team admin's key or token may change it. Anyone else gets a plain 403 page, and a sleeping app is not woken for them. Every change is kept in the app's history.
+Read or set who can reach an app's addresses: anyone, only the networks listed (a client's office, for example), or only through the team's private network (private\_network, which needs the network on with a connector or VPN device: network.status). With only name it reads the setting. With mode it sets it: networks with allow\_from replaces the list, networks alone keeps it, and an empty allow\_from means nobody yet. The app is deployed again to apply it, so a stopped app must be started first. Ranges wider than /8 (IPv4) or /16 (IPv6) are refused; only a team admin's key or token may change it. Anyone else gets a plain 403 page, and a sleeping app is not woken for them. Every change is kept in the app's history.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
 | `name` | string | required | The app's name |
 | `allow_from` | array of object | optional | With mode networks: the networks that may reach the app, replacing the list. A network is an address (203.0.113.10) or a range (203.0.113.0/24, 2001:db8::/48), with a label such as Head office. |
-| `mode` | one of anyone, networks | optional | Leave out to read who can reach the app. anyone: every network. networks: only the networks in allow\_from; with none listed, nobody can reach it. |
+| `mode` | one of anyone, networks, private\_network | optional | Leave out to read who can reach the app. anyone: every network. networks: only the networks in allow\_from; with none listed, nobody can reach it. private\_network: only through the team's private network (its office connectors and people's VPN devices, network.status), with no allow\_from. |
 
 Example call:
 
