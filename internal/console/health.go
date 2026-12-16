@@ -210,6 +210,10 @@ var problemLabels = map[string]string{
 	problemServerPorts:   "Internal ports open to the internet",
 	problemServerCert:    "Certificate close to expiring or not valid",
 	problemServerAddress: "Address does not point at the server",
+	// The private network (netproblems.go).
+	problemNetConnectorOffline:  "Office connector not connected",
+	problemNetTunnelDown:        "Private network on, but the server's tunnel does not answer",
+	problemNetVPNNeverConnected: "VPN setup never connected",
 	// Stopping and starting servers (stopstart.go).
 	problemStopUnconfirmed: "Park not confirmed: a server asked to stop sent no report",
 	problemStopFailed:      "Server stop did not finish",

@@ -292,9 +292,11 @@ func (s *Server) readNetwork(ctx context.Context, in *Install, cached bool) (cli
 	switch {
 	case err == nil:
 		s.noteStack(ctx, in, func(ids []string) error { return s.store.noteNetwork(ids, n, now) })
+		s.noteNetworkProblems(ctx, in, n)
 	case client.StatusCode(err) == http.StatusNotFound:
 		// A gateway without the routes has no network: off.
 		s.noteStack(ctx, in, func(ids []string) error { return s.store.noteNetwork(ids, client.Network{}, now) })
+		s.noteNetworkProblems(ctx, in, client.Network{})
 	}
 	s.netReads.put(in.ID, netRead{at: now, n: n, err: err})
 	return n, err

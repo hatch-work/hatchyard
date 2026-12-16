@@ -27,9 +27,6 @@ import (
 )
 
 const (
-	// privateNameOfflineAfter is how long after a connector was last seen
-	// its office address still counts: a short drop keeps the name.
-	privateNameOfflineAfter = 5 * time.Minute
 	// privateNameMax is the most office addresses one app name points at.
 	privateNameMax = 3
 	// privateNameTTL is the records' TTL, in seconds: a change is felt
@@ -52,7 +49,7 @@ ALTER TABLE dns_records ADD COLUMN data TEXT NOT NULL DEFAULT '';
 
 // privateNameTargets are the office addresses a private app's name points
 // at, from the team's connectors at now: connectors connected, or seen
-// within privateNameOfflineAfter, newest first, at most privateNameMax,
+// within connectorOfflineAfter, newest first, at most privateNameMax,
 // each address once. Only a private IPv4 address counts: a connector's
 // report never puts a public address, or anything else, in the zone.
 func privateNameTargets(conns []client.Device, now time.Time) []string {
@@ -69,7 +66,7 @@ func privateNameTargets(conns []client.Device, now time.Time) []string {
 		seen := d.LastSeen
 		if d.Connected {
 			seen = now
-		} else if seen.IsZero() || now.Sub(seen) > privateNameOfflineAfter {
+		} else if seen.IsZero() || now.Sub(seen) > connectorOfflineAfter {
 			continue
 		}
 		cs = append(cs, cand{ip.String(), seen})
