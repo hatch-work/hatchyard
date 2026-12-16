@@ -48,6 +48,7 @@ import (
 
 	"rsc.io/qr"
 
+	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
@@ -1144,7 +1145,14 @@ func (s *Server) networkRemoveConnector(w http.ResponseWriter, r *http.Request, 
 	}
 	s.netReads.drop(in.ID)
 	s.audit(stateOf(r).account.ID, "network_connector_removed", "stack "+in.InstallID+" connector "+id)
-	s.renderNetwork(w, r, in, http.StatusOK, "", n.Connectors[i].Name+" was removed. It no longer reaches your office systems.", nil)
+	done := n.Connectors[i].Name + " was removed. It no longer reaches your office systems."
+	if len(n.Connectors) == 1 {
+		// The last one: say which apps no office reaches now.
+		if names := netPrivateApps(ctx, c); len(names) > 0 {
+			done += " " + gateway.StrandedAppsText(names, len(n.People) > 0)
+		}
+	}
+	s.renderNetwork(w, r, in, http.StatusOK, "", done, nil)
 }
 
 // networkAddVPN is POST /installs/{id}/network/vpn: any member gets a VPN
@@ -1276,6 +1284,23 @@ func (s *Server) networkNameOffice(w http.ResponseWriter, r *http.Request, in *I
 // network off while some of its apps are reached only through it.
 type netOffConfirm struct {
 	ID, Name, Text string
+}
+
+// netPrivateApps are the names of in's apps reached only through the
+// private network, sorted; none when they cannot be listed.
+func netPrivateApps(ctx context.Context, c *client.Client) []string {
+	apps, err := c.ListApps(ctx)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, a := range apps {
+		if a.AllowMode == client.AllowTunnel && !appGone(a.State) {
+			names = append(names, a.Name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // netOffConfirmOf is the confirmation turning in's network off needs, or

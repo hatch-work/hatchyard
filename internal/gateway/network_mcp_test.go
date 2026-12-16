@@ -187,3 +187,13 @@ func TestNetworkAdminNeedsAnAdmin(t *testing.T) {
 		t.Fatalf("a bad target: %q", text)
 	}
 }
+
+// Removing the last connector names the apps no office reaches then.
+func TestStrandedAppsText(t *testing.T) {
+	if got := StrandedAppsText([]string{"crm", "wiki"}, false); !strings.HasPrefix(got, "Nobody can reach these apps now") || !strings.Contains(got, "crm, wiki.") {
+		t.Fatalf("nobody: %q", got)
+	}
+	if got := StrandedAppsText([]string{"crm"}, true); !strings.Contains(got, "only people with a VPN setup") {
+		t.Fatalf("people: %q", got)
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -96,7 +97,14 @@ func NetworkBundle(g *Gateway) Bundle {
 					if err := g.RemoveConnector(c, d.ID); err != nil {
 						return nil, err
 					}
-					return json.Marshal(map[string]any{"removed": d.ID, "message": fmt.Sprintf("Connector %s is removed: its office no longer reaches the private network.", d.Name)})
+					msg := fmt.Sprintf("Connector %s is removed: its office no longer reaches the private network.", d.Name)
+					out := map[string]any{"removed": d.ID}
+					if names, people := g.strandedPrivateApps(c); len(names) > 0 {
+						out["unreachable_apps"] = names
+						msg += " " + StrandedAppsText(names, people)
+					}
+					out["message"] = msg
+					return json.Marshal(out)
 				}},
 			{Name: NetworkNameOfficeSystemTool, InputSchema: nameSchema,
 				Description: "Name an office system a connector reaches (host:port), so people and apps know it, such as Orders database; an empty name removes it. Only a team admin's key or token may.",
@@ -166,6 +174,39 @@ func networkToolView(v NetworkView) map[string]any {
 		out["message"] = "No connector or VPN device yet, so nobody could reach a private app. " + NetworkConsoleOnlyText
 	}
 	return out
+}
+
+// strandedPrivateApps are the apps reached only through the private
+// network, by name, when no connector is left to bring an office to them;
+// people says whether VPN devices still reach them. None while a
+// connector is left, or when the network cannot be read.
+func (g *Gateway) strandedPrivateApps(ctx context.Context) (names []string, people bool) {
+	v, err := g.Network(ctx)
+	if err != nil || len(v.Connectors) > 0 {
+		return nil, false
+	}
+	apps, err := g.ListApps(ctx)
+	if err != nil {
+		return nil, false
+	}
+	for _, a := range apps {
+		if a.AllowMode == AllowTunnel && a.State != "removed" && a.State != "removing" {
+			names = append(names, a.Name)
+		}
+	}
+	slices.Sort(names)
+	return names, len(v.People) > 0
+}
+
+// StrandedAppsText says which private apps no office reaches once the
+// last connector is gone, and what to do: the AI's words and the
+// console's alike.
+func StrandedAppsText(names []string, people bool) string {
+	who := "Nobody can reach these apps now"
+	if people {
+		who = "No office reaches these apps now, only people with a VPN setup"
+	}
+	return who + ", as they are reached only through the private network: " + strings.Join(names, ", ") + ". Add a connector on the Private network page, or change who can reach them."
 }
 
 // connectorByRef is the team's connector whose id or name is ref. A name

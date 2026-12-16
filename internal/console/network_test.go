@@ -314,6 +314,18 @@ func TestNetworkConnectorJoinShownOnce(t *testing.T) {
 	}
 }
 
+// Removing the last connector says which private apps no office reaches
+// now: people with a VPN setup still do.
+func TestNetworkRemoveLastConnectorNamesApps(t *testing.T) {
+	f := netTeam(t)
+	appID, _ := controlApp(t, f, "uptime-kuma", "crm", "running")
+	f.g.changeApp(appID, func(a *gateway.App) { a.AllowMode, a.AllowFrom = client.AllowTunnel, []gateway.AllowEntry{} })
+	code, body := netPost(f.admin, f.netPath(), f.netPath()+"/connectors/conn-a/remove", url.Values{})
+	if code != http.StatusOK || !strings.Contains(body, html.EscapeString(gateway.StrandedAppsText([]string{"crm"}, true))) {
+		t.Fatalf("remove the last: %d %s", code, between(body, "<main", "</main>"))
+	}
+}
+
 // Get my VPN setup: any member, for themselves; the setup comes only in
 // that answer (a QR code and a data: download), never in a log, the
 // audit or any later answer.
