@@ -52,7 +52,7 @@ func AppsBundle(g *Gateway) Bundle {
 	removeSchema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"The app's name"},"purge":{"type":"boolean","description":"Delete the app's data at once. Without it the data is kept until the app is removed again with purge."}},"required":["name"],"additionalProperties":false}`)
 	allowSchema := json.RawMessage(`{"type":"object","properties":{` +
 		`"name":{"type":"string","description":"The app's name"},` +
-		`"mode":{"type":"string","enum":["anyone","networks"],"description":"Leave out to read who can reach the app. anyone: every network. networks: only the networks in allow_from; with none listed, nobody can reach it."},` +
+		`"mode":{"type":"string","enum":["anyone","networks","` + AllowPrivateNetworkWord + `"],"description":"Leave out to read who can reach the app. anyone: every network. networks: only the networks in allow_from; with none listed, nobody can reach it. ` + AllowPrivateNetworkWord + `: only through the team's private network (its office connectors and people's VPN devices, network.status), with no allow_from."},` +
 		`"allow_from":{"type":"array","maxItems":` + fmt.Sprint(model.MaxAllowEntries) + `,"description":"With mode networks: the networks that may reach the app, replacing the list. A network is an address (203.0.113.10) or a range (203.0.113.0/24, 2001:db8::/48), with a label such as Head office.",` +
 		`"items":{"type":"object","properties":{"cidr":{"type":"string"},"label":{"type":"string","maxLength":` + fmt.Sprint(model.MaxAllowLabel) + `}},"required":["cidr"],"additionalProperties":false}}` +
 		`},"required":["name"],"additionalProperties":false}`)
@@ -142,7 +142,7 @@ func AppsBundle(g *Gateway) Bundle {
 					defer func() { in.Value = "" }()
 					return g.mcpSetSecret(ctxOf(ctx), in.App, in.Name, in.Value)
 				}},
-			{Name: "apps.allow_from", Description: "Read or set who can reach an app's addresses: anyone, or only the networks listed (a client's office, for example). With only name it reads the setting. With mode it sets it: networks with allow_from replaces the list, networks alone keeps it, and an empty allow_from means nobody yet. The app is deployed again to apply it, so a stopped app must be started first. Ranges wider than /8 (IPv4) or /16 (IPv6) are refused; only a team admin's key or token may change it. Anyone else gets a plain 403 page, and a sleeping app is not woken for them. Every change is kept in the app's history.", InputSchema: allowSchema,
+			{Name: "apps.allow_from", Description: "Read or set who can reach an app's addresses: anyone, only the networks listed (a client's office, for example), or only through the team's private network (` + AllowPrivateNetworkWord + `, which needs the network on with a connector or VPN device: network.status). With only name it reads the setting. With mode it sets it: networks with allow_from replaces the list, networks alone keeps it, and an empty allow_from means nobody yet. The app is deployed again to apply it, so a stopped app must be started first. Ranges wider than /8 (IPv4) or /16 (IPv6) are refused; only a team admin's key or token may change it. Anyone else gets a plain 403 page, and a sleeping app is not woken for them. Every change is kept in the app's history.", InputSchema: allowSchema,
 				Handler: func(ctx HandlerContext, args json.RawMessage) (json.RawMessage, error) {
 					var in struct {
 						Name      string        `json:"name"`
@@ -216,7 +216,7 @@ func (g *Gateway) mcpAllowFrom(ctx context.Context, name string, mode *string, f
 		return nil, fmt.Errorf("there is no app %s: it was removed with its data", a.Name)
 	}
 	view := func(a App, note string) (json.RawMessage, error) {
-		out := map[string]any{"name": a.Name, "allow_mode": a.AllowMode, "allow_from": a.AllowFrom}
+		out := map[string]any{"name": a.Name, "allow_mode": allowModeWord(a.AllowMode), "allow_from": a.AllowFrom}
 		if a.AllowMode == AllowNetworks && len(a.AllowFrom) == 0 {
 			out["message"] = "Nobody can reach it yet. Add the networks that may."
 		}
@@ -236,6 +236,12 @@ func (g *Gateway) mcpAllowFrom(ctx context.Context, name string, mode *string, f
 	if mode != nil {
 		m = *mode
 	}
+	if strings.EqualFold(strings.TrimSpace(m), AllowPrivateNetworkWord) {
+		if err := g.privateNetworkUsable(ctx); err != nil {
+			return nil, err
+		}
+		m = AllowTunnel
+	}
 	var list []AllowEntry // nil: networks keeps the app's own list
 	if from != nil {
 		if list = *from; list == nil {
@@ -251,6 +257,32 @@ func (g *Gateway) mcpAllowFrom(ctx context.Context, name string, mode *string, f
 		note += " Nobody can reach it yet. Add the networks that may."
 	}
 	return view(res.App, note)
+}
+
+// AllowPrivateNetworkWord is the word an AI uses for an app reached only
+// through the team's private network (stored as AllowTunnel).
+const AllowPrivateNetworkWord = "private_network"
+
+// allowModeWord is an app's allow mode as an AI reads and sets it.
+func allowModeWord(mode string) string {
+	if mode == AllowTunnel {
+		return AllowPrivateNetworkWord
+	}
+	return mode
+}
+
+// privateNetworkUsable refuses making an app private while nobody could
+// reach it then: the network off, or no connector or VPN device yet (the
+// console's rule, netNoDevicesText).
+func (g *Gateway) privateNetworkUsable(ctx context.Context) error {
+	v, err := g.Network(ctx)
+	if err != nil {
+		return err
+	}
+	if !v.Enabled || len(v.Connectors)+len(v.People) == 0 {
+		return refuse(http.StatusConflict, "nobody could reach the app through the private network yet: it needs the network on with a connector or a VPN device. %s Nothing was changed.", NetworkConsoleOnlyText)
+	}
+	return nil
 }
 
 // mcpAccess reads who may open an app or, with access or members, sets

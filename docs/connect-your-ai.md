@@ -250,6 +250,10 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
   apply it (about a minute). A stopped app must be started first, and a
   server without a domain cannot limit it. A visitor from another network gets a
   `403 Forbidden`, and a sleeping app is not woken for them.
+  `{"name": "crm", "mode": "private_network"}` lets people reach the app only
+  through the team's private network (its office connectors and VPN
+  devices). It is refused until the network is on with at least one
+  connector or VPN device, since nobody could reach the app otherwise.
 - **Who can open an app** (`apps.access`): with only a name (`{"name":
   "wiki"}`) it says whether anyone with the address can open the app or only
   the team, and which people; any key with `apps:read` may ask. To change it,
@@ -270,6 +274,18 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
   addresses open for things that cannot sign in, such as a status page's
   badges or a form's webhooks.
 - **Scans:** read the newest scan of a repository and its findings.
+- **Private network** (`network:read`, `network:admin`): `network.status`
+  shows whether the team's private network is on, its connectors (connected
+  or not, when last seen, their address in the office), the office systems
+  apps may reach through them, and the people's VPN devices. It never shows a
+  key or a join code. With `network:admin`, which only team admins get,
+  `network.remove_connector` (`{"connector": "Head office"}`) cuts that
+  office off at once, and `network.name_office_system` (`{"connector": "Head
+  office", "target": "10.0.0.5:1433", "name": "Orders database"}`) names an
+  office system. Adding a connector, getting a VPN setup and turning the
+  network on or off are done by a person in the console, on the Private
+  network page: each makes a join code or a key, and those never go through an
+  AI chat. `network.add_connector` only says so.
 - **Environment** (`env:read`, `env:write`): the variables a website's
   built app reads when it runs. `env.list` (`{"app": "acme"}`) shows their
   names, plain values and which are secret (a secret's value is never

@@ -214,7 +214,7 @@ func sizeWords(size string) (word, note string, bars int) {
 
 // builtinBundles are the gateway's own bundles: never an app's tools,
 // whatever the app is called.
-var builtinBundles = []string{"apps", "hatchyard", "scans", "templates"}
+var builtinBundles = []string{"apps", "changes", "env", "hatchyard", gateway.NetworkBundleName, "scans", "templates"}
 
 // appToolBundle is the bundle of app a's MCP tools: the one the gateway
 // keeps for an app's own tools (gateway.AppToolBundle, "app-<name>"), else
