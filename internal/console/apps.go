@@ -988,7 +988,7 @@ func (s *Server) appNewPage(w http.ResponseWriter, r *http.Request, in *Install)
 		s.renderMarket(w, r, in, http.StatusOK, "")
 		return
 	}
-	rec, ok := s.recipes[name]
+	rec, ok := s.marketRecipe(name)
 	if !ok {
 		s.message(w, http.StatusNotFound, "App not in the marketplace", "There is no app by that name in the marketplace. Go back and pick one.")
 		return

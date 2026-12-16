@@ -52,9 +52,9 @@ type canaryApp struct {
 // canaryInstalls is every install the canary runs on, with its last run's
 // start (zero for none).
 func (s *Store) canaryInstalls() ([]Install, []time.Time, error) {
-	rows, err := s.db.Query(`SELECT ` + installColumnsOf("i") + `,
-		COALESCE((SELECT MAX(r.started_at) FROM canary_runs r WHERE r.install_row = i.id), '')
-		FROM canary_installs c JOIN installs i ON i.id = c.install_row ORDER BY i.id`)
+	rows, err := s.db.Query(`SELECT `+installColumnsOf("i")+`,
+		COALESCE((SELECT MAX(r.started_at) FROM canary_runs r WHERE r.install_row = i.id AND r.detail != ?), '')
+		FROM canary_installs c JOIN installs i ON i.id = c.install_row ORDER BY i.id`, canaryStoppedWithConsole)
 	if err != nil {
 		return nil, nil, err
 	}

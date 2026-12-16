@@ -42,6 +42,10 @@ const (
 	canaryTick = 5 * time.Minute
 	// canaryRecipe is the catalog's unlisted test page.
 	canaryRecipe = "canary"
+	// canaryStoppedWithConsole is a run's note when the console stopped
+	// during it. Such a run does not count as the hour's: the next start
+	// runs again.
+	canaryStoppedWithConsole = "Stopped with the console."
 	// canaryAppPrefix starts the name of every app the canary makes.
 	canaryAppPrefix = "canary-"
 	// canaryBy is who the gateway records as asking.
@@ -191,7 +195,7 @@ func (s *Server) canaryRun(ctx context.Context, in *Install) {
 	if ctx.Err() != nil {
 		// The console is stopping: no verdict, and the next start's run
 		// removes what this one left.
-		_ = s.store.finishCanaryRun(runID, s.now(), "", "Stopped with the console.", r.steps)
+		_ = s.store.finishCanaryRun(runID, s.now(), "", canaryStoppedWithConsole, r.steps)
 		return
 	}
 	if err := s.store.finishCanaryRun(runID, s.now(), failed, detail, r.steps); err != nil {
@@ -249,7 +253,7 @@ func (r *canaryRunner) fail(step, why string) (string, string) {
 func (r *canaryRunner) steps1to7(ctx context.Context) (string, string) {
 	// 1. Install.
 	r.begin()
-	name := canaryAppPrefix + strconv.FormatInt(r.runID, 10)
+	name := canaryAppName(r.runID)
 	a, err := r.call(ctx, func(c context.Context) (gateway.App, error) {
 		return r.gw.CreateApp(c, gateway.AppInput{Name: name, Recipe: canaryRecipe, Size: canarySize, CreatedBy: canaryBy})
 	})
@@ -408,21 +412,26 @@ func (r *canaryRunner) membersOnly(ctx context.Context, page, token string) stri
 	if err != nil {
 		return "its address cannot be read."
 	}
+	// The server applies the change by rolling the app out again, so for
+	// a while the old setting still answers with the page. That is only
+	// a leak if it still does once the wait is over.
 	by := r.s.now().Add(canaryRunningWait)
-	last := "no answer"
+	last, open := "no answer", false
 	for {
 		ans, err := r.visit(ctx, page)
 		if err == nil {
-			if strings.Contains(ans.Body, token) {
-				return "a stranger saw the app's page while it was for members only."
-			}
-			if doorStart(ans, u.Host) {
+			if doorStart(ans, u.Host) && !strings.Contains(ans.Body, token) {
 				break
 			}
+			open = strings.Contains(ans.Body, token)
 			last = "HTTP " + strconv.Itoa(ans.Status)
 		}
 		if !r.s.now().Before(by) || r.s.canary.sleep(ctx, canaryPoll) != nil {
-			return fmt.Sprintf("a stranger was not sent to sign in within %d minutes (last: %s).", int(canaryRunningWait.Minutes()), last)
+			mins := int(canaryRunningWait.Minutes())
+			if open {
+				return fmt.Sprintf("a stranger still saw the app's page %d minutes after it was set to members only.", mins)
+			}
+			return fmt.Sprintf("a stranger was not sent to sign in within %d minutes (last: %s).", mins, last)
 		}
 	}
 	if err := set(model.AccessAnyone); err != nil {
@@ -548,10 +557,14 @@ func (r *canaryRunner) removeLeftovers(ctx context.Context) {
 	}
 }
 
+// canaryAppName is the name of the app run id makes.
+func canaryAppName(id int64) string { return canaryAppPrefix + strconv.FormatInt(id, 10) }
+
 // remove removes one app the canary made, with its data, and records it
 // gone. It reports whether it is gone.
 func (r *canaryRunner) remove(ctx context.Context, appID string, runID int64) bool {
-	// Only an app of the canary's recipe and name: a record that somehow
+	// Only an app of the canary's recipe, under the name its run gave
+	// it: a record that somehow
 	// names another app is left alone, and forgotten.
 	a, err := r.call(ctx, func(c context.Context) (gateway.App, error) { return r.gw.App(c, appID) })
 	switch {
@@ -560,7 +573,7 @@ func (r *canaryRunner) remove(ctx context.Context, appID string, runID int64) bo
 		return true
 	case err != nil:
 		return false
-	case a.Recipe != canaryRecipe || !strings.HasPrefix(a.Name, canaryAppPrefix):
+	case a.Recipe != canaryRecipe || a.Name != canaryAppName(runID):
 		slog.ErrorContext(ctx, "a canary record names an app that is not the canary's; left alone", "install_row", r.in.ID, "app", appID)
 		_ = r.s.store.canaryAppGone(runID)
 		return true
@@ -579,6 +592,8 @@ func (s *Server) canaryVisit(ctx context.Context, ip netip.Addr, u string) (cana
 	var c *http.Client
 	if ip.IsValid() {
 		c = s.pinnedHTTP(ip)
+		// Its transport is this visit's own: nothing is left open.
+		defer c.CloseIdleConnections()
 	} else {
 		cp := *s.gatewayHTTP
 		c = &cp

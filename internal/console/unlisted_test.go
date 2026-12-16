@@ -2,6 +2,7 @@ package console
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -48,6 +49,14 @@ func TestUnlistedRecipeIsNotInTheMarketplace(t *testing.T) {
 	}
 	if rec := a.do("GET", "/installs/"+id+"/market/canary", nil); rec.Code != http.StatusNotFound {
 		t.Errorf("a stack's marketplace page for the unlisted recipe: %d, want 404", rec.Code)
+	}
+	// Nor can a member install it by its exact name: not the form, not a
+	// hand-made post.
+	if rec := a.do("GET", "/installs/"+id+"/apps/new?recipe=canary", nil); rec.Code != http.StatusNotFound {
+		t.Errorf("the install form for the unlisted recipe: %d, want 404", rec.Code)
+	}
+	if code, _ := installApp(a, id, url.Values{"recipe": {"canary"}, "name": {"canary-x"}}); code != http.StatusBadRequest {
+		t.Errorf("installing the unlisted recipe: %d, want 400", code)
 	}
 	// A listed app still answers, so the 404s above are about listing.
 	if rec := a.do("GET", "/marketplace/apps/uptime-kuma", nil); rec.Code != http.StatusOK {

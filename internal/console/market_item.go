@@ -145,11 +145,22 @@ func (s *Server) marketItemOf(kind, name string) (marketItem, bool) {
 		}
 		return nil, false
 	}
+	rec, ok := s.marketRecipe(name)
+	if !ok {
+		return nil, false
+	}
+	return recipeItem{rec: rec, all: s.recipes}, true
+}
+
+// marketRecipe is the recipe a member may install by name: one in the
+// marketplace, so not an unlisted one (such as the hourly test
+// customer's), even asked for by its exact name.
+func (s *Server) marketRecipe(name string) (*recipes.Recipe, bool) {
 	rec, ok := s.recipes[name]
 	if !ok || rec.Unlisted() {
 		return nil, false
 	}
-	return recipeItem{rec: rec, all: s.recipes}, true
+	return rec, true
 }
 
 // --- what a listing shows ---

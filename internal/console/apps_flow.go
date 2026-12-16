@@ -284,7 +284,7 @@ func (s *Server) appCreate(w http.ResponseWriter, r *http.Request, in *Install) 
 		return
 	}
 	st := stateOf(r)
-	rec, ok := s.recipes[r.PostForm.Get("recipe")]
+	rec, ok := s.marketRecipe(r.PostForm.Get("recipe"))
 	if !ok {
 		s.message(w, http.StatusBadRequest, "App not in the marketplace", "There is no app by that name in the marketplace. Nothing was installed.")
 		return

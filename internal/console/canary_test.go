@@ -30,6 +30,7 @@ type fakeCanaryGateway struct {
 	calls    int
 	now      func() time.Time
 	doorLeak bool // members only still shows the page
+	doorLate int  // visits that still show the page after members only, as a roll-out does
 	noSleep  bool // the app never sleeps
 	failBack bool // a backup request fails
 }
@@ -134,8 +135,12 @@ func (g *fakeCanaryGateway) visit(_ context.Context, _ netip.Addr, u string) (ca
 		if a.Hosts[0] != p.Host {
 			continue
 		}
+		late := a.Access == model.AccessMembers && g.doorLate > 0
+		if late {
+			g.doorLate--
+		}
 		switch {
-		case a.Access == model.AccessMembers && !g.doorLeak:
+		case a.Access == model.AccessMembers && !g.doorLeak && !late:
 			return canaryAnswer{Status: http.StatusFound, Location: "https://" + p.Host + model.DoorPrefix + "start?to=%2F"}, nil
 		case a.State == "sleeping":
 			a.State = "running"
@@ -218,11 +223,25 @@ func TestCanaryDoorLeakRaisesAProblem(t *testing.T) {
 		t.Fatalf("failed at %q", failed)
 	}
 	p, open := canaryProblemOf(t, e, row)
-	if !open || p.Kind != problemCanary || !strings.Contains(p.Detail, "members only") || !strings.Contains(p.Detail, "Our box") {
+	if !open || p.Kind != problemCanary || !strings.Contains(p.Detail, "still saw the app's page") || !strings.Contains(p.Detail, "Our box") {
 		t.Fatalf("problem %+v (open %v)", p, open)
 	}
 	if len(g.apps) != 0 {
 		t.Fatalf("the app was left: %v", g.apps)
+	}
+}
+
+// The server applies members only by rolling the app out again, so the
+// first visits still get the page: that is no leak while the wait lasts.
+func TestCanaryDoorTakesAWhile(t *testing.T) {
+	e, g, row := canaryEnv(t)
+	g.doorLate = 3
+	e.srv.canaryRound(context.Background())
+	if failed, _, _, _ := e.store.lastCanaryRun(row); failed != "" {
+		t.Fatalf("stopped at %q", failed)
+	}
+	if _, open := canaryProblemOf(t, e, row); open {
+		t.Fatal("a roll-out still under way raised a problem")
 	}
 }
 
