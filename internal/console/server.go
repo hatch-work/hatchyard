@@ -567,6 +567,8 @@ type Server struct {
 	afterHealthReport func()
 	// testRuns is the scheduled test runs (testrun.go).
 	testRuns *testRunState
+	// canary is the hourly test customer (canary.go).
+	canary *canaryState
 }
 
 // New checks the configuration and builds the server.
@@ -714,6 +716,7 @@ func New(cfg Config) (*Server, error) {
 		return checkGatewayWith(ctx, s.pinnedGatewayClient(url, key, ip))
 	}
 	s.setupTestRuns(cfg.TestRuns)
+	s.setupCanary()
 	if s.now == nil {
 		s.now = time.Now
 	}

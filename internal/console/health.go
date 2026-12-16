@@ -214,6 +214,7 @@ var problemLabels = map[string]string{
 	problemNetConnectorOffline:  "Office connector not connected",
 	problemNetTunnelDown:        "Private network on, but the server's tunnel does not answer",
 	problemNetVPNNeverConnected: "VPN setup never connected",
+	problemCanary:               "Hourly test customer stopped",
 	// Stopping and starting servers (stopstart.go).
 	problemStopUnconfirmed: "Park not confirmed: a server asked to stop sent no report",
 	problemStopFailed:      "Server stop did not finish",

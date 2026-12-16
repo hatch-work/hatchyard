@@ -324,24 +324,40 @@ func stateWords(state string) string {
 // removeTestApp removes an app with its data and forgets it. It returns ""
 // when it is gone, or a sentence for the result when it is not.
 func (s *Server) removeTestApp(ctx context.Context, gw testRunGateway, id string) string {
-	ctx = client.WithOperator(ctx)
+	if !removeAppWithData(client.WithOperator(ctx), gw, id, testRunBy, testRunRemoveWait, s.now, s.testRuns.sleep, testRunPoll) {
+		return "It was not removed within 5 minutes, so the apps after it had less room."
+	}
+	return ""
+}
+
+// appRemover is what removeAppWithData asks of a gateway.
+type appRemover interface {
+	QueueInstall(ctx context.Context, in gateway.InstallInput) (gateway.InstallRequest, error)
+	App(ctx context.Context, id string) (gateway.App, error)
+	DeleteApp(ctx context.Context, id string) error
+}
+
+// removeAppWithData queues the removal of an app with its data, waits up
+// to wait for it, and forgets the app. It reports whether the app is gone.
+// The console's own test runs and its test customer use it.
+func removeAppWithData(ctx context.Context, gw appRemover, id, by string, wait time.Duration, now func() time.Time, sleep func(context.Context, time.Duration) error, poll time.Duration) bool {
 	cctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
-	_, err := gw.QueueInstall(cctx, gateway.InstallInput{Kind: "recipe", Action: "remove", App: id, Purge: true, RequestedBy: testRunBy})
+	_, err := gw.QueueInstall(cctx, gateway.InstallInput{Kind: "recipe", Action: "remove", App: id, Purge: true, RequestedBy: by})
 	cancel()
 	if err == nil {
-		by := s.now().Add(testRunRemoveWait)
+		until := now().Add(wait)
 		for {
 			cctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
 			a, err := gw.App(cctx, id)
 			cancel()
 			if client.StatusCode(err) == http.StatusNotFound {
-				return ""
+				return true
 			}
 			if err == nil && a.State == "removed" {
 				break
 			}
-			if !s.now().Before(by) || s.testRuns.sleep(ctx, testRunPoll) != nil {
-				return "It was not removed within 5 minutes, so the apps after it had less room."
+			if !now().Before(until) || sleep(ctx, poll) != nil {
+				return false
 			}
 		}
 	}
@@ -349,10 +365,7 @@ func (s *Server) removeTestApp(ctx context.Context, gw testRunGateway, id string
 	cctx, cancel = context.WithTimeout(ctx, gatewayTimeout)
 	err = gw.DeleteApp(cctx, id)
 	cancel()
-	if err != nil && client.StatusCode(err) != http.StatusNotFound {
-		return "It could not be removed, so the apps after it had less room."
-	}
-	return ""
+	return err == nil || client.StatusCode(err) == http.StatusNotFound
 }
 
 // testAppLogs is the last lines of a failed app's log, scrubbed again: the

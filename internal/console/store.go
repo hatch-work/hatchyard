@@ -1139,6 +1139,7 @@ CREATE TABLE ops_tokens (
 	heldForgetMigration,
 	privateNamesMigration,
 	reportMigration,
+	canaryMigration,
 }
 
 // migrationSteps are the migrations, by number (1 is the first), that also

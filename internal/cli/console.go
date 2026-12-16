@@ -714,6 +714,7 @@ their owner (chmod 600); a variable below overrides its default file.
 	// Private app names follow the office connectors (console/privnames.go),
 	// every minute and soon after a member changes how an app is reached.
 	background(func() { srv.RunPrivateNames(ctx) })
+	background(func() { srv.RunCanary(ctx) })
 	// The link sweep tells every server where to check in, so a server
 	// moved to a new domain is found again (console/checkin.go).
 	background(func() { srv.RunLinkSweep(ctx) })
