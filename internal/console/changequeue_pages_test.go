@@ -290,8 +290,13 @@ func TestChangeNeedsStepUp(t *testing.T) {
 	// Someone signed in who opens the sign-in page on the way back here
 	// is sent to Confirm it's you, not straight back.
 	signin := f.admin.do("GET", "/signin?next="+url.QueryEscape(changePath(f, 1)), nil)
-	if loc := signin.Header().Get("Location"); signin.Code != http.StatusSeeOther || loc != stepUpHref(changePath(f, 1)) {
+	if loc := signin.Header().Get("Location"); signin.Code != http.StatusSeeOther || loc != stepUpHrefFor(changePath(f, 1), stepUpChanges) {
 		t.Errorf("signed-in sign-in page: %d to %q", signin.Code, loc)
+	}
+	// Any other page goes on as before: no password asked for nothing.
+	other := f.admin.do("GET", "/signin?next="+url.QueryEscape("/installs/"+f.adminIn+"/apps"), nil)
+	if loc := other.Header().Get("Location"); loc != "/installs/"+f.adminIn+"/apps" {
+		t.Errorf("signed-in sign-in page to another page went to %q", loc)
 	}
 	if res := decide(f.admin, f, 1, model.ChangeApprove, nil); res.code != http.StatusForbidden {
 		t.Fatalf("stale approve: %d", res.code)
@@ -360,5 +365,30 @@ func TestChangePageWordsAndBounds(t *testing.T) {
 	}
 	if strings.Contains(page, strings.Repeat("x", maxShownField+1)) {
 		t.Error("gateway text is shown unbounded")
+	}
+}
+
+// A site admin viewing an account decides none of its changes: the page
+// says why instead of offering a sign-in they could never finish, and the
+// sign-in page sends them on as before.
+func TestChangeViewAsDecidesNothing(t *testing.T) {
+	e := newInstallEnv(t)
+	admin, _ := e.signedInSiteAdmin("admin@example.test", "192.0.2.190")
+	cust, custID := e.signedInBrowser("cust@example.test", "192.0.2.191")
+	g := newFakeGateway(t, gwKeyA, gwInstallID)
+	in := cust.mustAddInstall("Cust box", g.URL(), gwKeyA)
+	g.addChange(model.Change{Number: 1, Kind: model.ChangeKindCode, State: model.ChangeWaitingApproval, AppName: "crm", Summary: "New pricing page",
+		RequestedBy: model.ChangeActor{Email: "dev@example.test"}, ApprovalNeeded: true, ApproverSet: model.ChangeApproversAny, OpenedAt: e.clock.Now()})
+	beginView(t, admin, custID)
+	path := "/installs/" + in + "/changes/1"
+	page := admin.do("GET", path, nil).Body.String()
+	assertHas(t, "viewed change", page, html.EscapeString(changeViewAsText))
+	for _, bad := range []string{changeStepUpApprove, `/approve"`, `/cancel"`} {
+		if strings.Contains(page, bad) {
+			t.Errorf("an admin viewing the account is offered %s", bad)
+		}
+	}
+	if rec := admin.do("GET", "/signin?next="+url.QueryEscape(path), nil); rec.Header().Get("Location") != path {
+		t.Errorf("viewing admin's sign-in page went to %q", rec.Header().Get("Location"))
 	}
 }

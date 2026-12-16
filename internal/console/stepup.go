@@ -4,7 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
@@ -46,6 +48,28 @@ var stepUpWords = map[stepUpPurpose]struct{ Text, Needs string }{
 	stepUpChangeRules: {"Confirm it's you to change who approves changes and when they go live.", "Changing who approves changes and when they go live"},
 	stepUpNetwork:     {"Confirm it's you to turn the private network on or off.", "Turning the private network on or off"},
 	stepUpRestore:     {"Confirm it's you to restore a backup.", "Restoring a backup"},
+}
+
+// stepUpPages are the pages that need a recent sign-in before their
+// decisions, by path pattern, with the purpose the confirm page names.
+// Someone signed in who opens the sign-in page on the way to one is sent
+// to Confirm it's you instead (signInPage).
+var stepUpPages = []struct {
+	re      *regexp.Regexp
+	purpose stepUpPurpose
+}{
+	{regexp.MustCompile(`^/installs/[0-9a-f]+/changes(/[0-9]+)?$`), stepUpChanges},
+}
+
+// stepUpPageOf is the purpose of next when it is one of stepUpPages.
+func stepUpPageOf(next string) (stepUpPurpose, bool) {
+	path, _, _ := strings.Cut(next, "?")
+	for _, p := range stepUpPages {
+		if p.re.MatchString(path) {
+			return p.purpose, true
+		}
+	}
+	return "", false
 }
 
 // purposeOf is raw as a known purpose, else stepUpSecrets.

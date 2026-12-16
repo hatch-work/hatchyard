@@ -100,6 +100,9 @@ const (
 	changeStepUpApprove = "Sign in to approve"
 	changeStepUpGoLive  = "Sign in to go live now"
 	changeStepUpHelp    = "Approving or declining asks you to sign in again. You come back to this change after."
+	// changeViewAsText is a change's decision area for an admin viewing
+	// an account.
+	changeViewAsText = "You are viewing this account, so you can't decide its changes."
 	// changeNoneText is the Changes page of a workspace with no changes.
 	changeNoneText = "No changes yet. When someone or an AI asks to put new code or settings live, it waits here."
 	// changeOwnText is on an approver's own change: the button is off.

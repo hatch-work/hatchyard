@@ -423,6 +423,11 @@ func (s *Server) changeDetailOf(r *http.Request, in *Install, team changeTeam, c
 	d.Decide, d.DecideOff = team.mayApprove(me, ch)
 	d.GoLiveNow = me.Role == RoleAdmin && ch.State == model.ChangeScheduled
 	d.Cancel = team.mayCancel(me, ch)
+	if stateOf(r).viewAs != nil {
+		// An admin viewing an account decides nothing as it.
+		d.Decide, d.GoLiveNow, d.Cancel = false, false, false
+		d.DecideOff = changeViewAsText
+	}
 	if (d.Decide || d.GoLiveNow) && !s.recentlyConfirmed(r) {
 		d.StepUp, d.StepUpHref = stepUpWords[stepUpChanges].Text, stepUpHrefFor(d.Href, stepUpChanges)
 		d.StepUpApprove, d.StepUpGoLive, d.StepUpHelp = changeStepUpApprove, changeStepUpGoLive, changeStepUpHelp

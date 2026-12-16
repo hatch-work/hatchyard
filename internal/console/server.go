@@ -1904,12 +1904,13 @@ func (s *Server) signInPage(w http.ResponseWriter, r *http.Request) {
 	// A signed-in browser goes on, unless an app asked it to sign in again
 	// (prompt=login) and it has not since the app asked.
 	if se != nil && !(next == continuePath && pending && loginDue(req, se)) {
-		// Someone signed in who comes here on the way to a page asks to
-		// sign in again: that is Confirm it's you, which a page such as
-		// approving a change needs; sending them straight on would do
-		// nothing.
-		if next != "" && next != continuePath && !s.recentlyConfirmed(r) {
-			http.Redirect(w, r, stepUpHref(next), http.StatusSeeOther)
+		// Someone signed in who comes here on the way to a page whose
+		// decisions need a recent sign-in (approving a change) asks to
+		// sign in again: that is Confirm it's you. Sending them straight
+		// on would do nothing. An admin viewing an account cannot confirm
+		// it, so goes on as before.
+		if purpose, ok := stepUpPageOf(next); ok && stateOf(r).viewAs == nil && !s.recentlyConfirmed(r) {
+			http.Redirect(w, r, stepUpHrefFor(next, purpose), http.StatusSeeOther)
 			return
 		}
 		http.Redirect(w, r, afterSignIn(next), http.StatusSeeOther)

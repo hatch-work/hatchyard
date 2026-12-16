@@ -2,7 +2,7 @@
 {{define "content"}}{{with .ChangeQ}}
 <p class="lead">Every change that puts new code or settings live on {{$.Install.Name}} waits here for approval, then goes live in your team's next window. Times are in {{.Zone}}.</p>
 {{if .Read}}{{if or .NextWindow .FreezeNow}}<p class="hint">{{with .FreezeNow}}<strong>{{.}}.</strong> Nothing goes live until it ends. {{end}}{{with .NextWindow}}An approved change would go live at {{.}}.{{end}}</p>{{end}}
-{{if .Groups}}<div class="cq{{if .Picked}} cq-picked{{end}}">
+{{if or .Groups .Selected}}<div class="cq{{if .Picked}} cq-picked{{end}}">
   <nav class="cq-list" aria-label="Changes">
     {{range .Groups}}<section class="cq-group" aria-labelledby="cq-g-{{.ID}}">
       <h2 class="cq-group-title" id="cq-g-{{.ID}}">{{.Title}} <span class="cq-count">{{len .Rows}}</span></h2>
