@@ -394,6 +394,8 @@ table, .num { font-variant-numeric: tabular-nums; }
 .title-row h1 { overflow-wrap: anywhere; }
 .page-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .lead { color: var(--muted-foreground); font-size: 1rem; line-height: 1.6; max-width: 44rem; margin: -0.75rem 0 2rem; text-wrap: pretty; }
+/* A count line under the intro, such as a page's devices. */
+.lead + .figs { margin: -1.5rem 0 1.5rem; }
 
 /* ---------- Advanced: rarely needed settings, folded away ---------- */
 details.advanced {
@@ -435,6 +437,23 @@ details.advanced[open] > summary { border-bottom: 1px solid var(--border); margi
 }
 /* A foot with more below it keeps its rule but gives the rest room. */
 .card-foot:not(:last-child) { margin-bottom: 1rem; }
+/* Under a table the foot's rule meets the last row. */
+.card > .table-wrap + .card-foot { margin-top: 0; }
+.card-foot > .hint { margin: 0; }
+/* A create form in a card's foot: the name and its button on one line. */
+.foot-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem 0.75rem; width: 100%; }
+.foot-form > .field { flex: 0 1 22rem; min-width: 0; }
+.foot-form > .help { flex-basis: 100%; }
+@media (max-width: 640px) { .foot-form > .field { flex-basis: 100%; } }
+/* A quiet disclosure: more words, or a row's edit form, on a click. */
+details.disclose { margin: 0.5rem 0 0; }
+details.disclose > summary { width: fit-content; cursor: pointer; color: var(--muted-foreground); font-size: var(--text-compact); font-weight: 500; }
+details.disclose > summary:hover { color: var(--foreground); }
+details.disclose > p { margin: 0.5rem 0 0; color: var(--muted-foreground); font-size: var(--text-compact); max-width: 60ch; }
+details.row-edit > summary { list-style: none; cursor: pointer; }
+details.row-edit > summary::-webkit-details-marker { display: none; }
+details.row-edit[open] > summary { margin-bottom: 0.5rem; }
+td.actions details.row-edit > form, details.row-edit > form { display: grid; margin: 0; text-align: left; }
 .card-narrow { max-width: 40rem; }
 /* A card of actions that cannot be undone: set apart by its rule, not colour. */
 .card-danger { border-color: color-mix(in oklab, var(--foreground) 22%, var(--border)); }
@@ -1365,6 +1384,8 @@ div.stack-item { color: var(--foreground); }
     color: var(--muted-foreground); font-size: 0.75rem; font-weight: 500;
   }
   .list-table td.actions { padding-top: 0.5rem; }
+  /* A quiet row action lines up with the text above it. */
+  .list-table td.actions > :is(.btn-ghost, .btn-danger-ghost), .list-table td.actions > details > summary { margin-left: -0.625rem; }
   .list-table td.actions form { margin: 0 0.25rem 0 0; }
   .list-table code { white-space: normal; overflow-wrap: anywhere; }
   .list-table .row-form { min-width: 0; }

@@ -1789,3 +1789,20 @@ func TestNetworkLeaverSmallServerHeldSaysNothing(t *testing.T) {
 		t.Error("said it revokes while held")
 	}
 }
+
+// The count line under the page's intro says how many connectors there
+// are, how many are connected, and the VPN devices the viewer sees.
+func TestNetworkCountLine(t *testing.T) {
+	for _, tc := range []struct {
+		conns, connected, devices int
+		want                      string
+	}{
+		{2, 1, 2, "2 connectors, 1 connected · 2 VPN devices"},
+		{1, 0, 1, "1 connector, 0 connected · 1 VPN device"},
+		{0, 0, 0, "0 connectors · 0 VPN devices"},
+	} {
+		if got := netCountLine(tc.conns, tc.connected, tc.devices); got != tc.want {
+			t.Errorf("netCountLine(%d, %d, %d) = %q, want %q", tc.conns, tc.connected, tc.devices, got, tc.want)
+		}
+	}
+}

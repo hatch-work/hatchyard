@@ -3,7 +3,8 @@ join code and a VPN setup are drawn only in the answer to the POST that made the
 take them off the page when it is left, so Back cannot bring them up from the browser's memory. */}}
 {{define "content"}}{{$n := .Net}}<div class="net">
 <p class="lead">Your offices and your people's devices reach the apps you keep private on {{.Install.Name}} through it. A connector joins an office network; a VPN setup joins one person's laptop or phone.</p>
-{{if $n.NotReady}}<p class="callout" role="status">{{$n.NotReady}}</p>{{else}}{{with $n.Join}}<section class="card" aria-labelledby="h-join" data-once>
+{{if not $n.NotReady}}<p class="figs">{{$n.Count}}</p>
+{{end}}{{if $n.NotReady}}<p class="callout" role="status">{{$n.NotReady}}</p>{{else}}{{with $n.Join}}<section class="card" aria-labelledby="h-join" data-once>
   <p class="callout callout-warn"><strong>Copy it now; it is not shown again.</strong> The join code works once and expires in {{$n.JoinLife}}.</p>
   <h2 id="h-join">Set up {{.Name}}</h2>
   <div class="code">
@@ -32,17 +33,16 @@ take them off the page when it is left, so Back cannot bring them up from the br
   <div class="card-head"><div><h2 id="h-connectors">Connectors</h2><p class="card-sub">A connector runs in one of your offices and lets the office reach your private apps, and your apps reach the office systems you list.</p></div></div>
   {{with $n.Overlap}}<p class="callout callout-warn" role="status">{{.}}</p>{{end}}
   {{if $n.Connectors}}<div class="table-wrap"><table class="list-table">
-    <tr><th>Name</th><th>State</th><th>Version</th><th>Office address</th>{{if $n.Admin}}<th></th>{{end}}</tr>
-    {{range $n.Connectors}}<tr data-key="c-{{.ID}}" data-state="{{.Word}}"><td><strong>{{.Name}}</strong></td>
+    <tr><th>Name</th><th>State</th><th>Version</th>{{if $n.Admin}}<th></th>{{end}}</tr>
+    {{range $n.Connectors}}<tr data-key="c-{{.ID}}" data-state="{{.Word}}"><td><strong>{{.Name}}</strong>{{with .Office}}<span class="sub mono">{{.}}</span>{{end}}</td>
       <td data-label="State">{{template "netstate" .}}</td>
       <td data-label="Version">{{with .Version}}<span class="mono">{{.}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
-      <td data-label="Office address">{{with .Office}}<span class="mono">{{.}}</span>{{else}}<span class="muted">Not reported</span>{{end}}</td>
       {{if $n.Admin}}<td class="actions">{{if .Confirm}}<div class="stopq" role="group" aria-labelledby="rm-{{.ID}}"><p id="rm-{{.ID}}">Remove {{.Name}}? The office stops reaching your private apps at once.</p>
         <div class="btns"><form method="post" action="{{$n.Base}}/connectors/{{.ID}}/remove"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="btn btn-danger btn-sm">Remove {{.Name}}</button></form><a class="btn btn-secondary btn-sm" href="{{$n.Base}}">Cancel</a></div></div>
       {{else}}<a class="btn btn-danger-ghost btn-sm" href="{{$n.Base}}?remove={{.ID}}">Remove</a>{{end}}</td>{{end}}</tr>
     {{end}}
   </table></div>{{else}}<div class="empty"><p>No connector yet.</p></div>{{end}}
-  {{if $n.Admin}}<form method="post" action="{{$n.Base}}/connectors" class="form" autocomplete="off" data-submit-once>
+  <div class="card-foot">{{if $n.Admin}}<form method="post" action="{{$n.Base}}/connectors" class="foot-form" autocomplete="off" data-submit-once>
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="once" value="{{$n.OnceConnector}}">
     <div class="field">
@@ -51,10 +51,13 @@ take them off the page when it is left, so Back cannot bring them up from the br
     </div>
     <button type="submit" class="secondary">Add connector</button>
     <p class="help">You get a join code and a docker run line to start it with. The code works once and expires in {{$n.JoinLife}}. {{$n.ConnectorWhere}}</p>
-  </form>{{else}}<p class="hint">Only a team admin can add or remove connectors.</p>{{end}}
+  </form>{{else}}<p class="hint">Only a team admin can add or remove connectors.</p>{{end}}</div>
 </section>
 <section class="card" aria-labelledby="h-people">
-  <div class="card-head"><div><h2 id="h-people">People's VPN</h2><p class="card-sub">{{if $n.Admin}}Everyone's VPN devices on the team. Each person gets their own setup.{{else}}Your VPN devices. Each one gets its own setup.{{end}}</p></div></div>
+  <div class="card-head"><div><h2 id="h-people">People's VPN</h2><p class="card-sub">{{if $n.Admin}}Everyone's VPN devices on the team. Each person gets their own setup.{{else}}Your VPN devices. Each one gets its own setup.{{end}}</p>
+    <details class="disclose"><summary>{{$n.WaysSummary}}</summary>
+      {{range $n.Ways}}<p>{{.}}</p>
+      {{end}}</details></div></div>
   {{if $n.People}}<div class="table-wrap"><table class="list-table">
     <tr><th>Device</th>{{if $n.Admin}}<th>Person</th>{{end}}<th>State</th><th></th></tr>
     {{range $n.People}}<tr data-key="p-{{.ID}}" data-state="{{.Word}}"><td><strong>{{.Name}}</strong></td>{{if $n.Admin}}<td data-label="Person">{{.Owner}}</td>{{end}}
@@ -64,8 +67,7 @@ take them off the page when it is left, so Back cannot bring them up from the br
       {{else}}<a class="btn btn-danger-ghost btn-sm" href="{{$n.Base}}?revoke={{.ID}}">Revoke</a>{{end}}{{end}}</td></tr>
     {{end}}
   </table></div>{{else}}<div class="empty"><p>{{if $n.Admin}}Nobody has a VPN setup yet.{{else}}You have no VPN setup yet.{{end}}</p></div>{{end}}
-  {{range $n.Ways}}<p class="hint">{{.}}</p>
-  {{end}}<form method="post" action="{{$n.Base}}/vpn" class="form" autocomplete="off" data-submit-once>
+  <div class="card-foot"><form method="post" action="{{$n.Base}}/vpn" class="foot-form" autocomplete="off" data-submit-once>
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="once" value="{{$n.OnceVPN}}">
     <div class="field">
@@ -74,20 +76,22 @@ take them off the page when it is left, so Back cannot bring them up from the br
     </div>
     <button type="submit">Get my VPN setup</button>
     <p class="help">It is shown once, as a QR code for a phone and a file for a computer. Only your private apps go through it; the rest of your browsing does not.</p>
-  </form>
+  </form></div>
 </section>
 <section class="card" aria-labelledby="h-office">
   <div class="card-head"><div><h2 id="h-office">Office systems your apps can reach</h2><p class="card-sub">Listed on each connector, in your office. Your private apps reach these and nothing else there.</p></div></div>
   {{if $n.Targets}}<div class="table-wrap"><table class="list-table">
-    <tr><th>Connector</th><th>System</th><th>Name</th></tr>
-    {{range $n.Targets}}<tr><td data-label="Connector">{{with .ConnectorName}}{{.}}{{else}}<span class="muted">Removed connector</span>{{end}}</td><td data-label="System"><span class="mono">{{.Target}}</span></td>
-      <td data-label="Name">{{if $n.Admin}}<form method="post" action="{{$n.Base}}/office" class="row-form row-form-name">
+    <tr><th>Name</th><th>System</th><th>Connector</th>{{if $n.Admin}}<th></th>{{end}}</tr>
+    {{range $n.Targets}}<tr><td>{{with .Name}}<strong>{{.}}</strong>{{else}}<span class="muted">—</span>{{end}}</td>
+      <td data-label="System"><span class="mono">{{.Target}}</span></td>
+      <td data-label="Connector">{{with .ConnectorName}}{{.}}{{else}}<span class="muted">Removed connector</span>{{end}}</td>
+      {{if $n.Admin}}<td class="actions"><details class="row-edit"><summary class="btn btn-ghost btn-sm">{{$n.Rename}}</summary><form method="post" action="{{$n.Base}}/office" class="row-form row-form-name">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <input type="hidden" name="connector" value="{{.Connector}}">
         <input type="hidden" name="target" value="{{.Target}}">
-        <div class="field"><label for="ot-{{.Connector}}-{{.Target}}">Name</label><input id="ot-{{.Connector}}-{{.Target}}" name="name" type="text" maxlength="{{$n.NameMax}}" required value="{{.Name}}"></div>
+        <div class="field"><label class="sr-only" for="ot-{{.Connector}}-{{.Target}}">Name</label><input id="ot-{{.Connector}}-{{.Target}}" name="name" type="text" maxlength="{{$n.NameMax}}" required value="{{.Name}}"></div>
         <button type="submit" class="secondary">Save</button>
-      </form>{{else}}{{with .Name}}{{.}}{{else}}<span class="muted">—</span>{{end}}{{end}}</td></tr>
+      </form></details></td>{{end}}</tr>
     {{end}}
   </table></div>{{else}}<div class="empty"><p>No office systems are listed yet. They are listed on the connector in your office.</p></div>{{end}}
 </section>

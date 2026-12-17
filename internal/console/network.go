@@ -132,6 +132,35 @@ var netWays = [3]string{
 	"Neither: install the free WireGuard app and use the setup this page gives you: a code to scan on a phone, a file on a computer.",
 }
 
+// The page's count line under its intro, such as "2 connectors, 1
+// connected · 2 VPN devices" (netCountLine), and the words of its
+// disclosures.
+const (
+	netCountConnector  = "connector"
+	netCountConnectors = "connectors"
+	netCountConnected  = "connected"
+	netCountDevice     = "VPN device"
+	netCountDevices    = "VPN devices"
+	netWaysSummary     = "How people connect"
+	netRenameSummary   = "Rename"
+)
+
+// netCountLine is the page's count line: the connectors, how many are
+// connected when there are any, and the VPN devices the viewer sees.
+func netCountLine(connectors, connected, devices int) string {
+	plural := func(n int, one, many string) string {
+		if n == 1 {
+			return "1 " + one
+		}
+		return strconv.Itoa(n) + " " + many
+	}
+	line := plural(connectors, netCountConnector, netCountConnectors)
+	if connectors > 0 {
+		line += ", " + strconv.Itoa(connected) + " " + netCountConnected
+	}
+	return line + " · " + plural(devices, netCountDevice, netCountDevices)
+}
+
 // netMoveOutText is the reach card's line on app name, reached only
 // through the network, above adding a network: that moves it and opens it
 // to those ranges.
@@ -635,8 +664,12 @@ type networkView struct {
 	// Words the page draws, from the constants above.
 	JoinLife, VPNName                          string
 	ConnectorWhere, AppPhone, AppFile, AppFree string
-	// Ways are netWays.
-	Ways    [3]string
+	// Ways are netWays, under WaysSummary; Rename opens an office
+	// system's name form.
+	Ways                [3]string
+	WaysSummary, Rename string
+	// Count is the line under the intro (netCountLine).
+	Count   string
 	NameMax int
 	// OnceConnector and OnceVPN are each create form's own one-time value:
 	// a POST sent again with it makes nothing (netOnce).
@@ -849,7 +882,8 @@ func (s *Server) networkViewOf(r *http.Request, in *Install, n client.Network) *
 	now := s.now()
 	v := &networkView{Base: "/installs/" + in.ID + "/network", Admin: admin, Overlap: strings.TrimSpace(n.RangeOverlapWarning),
 		JoinLife: netJoinLife, NameMax: netNameMax, VPNName: netDefaultDevice,
-		ConnectorWhere: netConnectorWhere, AppPhone: netAppPhone, AppFile: netAppFile, AppFree: netAppFree, Ways: netWays}
+		ConnectorWhere: netConnectorWhere, AppPhone: netAppPhone, AppFile: netAppFile, AppFree: netAppFree, Ways: netWays,
+		WaysSummary: netWaysSummary, Rename: netRenameSummary}
 	if !n.TunnelReady {
 		v.NotReady = netRestartText
 	}
@@ -889,6 +923,13 @@ func (s *Server) networkViewOf(r *http.Request, in *Install, n client.Network) *
 		}
 		v.People = append(v.People, row)
 	}
+	connected := 0
+	for _, c := range v.Connectors {
+		if c.Connected {
+			connected++
+		}
+	}
+	v.Count = netCountLine(len(v.Connectors), connected, len(v.People))
 	for _, t := range n.OfficeTargets {
 		v.Targets = append(v.Targets, netTargetRow{Connector: t.Connector, ConnectorName: names[t.Connector], Target: t.Target, Name: t.Name})
 	}
