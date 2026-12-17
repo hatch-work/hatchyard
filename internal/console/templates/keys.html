@@ -25,9 +25,9 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
     <pre>claude mcp add --transport http hatchyard {{$.MCPURL}}</pre>
   </div>{{end}}
   <h3>{{if .All}}Apps signed in to this workspace{{else}}Your apps signed in to this workspace{{end}}</h3>
-  {{if .Rows}}<div class="table-wrap"><table>
+  {{if .Rows}}<div class="table-wrap"><table class="list-table">
     <tr><th>App</th>{{if .All}}<th>Member</th>{{end}}<th>May do</th><th>Since</th><th>Last used</th><th></th></tr>
-    {{range .Rows}}<tr><td><strong>{{.Client}}</strong><span class="sub">Self-registered</span></td>{{if $.SignIn.All}}<td>{{.Member}}</td>{{end}}<td>{{.Grants}}</td><td>{{.Since}}</td><td>{{.LastUsed}}</td><td class="actions"><form method="post" action="/installs/{{$.Install.ID}}/connections/{{.GrantID}}/revoke">
+    {{range .Rows}}<tr><td><strong>{{.Client}}</strong><span class="sub">Self-registered</span></td>{{if $.SignIn.All}}<td data-label="Member">{{.Member}}</td>{{end}}<td data-label="May do">{{.Grants}}</td><td data-label="Since">{{.Since}}</td><td data-label="Last used">{{.LastUsed}}</td><td class="actions"><form method="post" action="/installs/{{$.Install.ID}}/connections/{{.GrantID}}/revoke">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <button type="submit" class="btn-danger-ghost">Disconnect</button>
     </form></td></tr>
@@ -54,9 +54,9 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
 </section>
 <section class="card">
   <h2>Keys in this workspace</h2>
-  {{if .Keys}}<div class="table-wrap"><table>
+  {{if .Keys}}<div class="table-wrap"><table class="list-table">
     <tr><th>Name</th><th>May do</th>{{if .TeamAdmin}}<th>Changes</th>{{end}}<th>Created</th><th>Last used</th><th></th></tr>
-    {{range .Keys}}<tr><td><strong>{{.Name}}</strong>{{if .Overview}}<span class="sub">Read-only, for the team overview. Revoked, it is made again.</span>{{end}}</td><td>{{.Grants}}</td>{{if $.TeamAdmin}}<td data-key-changes="{{.Name}}">{{with .Changes}}{{.ModeWords}}<span class="sub">{{.AppsWords}} · Approved by: {{.ApproversWords}}{{if .MayApprove}} · {{.MayApproveLabel}}{{end}}{{if .OwnerNote}}</span><span class="pill pill-warn pill-plain">{{.Owner}}</span>{{else}} · Acts for {{.Owner}}</span>{{end}}
+    {{range .Keys}}<tr><td><strong>{{.Name}}</strong>{{if .Overview}}<span class="sub">Read-only, for the team overview. Revoked, it is made again.</span>{{end}}</td><td data-label="May do">{{.Grants}}</td>{{if $.TeamAdmin}}<td data-label="Changes" data-key-changes="{{.Name}}">{{with .Changes}}{{.ModeWords}}<span class="sub">{{.AppsWords}} · Approved by: {{.ApproversWords}}{{if .MayApprove}} · {{.MayApproveLabel}}{{end}}{{if .OwnerNote}}</span><span class="pill pill-warn pill-plain">{{.Owner}}</span>{{else}} · Acts for {{.Owner}}</span>{{end}}
       <details><summary>Change</summary>
         {{if .StepUp}}<p class="callout callout-warn">{{.StepUp}} <a href="{{.StepUpHref}}">Sign in again</a></p>{{end}}
         <form method="post" action="{{.Action}}" class="form">
@@ -79,7 +79,7 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
           <p class="help">Only while it acts as an admin, and only if the admin who made it is still one.</p>
           <button type="submit" class="secondary"{{if .StepUp}} disabled{{end}}>Save</button>
         </form>
-      </details>{{else}}<span class="muted">—</span>{{end}}</td>{{end}}<td>{{.Created}}</td><td>{{if .LastUsed}}{{.LastUsed}}{{else}}never{{end}}</td><td class="actions">{{if .Revoked}}<span class="pill pill-bad">revoked</span>{{else if .Operator}}<span class="pill pill-neutral">operator key</span>{{else if .UsedBy}}<span class="sub">{{.UsedBy}}</span>{{else if and .RevokeName $.TeamAdmin}}<form method="post" action="/installs/{{$.Install.ID}}/keys/{{.RevokeName}}/revoke">
+      </details>{{else}}<span class="muted">—</span>{{end}}</td>{{end}}<td data-label="Created">{{.Created}}</td><td data-label="Last used">{{if .LastUsed}}{{.LastUsed}}{{else}}never{{end}}</td><td class="actions">{{if .Revoked}}<span class="pill pill-bad">revoked</span>{{else if .Operator}}<span class="pill pill-neutral">operator key</span>{{else if .UsedBy}}<span class="sub">{{.UsedBy}}</span>{{else if and .RevokeName $.TeamAdmin}}<form method="post" action="/installs/{{$.Install.ID}}/keys/{{.RevokeName}}/revoke">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <button type="submit" class="btn-danger-ghost">Revoke</button>
     </form>{{end}}</td></tr>

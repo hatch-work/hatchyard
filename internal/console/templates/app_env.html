@@ -28,13 +28,13 @@ words the script checks with come from the gateway model as data attributes. */}
     <input type="hidden" name="rows" value="{{len .Rows}}" data-env-rows>
     {{with $v.StepUp}}<p class="hint">{{.}} <a href="{{$v.StepUpHref}}">Sign in again</a></p>{{end}}
     {{with .Retype}}<p class="hint">{{.}}</p>{{end}}
-    <div class="table-wrap"><table class="env-table">
+    <div class="table-wrap"><table class="env-table list-table">
       <tr><th>Name</th><th>Value</th><th>Secret</th><th>Remove</th></tr>
       {{range .Rows}}<tr{{if .New}} data-env-new{{end}}>
         <td>{{if .New}}<label class="sr-only" for="env-{{$c.Component}}-n{{.Index}}">Name</label><input id="env-{{$c.Component}}-n{{.Index}}" name="name.{{.Index}}" type="text" maxlength="{{$v.MaxName}}" spellcheck="false" autocapitalize="characters" placeholder="NEW_NAME"{{with .Name}} value="{{.}}"{{end}}{{if and $v.StepUp .Secret}} disabled{{end}}>{{else}}<code>{{.Name}}</code><input type="hidden" name="was.{{.Index}}" value="{{.Name}}">{{end}}</td>
-        <td>{{if .Secret}}{{with .Status}}<p class="l">{{.}}</p>{{end}}<input name="value.{{.Index}}" type="password" autocomplete="new-password"{{if .New}} aria-label="Secret value"{{else}} aria-label="New value for {{.Name}}" placeholder="Leave empty to keep it"{{end}}{{if $v.StepUp}} disabled{{end}}>{{else if .New}}<input name="value.{{.Index}}" type="text" value="{{.Value}}" aria-label="Value" spellcheck="false">{{else}}<input name="value.{{.Index}}" type="text" value="{{.Value}}" aria-label="Value of {{.Name}}" spellcheck="false">{{end}}</td>
-        <td>{{if $v.StepUp}}{{if and .Secret (not .New)}}<input type="hidden" name="secret.{{.Index}}" value="on">{{end}}<label class="check"><input type="checkbox"{{if .Secret}} checked{{end}} disabled> <span class="sr-only">Secret</span></label>{{else}}<label class="check"><input type="checkbox" name="secret.{{.Index}}" value="on"{{if .Secret}} checked{{end}} data-env-secret> <span class="sr-only">Secret</span></label>{{end}}</td>
-        <td>{{if not .New}}<label class="check"><input type="checkbox" name="remove.{{.Index}}" value="on"{{if .Remove}} checked{{end}}{{if and $v.StepUp .Secret}} disabled{{end}}> <span class="sr-only">Remove {{.Name}}</span></label>{{end}}</td>
+        <td data-label="Value">{{if .Secret}}{{with .Status}}<p class="l">{{.}}</p>{{end}}<input name="value.{{.Index}}" type="password" autocomplete="new-password"{{if .New}} aria-label="Secret value"{{else}} aria-label="New value for {{.Name}}" placeholder="Leave empty to keep it"{{end}}{{if $v.StepUp}} disabled{{end}}>{{else if .New}}<input name="value.{{.Index}}" type="text" value="{{.Value}}" aria-label="Value" spellcheck="false">{{else}}<input name="value.{{.Index}}" type="text" value="{{.Value}}" aria-label="Value of {{.Name}}" spellcheck="false">{{end}}</td>
+        <td data-label="Secret">{{if $v.StepUp}}{{if and .Secret (not .New)}}<input type="hidden" name="secret.{{.Index}}" value="on">{{end}}<label class="check"><input type="checkbox"{{if .Secret}} checked{{end}} disabled> <span class="sr-only">Secret</span></label>{{else}}<label class="check"><input type="checkbox" name="secret.{{.Index}}" value="on"{{if .Secret}} checked{{end}} data-env-secret> <span class="sr-only">Secret</span></label>{{end}}</td>
+        <td{{if not .New}} data-label="Remove"{{end}}>{{if not .New}}<label class="check"><input type="checkbox" name="remove.{{.Index}}" value="on"{{if .Remove}} checked{{end}}{{if and $v.StepUp .Secret}} disabled{{end}}> <span class="sr-only">Remove {{.Name}}</span></label>{{end}}</td>
       </tr>
       {{end}}
     </table></div>
@@ -50,9 +50,9 @@ words the script checks with come from the gateway model as data attributes. */}
     </details>
     <noscript><p class="hint">Pasting a .env file needs JavaScript. Without it, add the rows one by one.</p></noscript>
   </form>{{else}}
-  {{if .Rows}}<div class="table-wrap"><table class="env-table">
+  {{if .Rows}}<div class="table-wrap"><table class="env-table list-table">
     <tr><th>Name</th><th>Value</th></tr>
-    {{range .Rows}}<tr><td><code>{{.Name}}</code></td><td>{{if or .Secret .Status}}{{.Status}}{{else}}<span class="mono">{{.Value}}</span>{{end}}</td></tr>
+    {{range .Rows}}<tr><td><code>{{.Name}}</code></td><td data-label="Value">{{if or .Secret .Status}}{{.Status}}{{else}}<span class="mono">{{.Value}}</span>{{end}}</td></tr>
     {{end}}
   </table></div>{{else}}<p class="calm">No variables yet.</p>{{end}}
   <p class="help">{{$v.Note}}</p>

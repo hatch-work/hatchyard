@@ -31,12 +31,12 @@ take them off the page when it is left, so Back cannot bring them up from the br
 {{end}}<section class="card" aria-labelledby="h-connectors">
   <div class="card-head"><div><h2 id="h-connectors">Connectors</h2><p class="card-sub">A connector runs in one of your offices and lets the office reach your private apps, and your apps reach the office systems you list.</p></div></div>
   {{with $n.Overlap}}<p class="callout callout-warn" role="status">{{.}}</p>{{end}}
-  {{if $n.Connectors}}<div class="table-wrap"><table>
+  {{if $n.Connectors}}<div class="table-wrap"><table class="list-table">
     <tr><th>Name</th><th>State</th><th>Version</th><th>Office address</th>{{if $n.Admin}}<th></th>{{end}}</tr>
     {{range $n.Connectors}}<tr data-key="c-{{.ID}}" data-state="{{.Word}}"><td><strong>{{.Name}}</strong></td>
-      <td>{{template "netstate" .}}</td>
-      <td>{{with .Version}}<span class="mono">{{.}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
-      <td>{{with .Office}}<span class="mono">{{.}}</span>{{else}}<span class="muted">Not reported</span>{{end}}</td>
+      <td data-label="State">{{template "netstate" .}}</td>
+      <td data-label="Version">{{with .Version}}<span class="mono">{{.}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+      <td data-label="Office address">{{with .Office}}<span class="mono">{{.}}</span>{{else}}<span class="muted">Not reported</span>{{end}}</td>
       {{if $n.Admin}}<td class="actions">{{if .Confirm}}<div class="stopq" role="group" aria-labelledby="rm-{{.ID}}"><p id="rm-{{.ID}}">Remove {{.Name}}? The office stops reaching your private apps at once.</p>
         <div class="btns"><form method="post" action="{{$n.Base}}/connectors/{{.ID}}/remove"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="btn btn-danger btn-sm">Remove {{.Name}}</button></form><a class="btn btn-secondary btn-sm" href="{{$n.Base}}">Cancel</a></div></div>
       {{else}}<a class="btn btn-danger-ghost btn-sm" href="{{$n.Base}}?remove={{.ID}}">Remove</a>{{end}}</td>{{end}}</tr>
@@ -55,10 +55,10 @@ take them off the page when it is left, so Back cannot bring them up from the br
 </section>
 <section class="card" aria-labelledby="h-people">
   <div class="card-head"><div><h2 id="h-people">People's VPN</h2><p class="card-sub">{{if $n.Admin}}Everyone's VPN devices on the team. Each person gets their own setup.{{else}}Your VPN devices. Each one gets its own setup.{{end}}</p></div></div>
-  {{if $n.People}}<div class="table-wrap"><table>
+  {{if $n.People}}<div class="table-wrap"><table class="list-table">
     <tr><th>Device</th>{{if $n.Admin}}<th>Person</th>{{end}}<th>State</th><th></th></tr>
-    {{range $n.People}}<tr data-key="p-{{.ID}}" data-state="{{.Word}}"><td><strong>{{.Name}}</strong></td>{{if $n.Admin}}<td>{{.Owner}}</td>{{end}}
-      <td>{{template "netstate" .}}</td>
+    {{range $n.People}}<tr data-key="p-{{.ID}}" data-state="{{.Word}}"><td><strong>{{.Name}}</strong></td>{{if $n.Admin}}<td data-label="Person">{{.Owner}}</td>{{end}}
+      <td data-label="State">{{template "netstate" .}}</td>
       <td class="actions">{{if .CanRemove}}{{if .Confirm}}<div class="stopq" role="group" aria-labelledby="rv-{{.ID}}"><p id="rv-{{.ID}}">Revoke {{.Name}}? Its VPN setup stops working at once.</p>
         <div class="btns"><form method="post" action="{{$n.Base}}/vpn/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="btn btn-danger btn-sm">Revoke {{.Name}}</button></form><a class="btn btn-secondary btn-sm" href="{{$n.Base}}">Cancel</a></div></div>
       {{else}}<a class="btn btn-danger-ghost btn-sm" href="{{$n.Base}}?revoke={{.ID}}">Revoke</a>{{end}}{{end}}</td></tr>
@@ -78,10 +78,10 @@ take them off the page when it is left, so Back cannot bring them up from the br
 </section>
 <section class="card" aria-labelledby="h-office">
   <div class="card-head"><div><h2 id="h-office">Office systems your apps can reach</h2><p class="card-sub">Listed on each connector, in your office. Your private apps reach these and nothing else there.</p></div></div>
-  {{if $n.Targets}}<div class="table-wrap"><table>
+  {{if $n.Targets}}<div class="table-wrap"><table class="list-table">
     <tr><th>Connector</th><th>System</th><th>Name</th></tr>
-    {{range $n.Targets}}<tr><td>{{with .ConnectorName}}{{.}}{{else}}<span class="muted">Removed connector</span>{{end}}</td><td><span class="mono">{{.Target}}</span></td>
-      <td>{{if $n.Admin}}<form method="post" action="{{$n.Base}}/office" class="row-form row-form-name">
+    {{range $n.Targets}}<tr><td data-label="Connector">{{with .ConnectorName}}{{.}}{{else}}<span class="muted">Removed connector</span>{{end}}</td><td data-label="System"><span class="mono">{{.Target}}</span></td>
+      <td data-label="Name">{{if $n.Admin}}<form method="post" action="{{$n.Base}}/office" class="row-form row-form-name">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <input type="hidden" name="connector" value="{{.Connector}}">
         <input type="hidden" name="target" value="{{.Target}}">

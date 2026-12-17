@@ -177,12 +177,14 @@ table, .num { font-variant-numeric: tabular-nums; }
   display: grid;
   grid-template-columns: var(--side-w) minmax(0, 1fr);
   min-height: 100vh;
+  /* The sidebar's colour runs the page's full height: the sidebar itself
+     stays one screen tall and sticky, the column behind it does not. */
+  background: var(--sidebar);
 }
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .icon { width: 16px; height: 16px; flex: none; }
 .sidebar {
   background: var(--sidebar);
-  border-right: 1px solid var(--sidebar-border);
   display: flex;
   flex-direction: column;
   position: sticky;
@@ -266,7 +268,7 @@ table, .num { font-variant-numeric: tabular-nums; }
 /* A short id beside a workspace name another workspace shares (shortids.go). */
 .short-id { color: var(--muted-foreground); font-family: var(--font-mono); font-size: var(--text-nano); font-weight: 400; margin-left: 0.25rem; }
 
-.main-col { min-width: 0; display: flex; flex-direction: column; }
+.main-col { min-width: 0; display: flex; flex-direction: column; background: var(--background); border-left: 1px solid var(--sidebar-border); }
 .topbar {
   position: sticky; top: 0; z-index: 10;
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
@@ -1320,7 +1322,8 @@ div.stack-item { color: var(--foreground); }
 }
 @media (max-width: 860px) {
   .app { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--sidebar-border); }
+  .sidebar { position: static; height: auto; border-bottom: 1px solid var(--sidebar-border); }
+  .main-col { border-left: 0; }
   .sidebar-nav { flex-direction: row; flex-wrap: wrap; gap: 0.25rem; padding: 0 0.75rem 0.5rem; }
   .nav-label { display: none; }
   .nav { flex-direction: row; flex-wrap: wrap; }
@@ -1346,6 +1349,25 @@ div.stack-item { color: var(--foreground); }
   .page-actions, .page-actions .btn { width: 100%; }
   .meta { grid-template-columns: minmax(0, 1fr); gap: 0.125rem; }
   .meta dd { margin-bottom: 0.5rem; }
+}
+/* List tables on a phone: each row stacks into one block, and each cell
+   names its column from data-label. The row's name and its actions need no
+   label, so they carry none. */
+@media (max-width: 640px) {
+  .list-table, .list-table tbody, .list-table tr, .list-table td { display: block; width: 100%; }
+  .list-table tr:not(:has(td)) { display: none; }
+  .list-table tr { padding: 0.75rem 1.125rem; border-bottom: 1px solid var(--border); }
+  .list-table tr:last-child { border-bottom: 0; }
+  .table-wrap .list-table td:nth-child(n) { padding: 0.25rem 0; border: 0; white-space: normal; text-align: left; }
+  .list-table td:empty { display: none; }
+  .list-table td[data-label]::before {
+    content: attr(data-label); display: block; margin-bottom: 0.125rem;
+    color: var(--muted-foreground); font-size: 0.75rem; font-weight: 500;
+  }
+  .list-table td.actions { padding-top: 0.5rem; }
+  .list-table td.actions form { margin: 0 0.25rem 0 0; }
+  .list-table code { white-space: normal; overflow-wrap: anywhere; }
+  .list-table .row-form { min-width: 0; }
 }
 
 /* ---------- public homepage (signed out, at /): Hatch's landing layout ---------- */
