@@ -980,6 +980,7 @@ problems that last on its server:
 | `data_disk_missing` | The server was set up with a data disk ([install.md](install.md#a-data-disk)), and the disk is not mounted, lost Hatchyard's marker, or no longer holds k3s's storage. The agent looks every minute; a look more than 5 minutes old neither starts nor clears it. | Nothing: k3s is held stopped rather than write to the root disk. |
 | `data_disk_full` | The data disk is over 85% full. It clears once under 80%. | Nothing. Grow the disk, then run `sudo hatchyard grow-data`. |
 | `build_platform` | A build failed for a reason of the platform: its Job could not be started, it ran too long, its pod was evicted, or the hand-over to ArgoCD gave up. It lasts until a build of the same repository works, or a day. | Nothing. |
+| `image_cleanup` | The registry's daily image cleanup failed 3 times in a row, so old app images stay and its disk keeps filling. No app is affected. | Nothing. The detail says what to do (renew the registry's settings with `hatchyard add registry`, and restart it at a quiet time). |
 
 "Apply again" is an upgrade request to the revision the app runs, queued
 under the key name `hatchyard-health`: at most once an hour for each app,

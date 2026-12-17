@@ -299,6 +299,12 @@ func TestGatewayManifestsLeastPrivilege(t *testing.T) {
 		// Blue/green apps: read like a Deployment; patched only to restart
 		// them (spec.restartAt), held to that by hatchyard-gateway-sleep.
 		"argoproj.io|rollouts|get": true, "argoproj.io|rollouts|list": true, "argoproj.io|rollouts|patch": true,
+		// The image cleanup reads every workload's images: read only.
+		"apps|daemonsets|get": true, "apps|daemonsets|list": true,
+		"apps|replicasets|get": true, "apps|replicasets|list": true,
+		"|replicationcontrollers|get": true, "|replicationcontrollers|list": true,
+		"batch|jobs|get": true, "batch|jobs|list": true,
+		"batch|cronjobs|get": true, "batch|cronjobs|list": true,
 	}
 	for k := range want {
 		if !got[k] {

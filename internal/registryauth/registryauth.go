@@ -13,7 +13,10 @@
 //     on one repository, <team>/<app>, valid until the build's deadline;
 //   - node tokens, from the token endpoint the registry names as its realm:
 //     the node's containerd signs in there as the pull user and gets pull on
-//     the repositories it asks for, never push, never delete.
+//     the repositories it asks for, never push, never delete;
+//   - cleanup tokens, minted only inside the gateway for its image cleanup
+//     (IssueCleanup): the catalog, and pull and delete on one repository,
+//     for two minutes. No route returns one.
 package registryauth
 
 import (
@@ -148,9 +151,6 @@ func CertPEM(seed string) (string, error) {
 // Issue signs a token for subject with the access list, valid from now for
 // ttl. Only repository grants of pull and push on valid names are allowed.
 func Issue(seed, subject string, access []Access, ttl time.Duration, now time.Time) (string, error) {
-	if ttl <= 0 || ttl > MaxTTL {
-		return "", fmt.Errorf("a registry token lives at most %s", MaxTTL)
-	}
 	for _, a := range access {
 		if a.Type != "repository" || !ValidRepository(a.Name) {
 			return "", fmt.Errorf("%s %q is not a repository a token may name", a.Type, a.Name)
@@ -160,6 +160,42 @@ func Issue(seed, subject string, access []Access, ttl time.Duration, now time.Ti
 				return "", fmt.Errorf("a registry token may grant pull and push only, not %q", act)
 			}
 		}
+	}
+	return sign(seed, subject, access, ttl, now)
+}
+
+// CleanupSubject is the subject of the gateway's image cleanup tokens.
+const CleanupSubject = "image-cleanup"
+
+// CleanupTTL is how long an image cleanup token lives: one request.
+const CleanupTTL = 2 * time.Minute
+
+// IssueCleanup signs a token for the gateway's own image cleanup
+// (internal/registrygc): the registry's catalog (registry:catalog:*) when
+// catalog is set, and pull and delete on one repository when repository is
+// not "". Never push. No route mints it: only the gateway's cleanup, in
+// process, with the seed it keeps to itself.
+func IssueCleanup(seed string, catalog bool, repository string, now time.Time) (string, error) {
+	var access []Access
+	if catalog {
+		access = append(access, Access{Type: "registry", Name: "catalog", Actions: []string{"*"}})
+	}
+	if repository != "" {
+		if !ValidRepository(repository) {
+			return "", fmt.Errorf("repository %q is not a repository a token may name", repository)
+		}
+		access = append(access, Access{Type: "repository", Name: repository, Actions: []string{"delete", "pull"}})
+	}
+	if len(access) == 0 {
+		return "", errors.New("an image cleanup token names the catalog or a repository")
+	}
+	return sign(seed, CleanupSubject, access, CleanupTTL, now)
+}
+
+// sign signs a token whose access list was checked by its caller.
+func sign(seed, subject string, access []Access, ttl time.Duration, now time.Time) (string, error) {
+	if ttl <= 0 || ttl > MaxTTL {
+		return "", fmt.Errorf("a registry token lives at most %s", MaxTTL)
 	}
 	k, err := key(seed)
 	if err != nil {

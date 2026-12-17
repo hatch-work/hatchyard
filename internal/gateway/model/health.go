@@ -32,6 +32,10 @@ const (
 	// ProblemEgressRules is the Docker edition's runner without its egress
 	// rules (it stops every app until they are back).
 	ProblemEgressRules = "egress_rules"
+	// ProblemImageCleanup is the registry's image cleanup
+	// (gateway/imagegc.go) failing several days in a row, so old images
+	// stay and the registry's disk keeps filling.
+	ProblemImageCleanup = "image_cleanup"
 )
 
 // Problem is one lasting problem the gateway found on its server, for the

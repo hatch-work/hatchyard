@@ -365,7 +365,7 @@ func (g *Gateway) HealthTick(ctx context.Context) {
 	var found []finding
 	var unknown unknownSet
 	for _, detect := range []func(context.Context, time.Time, HealthCluster) ([]finding, unknownSet){
-		g.findAppProblems, g.findBackupProblems, g.findNodeProblems, g.findDataProblems, g.findConnProblems, g.findBuildProblems, g.findArchiveProblems, g.findDiskProblems, g.findEgressProblems,
+		g.findAppProblems, g.findBackupProblems, g.findNodeProblems, g.findDataProblems, g.findConnProblems, g.findBuildProblems, g.findArchiveProblems, g.findDiskProblems, g.findEgressProblems, g.findImageCleanupProblems,
 	} {
 		f, u := detect(ctx, now, c)
 		found = append(found, f...)
@@ -417,6 +417,7 @@ var problemMessages = map[string]string{
 	model.ProblemDataDiskMissing: "gateway: the data disk is not mounted",
 	model.ProblemDataDiskFull:    "gateway: the data disk is over 85% full",
 	model.ProblemEgressRules:     "gateway: the runner's egress rules are not in place, so no app runs",
+	model.ProblemImageCleanup:    "gateway: the registry's image cleanup keeps failing",
 }
 
 // Problems lists the open problems and those cleared in the last day.

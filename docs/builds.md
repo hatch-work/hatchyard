@@ -283,11 +283,19 @@ public address (see [bundles/registry/README.md](../bundles/registry/README.md))
 App pods pull from it with a per-namespace pull Secret the engine creates;
 that credential can only get pull tokens.
 
+The gateway deletes old images once a day: never one an app runs, a waiting
+change uses or a rollback needs (each app keeps its 5 newest released
+versions), and nothing it first saw less than 7 days ago. An app removed with
+its data loses its images; one removed without keeps them. A rollback to an
+older version whose image was deleted is refused. See "Disk" in
+[bundles/registry/README.md](../bundles/registry/README.md).
+
 ## Named risks
 
 - A Dockerfile's `RUN` steps run inside kaniko, which holds the build's
   registry token. A malicious build can read it, but it allows push to its own
-  repository only and expires with the build; no token can delete. Apps always
+  repository only and expires with the build; no build token can delete (only
+  the gateway's own image cleanup can). Apps always
   run a recorded digest, so a tag pushed over does not change what runs.
 - A malicious build can push data into its own repository. Every 15 seconds
   while a build or scan runs, the engine checks the registry volume's file

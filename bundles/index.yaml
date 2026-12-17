@@ -13,7 +13,7 @@ bundles:
     summary: 'Builds and checks the code in your Gitea: secrets, vulnerable packages and code findings on every push; container images built in the cluster and handed to the change queue, which puts them live once approved.'
   - name: registry
     version: 3.1.3
-    revision: 6
+    revision: 7
     summary: A private container registry inside the cluster, for the images Hatchyard builds from source. It has no public address.
   - name: rollouts
     version: 1.10.2

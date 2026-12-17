@@ -9,8 +9,11 @@
 #   - builds get push and pull on their own <team>/<app>, for the build's
 #     deadline, minted by the gateway's operator API;
 #   - the node signs in at the gateway's token endpoint (the realm below) as
-#     the pull user and gets pull only.
-# Nobody can delete: delete is off, and no token grants it.
+#     the pull user and gets pull only;
+#   - the gateway's image cleanup signs its own tokens, in process, for the
+#     catalog and pull and delete on one repository (no route mints them),
+#     and deletes the images nothing needs (internal/gateway/imagegc.go).
+# Only that cleanup can delete: no build or node token grants delete.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -36,7 +39,7 @@ data:
       filesystem:
         rootdirectory: /var/lib/registry
       delete:
-        enabled: false
+        enabled: true
       maintenance:
         uploadpurging:
           enabled: true
@@ -59,7 +62,8 @@ data:
 # node's own pulls (containerd, through the Service's cluster IP) come from
 # the node, which k3s's network policy controller always admits to local
 # pods; 10.42.0.1 (the node's bridge address on a default k3s) is listed as
-# well. App pods never talk to the registry: the node pulls their images.
+# well. The gateway's pods reach it for the image cleanup. App pods never
+# talk to the registry: the node pulls their images.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -76,6 +80,13 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: jenkins
+        # The gateway, for the image cleanup: its own pods only.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: hatchyard
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: hatchyard-gateway
         - ipBlock:
             cidr: 10.42.0.1/32
         # The bundle's own readiness check.

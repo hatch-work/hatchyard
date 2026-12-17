@@ -850,6 +850,8 @@ func (g *Gateway) ReportApp(ctx context.Context, keyName, id string, st AppStatu
 				return a, fmt.Errorf("the app's tool values could not be dropped: %w", err)
 			}
 			a.Outputs, a.Login = nil, ""
+			// Its images go too, once it is gone (imagegc.go).
+			g.purgeAppImages(ctx, id)
 		}
 	}
 	g.audit(ctx, keyName, "apps.status", fmt.Sprintf(`{"app":%q,"state":%q,"purged":%t}`, id, st.State, st.Purged), StatusOK, "")

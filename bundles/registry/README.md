@@ -35,7 +35,8 @@ and its Let's Encrypt certificate issued; until then pulls fail with a TLS
 error and pods wait in ImagePullBackOff.
 
 A NetworkPolicy in the `registry` namespace admits only pods in
-`hatchyard-build` and the bundle's setup job. The node's own pulls come from
+`hatchyard-build`, the gateway's own pods (for the image cleanup) and the
+bundle's setup job. The node's own pulls come from
 the node, which k3s's network policy controller always admits to local pods
 (the node's bridge address on a default k3s, 10.42.0.1, is listed too). App
 pods never reach the registry; the node pulls their images.
@@ -44,10 +45,13 @@ pods never reach the registry; the node pulls their images.
 |---|---|---|---|
 | A build (kaniko) | the agent asks the gateway's operator API (`POST /api/registry/tokens`) and hands the token to kaniko | push and pull on the build's own `<team>/<app>` | the build's deadline |
 | The image scan (trivy) | the same | pull on the build's own `<team>/<app>` | the scan's deadline |
+| The gateway's image cleanup | signs it itself, in process; no route returns one | the catalog; pull and delete on one repository | 2 minutes |
 | The node (containerd) | signs in as `pull` with `registry/pull-password` at the gateway's token endpoint, `https://yard.<domain>/registry/token` (the registry's realm) | pull on the repositories it asks for | 10 minutes |
 
-No token grants delete, and delete is off in the registry's settings, so no
-build can remove another team's image. A build that reads its own token (a
+No build or node token grants delete, so no build can remove another team's
+image. Only the gateway's image cleanup (below, "Disk") deletes: it signs its
+own two-minute tokens for the catalog and for pull and delete on one
+repository, inside the gateway, and no route hands one out. A build that reads its own token (a
 Dockerfile `RUN` step can) can push only to its own repository, and only until
 its deadline. The pull password, which sits on the node and in each app
 namespace's pull Secret, can only ever get pull tokens.
@@ -100,9 +104,50 @@ Hatchyard runs builds on more than one node.
 local-path, the k3s storage the volume uses, does not enforce the 20 GiB: the
 images share the node's disk. Before every build the engine checks the file
 system under the registry's volume and refuses to build while it is more than
-80% full. Nothing deletes images yet; a garbage collection (images no app
-records, then distribution's `garbage-collect` while the registry is read-only)
-is planned.
+80% full.
+
+The gateway cleans the registry once a day. It deletes an image only when no
+workload of the cluster names it (pods, Deployments, StatefulSets,
+DaemonSets, ReplicaSets old and new, ReplicationControllers, Jobs, CronJobs
+and Rollouts, also an app that sleeps or is stopped), no change waiting,
+scheduled or going live uses it or would put it back (a rollback), it is not
+the newest image of a repository whose app has such a change, no build of
+its repository is queued or running, it is not among the 5 newest released
+versions of its app's component (the live one and the one a rollback puts
+back are among them), and the gateway first saw it more than 7 days ago. In
+a repository no release names, the 5 newest images stay, by each image's own
+creation time (images made at the same time all stay, as kaniko may write
+its base image's time); where that cannot be read, all of them stay. Releases
+built by Jenkins, which name only a commit, keep that commit's image. What must stay
+is read again right before deleting. An app removed without its data keeps
+its released images, so installing it again under its name brings it back
+as it was; one removed with its data has the images it had deleted once it
+is gone (each such removal is in the audit log), while an image that came
+after the removal keeps its 7 days. A change that would reuse a build whose
+image was deleted fails and says to build again, and a rollback to a version
+whose image was deleted is refused, saying which versions can be put back. The rules are constants in
+`internal/registrygc`, and the gateway logs one line per cleanup.
+
+The cleanup deletes manifests only, through the registry's API, while the
+registry keeps serving pulls and pushes. The layers they leave behind stay on
+disk until distribution's `garbage-collect` sweeps them, and that sweep must
+not run while anything pushes: it would delete the layers of a push in
+flight. Running it safely needs pushes held (the gateway signs every push
+token, so it can stop signing them and wait out the last one's lifetime) or
+the registry read-only, which means a restart; that is not automated yet. Run
+it at a quiet time, with no build running (neither the build queue nor
+Jenkins):
+
+```sh
+kubectl -n registry exec registry-0 -- registry garbage-collect --delete-untagged=false /etc/distribution/config.yml
+```
+
+Deletes need the registry's settings from revision 7 (`delete: enabled:
+true`), which a running registry reads only when it starts: after `hatchyard
+add registry`, restart it at a quiet time (`kubectl -n registry rollout
+restart statefulset/registry`). Running apps keep running; new pulls wait a
+few seconds. Until then each cleanup fails without deleting anything, and
+after 3 in a row the operators' Health page says so.
 
 ## Removing it
 

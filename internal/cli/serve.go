@@ -317,6 +317,11 @@ func runServeContext(ctx context.Context, args []string, io IO) int {
 			g.SetImageReleaser(q)
 			g.SetToolDone(q.ToolDone)
 			keepRunning("the build queue", q.Run)
+			// The registry's image cleanup: once a day, and after an app
+			// is removed with its data. It reads what the cluster runs
+			// through the build queue's client.
+			g.SetImageCleanup(gateway.ImageCleanup{InUse: q.ImagesInUse, Installed: q.RegistryInstalled})
+			keepRunning("the image cleanup", g.RunImageCleanup)
 		}
 		// Sleeping apps: only where Traefik's request counts can be read
 		// (a server with a domain). SetSleep does nothing in IP mode. The

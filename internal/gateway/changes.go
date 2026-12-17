@@ -42,6 +42,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/obs"
+	"github.com/hatch-work/hatchyard/internal/registrygc"
 )
 
 // Releaser puts an approved change live. It is called once a change is
@@ -450,7 +451,12 @@ func changeClient(k Key) string {
 
 // changeAppRepo is the repository a built app's plan named, or "".
 func (g *Gateway) changeAppRepo(a App) string {
-	run, err := g.loadRun(a.ID)
+	return g.runRepo(a.ID)
+}
+
+// runRepo is the repository app id's install plan named, or "".
+func (g *Gateway) runRepo(id string) string {
+	run, err := g.loadRun(id)
 	if err != nil || run == nil || run.Plan == nil {
 		return ""
 	}
@@ -482,6 +488,14 @@ func (g *Gateway) RequestChange(ctx context.Context, actor model.ChangeActor, ap
 		return model.Change{}, false, refuse(http.StatusConflict, "%s is being removed, so it takes no new changes. Wait for the removal to finish, which apps.get shows; to use it again, install it again.", a.Name)
 	case (in.Kind == model.ChangeKindCode || in.Kind == model.ChangeKindRollback) && a.Template == "":
 		return model.Change{}, false, refuse(http.StatusConflict, "%s is a ready-made app: it has no code of its own to change.", a.Name)
+	}
+	if in.Kind == model.ChangeKindRollback {
+		// Never a rollback to an image the registry no longer holds; a
+		// registry that does not answer blocks nothing.
+		if r, gone := g.goneRelease(ctx, a.ID, in.RollbackTo); gone {
+			return model.Change{}, false, refuse(http.StatusConflict, "Change #%d can't be put back: the image of its version (commit %s) was cleaned up from the registry, as older versions are. The newest %d released versions of %s can be rolled back to.",
+				in.RollbackTo, r.Commit[:min(12, len(r.Commit))], registrygc.KeepReleases, a.Name)
+		}
 	}
 	if approverSet != model.ChangeApproversAdmins {
 		approverSet = model.ChangeApproversAny

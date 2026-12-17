@@ -174,6 +174,7 @@ var problemLabels = map[string]string{
 	model.ProblemBuildPlatform:   "Build system problem",
 	model.ProblemArchiveSize:     "Tool call record archive is over 1 GiB",
 	model.ProblemArchiveFailed:   "Old tool call records could not be archived and stay in the database",
+	model.ProblemImageCleanup:    "Old app images not cleaned up",
 	problemCookieFilter:          "Cookie filter could not be turned on",
 	problemUpgrade:               "Hatchyard upgrade could not finish",
 	// Raised by the console itself (problems.go).

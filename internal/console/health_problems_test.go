@@ -91,6 +91,7 @@ func TestHealthProblemsEveryKindHasALabel(t *testing.T) {
 		gateway.ProblemBuildPlatform: "Build system problem",
 		gateway.ProblemArchiveSize:   "Tool call record archive is over 1 GiB",
 		gateway.ProblemArchiveFailed: "Old tool call records could not be archived and stay in the database",
+		gateway.ProblemImageCleanup:  "Old app images not cleaned up",
 	}
 	for kind, label := range want {
 		if got := problemLabel(kind); got != label {

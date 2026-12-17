@@ -884,6 +884,14 @@ func (g *Gateway) BuildEnded(ctx context.Context, repo, commit string) error {
 	if len(cands) == 0 {
 		return nil
 	}
+	// A build that ended long ago (a change opened again for its commit)
+	// may have lost its image to the image cleanup: never offer an image
+	// that is gone.
+	for _, c := range cands {
+		if g.imageGone(ctx, c.Image, c.Digest) {
+			return g.FailBuild(ctx, repo, commit, fmt.Sprintf("build #%d's image was removed from the registry by the image cleanup since it was built; build the commit again (builds.start) or push it again", c.BuildID))
+		}
+	}
 	if err := g.OfferCandidates(ctx, repo, commit, cands); err != nil {
 		return err
 	}

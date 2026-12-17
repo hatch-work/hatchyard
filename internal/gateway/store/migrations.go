@@ -790,4 +790,25 @@ CREATE TABLE network_join_codes (
   used_at    INTEGER NOT NULL DEFAULT 0
 );
 `,
+	`
+-- The image cleanup (gateway/imagegc.go). registry_seen is when the
+-- gateway first saw each manifest in the registry, by repository@digest:
+-- nothing younger than the grace period is deleted, so a build in flight
+-- is never hit; and the image's own creation time once read ('' until
+-- then), which orders a repository's images. Rows of manifests no longer
+-- there are dropped.
+-- registry_purges are the apps removed with their data: their releases no
+-- longer keep images, and their repositories are cleaned (done_at is when
+-- that last succeeded, '' until then).
+CREATE TABLE registry_seen (
+  image      TEXT PRIMARY KEY,
+  first_seen TEXT NOT NULL,
+  created    TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE registry_purges (
+  app_id  TEXT PRIMARY KEY,
+  at      TEXT NOT NULL,
+  done_at TEXT NOT NULL DEFAULT ''
+);
+`,
 }

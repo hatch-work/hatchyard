@@ -46,7 +46,8 @@ func TestRegistryBundleIsInternal(t *testing.T) {
 }
 
 // The registry runs token auth: it trusts the certificate derived from the
-// seed, names the gateway's token endpoint as its realm, never deletes and
+// seed, names the gateway's token endpoint as its realm, lets the gateway's
+// pods in for the image cleanup (the only tokens that grant delete) and
 // holds no password.
 func TestRegistryRendersTokenAuth(t *testing.T) {
 	const seed = "Seed0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWX"
@@ -75,7 +76,8 @@ func TestRegistryRendersTokenAuth(t *testing.T) {
 		"rootcertbundle: /token/token.crt",
 		"signingalgorithms: [EdDSA]",
 		"kubernetes.io/metadata.name: hatchyard-build",
-		"delete:\n        enabled: false",
+		"delete:\n        enabled: true",
+		"app.kubernetes.io/name: hatchyard-gateway",
 		certLine,
 	} {
 		if !strings.Contains(text, want) {

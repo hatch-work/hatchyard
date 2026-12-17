@@ -214,6 +214,8 @@ type Gateway struct {
 	chg changeState
 	// The team's private network (network.go).
 	net networkState
+	// The registry's image cleanup (imagegc.go).
+	imageGC imageGCState
 }
 
 // New builds a Gateway over an open store and loads the registered bundles.

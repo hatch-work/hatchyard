@@ -219,6 +219,12 @@ func gatewayObjects(o GatewayOpts) ([]any, error) {
 			// An app that upgrades blue/green runs as an Argo Rollout: the
 			// sleeper and the health check read it like a Deployment.
 			{APIGroups: []string{"argoproj.io"}, Resources: []string{"rollouts"}, Verbs: []string{"get", "list"}},
+			// The registry's image cleanup keeps every image a workload
+			// names, also a Job's, a CronJob's and an old ReplicaSet's
+			// (what a rollback starts again): read only.
+			{APIGroups: []string{"apps"}, Resources: []string{"daemonsets", "replicasets"}, Verbs: []string{"get", "list"}},
+			{APIGroups: []string{""}, Resources: []string{"replicationcontrollers"}, Verbs: []string{"get", "list"}},
+			{APIGroups: []string{"batch"}, Resources: []string{"jobs", "cronjobs"}, Verbs: []string{"get", "list"}},
 		},
 	}
 

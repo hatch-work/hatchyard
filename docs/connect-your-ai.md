@@ -356,7 +356,8 @@ an ArgoCD, apps or templates grant. A server without a domain shows none.
   (`apps:admin`) removes an install an AI made: the ArgoCD applications it made
   go first (no other), then its space. With `purge` its data is deleted at
   once; without, its data is kept until it is removed again with `purge`.
-  Nothing deletes kept data on its own. Its repository stays. An install made in the console is removed in
+  Nothing deletes kept data on its own, and its built images stay with it;
+  with `purge` they are deleted from the registry too. Its repository stays. An install made in the console is removed in
   the console.
 
 After `hatchyard upgrade` of a building block, its new tools appear without a new key.
