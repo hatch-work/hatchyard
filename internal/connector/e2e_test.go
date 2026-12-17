@@ -352,6 +352,20 @@ func waitTransport(t *testing.T, r *rig, want tunnel.Transport) {
 		tr, hs := r.conn.Status()
 		return tr == want && !hs.IsZero()
 	})
+	// The server counts the connector as connected only once it has noted
+	// the handshake on its side too, which can come a moment later.
+	waitFor(t, "the server to see the connector", 15*time.Second, func() bool {
+		peers, err := r.srv.Peers()
+		if err != nil {
+			return false
+		}
+		for _, p := range peers {
+			if p.PublicKey == r.connKey.Public() && p.Connected(time.Now()) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // waitConnected waits until the connector itself has judged the path
