@@ -60,6 +60,14 @@ type boughtDomain struct {
 	RenewFailures int
 	RenewError    string
 	RenewNextAt   *time.Time
+	// RenewCustomer and RenewPaymentMethod are the Stripe customer and
+	// card the domain was bought with ("" when not known): its renewals
+	// charge them when the team has no plan card or default card.
+	RenewCustomer, RenewPaymentMethod string
+	// LapsedAt is when the domain was marked expired for good: past its
+	// expiry and not renewing (auto-renew off, or past
+	// domainRenewAfterExpiry). nil while it is not.
+	LapsedAt *time.Time
 }
 
 // Domain order kinds and states, the CHECK values of domain_orders.
@@ -301,8 +309,9 @@ func (s *Store) RecordBoughtDomain(o domainOrder, expires time.Time, at time.Tim
 		return err
 	}
 	// The row's team, name and app come from the stored order, not from o.
-	if _, err := tx.Exec(`INSERT INTO bought_domains (name, team_id, order_id, stack_id, app_id, expires_at, created_at)
-		SELECT domain, team_id, id, stack_id, app_id, ?, ? FROM domain_orders WHERE id = ?`,
+	if _, err := tx.Exec(`INSERT INTO bought_domains (name, team_id, order_id, stack_id, app_id, expires_at, created_at,
+		renew_customer, renew_payment_method)
+		SELECT domain, team_id, id, stack_id, app_id, ?, ?, renew_customer, renew_payment_method FROM domain_orders WHERE id = ?`,
 		ts(expires), ts(at), o.ID); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed: bought_domains.") {
 			return ErrDomainBusy
@@ -314,22 +323,24 @@ func (s *Store) RecordBoughtDomain(o domainOrder, expires time.Time, at time.Tim
 
 const boughtCols = `name, team_id, order_id, COALESCE(stack_id, ''), COALESCE(app_id, ''), COALESCE(point_error, ''),
 	mail_identity, pointed_at, expires_at, auto_renew, created_at, COALESCE(pointed_by, 0),
-	renew_failures, COALESCE(renew_error, ''), renew_next_at`
+	renew_failures, COALESCE(renew_error, ''), renew_next_at,
+	COALESCE(renew_customer, ''), COALESCE(renew_payment_method, ''), lapsed_at`
 
 func scanBought(row interface{ Scan(...any) error }) (boughtDomain, error) {
 	var d boughtDomain
-	var pointed, next sql.NullString
+	var pointed, next, lapsed sql.NullString
 	var expires, created string
 	var renew int
 	err := row.Scan(&d.Name, &d.TeamID, &d.OrderID, &d.StackID, &d.AppID, &d.PointError, &d.MailIdentity,
-		&pointed, &expires, &renew, &created, &d.PointedBy, &d.RenewFailures, &d.RenewError, &next)
+		&pointed, &expires, &renew, &created, &d.PointedBy, &d.RenewFailures, &d.RenewError, &next,
+		&d.RenewCustomer, &d.RenewPaymentMethod, &lapsed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return boughtDomain{}, ErrNotFound
 	}
 	if err != nil {
 		return boughtDomain{}, err
 	}
-	d.PointedAt, d.RenewNextAt = timeOrNil(pointed), timeOrNil(next)
+	d.PointedAt, d.RenewNextAt, d.LapsedAt = timeOrNil(pointed), timeOrNil(next), timeOrNil(lapsed)
 	d.ExpiresAt, d.CreatedAt = parseTS(expires), parseTS(created)
 	d.AutoRenew = renew != 0
 	return d, nil
@@ -474,11 +485,11 @@ func (s *Store) UnpointedBought(limit int) ([]boughtDomain, error) {
 		WHERE app_id IS NOT NULL AND pointed_at IS NULL ORDER BY created_at, name LIMIT ?`, limit)
 }
 
-// BoughtExpiringBetween is up to limit bought domains that expire after
-// from and before to, soonest first.
+// BoughtExpiringBetween is up to limit bought domains, not lapsed, that
+// expire after from and before to, soonest first.
 func (s *Store) BoughtExpiringBetween(from, to time.Time, limit int) ([]boughtDomain, error) {
 	return s.boughtDomains(`SELECT `+boughtCols+` FROM bought_domains WHERE expires_at > ? AND expires_at < ?
-		ORDER BY expires_at, name LIMIT ?`, ts(from), ts(to), limit)
+		AND lapsed_at IS NULL ORDER BY expires_at, name LIMIT ?`, ts(from), ts(to), limit)
 }
 
 // domainContactAAD binds a sealed contact to its order, so a contact copied

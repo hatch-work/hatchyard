@@ -178,6 +178,7 @@ type PaymentIntent struct {
 	Currency       string            `json:"currency"`
 	Customer       ID                `json:"customer"`
 	LatestCharge   ID                `json:"latest_charge"`
+	PaymentMethod  ID                `json:"payment_method"`
 	Metadata       map[string]string `json:"metadata"`
 }
 
@@ -327,6 +328,10 @@ type CheckoutSessionParams struct {
 	SubscriptionMetadata map[string]string
 	// PaymentIntentMetadata is copied onto the payment intent (payment mode).
 	PaymentIntentMetadata map[string]string
+	// SetupFutureUsage ("off_session" or "on_session", payment mode) saves
+	// the card paid with on the customer, for later payments such as an
+	// off-session renewal. It needs Customer.
+	SetupFutureUsage string
 	// SetupIntentMetadata is copied onto the setup intent (setup mode).
 	SetupIntentMetadata map[string]string
 }
@@ -394,8 +399,16 @@ func (c *Client) CreateCheckoutSession(ctx context.Context, p CheckoutSessionPar
 	if len(p.SubscriptionMetadata) > 0 {
 		params["subscription_data"] = map[string]any{"metadata": p.SubscriptionMetadata}
 	}
-	if len(p.PaymentIntentMetadata) > 0 {
-		params["payment_intent_data"] = map[string]any{"metadata": p.PaymentIntentMetadata}
+	if p.SetupFutureUsage != "" && (p.Mode != "payment" || p.Customer == "") {
+		return nil, errors.New("stripe: saving the card (setup_future_usage) needs payment mode and a customer")
+	}
+	if len(p.PaymentIntentMetadata) > 0 || p.SetupFutureUsage != "" {
+		pid := map[string]any{}
+		if len(p.PaymentIntentMetadata) > 0 {
+			pid["metadata"] = p.PaymentIntentMetadata
+		}
+		setString(pid, "setup_future_usage", p.SetupFutureUsage)
+		params["payment_intent_data"] = pid
 	}
 	if len(p.SetupIntentMetadata) > 0 {
 		params["setup_intent_data"] = map[string]any{"metadata": p.SetupIntentMetadata}
@@ -665,6 +678,19 @@ func (c *Client) CreatePaymentIntent(ctx context.Context, p PaymentIntentParams,
 	setMetadata(params, "metadata", p.Metadata)
 	var out PaymentIntent
 	if err := c.call(ctx, http.MethodPost, "/v1/payment_intents", params, idemKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetPaymentIntent reads a payment intent.
+func (c *Client) GetPaymentIntent(ctx context.Context, id string) (*PaymentIntent, error) {
+	path, err := objectPath("/v1/payment_intents", id)
+	if err != nil {
+		return nil, err
+	}
+	var out PaymentIntent
+	if err := c.call(ctx, http.MethodGet, path, nil, "", &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

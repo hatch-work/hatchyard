@@ -435,7 +435,7 @@ func TestDomainAutoRenewOffWarnsInstead(t *testing.T) {
 
 	// On again (the page's session has long ended): renewed at the next
 	// sweep.
-	if err := e.store.SetBoughtAutoRenew(team, renewName, true); err != nil {
+	if err := e.store.SetBoughtAutoRenew(team, renewName, true, e.clock.Now().Add(-domainRenewAfterExpiry)); err != nil {
 		t.Fatal(err)
 	}
 	e.sweep()
@@ -457,7 +457,7 @@ func TestDomainAutoRenewOffBeforeChargeCloses(t *testing.T) {
 	if err := e.store.CreateDomainOrder(o); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.store.SetBoughtAutoRenew(team, renewName, false); err != nil {
+	if err := e.store.SetBoughtAutoRenew(team, renewName, false, e.clock.Now().Add(-domainRenewAfterExpiry)); err != nil {
 		t.Fatal(err)
 	}
 	e.srv.chargeRenewal(context.Background(), o)

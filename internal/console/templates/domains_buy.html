@@ -25,6 +25,7 @@
       <div class="field"><label for="country">Country</label><input id="country" name="country" type="text" minlength="2" maxlength="2" value="{{.Contact.Country}}" required autocomplete="country" placeholder="US"><p class="help">Two letters, such as US or GB.</p></div>
     </fieldset>
     <div class="btn-row"><button type="submit">Continue to payment</button></div>
+    <p class="help">{{.CardNote}}</p>
     <p class="help">{{.StripeNote}}</p>
   </form>
 </section>{{end}}{{end}}

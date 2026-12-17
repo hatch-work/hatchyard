@@ -11,7 +11,9 @@ import (
 // the same request under the same idempotency key. On bought_domains,
 // renew_failures counts failed renewal tries since the last renewal,
 // renew_error is why the last one failed, and renew_next_at is when the
-// next try may start.
+// next try may start; renew_customer and renew_payment_method are the
+// customer and card the domain was bought with (saved for later use at
+// checkout), and lapsed_at is when it was marked expired for good.
 const domainRenewMigration = `
 ALTER TABLE domain_orders ADD COLUMN renew_from TEXT;
 ALTER TABLE domain_orders ADD COLUMN renew_customer TEXT;
@@ -19,6 +21,9 @@ ALTER TABLE domain_orders ADD COLUMN renew_payment_method TEXT;
 ALTER TABLE bought_domains ADD COLUMN renew_failures INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE bought_domains ADD COLUMN renew_error TEXT;
 ALTER TABLE bought_domains ADD COLUMN renew_next_at TEXT;
+ALTER TABLE bought_domains ADD COLUMN renew_customer TEXT;
+ALTER TABLE bought_domains ADD COLUMN renew_payment_method TEXT;
+ALTER TABLE bought_domains ADD COLUMN lapsed_at TEXT;
 `
 
 // OpenRenewal is the renewal order of name still under way (waiting for
@@ -97,10 +102,63 @@ func (s *Store) SyncBoughtExpiry(name string, expires time.Time) error {
 }
 
 // SetBoughtAutoRenew turns auto-renew of the team's bought domain name on
-// or off. Turning it on lets the next try start at once. ErrNotFound for
-// another team's name.
-func (s *Store) SetBoughtAutoRenew(teamID int64, name string, on bool) error {
+// or off. Turning it on lets the next try start at once, and takes back a
+// lapse while the domain expired after renewableSince (it can still be
+// renewed). ErrNotFound for another team's name.
+func (s *Store) SetBoughtAutoRenew(teamID int64, name string, on bool, renewableSince time.Time) error {
 	return mustChange(s.db.Exec(`UPDATE bought_domains SET auto_renew = ?,
-		renew_next_at = CASE WHEN ? THEN NULL ELSE renew_next_at END WHERE name = ? AND team_id = ?`,
-		on, on, name, teamID))
+		renew_next_at = CASE WHEN ? THEN NULL ELSE renew_next_at END,
+		lapsed_at = CASE WHEN ? AND expires_at > ? THEN NULL ELSE lapsed_at END
+		WHERE name = ? AND team_id = ?`,
+		on, on, on, ts(renewableSince), name, teamID))
+}
+
+// SetOrderCard records the Stripe customer and card that paid the
+// purchase order id, on it and on its bought domain if that is recorded
+// already, for the domain's renewals.
+func (s *Store) SetOrderCard(id, customer, card string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := mustChange(tx.Exec(`UPDATE domain_orders SET renew_customer = ?, renew_payment_method = ? WHERE id = ?`,
+		customer, card, id)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE bought_domains SET renew_customer = ?, renew_payment_method = ? WHERE order_id = ?`,
+		customer, card, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// LapseBought marks expired for good, in one statement, each bought domain
+// not marked yet that expired by now and will not be renewed: auto-renew
+// is off, or it expired before renewableSince. It returns them.
+func (s *Store) LapseBought(now, renewableSince time.Time) ([]boughtDomain, error) {
+	rows, err := s.db.Query(`UPDATE bought_domains SET lapsed_at = ?
+		WHERE lapsed_at IS NULL AND expires_at <= ? AND (auto_renew = 0 OR expires_at <= ?) RETURNING name, team_id`,
+		ts(now), ts(now), ts(renewableSince))
+	if err != nil {
+		return nil, err
+	}
+	var marked []boughtDomain
+	for rows.Next() {
+		var d boughtDomain
+		if err := rows.Scan(&d.Name, &d.TeamID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		marked = append(marked, d)
+	}
+	rows.Close()
+	return marked, rows.Err()
+}
+
+// BoughtExpiredBetween is up to limit bought domains that expired after
+// from and by to, soonest first.
+func (s *Store) BoughtExpiredBetween(from, to time.Time, limit int) ([]boughtDomain, error) {
+	return s.boughtDomains(`SELECT `+boughtCols+` FROM bought_domains WHERE expires_at > ? AND expires_at <= ?
+		ORDER BY expires_at, name LIMIT ?`, ts(from), ts(to), limit)
 }

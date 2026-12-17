@@ -93,6 +93,7 @@ const (
 	domainConfirming     = "Your payment is being confirmed. We register the domain as soon as it goes through; you can leave this page."
 	domainRegistryNote   = "The registry needs these. We hide them from public lookups where the ending allows it."
 	domainStripeNote     = "Payments are handled by Stripe. We never see your card number."
+	domainRenewCardNote  = "This card will be used to renew the domain each year. You can turn auto-renew off on the domain's page."
 	domainBuyTitlePrefix = "Buy "
 )
 
@@ -373,6 +374,7 @@ type buyView struct {
 	Contact    registrar.Contact
 	RegNote    string
 	StripeNote string
+	CardNote   string
 }
 
 // domainsPage is GET /domains. Stripe's cancel address comes back here
@@ -477,7 +479,7 @@ func (s *Server) renderBuy(w http.ResponseWriter, r *http.Request, status int, o
 		TeamAdmin: true, Notice: notice, Error: errMsg,
 		Buy: &buyView{Name: offer.Name, Price: dollars(offer.PriceCents), ShownCents: offer.PriceCents, Terms: termOptions(offer.PriceCents, offer.Years),
 			Apps: apps, Groups: groupApps(apps), App: app,
-			Contact: c, RegNote: domainRegistryNote, StripeNote: domainStripeNote}})
+			Contact: c, RegNote: domainRegistryNote, StripeNote: domainStripeNote, CardNote: domainRenewCardNote}})
 }
 
 // domainsCSP is the policy of the page whose form ends at Stripe.
@@ -599,6 +601,9 @@ func (s *Server) domainCheckout(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt:             now.Add(checkoutExpiry),
 		Metadata:              map[string]string{"team_id": team, "domain_order_id": id},
 		PaymentIntentMetadata: map[string]string{"domain_order_id": id},
+		// The card is saved on the team's customer, so the domain's
+		// renewals can charge it (domains_renew.go).
+		SetupFutureUsage: "off_session",
 	}
 	cs, err := s.billing.Stripe.CreateCheckoutSession(ctx, params, id)
 	if customerMissing(err) {

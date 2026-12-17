@@ -830,8 +830,9 @@ check.
 
 **Renewals.** A bought domain renews on its own, one year at a time, about
 30 days before it expires. Its page says "Renews on 10 Feb 2027." The
-console first charges the team's card (the plan's card, or the default card
-on Billing) at the domain's renewal price, worked out like the purchase
+console first charges the team's card (the plan's card, else the default
+card on Billing, else the card the domain was bought with, which checkout
+saves for this and says so) at the domain's renewal price, worked out like the purchase
 price, and renews at the registrar only once the payment went through. If
 the registrar then refuses, the payment is refunded in full. A renewal is
 never made twice: one renewal order per domain at a time, a claim on its
@@ -855,6 +856,14 @@ A team admin can turn **auto-renew** off on the domain's page. The console
 then never renews or charges for it, and the team's admins get an email at
 30, 14, 7 and 1 days before it expires instead. Turning it back on renews it
 at the next sweep when it is within 30 days of expiry.
+
+**Expired domains.** A domain that passes its expiry date without renewing
+gets one email to the team's admins that day. Once it will not be renewed
+(auto-renew is off, or 30 days have passed since it expired) it shows as
+**Expired** on its page and in the Domains list, and the console stops
+trying to renew it. Its row is kept, and its DNS records and its app's
+routes are left as they are. While it is still within the 30 days, turning
+auto-renew back on renews it.
 
 Not built yet: editing a domain's DNS records or name servers, and
 transfers.

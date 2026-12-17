@@ -123,11 +123,32 @@ func domainRenewPaymentLine(expires time.Time) string {
 	return "Expires on " + expires.Format(domainDateLayout) + " — renewal failed, update your payment method."
 }
 
+// renewableUntil is the last moment d can still be renewed here.
+func renewableUntil(d boughtDomain) time.Time { return d.ExpiresAt.Add(domainRenewAfterExpiry) }
+
+// domainExpiredWord is the status of a lapsed domain.
+const domainExpiredWord = "Expired"
+
+// domainExpiredLine is the line of a lapsed domain.
+func domainExpiredLine(d boughtDomain) string {
+	return d.Name + " expired on " + d.ExpiresAt.Format(domainDateLayout) + ". It stays on your account; its records and app are unchanged."
+}
+
+// canToggleRenew is whether d's page offers auto-renew: not once it can
+// no longer be renewed.
+func canToggleRenew(d boughtDomain, now time.Time) bool {
+	return d.LapsedAt == nil || now.Before(renewableUntil(d))
+}
+
 // renewalLine is d's renewal in words at now, for its page.
 func renewalLine(d boughtDomain, now time.Time) string {
 	exp := d.ExpiresAt.Format(domainDateLayout)
 	failing := d.AutoRenew && d.RenewFailures > 0
 	switch {
+	case d.LapsedAt != nil && !now.Before(renewableUntil(d)):
+		return "Expired on " + exp + ". It can no longer be renewed here."
+	case d.LapsedAt != nil:
+		return "Expired on " + exp + ". Auto-renew is off. Turn it on by " + renewableUntil(d).Format(domainDateLayout) + " to renew it."
 	case !now.Before(d.ExpiresAt) && failing && d.RenewError == renewFailPayment:
 		return "Expired on " + exp + " — renewal failed, update your payment method."
 	case !now.Before(d.ExpiresAt) && failing:
@@ -267,7 +288,7 @@ func (s *Server) startRenewal(ctx context.Context, d boughtDomain) {
 		s.renewFailed(ctx, d.Name, d.TeamID, renewFailOurs, "the registrar did not price the renewal: "+capLen(errText(err), 200))
 		return
 	}
-	customer, card, err := s.renewalCard(ctx, d.TeamID)
+	customer, card, err := s.renewalCard(ctx, d)
 	if err != nil {
 		s.renewFailed(ctx, d.Name, d.TeamID, renewFailOurs, "the team's card could not be read from Stripe: "+capLen(errText(err), 200))
 		return
@@ -296,13 +317,16 @@ func (s *Server) startRenewal(ctx context.Context, d boughtDomain) {
 	s.chargeRenewal(ctx, o)
 }
 
-// renewalCard is the Stripe customer and card a renewal of the team's
-// charges: the plan's card, else the customer's default. "" for the card
-// when there is none; an error when Stripe did not answer.
-func (s *Server) renewalCard(ctx context.Context, teamID int64) (customer, card string, err error) {
+// renewalCard is the Stripe customer and card a renewal of d charges: the
+// plan's card, else the team customer's default card, else the card d was
+// bought with. "" for the card when there is none; an error when Stripe
+// did not answer.
+func (s *Server) renewalCard(ctx context.Context, d boughtDomain) (customer, card string, err error) {
+	teamID := d.TeamID
+	bought := func() (string, string, error) { return d.RenewCustomer, d.RenewPaymentMethod, nil }
 	customer, err = s.store.BillingCustomer(teamID)
 	if errors.Is(err, ErrNotFound) {
-		return "", "", nil
+		return bought()
 	}
 	if err != nil {
 		return "", "", err
@@ -325,7 +349,27 @@ func (s *Server) renewalCard(ctx context.Context, teamID int64) (customer, card 
 	if err != nil {
 		return "", "", err
 	}
-	return customer, c.InvoiceSettings.DefaultPaymentMethod.ID, nil
+	if id := c.InvoiceSettings.DefaultPaymentMethod.ID; id != "" {
+		return customer, id, nil
+	}
+	return bought()
+}
+
+// keepDomainCard records, once the purchase order o is registered, the
+// customer and card that paid it (saved on the customer at checkout), on
+// its bought domain for the renewals. It is best effort: without it,
+// renewals charge the team's plan card or default card.
+func (s *Server) keepDomainCard(ctx context.Context, o domainOrder) {
+	if o.PaymentIntentID == "" {
+		return
+	}
+	got, err := s.billing.Stripe.GetPaymentIntent(ctx, o.PaymentIntentID)
+	if err == nil && got.PaymentMethod != "" && got.Customer != "" {
+		err = s.store.SetOrderCard(o.ID, string(got.Customer), string(got.PaymentMethod))
+	}
+	if err != nil {
+		s.log.WarnContext(ctx, "domains: the card a domain was bought with could not be kept for its renewals", "order_id", o.ID, "err", errText(err))
+	}
 }
 
 // chargeRenewal charges the renewal order o, waiting for payment, under
@@ -601,23 +645,100 @@ func (s *Server) domainSetAutoRenew(w http.ResponseWriter, r *http.Request) {
 		s.renderDomain(w, r, http.StatusBadRequest, d, nil, "", "Choose whether "+d.Name+" renews on its own. Nothing was changed.")
 		return
 	}
+	now := s.now()
+	if !canToggleRenew(d, now) {
+		s.renderDomain(w, r, http.StatusConflict, d, nil, "", d.Name+" expired on "+d.ExpiresAt.Format(domainDateLayout)+
+			" and can no longer be renewed here. Nothing was changed.")
+		return
+	}
 	if on == d.AutoRenew {
 		s.renderDomain(w, r, http.StatusOK, d, nil, "Nothing was changed.", "")
 		return
 	}
-	if err := s.store.SetBoughtAutoRenew(d.TeamID, d.Name, on); errors.Is(err, ErrNotFound) {
+	if err := s.store.SetBoughtAutoRenew(d.TeamID, d.Name, on, now.Add(-domainRenewAfterExpiry)); errors.Is(err, ErrNotFound) {
 		s.notFound(w)
 		return
 	} else if err != nil {
 		panic(err)
 	}
 	s.audit(st.account.ID, "domain_auto_renew", "domain "+d.Name+" "+map[bool]string{true: "on", false: "off"}[on])
-	d.AutoRenew = on
+	if cur, err := s.store.BoughtDomain(d.TeamID, d.Name); err == nil {
+		d = cur
+	}
 	if on {
-		d.RenewNextAt = nil
-		s.renderDomain(w, r, http.StatusOK, d, nil, "Auto-renew is on. "+renewalLine(d, s.now()), "")
+		s.renderDomain(w, r, http.StatusOK, d, nil, "Auto-renew is on. "+renewalLine(d, now), "")
 		return
 	}
 	s.renderDomain(w, r, http.StatusOK, d, nil, "Auto-renew is off. "+d.Name+" expires on "+d.ExpiresAt.Format(domainDateLayout)+
 		", and your team's admins get an email before then.", "")
+}
+
+// --- expired domains ---
+
+// The email of a domain that expired without being renewed.
+const (
+	domainExpiredSubject = "%s has expired"
+	domainExpiredOffBody = "%s expired on %s and was not renewed, because auto-renew is off. It stays on your account and its records and app are unchanged, but it stops working once the registry takes it down. To keep it, turn auto-renew on by %s: %s/domains/%s"
+	domainExpiredBody    = "%s expired on %s because we couldn't renew it. We keep trying until %s. If the domain's page asks for it, update your payment method at %s/billing. The domain: %s/domains/%s"
+)
+
+// domainExpiredMailKey is the outbox key of the expiry email of name's
+// term ending expires to one admin, so it is sent once.
+func domainExpiredMailKey(name string, expires time.Time, accountID int64) string {
+	return "domain-expired:" + name + ":" + expires.UTC().Format(time.DateOnly) + ":" + strconv.FormatInt(accountID, 10)
+}
+
+// sweepExpiredDomains is SweepDomains' step g: each domain that expired
+// without being renewed is emailed to its team's admins once, on the day
+// it expires (or the first sweep after), and a domain that will not be
+// renewed (auto-renew off, or past domainRenewAfterExpiry) is marked
+// lapsed: shown as Expired and left out of the renewal step. Nothing is
+// deleted, and its records and app are left as they are.
+func (s *Server) sweepExpiredDomains(ctx context.Context, now time.Time) error {
+	expired, err := s.store.BoughtExpiredBetween(now.Add(-domainRenewAfterExpiry), now, domainRenewBatch)
+	if err != nil {
+		return err
+	}
+	for _, d := range expired {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if d.AutoRenew && d.RenewFailures == 0 && d.LapsedAt == nil {
+			// Being renewed right now; emailed once a try fails.
+			continue
+		}
+		s.mailDomainExpired(ctx, d, now)
+	}
+	lapsed, err := s.store.LapseBought(now, now.Add(-domainRenewAfterExpiry))
+	if err != nil {
+		return err
+	}
+	for _, d := range lapsed {
+		s.log.InfoContext(ctx, "domains: a domain expired and is not renewed", "domain", d.Name, "team_id", d.TeamID)
+	}
+	return nil
+}
+
+// mailDomainExpired queues d's expiry email to its team's admins.
+func (s *Server) mailDomainExpired(ctx context.Context, d boughtDomain, now time.Time) {
+	exp, until := d.ExpiresAt.Format(domainDateLayout), renewableUntil(d).Format(domainDateLayout)
+	subject := fmt.Sprintf(domainExpiredSubject, d.Name)
+	body := fmt.Sprintf(domainExpiredBody, d.Name, exp, until, s.publicURL, s.publicURL, d.Name)
+	if !d.AutoRenew {
+		body = fmt.Sprintf(domainExpiredOffBody, d.Name, exp, until, s.publicURL, d.Name)
+	}
+	members, err := s.store.TeamMembers(d.TeamID)
+	if err != nil {
+		s.log.ErrorContext(ctx, "domains: the team to tell of an expiry could not be read", "domain", d.Name, "err", err)
+		return
+	}
+	for _, m := range members {
+		if m.Role != RoleAdmin || m.Expired(now) {
+			continue
+		}
+		if err := s.enqueueMail(domainExpiredMailKey(d.Name, d.ExpiresAt, m.AccountID), m.Email, subject, body); err != nil {
+			s.log.ErrorContext(ctx, "domains: an expiry email could not be queued", "domain", d.Name, "err", err)
+			return
+		}
+	}
 }

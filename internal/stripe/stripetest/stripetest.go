@@ -119,6 +119,7 @@ func New(t testing.TB, key string) *Server {
 	mux.HandleFunc("DELETE /v1/subscriptions/{id}", s.cancelSubscription)
 	mux.HandleFunc("GET /v1/prices", s.listPrices)
 	mux.HandleFunc("POST /v1/payment_intents", s.createIntent)
+	mux.HandleFunc("GET /v1/payment_intents/{id}", s.getIntent)
 	mux.HandleFunc("POST /v1/refunds", s.createRefund)
 	mux.HandleFunc("POST /v1/products", s.createProduct)
 	mux.HandleFunc("POST /v1/prices", s.createPrice)
@@ -261,6 +262,11 @@ func (s *Server) CompleteCheckout(sessionID string) (json.RawMessage, error) {
 			"amount": cs["amount_total"], "amount_received": cs["amount_total"],
 			"currency": cs["currency"], "customer": cs["customer"],
 			"latest_charge": s.newID("ch"), "metadata": cs["_pi_metadata"],
+			"payment_method": s.newMethod(nil),
+		}
+		if cs["_pi_sfu"] != "" {
+			// The card is saved on the customer, as with setup_future_usage.
+			s.methods[s.intents[piID]["payment_method"].(string)]["customer"] = cs["customer"]
 		}
 		cs["payment_intent"] = piID
 	}
@@ -782,6 +788,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		"success_url": f.Get("success_url"), "cancel_url": f.Get("cancel_url"),
 		"_lines": lines, "_sub_metadata": nested(f, "subscription_data[metadata]"),
 		"_pi_metadata": nested(f, "payment_intent_data[metadata]"),
+		"_pi_sfu":      f.Get("payment_intent_data[setup_future_usage]"),
 		"_si_metadata": nested(f, "setup_intent_data[metadata]"),
 	}
 	s.sessions[id] = cs
@@ -1133,6 +1140,16 @@ func (s *Server) createIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	if confirm {
 		pi["status"], pi["amount_received"], pi["latest_charge"] = "succeeded", amount, s.newID("ch")
+	}
+	writeJSON(w, public(pi))
+}
+
+func (s *Server) getIntent(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	pi, ok := s.intents[id]
+	if !ok {
+		missing(w, "payment_intent", id)
+		return
 	}
 	writeJSON(w, public(pi))
 }

@@ -435,6 +435,8 @@ func domainRefundedNotice(name string) string {
 // has no status: /domains shows the refund notice instead.
 func domainWords(o *domainOrder, d *boughtDomain, issued bool) (status, line string) {
 	switch {
+	case d != nil && d.LapsedAt != nil:
+		return domainExpiredWord, domainExpiredLine(*d)
 	case d != nil && d.AutoRenew && d.RenewFailures > 0 && d.RenewError == renewFailPayment:
 		return shownLabel(shownNeedsInput), domainRenewPaymentLine(d.ExpiresAt)
 	case d != nil && (d.StackID == "" || d.AppID == ""):
@@ -455,6 +457,9 @@ func domainWords(o *domainOrder, d *boughtDomain, issued bool) (status, line str
 
 // shownOfLabel is the shown state of one of shownLabel's words, for the dot.
 func shownOfLabel(label string) string {
+	if label == domainExpiredWord {
+		return shownStopped
+	}
 	for _, st := range []string{shownRunning, shownSettingUp, shownNeedsInput, shownStopped} {
 		if shownLabel(st) == label {
 			return st
@@ -550,8 +555,11 @@ type domainView struct {
 	Renewal    string
 	AutoRenew  bool
 	UpdateCard bool
-	Groups     []appGroup
-	Current    string
+	// CanToggle is whether auto-renew may be changed (not once it can no
+	// longer be renewed).
+	CanToggle bool
+	Groups    []appGroup
+	Current   string
 }
 
 // teamBought is the request's team's bought domain named in the path, or
@@ -588,7 +596,8 @@ func (s *Server) renderDomain(w http.ResponseWriter, r *http.Request, status int
 	word, line := domainWords(nil, &d, s.boughtIssued(r.Context(), []boughtDomain{d})[0])
 	v := &domainView{Name: d.Name, Word: word, Class: stClass(shownOfLabel(word)), Line: line,
 		Expires: d.ExpiresAt.Format(domainDateLayout), Renewal: renewalLine(d, s.now()), AutoRenew: d.AutoRenew,
-		UpdateCard: d.AutoRenew && d.RenewFailures > 0 && d.RenewError == renewFailPayment, Groups: groupApps(apps)}
+		UpdateCard: d.AutoRenew && d.RenewFailures > 0 && d.RenewError == renewFailPayment && d.LapsedAt == nil,
+		CanToggle:  canToggleRenew(d, s.now()), Groups: groupApps(apps)}
 	if d.StackID != "" && d.AppID != "" {
 		v.Current = d.StackID + "/" + d.AppID
 		v.App = "Your app"

@@ -291,6 +291,7 @@ func (s *Server) recordBought(ctx context.Context, o domainOrder, d registrar.Do
 	case err == nil:
 		s.log.InfoContext(ctx, "domains: a domain was registered", "order_id", o.ID, "team_id", o.TeamID)
 		s.audit(o.AccountID, "domain_registered", "order "+o.ID+" domain "+o.Domain)
+		s.keepDomainCard(ctx, o)
 		s.pointRegistered(ctx, o)
 	case errors.Is(err, ErrDomainBusy):
 		s.refundNotOurs(ctx, o, d)
@@ -434,6 +435,8 @@ func (s *Server) domainChargeRefunded(ctx context.Context, ev *stripe.Event) err
 //     (sweepDomainRenewals): charged, then renewed at the registrar, with
 //     warnings by email and on the Health page while renewal keeps failing
 //     or auto-renew is off
+//   - g. bought domains that expired without renewing are emailed once and,
+//     when they will not be renewed, marked Expired (sweepExpiredDomains)
 //
 // With domain buying off it still runs while billing is on: a pending
 // order's payment and a paid order are refunded, refunds are retried, and
@@ -469,6 +472,7 @@ func (s *Server) SweepDomains(ctx context.Context) {
 		{"domains whose app is gone", s.sweepGoneApps},
 		{"domains to point at apps", s.sweepPointDomains},
 		{"domains to renew", s.sweepDomainRenewals},
+		{"domains that expired", s.sweepExpiredDomains},
 	}
 	if !s.domainsOn() {
 		// Domain buying was turned off with orders under way: payments
