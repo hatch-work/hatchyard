@@ -17,7 +17,7 @@
     {{template "health-state" (healthStat (len $v.Customer) "open")}}</div>
   <div class="table-wrap"><table class="list-table">
     <tr><th>Problem</th><th>Team</th><th>Since</th><th>What the console says</th></tr>
-    {{range $v.Customer}}<tr><td><strong>{{.Label}}</strong></td><td data-label="Team">{{if .Team}}{{.Team}}{{else}}<span class="muted">None</span>{{end}}</td><td class="health-when" data-label="Since">since {{.Since}}</td><td data-label="What the console says">{{.Detail}}</td></tr>
+    {{range $v.Customer}}<tr><td><strong>{{.Label}}</strong></td><td data-label="Team">{{if .Team}}{{.Team}}{{else}}<span class="muted">None</span>{{end}}</td><td class="health-when" data-label="Since">{{.Since}}</td><td data-label="What the console says">{{.Detail}}</td></tr>
     {{end}}
   </table></div>
 </section>
@@ -28,7 +28,7 @@
   {{if .ConsoleUnread}}<p class="hint">Could not read the console's own problems: see Recent errors below.</p>
   {{else if $v.Others}}<div class="table-wrap"><table class="list-table">
     <tr><th>Problem</th><th>Team</th><th>Since</th><th>What the console says</th></tr>
-    {{range $v.Others}}<tr><td><strong>{{.Label}}</strong></td><td data-label="Team">{{if .Team}}{{.Team}}{{else}}<span class="muted">None</span>{{end}}</td><td class="health-when" data-label="Since">since {{.Since}}</td><td data-label="What the console says">{{.Detail}}</td></tr>
+    {{range $v.Others}}<tr><td><strong>{{.Label}}</strong></td><td data-label="Team">{{if .Team}}{{.Team}}{{else}}<span class="muted">None</span>{{end}}</td><td class="health-when" data-label="Since">{{.Since}}</td><td data-label="What the console says">{{.Detail}}</td></tr>
     {{end}}
   </table></div>{{else}}<p class="hint">The console has no open problems.</p>{{end}}
 </section>{{end}}
@@ -84,7 +84,7 @@
   {{if not .Reported}}<p class="hint">{{.Note}}</p>
   {{else}}{{if .Open}}<div class="table-wrap"><table class="list-table">
     <tr><th>Problem</th><th>App</th><th>Since</th><th>What the server says</th></tr>
-    {{range .Open}}<tr><td><strong>{{.Label}}</strong></td><td data-label="App">{{if .Link}}<a href="{{.Link}}">{{.What}}</a>{{else}}{{.What}}{{end}}</td><td class="health-when" data-label="Since">since {{.Since}}</td><td data-label="What the server says">{{.Detail}}</td></tr>
+    {{range .Open}}<tr><td><strong>{{.Label}}</strong></td><td data-label="App">{{if .Link}}<a href="{{.Link}}">{{.What}}</a>{{else}}{{.What}}{{end}}</td><td class="health-when" data-label="Since">{{.Since}}</td><td data-label="What the server says">{{.Detail}}</td></tr>
     {{end}}
   </table></div>{{else if .Cleared}}<p class="hint">No open problems on this server.</p>{{else}}<p class="hint">No problems on this server.</p>{{end}}
   {{if .Cleared}}<details class="tech">

@@ -36,9 +36,9 @@ func TestHealthProblemsShowOpenThenCleared(t *testing.T) {
 	body := a.do("GET", "/admin/health", nil).Body.String()
 	for _, want := range []string{
 		"Problems on Chat stack", "owner@example.test",
-		"App not running", "open-webui", "since 2 hours ago",
+		"App not running", "open-webui", `data-label="Since">2 hours ago</td>`,
 		"chat is failed. The gateway asked the agent to apply it again.",
-		"Server disk low", "since 20 minutes ago", "node-1 reports DiskPressure.",
+		"Server disk low", `data-label="Since">20 minutes ago</td>`, "node-1 reports DiskPressure.",
 		"Cleared in the last day", "Backup failing", "the nightly backup failed twice.",
 		"2 open",
 	} {
