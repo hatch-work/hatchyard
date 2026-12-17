@@ -2308,6 +2308,15 @@ div.stack-item { color: var(--foreground); }
 .health-find input { font-family: var(--font-mono); }
 .health-find button { height: 2.25rem; }
 @media (max-width: 560px) { .health-find { flex-direction: column; align-items: stretch; } }
+/* The summary line at the top, and the Checks card's rows: a section with
+   nothing open, its title beside the check icon. */
+.health-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1rem; }
+.health-summary .health-state { margin: 0; font-size: 1rem; font-weight: 600; }
+.health-summary .health-state svg { width: 18px; height: 18px; align-self: center; }
+.health-summary .hint { margin: 0; }
+.health-check { display: inline-flex; align-items: center; gap: 0.5rem; }
+.health-check svg { width: 16px; height: 16px; flex: none; color: var(--ok); }
+.health-checks td { vertical-align: middle; }
 
 /* API keys and Workspace changes: the rail's lists, and Activity's. */
 .keylist { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }

@@ -80,6 +80,8 @@ type healthReport struct {
 	// FindError the plain words when the one asked was not valid.
 	Find      *refSearch
 	FindError string
+	// View is the page's layout (arrange), set by healthPage.
+	View healthView
 }
 
 // gatewayRow is an install whose gateway the console could not read.
@@ -132,6 +134,9 @@ type serverProblems struct {
 	Logs     []logRow
 	LogsRead bool
 	LogsNote string
+	// Quiet: nothing open, cleared or logged; the page folds it into
+	// Checks (arrange).
+	Quiet bool
 }
 
 // problemRow is one problem as the Health page draws it.
@@ -353,6 +358,7 @@ func (s *Server) healthPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	rep.View = rep.arrange()
 	status := http.StatusOK
 	if findErr != "" {
 		status = http.StatusBadRequest
@@ -795,4 +801,148 @@ func issueLink(base, traceID string) string {
 		return ""
 	}
 	return base + "?query=" + url.QueryEscape("trace_id:"+traceID)
+}
+
+// The Health page's order (healthReport.arrange): a summary line, then the
+// problems that wait on a customer, never folded, then every section with
+// something open in its full card, then Find a reference, then one Checks
+// card with a row for each section that has nothing open.
+const (
+	healthAllPass     = "All checks pass"
+	healthNoneOpen    = "No open problems"
+	healthLookBelow   = "Some checks could not be read, or logged errors: see below."
+	healthChecksTitle = "Checks"
+	healthChecksSub   = "Each of these looked and found nothing open."
+
+	healthCustomerTitle = "Waiting on the customer"
+	healthCustomerSub   = "Problems only the customer can fix, such as an office connector, a VPN setup or an unpaid plan. Contact them; these are never folded away."
+	healthCustomerQuiet = "Nothing waits on a customer."
+
+	healthConsoleTitle  = "Problems the console found"
+	healthConsoleQuiet  = "The console has no open problems."
+	healthConsoleOthers = "None besides those waiting on a customer."
+	healthStuckTitle    = "Servers stuck while being set up"
+	healthStuckQuiet    = "No server is stuck."
+	healthOrdersTitle   = "Servers that failed today"
+	healthOrdersQuiet   = "No server failed in the last 24 hours."
+	healthInstallsTitle = "Installs that failed today"
+	healthInstallsQuiet = "No install failed in the last 24 hours."
+	healthUnreachTitle  = "Servers the console cannot reach"
+	healthUnreachQuiet  = "The console reached every server."
+	healthBackupsTitle  = "Backups not set up"
+	healthBackupsQuiet  = "Every hosted workspace a day old has backups set up."
+	healthErrorsTitle   = "Recent errors"
+	healthErrorsQuiet   = "No errors since the console started."
+	healthServerPrefix  = "Problems on "
+	healthServerQuiet   = "No problems on this server."
+	healthServerNoErr   = "No errors in the server's recent log."
+	healthServerNoWarn  = "No errors or warnings in the server's recent log."
+)
+
+// customerKinds are the console problem kinds only the customer can fix:
+// their office connector or VPN device (netproblems.go), or their plan's
+// payment (billing_webhook.go). Health shows them first, in full.
+var customerKinds = map[string]bool{
+	problemNetConnectorOffline:  true,
+	problemNetVPNNeverConnected: true,
+	problemPlanUnpaid:           true,
+	problemPlanEnded:            true,
+}
+
+// healthCheck is one row of the Checks card: a section with nothing open.
+type healthCheck struct{ Title, Line string }
+
+// healthView is how the Health page lays the report out (arrange).
+type healthView struct {
+	// Open counts the open problems in every section; Unsure is true when
+	// a section could not be read or a log holds errors, so the summary
+	// does not say all pass.
+	Open   int
+	Unsure bool
+	// Customer are the console's problems that wait on a customer; Others
+	// the rest of the console's.
+	Customer, Others []consoleProblemRow
+	// Show* says a section has something open and is drawn in full;
+	// otherwise it is a row in Checks.
+	ShowConsole, ShowStuck, ShowOrders, ShowInstalls, ShowUnreach, ShowBackups, ShowErrors bool
+	// OpenLine is the summary's count, such as "3 open problems".
+	OpenLine string
+	Checks   []healthCheck
+	// QuietServers: a server is folded into Checks, so the Checks card
+	// carries the Include warnings link its card would.
+	QuietServers bool
+	// The words of the summary and of the Customer and Checks cards.
+	AllPass, NoneOpen, LookBelow, ChecksTitle, ChecksSub, CustomerTitle, CustomerSub string
+}
+
+// arrange works out the page's layout from the report.
+func (r *healthReport) arrange() healthView {
+	v := healthView{AllPass: healthAllPass, NoneOpen: healthNoneOpen, LookBelow: healthLookBelow,
+		ChecksTitle: healthChecksTitle, ChecksSub: healthChecksSub, CustomerTitle: healthCustomerTitle, CustomerSub: healthCustomerSub}
+	for _, p := range r.Console {
+		if customerKinds[p.kind] {
+			v.Customer = append(v.Customer, p)
+		} else {
+			v.Others = append(v.Others, p)
+		}
+	}
+	quiet := func(title, line string) { v.Checks = append(v.Checks, healthCheck{title, line}) }
+	v.Open = len(r.Console) + len(r.StuckOrders) + len(r.FailedOrders) + len(r.FailedRequests) + len(r.Unreachable) + len(r.NoBackups)
+	if len(v.Customer) == 0 && !r.ConsoleUnread {
+		quiet(healthCustomerTitle, healthCustomerQuiet)
+	}
+	if v.ShowConsole = r.ConsoleUnread || len(v.Others) > 0; !v.ShowConsole {
+		if len(v.Customer) > 0 {
+			quiet(healthConsoleTitle, healthConsoleOthers)
+		} else {
+			quiet(healthConsoleTitle, healthConsoleQuiet)
+		}
+	}
+	if v.ShowStuck = len(r.StuckOrders) > 0; !v.ShowStuck {
+		quiet(healthStuckTitle, healthStuckQuiet)
+	}
+	if v.ShowOrders = len(r.FailedOrders) > 0; !v.ShowOrders {
+		quiet(healthOrdersTitle, healthOrdersQuiet)
+	}
+	if v.ShowInstalls = len(r.FailedRequests) > 0; !v.ShowInstalls {
+		quiet(healthInstallsTitle, healthInstallsQuiet)
+	}
+	if v.ShowUnreach = len(r.Unreachable) > 0; !v.ShowUnreach {
+		quiet(healthUnreachTitle, healthUnreachQuiet)
+	}
+	if v.ShowBackups = len(r.NoBackups) > 0 || r.BackupsUnknown > 0; !v.ShowBackups {
+		quiet(healthBackupsTitle, healthBackupsQuiet)
+	}
+	for i := range r.Servers {
+		sp := &r.Servers[i]
+		v.Open += len(sp.Open)
+		if sp.Reported && len(sp.Open) == 0 && len(sp.Cleared) == 0 && sp.LogsRead && len(sp.Logs) == 0 {
+			sp.Quiet, v.QuietServers = true, true
+			logs := healthServerNoErr
+			if r.Warn {
+				logs = healthServerNoWarn
+			}
+			quiet(healthServerPrefix+sp.Name, healthServerQuiet+" "+logs)
+			continue
+		}
+		if !sp.Reported || !sp.LogsRead || len(sp.Logs) > 0 {
+			v.Unsure = true
+		}
+	}
+	if v.ShowErrors = len(r.Errors) > 0; !v.ShowErrors {
+		quiet(healthErrorsTitle, healthErrorsQuiet)
+	}
+	if r.ConsoleUnread || r.BackupsUnknown > 0 || v.ShowErrors {
+		v.Unsure = true
+	}
+	v.OpenLine = healthOpenLine(v.Open)
+	return v
+}
+
+// healthOpenLine is the summary's count, such as "3 open problems".
+func healthOpenLine(n int) string {
+	if n == 1 {
+		return "1 open problem"
+	}
+	return fmt.Sprintf("%d open problems", n)
 }

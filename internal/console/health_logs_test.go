@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"html"
 	"net/http"
 	"net/url"
 	"slices"
@@ -79,7 +80,7 @@ func TestHealthLogsWarnToggle(t *testing.T) {
 
 func TestHealthLogsEmptyAndOlderAndFailed(t *testing.T) {
 	_, a, g, _ := problemsEnv(t)
-	if body := a.do("GET", "/admin/health", nil).Body.String(); !strings.Contains(body, "No errors in the server's recent log.") {
+	if body := html.UnescapeString(a.do("GET", "/admin/health", nil).Body.String()); !strings.Contains(body, "No errors in the server's recent log.") {
 		t.Error("no empty state")
 	}
 	g.mu.Lock()

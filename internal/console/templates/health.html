@@ -7,39 +7,32 @@
     {{range .Rows}}<tr>{{if $.Server}}<td><strong>{{.Server}}</strong></td>{{end}}<td class="health-when" data-label="When">{{.When}}{{if .Warning}} <span class="health-level">warning</span>{{end}}</td><td data-label="Kind">{{.Kind}}</td><td data-label="App">{{if .Link}}<a href="{{.Link}}">{{.App}}</a>{{else}}{{.App}}{{end}}{{if .Recipe}}<span class="health-recipe">{{.Recipe}}</span>{{end}}</td><td data-label="What happened">{{.Msg}}{{if .Err}}<span class="health-err">{{.Err}}</span>{{end}}</td><td{{if .Ref}} data-label="Reference"{{end}}>{{if .Ref}}<code class="health-ref">{{.Ref}}</code>{{end}}</td></tr>
     {{end}}
   </table></div>{{end}}
-{{define "content"}}{{with .Health}}<p class="hint">What needs a look across every account on this console. The console checks again every 5 minutes, and sends an alert when a problem here lasts 15 minutes.</p>
-<section class="card">
-  <div class="card-head"><div><h2>Find a reference</h2><p class="card-sub">A reference is the 16-character request id on an error page or in a log line. This finds it in every server's recent log and in the console's own.</p></div></div>
-  <form class="health-find" method="get" action="/admin/health" role="search">
-    <div class="field"><label for="find-ref">Reference</label>
-      <input id="find-ref" type="text" name="ref" maxlength="64" autocomplete="off" spellcheck="false" placeholder="0123456789abcdef"{{with .Find}} value="{{.Ref}}"{{end}}></div>
-    {{if .Warn}}<input type="hidden" name="warn" value="1">{{end}}
-    <button type="submit" class="secondary">Find</button>
-  </form>
-  {{if .FindError}}<p class="error" role="alert">{{.FindError}}</p>{{end}}
-  {{with .Find}}
-  <h3 class="health-sub">On the servers</h3>
-  {{if .Lines}}{{template "log-table" .Table}}{{else}}<p class="hint">No server's recent log has this reference.</p>{{end}}
-  {{if .Unread}}<p class="hint">Could not search the log of {{range $i, $n := .Unread}}{{if $i}}, {{end}}{{$n}}{{end}}: see each server below.</p>{{end}}
-  <h3 class="health-sub">On the console</h3>
-  {{if .Console}}<div class="table-wrap"><table class="health-log list-table">
-    <tr><th>When</th><th>Part</th><th>What happened</th></tr>
-    {{range .Console}}<tr><td class="health-when" data-label="When">{{.When}}{{if .Warning}} <span class="health-level">warning</span>{{end}}</td><td data-label="Part">{{.Part}}</td><td data-label="What happened">{{.Msg}}{{if .Err}}<span class="health-err">{{.Err}}</span>{{end}}</td></tr>
-    {{end}}
-  </table></div>{{else}}<p class="hint">None of the console's recent warnings and errors has this reference. The console keeps only its last 1000 since it started; for older lines, see the console's server log.</p>{{end}}
-  {{end}}
+{{define "content"}}{{with .Health}}{{$v := .View}}<p class="hint">What needs a look across every account on this console. The console checks again every 5 minutes, and sends an alert when a problem here lasts 15 minutes.</p>
+<section class="card health-summary" aria-label="Summary">
+  {{if $v.Open}}<p class="health-state health-bad">{{template "health-alert"}}{{$v.OpenLine}}</p>{{else}}<p class="health-state health-ok">{{template "health-ok"}}{{if $v.Unsure}}{{$v.NoneOpen}}{{else}}{{$v.AllPass}}{{end}}</p>{{end}}
+  {{if $v.Unsure}}<p class="hint">{{$v.LookBelow}}</p>{{end}}
 </section>
-<section class="card">
-  <div class="card-head"><div><h2>Problems the console found</h2><p class="card-sub">Problems the console raised itself, such as payments, holds and email. Each sends an alert when it opens, and leaves this list when it is fixed.</p></div>
-    {{if not .ConsoleUnread}}{{template "health-state" (healthStat (len .Console) "open")}}{{end}}</div>
-  {{if .ConsoleUnread}}<p class="hint">Could not read the console's own problems: see Recent errors below.</p>
-  {{else if .Console}}<div class="table-wrap"><table class="list-table">
+{{if $v.Customer}}<section class="card health-customer">
+  <div class="card-head"><div><h2>{{$v.CustomerTitle}}</h2><p class="card-sub">{{$v.CustomerSub}}</p></div>
+    {{template "health-state" (healthStat (len $v.Customer) "open")}}</div>
+  <div class="table-wrap"><table class="list-table">
     <tr><th>Problem</th><th>Team</th><th>Since</th><th>What the console says</th></tr>
-    {{range .Console}}<tr><td><strong>{{.Label}}</strong></td><td data-label="Team">{{if .Team}}{{.Team}}{{else}}<span class="muted">None</span>{{end}}</td><td class="health-when" data-label="Since">since {{.Since}}</td><td data-label="What the console says">{{.Detail}}</td></tr>
+    {{range $v.Customer}}<tr><td><strong>{{.Label}}</strong></td><td data-label="Team">{{if .Team}}{{.Team}}{{else}}<span class="muted">None</span>{{end}}</td><td class="health-when" data-label="Since">since {{.Since}}</td><td data-label="What the console says">{{.Detail}}</td></tr>
+    {{end}}
+  </table></div>
+</section>
+{{end}}
+{{if $v.ShowConsole}}<section class="card">
+  <div class="card-head"><div><h2>Problems the console found</h2><p class="card-sub">Problems the console raised itself, such as payments, holds and email. Each sends an alert when it opens, and leaves this list when it is fixed.</p></div>
+    {{if not .ConsoleUnread}}{{template "health-state" (healthStat (len $v.Others) "open")}}{{end}}</div>
+  {{if .ConsoleUnread}}<p class="hint">Could not read the console's own problems: see Recent errors below.</p>
+  {{else if $v.Others}}<div class="table-wrap"><table class="list-table">
+    <tr><th>Problem</th><th>Team</th><th>Since</th><th>What the console says</th></tr>
+    {{range $v.Others}}<tr><td><strong>{{.Label}}</strong></td><td data-label="Team">{{if .Team}}{{.Team}}{{else}}<span class="muted">None</span>{{end}}</td><td class="health-when" data-label="Since">since {{.Since}}</td><td data-label="What the console says">{{.Detail}}</td></tr>
     {{end}}
   </table></div>{{else}}<p class="hint">The console has no open problems.</p>{{end}}
-</section>
-<section class="card">
+</section>{{end}}
+{{if $v.ShowStuck}}<section class="card">
   <div class="card-head"><div><h2>Servers stuck while being set up</h2><p class="card-sub">Ordered servers still being created, started or installed more than 30 minutes after the order.</p></div>
     {{template "health-state" (healthStat (len .StuckOrders) "stuck")}}</div>
   {{if .StuckOrders}}<div class="table-wrap"><table class="list-table">
@@ -47,8 +40,8 @@
     {{range .StuckOrders}}<tr><td><strong>{{.Name}}</strong></td><td data-label="Account">{{.Email}}</td><td data-label="Where it is">{{.Status}}</td><td data-label="Ordered">{{.Created}}</td></tr>
     {{end}}
   </table></div>{{else}}<p class="hint">No server is stuck.</p>{{end}}
-</section>
-<section class="card">
+</section>{{end}}
+{{if $v.ShowOrders}}<section class="card">
   <div class="card-head"><div><h2>Servers that failed today</h2><p class="card-sub">Orders that failed in the last 24 hours, with the reason the customer sees.</p></div>
     {{template "health-state" (healthStat (len .FailedOrders) "failed")}}</div>
   {{if .FailedOrders}}<div class="table-wrap"><table class="list-table">
@@ -56,8 +49,8 @@
     {{range .FailedOrders}}<tr><td><strong>{{.Name}}</strong></td><td data-label="Account">{{.Email}}</td><td data-label="Why">{{.Reason}}</td><td data-label="Failed">{{.Created}}</td></tr>
     {{end}}
   </table></div>{{else}}<p class="hint">No server failed in the last 24 hours.</p>{{end}}
-</section>
-<section class="card">
+</section>{{end}}
+{{if $v.ShowInstalls}}<section class="card">
   <div class="card-head"><div><h2>Installs that failed today</h2><p class="card-sub">App installs and changes that failed on a stack in the last 24 hours. The trace ID finds the same request in the logs.</p></div>
     {{template "health-state" (healthStat (len .FailedRequests) "failed")}}</div>
   {{if .FailedRequests}}<div class="table-wrap"><table class="list-table">
@@ -65,8 +58,8 @@
     {{range .FailedRequests}}<tr><td><strong>{{.Stack}}</strong></td><td data-label="What">{{.Action}} {{.Bundle}}</td><td data-label="What went wrong">{{.Message}}</td><td data-label="When">{{.Updated}}</td><td data-label="Trace ID">{{if .TraceID}}<code>{{.TraceID}}</code>{{else}}<span class="muted">Not kept</span>{{end}}</td></tr>
     {{end}}
   </table></div>{{else}}<p class="hint">No install failed in the last 24 hours.</p>{{end}}
-</section>
-<section class="card">
+</section>{{end}}
+{{if $v.ShowUnreach}}<section class="card">
   <div class="card-head"><div><h2>Servers the console cannot reach</h2><p class="card-sub">Stacks whose gateway did not answer the console just now.</p></div>
     {{template "health-state" (healthStat (len .Unreachable) "unreachable")}}</div>
   {{if .Unreachable}}<div class="table-wrap"><table class="list-table">
@@ -74,8 +67,8 @@
     {{range .Unreachable}}<tr><td><strong>{{.Name}}</strong></td><td data-label="Account">{{.Email}}</td><td data-label="Problem">{{.Problem}}</td><td data-label="Last answer">{{if .LastReached}}Last reached {{.LastReached}}{{else}}Not reached since the console started{{end}}{{if .LastCheckin}}<br><small class="hint">Not reachable from the console, but {{.LastCheckin}}.</small>{{end}}</td></tr>
     {{end}}
   </table></div>{{else}}<p class="hint">The console reached every server.</p>{{end}}
-</section>
-<section class="card">
+</section>{{end}}
+{{if $v.ShowBackups}}<section class="card">
   <div class="card-head"><div><h2>Backups not set up</h2><p class="card-sub">Hosted workspaces whose backups are still not set up a day after their server was ready. Customers are told backups start within a day of setup.</p></div>
     {{template "health-state" (healthStat (len .NoBackups) "without backups")}}</div>
   {{if .NoBackups}}<div class="table-wrap"><table class="list-table">
@@ -84,8 +77,8 @@
     {{end}}
   </table></div>{{end}}
   {{if .BackupsUnknown}}<p class="hint">Could not ask {{.BackupsUnknown}} {{if eq .BackupsUnknown 1}}workspace{{else}}workspaces{{end}} about backups.</p>{{else if not .NoBackups}}<p class="hint">Every hosted workspace a day old has backups set up.</p>{{end}}
-</section>
-{{range .Servers}}<section class="card">
+</section>{{end}}
+{{range .Servers}}{{if not .Quiet}}<section class="card">
   <div class="card-head"><div><h2>Problems on {{.Name}}</h2><p class="card-sub">{{.Email}}. What this server's own health check found. It tries a fix first, and lists a problem only once it has lasted 15 minutes.</p></div>
     {{if .Reported}}{{template "health-state" (healthStat (len .Open) "open")}}{{end}}</div>
   {{if not .Reported}}<p class="hint">{{.Note}}</p>
@@ -107,12 +100,9 @@
   {{if not .LogsRead}}<p class="hint">{{.LogsNote}}</p>
   {{else if .Logs}}{{template "log-table" .LogTable}}
   {{else}}<p class="hint">No {{if $.Health.Warn}}errors or warnings{{else}}errors{{end}} in the server's recent log.</p>{{end}}
-</section>
-{{end}}<section class="card">
-  <div class="card-head"><div><h2>Workspace names</h2><p class="card-sub">Whether each ordered workspace gets its own name under your domain.</p></div></div>
-  {{if .NamesOff}}<p class="hint">{{.NamesOff}}</p>{{else if .NamesDomain}}<p class="hint">On: <code>{{.NamesDomain}}</code></p>{{else}}<p class="hint">Not set up</p>{{end}}
-</section>
-<section class="card">
+</section>{{end}}
+{{end}}
+{{if $v.ShowErrors}}<section class="card">
   <div class="card-head"><div><h2>Recent errors</h2><p class="card-sub">The last errors this console logged, newest first. Email and IP addresses are hidden.</p></div>
     {{template "health-state" (healthStat (len .Errors) "errors")}}</div>
   {{if .Errors}}<div class="table-wrap"><table class="list-table">
@@ -120,4 +110,38 @@
     {{range .Errors}}<tr><td data-label="When">{{.Time.UTC.Format "2006-01-02 15:04:05"}} UTC</td><td data-label="Part">{{.Component}}</td><td data-label="Error">{{.Message}}</td><td data-label="Trace ID">{{if .TraceID}}<code>{{.TraceID}}</code>{{with issueLink $.Health.IssuesURL .TraceID}} <a href="{{.}}" rel="noreferrer">Open in Sentry</a>{{end}}{{else}}<span class="muted">None</span>{{end}}</td></tr>
     {{end}}
   </table></div>{{else}}<p class="hint">No errors since the console started.</p>{{end}}
+</section>{{end}}
+<section class="card">
+  <div class="card-head"><div><h2>Find a reference</h2><p class="card-sub">A reference is the 16-character request id on an error page or in a log line. This finds it in every server's recent log and in the console's own.</p></div></div>
+  <form class="health-find" method="get" action="/admin/health" role="search">
+    <div class="field"><label for="find-ref">Reference</label>
+      <input id="find-ref" type="text" name="ref" maxlength="64" autocomplete="off" spellcheck="false" placeholder="0123456789abcdef"{{with .Find}} value="{{.Ref}}"{{end}}></div>
+    {{if .Warn}}<input type="hidden" name="warn" value="1">{{end}}
+    <button type="submit" class="secondary">Find</button>
+  </form>
+  {{if .FindError}}<p class="error" role="alert">{{.FindError}}</p>{{end}}
+  {{with .Find}}
+  <h3 class="health-sub">On the servers</h3>
+  {{if .Lines}}{{template "log-table" .Table}}{{else}}<p class="hint">No server's recent log has this reference.</p>{{end}}
+  {{if .Unread}}<p class="hint">Could not search the log of {{range $i, $n := .Unread}}{{if $i}}, {{end}}{{$n}}{{end}}: see each server below.</p>{{end}}
+  <h3 class="health-sub">On the console</h3>
+  {{if .Console}}<div class="table-wrap"><table class="health-log list-table">
+    <tr><th>When</th><th>Part</th><th>What happened</th></tr>
+    {{range .Console}}<tr><td class="health-when" data-label="When">{{.When}}{{if .Warning}} <span class="health-level">warning</span>{{end}}</td><td data-label="Part">{{.Part}}</td><td data-label="What happened">{{.Msg}}{{if .Err}}<span class="health-err">{{.Err}}</span>{{end}}</td></tr>
+    {{end}}
+  </table></div>{{else}}<p class="hint">None of the console's recent warnings and errors has this reference. The console keeps only its last 1000 since it started; for older lines, see the console's server log.</p>{{end}}
+  {{end}}
+</section>
+{{if $v.Checks}}<section class="card">
+  <div class="card-head"><div><h2>{{$v.ChecksTitle}}</h2><p class="card-sub">{{$v.ChecksSub}}</p></div>
+    {{if $v.QuietServers}}{{if .Warn}}<a class="lnk" href="/admin/health">Errors only</a>{{else}}<a class="lnk" href="/admin/health?warn=1">Include warnings</a>{{end}}{{end}}</div>
+  <div class="table-wrap"><table class="list-table health-checks">
+    {{range $v.Checks}}<tr><td><span class="health-check">{{template "health-ok"}}<strong>{{.Title}}</strong></span></td><td class="muted">{{.Line}}</td></tr>
+    {{end}}
+  </table></div>
+</section>
+{{end}}
+<section class="card">
+  <div class="card-head"><div><h2>Workspace names</h2><p class="card-sub">Whether each ordered workspace gets its own name under your domain.</p></div></div>
+  {{if .NamesOff}}<p class="hint">{{.NamesOff}}</p>{{else if .NamesDomain}}<p class="hint">On: <code>{{.NamesDomain}}</code></p>{{else}}<p class="hint">Not set up</p>{{end}}
 </section>{{end}}{{end}}
