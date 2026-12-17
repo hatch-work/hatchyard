@@ -80,6 +80,11 @@ func TestFreshSessionWaitsForItsHandshake(t *testing.T) {
 	if v, _ := h.observe(start.Add(time.Second), old, 0, 0, defaultTimings); v != pending {
 		t.Fatalf("got %v, want pending", v)
 	}
+	for at := 2 * CheckEvery; at < FirstHandshakeWait; at += CheckEvery { // a look every CheckEvery
+		if v, _ := h.observe(start.Add(at), old, 0, 0, defaultTimings); v != pending {
+			t.Fatalf("at %s got %v, want pending", at, v)
+		}
+	}
 	if v, _ := h.observe(start.Add(FirstHandshakeWait), old, 0, 0, defaultTimings); v != failed {
 		t.Fatalf("got %v, want failed", v)
 	}
@@ -136,10 +141,70 @@ func TestFallbackDialGetsGrace(t *testing.T) {
 	var h pathHealth
 	h.reset(start)
 	h.grace = FallbackDialTimeout
-	if v, _ := h.observe(start.Add(FirstHandshakeWait+time.Second), time.Time{}, 0, 0, defaultTimings); v != pending {
-		t.Fatalf("a slow fallback dial counted as failed: %v", v)
+	// The connector looks every CheckEvery.
+	for at := CheckEvery; at < FirstHandshakeWait+FallbackDialTimeout; at += CheckEvery {
+		if v, _ := h.observe(start.Add(at), time.Time{}, 0, 0, defaultTimings); v != pending {
+			t.Fatalf("a slow fallback dial counted as failed at %s: %v", at, v)
+		}
 	}
 	if v, _ := h.observe(start.Add(FirstHandshakeWait+FallbackDialTimeout), time.Time{}, 0, 0, defaultTimings); v != failed {
 		t.Fatalf("no failure after the grace: %v", v)
+	}
+}
+
+// The connector did not look for a while (the machine slept, or the
+// process got no CPU), so it sent no probes: the silence of that time does
+// not fail a working path, nor count toward a first handshake's wait. A
+// dead path is still noticed once the connector looks again.
+func TestTimeNotLookingIsNotSilence(t *testing.T) {
+	start := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	tm := defaultTimings
+	var h pathHealth
+	h.reset(start)
+	// Working and idle, then a stall far past DeadAfter; the keepalive
+	// went out on waking and nothing has come back yet.
+	if v, _ := h.observe(start.Add(time.Second), start, 92, 148, tm); v != working {
+		t.Fatalf("before the stall: %v", v)
+	}
+	woke := start.Add(time.Hour)
+	v, probe := h.observe(woke, start, 92, 180, tm)
+	if v != working || !probe {
+		t.Fatalf("on waking: %v, probe %v; want working and a probe", v, probe)
+	}
+	// The probe is answered: still working.
+	if v, _ := h.observe(woke.Add(time.Second), start, 192, 280, tm); v != working {
+		t.Fatalf("after the probe's answer: %v", v)
+	}
+	// Then the path dies: noticed within DeadAfter of looking, plus a probe.
+	tx := uint64(280)
+	failedAt := time.Duration(0)
+	for at := 2 * CheckEvery; at <= 2*DeadAfter; at += CheckEvery {
+		v, probe := h.observe(woke.Add(at), start, 192, tx, tm)
+		if probe {
+			tx += 100
+		}
+		if v == failed {
+			failedAt = at
+			break
+		}
+	}
+	if failedAt == 0 || failedAt > DeadAfter+ProbeEvery+time.Second {
+		t.Fatalf("a dead path after a stall failed at %s, want by %s", failedAt, DeadAfter+ProbeEvery+time.Second)
+	}
+
+	// A fresh session's wait: a stall does not use it up.
+	h.reset(start)
+	if v, _ := h.observe(start.Add(time.Hour), time.Time{}, 0, 0, tm); v != pending {
+		t.Fatalf("a stall used up the first wait: %v", v)
+	}
+	failedAt = 0
+	for at := CheckEvery; at <= FirstHandshakeWait; at += CheckEvery {
+		if v, _ := h.observe(start.Add(time.Hour+at), time.Time{}, 0, 0, tm); v == failed {
+			failedAt = at
+			break
+		}
+	}
+	if failedAt == 0 {
+		t.Fatal("no failure a first wait after the stall")
 	}
 }
