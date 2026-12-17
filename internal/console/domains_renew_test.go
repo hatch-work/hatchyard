@@ -383,7 +383,7 @@ func TestDomainRenewRegistrarRefusesRefunds(t *testing.T) {
 		t.Errorf("%d refusal emails, want 1", n)
 	}
 	page := plainText(e.freshAdmin().do("GET", "/domains/"+renewName, nil).Body.String())
-	if !strings.Contains(page, domainHaltedLine(e.boughtNow(team, renewName).ExpiresAt)) {
+	if !strings.Contains(page, domainHaltedLine(e.boughtNow(team, renewName), e.clock.Now())) {
 		t.Errorf("the page does not say so: %s", page)
 	}
 	// Turning auto-renew off and on starts the tries again.

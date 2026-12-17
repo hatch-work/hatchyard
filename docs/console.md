@@ -833,7 +833,10 @@ check.
 $17.99.", and the buy page shows the yearly renewal price next to the
 purchase price. 30 days before the renewal date the team's admins get one
 email: "example.com renews on 10 Feb 2027 for $17.99", with how to turn
-auto-renew off. The renewal is charged to the team's billing card (the
+auto-renew off. The price is quoted again for that email, and the renewal
+never charges more than it: if the registrar's price rose since, the
+console absorbs the difference (logged, and noted in the audit line); if
+it fell, the lower price is charged. The renewal is charged to the team's billing card (the
 plan's card, else the default card on Billing), or the card the domain was
 bought with if there is none; checkout saves that card and says so.
 
@@ -857,7 +860,8 @@ finishes even if auto-renew is then turned off, and the domain's page
 says so.
 
 If the registrar refuses a renewal (before the charge, or after it, when
-the payment is refunded in full), the console stops trying on its own,
+the payment is refunded in full and the page and email say "You were
+charged and refunded"), the console stops trying on its own,
 keeps the Health problem open, and emails the team's admins once. Turning
 auto-renew off and on again starts the tries again. A renewal price that
 moved between the quote and the renewal is refunded and quoted again.
@@ -866,7 +870,8 @@ A declined card is tried again at most once a day, and at most 8 times.
 After the 8th decline, or at once after a hard decline (a lost, stolen,
 expired or closed card, a card that is not supported, "do not honor",
 fraud, and similar), that card is not charged again until the team's card
-changes. Any other failure (the registrar or Stripe not answering) is
+changes. A card Stripe no longer has is treated the same way, and the
+page asks for a new payment method. Any other failure (the registrar or Stripe not answering) is
 tried again an hour later, then after 2, 4, 8 and then every 12 hours,
 until 30 days after the expiry date. While it fails:
 

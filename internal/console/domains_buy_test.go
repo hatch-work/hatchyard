@@ -318,7 +318,7 @@ func TestDomainCheckoutParams(t *testing.T) {
 
 	page := b.do("GET", "/domains/buy?name=example.org", nil)
 	text := plainText(page.Body.String())
-	if page.Code != http.StatusOK || !strings.Contains(text, "You're buying example.org for $15.99 a year, for Years 1 year ($15.99) 2 years ($31.98) 3 years ($47.97) 4 years ($63.96) 5 years ($79.95) . After that it renews every year for $17.99 a year, unless you turn auto-renew off. It will point at") {
+	if page.Code != http.StatusOK || !strings.Contains(text, "You're buying example.org for $15.99 a year, for Years 1 year ($15.99) 2 years ($31.98) 3 years ($47.97) 4 years ($63.96) 5 years ($79.95) . After that it renews for $17.99 a year, unless you turn auto-renew off. It will point at") {
 		t.Fatalf("buy page: %d %s", page.Code, text)
 	}
 	for _, want := range []string{"No app", `<optgroup label="Shop box">`, `>site</option>`, domainRegistryNote, "Continue to payment"} {

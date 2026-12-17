@@ -144,6 +144,9 @@ func (o domainOffer) TotalCents() int64 { return int64(max(o.Years, 1)) * o.Pric
 // termPriceCents is what the team pays a year for a term of years the
 // registrar charges costCents for in all: the yearly cost rounded up,
 // priced as domainPriceCents. One year is domainPriceCents(costCents).
+// Name.com's getPricing gives purchasePrice and renewalPrice as the total
+// for the years asked (its API reference: "the total renewal cost for the
+// requested years"), so costCents is a whole term's cost.
 func termPriceCents(costCents int64, years int) int64 {
 	return domainPriceCents(ceilDiv(costCents, int64(max(years, 1))))
 }

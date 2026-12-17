@@ -19,7 +19,11 @@ import (
 // known); renew_declines counts declined charges since the last renewal,
 // renew_blocked_card is the card no longer charged (a hard decline, or too
 // many), and renew_halted stops automatic tries after the registrar
-// refused one.
+// refused one (1 when nothing was charged, 2 when the charge was
+// refunded); renew_noticed_for is the expiry date of the term whose
+// renewal notice went out at renew_price_cents. On a renewal order,
+// renew_price_cents is the price quoted when it was made (more than
+// price_cents when a rise after the notice was absorbed).
 const domainRenewMigration = `
 ALTER TABLE domain_orders ADD COLUMN renew_from TEXT;
 ALTER TABLE domain_orders ADD COLUMN renew_customer TEXT;
@@ -35,6 +39,7 @@ ALTER TABLE bought_domains ADD COLUMN renew_price_cents INTEGER NOT NULL DEFAULT
 ALTER TABLE bought_domains ADD COLUMN renew_declines INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE bought_domains ADD COLUMN renew_blocked_card TEXT;
 ALTER TABLE bought_domains ADD COLUMN renew_halted INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bought_domains ADD COLUMN renew_noticed_for TEXT;
 `
 
 // renewedCols is what a renewal (or a renewal found at the registrar)
@@ -84,16 +89,20 @@ func (s *Store) HoldBoughtRenew(name string, next time.Time) error {
 	return mustChange(s.db.Exec(`UPDATE bought_domains SET renew_next_at = ? WHERE name = ?`, ts(next), name))
 }
 
-// SetBoughtRenewPrice records name's yearly renewal price, as quoted.
-func (s *Store) SetBoughtRenewPrice(name string, cents int64) error {
-	return mustChange(s.db.Exec(`UPDATE bought_domains SET renew_price_cents = ? WHERE name = ?`, cents, name))
-}
-
 // SetRenewalIntent records the PaymentIntent Stripe made for the renewal
 // order id, waiting for payment. One is never swapped for another.
 func (s *Store) SetRenewalIntent(id, paymentIntent string) error {
 	_, err := s.db.Exec(`UPDATE domain_orders SET payment_intent_id = ?
 		WHERE id = ? AND kind = ? AND state = ? AND payment_intent_id IS NULL`, paymentIntent, id, domainKindRenew, domainPendingPayment)
+	return err
+}
+
+// ReplaceRenewalIntent records paymentIntent, found by the order's id, on
+// the renewal order id, waiting for payment, in place of an id Stripe did
+// not know.
+func (s *Store) ReplaceRenewalIntent(id, paymentIntent string) error {
+	_, err := s.db.Exec(`UPDATE domain_orders SET payment_intent_id = ? WHERE id = ? AND kind = ? AND state = ?`,
+		paymentIntent, id, domainKindRenew, domainPendingPayment)
 	return err
 }
 
@@ -165,9 +174,16 @@ func (s *Store) ClearRenewBlock(name string) error {
 }
 
 // HaltRenewals stops automatic renewal tries of name (the registrar
-// refused one). false when they were stopped already.
-func (s *Store) HaltRenewals(name string) (bool, error) {
-	return changed(s.db.Exec(`UPDATE bought_domains SET renew_halted = 1 WHERE name = ? AND renew_halted = 0`, name))
+// refused one), refunded saying the charge was refunded. false when they
+// were stopped already.
+func (s *Store) HaltRenewals(name string, refunded bool) (bool, error) {
+	return changed(s.db.Exec(`UPDATE bought_domains SET renew_halted = CASE WHEN ? THEN 2 ELSE 1 END WHERE name = ? AND renew_halted = 0`, refunded, name))
+}
+
+// NoteRenewNotice records that name's renewal notice for the term ending
+// expires went out at cents a year.
+func (s *Store) NoteRenewNotice(name string, cents int64, expires time.Time) error {
+	return mustChange(s.db.Exec(`UPDATE bought_domains SET renew_price_cents = ?, renew_noticed_for = ? WHERE name = ?`, cents, ts(expires), name))
 }
 
 // SyncBoughtExpiry records that name expires at expires, as the registrar

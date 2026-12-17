@@ -92,6 +92,20 @@ func (s *Server) LoseNextIntent() {
 	s.loseIntent = true
 }
 
+// ForgetIntent removes a payment intent, so Stripe answers 404 for it and
+// lists it no more.
+func (s *Server) ForgetIntent(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.intents, id)
+	for i, x := range s.intentOrder {
+		if x == id {
+			s.intentOrder = append(s.intentOrder[:i:i], s.intentOrder[i+1:]...)
+			break
+		}
+	}
+}
+
 // SetIntentStatus sets a payment intent's status, as when a processing
 // payment settles. It panics when the fake has no such payment intent.
 func (s *Server) SetIntentStatus(id, status string) {
@@ -1156,6 +1170,12 @@ func (s *Server) createIntent(w http.ResponseWriter, r *http.Request) {
 		"id": id, "object": "payment_intent", "status": "requires_confirmation", "amount": amount,
 		"amount_received": int64(0), "currency": f.Get("currency"), "customer": f.Get("customer"),
 		"latest_charge": nil, "metadata": nested(f, "metadata"),
+	}
+	if f.Get("payment_method") == "pm_card_missing" {
+		// A test card Stripe no longer has.
+		writeErrWith(w, http.StatusBadRequest, "invalid_request_error", "resource_missing", "No such PaymentMethod: 'pm_card_missing'",
+			map[string]any{"param": "payment_method"})
+		return
 	}
 	if f.Get("payment_method") == "pm_bad_request" {
 		// A test card Stripe refuses the request for, as it does a

@@ -92,7 +92,7 @@ var domainHardDeclines = map[string]bool{
 	"invalid_number": true, "restricted_card": true, "security_violation": true, "merchant_blacklist": true,
 	"revocation_of_authorization": true, "revocation_of_all_authorizations": true, "stop_payment_order": true,
 	"transaction_not_allowed": true, "new_account_information_available": true, "currency_not_supported": true,
-	"authentication_required": true, "requires_action": true,
+	"authentication_required": true, "requires_action": true, stripeCardMissing: true,
 }
 
 // refundRenewUnwanted is the refund reason of a renewal charge that went
@@ -175,10 +175,23 @@ func canToggleRenew(d boughtDomain, now time.Time) bool {
 	return d.LapsedAt == nil || now.Before(renewableUntil(d))
 }
 
-// domainHaltedLine is the line of a domain whose renewal the registrar
+// domainHaltedLine is the line at now of d, whose renewal the registrar
 // refused, so that automatic tries stopped.
-func domainHaltedLine(expires time.Time) string {
-	return "Expires on " + expires.Format(domainDateLayout) + ". The registrar wouldn't renew it, so we stopped trying and you weren't charged. We're looking into it; turn auto-renew off and on again to try again."
+func domainHaltedLine(d boughtDomain, now time.Time) string {
+	when := "Expires on "
+	if !now.Before(d.ExpiresAt) {
+		when = "Expired on "
+	}
+	return when + d.ExpiresAt.Format(domainDateLayout) + ". The registrar wouldn't renew it, so we stopped trying. " + haltedCharge(d) +
+		" We're looking into it; turn auto-renew off and on again to try again."
+}
+
+// haltedCharge says what d's team paid for a renewal the registrar refused.
+func haltedCharge(d boughtDomain) string {
+	if d.RenewRefunded {
+		return "You were charged and refunded."
+	}
+	return "You weren't charged."
 }
 
 // domainPaidFinishes is said of a domain whose renewal is paid for and
@@ -194,6 +207,8 @@ func renewalLine(d boughtDomain, now time.Time) string {
 		return "Expired on " + exp + ". It can no longer be renewed here."
 	case d.LapsedAt != nil:
 		return "Expired on " + exp + ". Auto-renew is off. Turn it on by " + renewableUntil(d).Format(domainDateLayout) + " to renew it."
+	case d.AutoRenew && d.RenewHalted:
+		return domainHaltedLine(d, now)
 	case !now.Before(d.ExpiresAt) && failing && d.RenewError == renewFailPayment:
 		return "Expired on " + exp + " — renewal failed, update your payment method."
 	case !now.Before(d.ExpiresAt) && failing:
@@ -204,8 +219,6 @@ func renewalLine(d boughtDomain, now time.Time) string {
 		return "Expired on " + exp + ". Auto-renew is off."
 	case !d.AutoRenew:
 		return "Expires on " + exp + ". Auto-renew is off, so it won't renew."
-	case d.AutoRenew && d.RenewHalted:
-		return domainHaltedLine(d.ExpiresAt)
 	case failing && d.RenewError == renewFailPayment:
 		return domainRenewPaymentLine(d.ExpiresAt)
 	case failing:
@@ -227,7 +240,7 @@ const (
 	domainOursSubject    = "%s isn't renewed yet"
 	domainOursBody       = "%s expires on %s. We couldn't renew it yet because of a problem on our side, and we keep trying. You aren't charged unless it renews, and nothing is needed from you. We email again if it still isn't renewed."
 	domainHaltedSubject  = "We couldn't renew %s"
-	domainHaltedBody     = "%s expires on %s. The registrar wouldn't renew it, so we stopped trying on our own and you weren't charged. We're looking into it. To try again, turn auto-renew off and on again: %s/domains/%s"
+	domainHaltedBody     = "%s expires on %s. The registrar wouldn't renew it, so we stopped trying on our own. %s We're looking into it. To try again, turn auto-renew off and on again: %s/domains/%s"
 	domainNoticeSubject  = "%s renews on %s"
 	domainNoticeBody     = "%s renews on %s for %s, charged to your team's billing card, or the card it was bought with if there's none. To stop it, turn auto-renew off on the domain's page: %s/domains/%s"
 )
@@ -361,7 +374,7 @@ func (s *Server) renewDomain(ctx context.Context, d boughtDomain) {
 		s.log.ErrorContext(ctx, "domains: a domain's renewal could not be read; the next sweep tries again", "domain", d.Name, "err", err)
 		return
 	}
-	s.mailRenewNotice(ctx, d, s.now())
+	d = s.mailRenewNotice(ctx, d, s.now())
 	s.startRenewal(ctx, d)
 }
 
@@ -406,8 +419,16 @@ func (s *Server) startRenewal(ctx context.Context, d boughtDomain) {
 	}
 	now := s.now()
 	from := d.ExpiresAt
+	// The amount is fixed here, on the order, and every try charges it
+	// under the order's one idempotency key.
+	quoted := int64(domainRenewYears) * termPriceCents(p.Renewal.Cents, domainRenewYears)
+	price := chargedPrice(d, quoted)
+	if price < quoted {
+		s.log.WarnContext(ctx, "domains: the renewal price rose after the team was told it; the difference is absorbed",
+			"domain", d.Name, "noticed_cents", price, "quoted_cents", quoted)
+	}
 	o := domainOrder{ID: id, TeamID: d.TeamID, Kind: domainKindRenew, Domain: d.Name, Years: domainRenewYears,
-		CostCents: p.Renewal.Cents, PriceCents: int64(domainRenewYears) * termPriceCents(p.Renewal.Cents, domainRenewYears),
+		CostCents: p.Renewal.Cents, PriceCents: price, RenewPriceCents: quoted,
 		State: domainPendingPayment, RenewFrom: &from, Customer: customer, PaymentMethod: card, CreatedAt: now, UpdatedAt: now}
 	switch err := s.store.CreateDomainOrder(o); {
 	case errors.Is(err, ErrDomainBusy):
@@ -418,6 +439,16 @@ func (s *Server) startRenewal(ctx context.Context, d boughtDomain) {
 		return
 	}
 	s.chargeRenewal(ctx, o)
+}
+
+// chargedPrice is what a renewal of d quoted at quoted cents charges: never
+// more than the price its notice gave (the difference is absorbed), and
+// the lower price when it fell.
+func chargedPrice(d boughtDomain, quoted int64) int64 {
+	if noticed(d) {
+		return min(quoted, int64(domainRenewYears)*d.RenewPriceCents)
+	}
+	return quoted
 }
 
 // renewalCard is the Stripe customer and card a renewal of d charges: the
@@ -555,6 +586,14 @@ func (s *Server) chargeRenewal(ctx context.Context, o domainOrder) {
 			s.renewalDeclined(ctx, o, d, found, declineOf(pi))
 			return
 		}
+		if o.PaymentIntentID != "" {
+			// Stripe knows neither its payment intent nor one with the
+			// order's id: no charge. The order's key may still replay its
+			// first answer, so it is closed, and the next sweep makes a
+			// new one.
+			s.closeUncharged(ctx, o)
+			return
+		}
 		// No charge was made: close the order, or charge it now.
 	}
 	if !wanted {
@@ -590,6 +629,10 @@ func (s *Server) chargeRenewal(ctx context.Context, o domainOrder) {
 	case chargeDeclined(se):
 		s.keepRenewalIntent(ctx, o, se.PaymentIntentID)
 		s.renewalDeclined(ctx, o, d, true, cmp.Or(se.DeclineCode, se.Code, "declined"))
+	case cardMissing(se):
+		// The card (or its customer) is gone from Stripe: the team needs
+		// a new payment method, and this card is not tried again.
+		s.renewalDeclined(ctx, o, d, true, stripeCardMissing)
 	case chargeRefused(se):
 		// Stripe refused the request itself: nothing was charged.
 		if _, ferr := s.store.FailRenewalCharge(o.ID, capLen("Stripe refused the charge: "+errText(err), 300), s.now()); ferr != nil {
@@ -619,10 +662,16 @@ func (s *Server) renewalWanted(o domainOrder, d boughtDomain, now time.Time) boo
 func (s *Server) lookUpCharge(ctx context.Context, o domainOrder) (*stripe.PaymentIntent, chargeOutcome, error) {
 	if o.PaymentIntentID != "" {
 		pi, err := s.billing.Stripe.GetPaymentIntent(ctx, o.PaymentIntentID)
-		if err != nil {
+		var se *stripe.Error
+		if err == nil {
+			return pi, outcomeOf(pi), nil
+		}
+		if !errors.As(err, &se) || se.HTTPStatus != http.StatusNotFound {
 			return nil, chargeUnknown, err
 		}
-		return pi, outcomeOf(pi), nil
+		// Stripe does not know that id: it counts as no charge only if
+		// the search by the order's id finds none either.
+		s.log.WarnContext(ctx, "domains: Stripe does not know a renewal's payment intent; it is searched for", "order_id", o.ID, "payment_intent", o.PaymentIntentID)
 	}
 	if o.Customer == "" {
 		return nil, chargeNone, nil
@@ -633,7 +682,11 @@ func (s *Server) lookUpCharge(ctx context.Context, o domainOrder) (*stripe.Payme
 	}
 	for i := range list {
 		if list[i].Metadata["domain_order_id"] == o.ID {
-			s.keepRenewalIntent(ctx, o, list[i].ID)
+			if o.PaymentIntentID != list[i].ID {
+				if err := s.store.ReplaceRenewalIntent(o.ID, list[i].ID); err != nil {
+					s.log.ErrorContext(ctx, "domains: a renewal's payment intent could not be recorded; it is looked up again", "order_id", o.ID, "err", err)
+				}
+			}
 			return &list[i], outcomeOf(&list[i]), nil
 		}
 	}
@@ -653,14 +706,23 @@ func (s *Server) keepRenewalIntent(ctx context.Context, o domainOrder, id string
 // renewalCharged records the renewal order o as paid by pi, and renews
 // it; or, when the renewal is no longer wanted, refunds the payment.
 func (s *Server) renewalCharged(ctx context.Context, o domainOrder, pi *stripe.PaymentIntent, wanted bool) {
-	if _, err := s.store.MarkRenewalPaid(o.ID, pi.ID, s.now()); err != nil {
+	marked, err := s.store.MarkRenewalPaid(o.ID, pi.ID, s.now())
+	if err != nil {
 		// The next try reads the same charge and records it then.
 		s.log.ErrorContext(ctx, "domains: a renewal's charge succeeded but could not be recorded; the next sweep records it", "order_id", o.ID, "err", err)
 		return
 	}
+	if !marked {
+		// Another console recorded it first and moves it on.
+		return
+	}
 	s.clearProblem(ctx, domainChargeUnknownKey(o.ID))
 	s.log.InfoContext(ctx, "domains: a renewal was charged", "order_id", o.ID, "team_id", o.TeamID)
-	s.audit(o.AccountID, "domain_renew_charged", "order "+o.ID+" domain "+o.Domain+" payment_intent "+pi.ID+" amount "+strconv.FormatInt(pi.Amount, 10))
+	detail := "order " + o.ID + " domain " + o.Domain + " payment_intent " + pi.ID + " amount " + strconv.FormatInt(pi.Amount, 10)
+	if gap := o.RenewPriceCents - o.PriceCents; gap > 0 {
+		detail += " absorbed " + strconv.FormatInt(gap, 10)
+	}
+	s.audit(o.AccountID, "domain_renew_charged", detail)
 	o.State, o.PaymentIntentID = domainPaid, pi.ID
 	if !wanted {
 		s.log.InfoContext(ctx, "domains: a renewal charged after it was no longer wanted is refunded", "order_id", o.ID)
@@ -734,6 +796,17 @@ func chargeDeclined(se *stripe.Error) bool {
 	return se != nil && se.Type != "idempotency_error" && (se.Type == "card_error" || se.HTTPStatus == http.StatusPaymentRequired)
 }
 
+// stripeCardMissing is the decline code a renewal records when Stripe no
+// longer has the card or customer it charges; it blocks that card.
+const stripeCardMissing = "resource_missing"
+
+// cardMissing is whether se is Stripe not finding the card or customer a
+// renewal charges.
+func cardMissing(se *stripe.Error) bool {
+	return se != nil && se.HTTPStatus == http.StatusBadRequest && se.Code == stripeCardMissing &&
+		(se.Param == "payment_method" || se.Param == "customer" || se.Param == "")
+}
+
 // chargeRefused is whether se is Stripe refusing the console's request
 // (a 4xx that is not a decline): nothing was charged. A conflict, a rate
 // limit or an idempotency error leaves the outcome unknown.
@@ -774,7 +847,7 @@ func (s *Server) renewableAtRegistrar(ctx context.Context, o domainOrder, d boug
 		return true
 	}
 	s.closeUncharged(ctx, o)
-	s.haltRenewals(ctx, d, problem+"; nothing was charged")
+	s.haltRenewals(ctx, d, problem+"; nothing was charged", false)
 	return false
 }
 
@@ -791,8 +864,9 @@ func (s *Server) closeUncharged(ctx context.Context, o domainOrder) {
 // refused one: its failure is counted, its Health problem stays open, and
 // its team's admins are emailed once. An admin turning auto-renew off and
 // on again starts the tries again.
-func (s *Server) haltRenewals(ctx context.Context, d boughtDomain, detail string) {
-	first, err := s.store.HaltRenewals(d.Name)
+func (s *Server) haltRenewals(ctx context.Context, d boughtDomain, detail string, refunded bool) {
+	first, err := s.store.HaltRenewals(d.Name, refunded)
+	d.RenewHalted, d.RenewRefunded = true, refunded
 	if err != nil {
 		s.log.ErrorContext(ctx, "domains: a refused renewal could not stop the tries", "domain", d.Name, "err", err)
 	}
@@ -803,7 +877,7 @@ func (s *Server) haltRenewals(ctx context.Context, d boughtDomain, detail string
 	s.log.WarnContext(ctx, "domains: the registrar refused a renewal; automatic tries stopped", "domain", d.Name, "detail", detail)
 	exp := d.ExpiresAt.Format(domainDateLayout)
 	s.mailTeamAdmins(ctx, d.TeamID, d.Name, func(acct int64) string { return domainHaltedMailKey(d.Name, d.ExpiresAt, acct) },
-		fmt.Sprintf(domainHaltedSubject, d.Name), fmt.Sprintf(domainHaltedBody, d.Name, exp, s.publicURL, d.Name))
+		fmt.Sprintf(domainHaltedSubject, d.Name), fmt.Sprintf(domainHaltedBody, d.Name, exp, haltedCharge(d), s.publicURL, d.Name))
 }
 
 // --- the renewal at the registrar ---
@@ -854,7 +928,7 @@ func (s *Server) renewPaid(ctx context.Context, o domainOrder) {
 				s.log.ErrorContext(ctx, "domains: a refused renewal's domain could not be read", "order_id", o.ID, "err", gerr)
 				return
 			}
-			s.haltRenewals(ctx, cur, code+": "+capLen(errText(err), 200)+"; the charge was refunded")
+			s.haltRenewals(ctx, cur, code+": "+capLen(errText(err), 200)+"; the charge was refunded", true)
 		}
 	case o.Attempts < domainRegisterTries:
 		s.log.WarnContext(ctx, "domains: the registrar did not answer a renewal; it is tried again", "order_id", o.ID, "attempt", o.Attempts, "err", errText(err))
@@ -968,7 +1042,7 @@ func (s *Server) domainRenewNotices(ctx context.Context, d boughtDomain, now tim
 	case d.RenewHalted:
 		kind = mailKindHalted
 		subject = fmt.Sprintf(domainHaltedSubject, d.Name)
-		body = fmt.Sprintf(domainHaltedBody, d.Name, exp, s.publicURL, d.Name)
+		body = fmt.Sprintf(domainHaltedBody, d.Name, exp, haltedCharge(d), s.publicURL, d.Name)
 	case d.RenewError == renewFailPayment:
 		kind = mailKindPayment
 		subject = fmt.Sprintf(domainPaymentSubject, d.Name)
@@ -982,42 +1056,52 @@ func (s *Server) domainRenewNotices(ctx context.Context, d boughtDomain, now tim
 		subject, body)
 }
 
+// noticed is whether d's renewal notice for its current term went out.
+func noticed(d boughtDomain) bool {
+	return d.RenewNoticedFor != nil && d.RenewNoticedFor.Equal(d.ExpiresAt) && d.RenewPriceCents > 0
+}
+
 // mailRenewNotice emails d's team's admins, once per renewal, that d
 // renews on its own, when and for how much, before it is charged. The
-// price is d's last quoted renewal price, quoted now when not known; with
-// no price the notice waits for the next sweep.
-func (s *Server) mailRenewNotice(ctx context.Context, d boughtDomain, now time.Time) {
-	price := d.RenewPriceCents
-	if price <= 0 && s.domainsOn() {
-		p, err := s.domains.Registrar.Pricing(ctx, d.Name, domainRenewYears)
-		if err != nil || p.Premium || !p.Renewal.OK() || p.Renewal.Cents <= 0 {
-			s.log.WarnContext(ctx, "domains: a renewal notice waits for the registrar's price", "domain", d.Name, "err", errText(err))
-			return
-		}
-		price = termPriceCents(p.Renewal.Cents, domainRenewYears)
-		if err := s.store.SetBoughtRenewPrice(d.Name, price); err != nil {
-			s.log.ErrorContext(ctx, "domains: a domain's renewal price could not be kept", "domain", d.Name, "err", err)
-		}
+// price is quoted again now and recorded as the noticed price, which the
+// renewal never charges more than (startRenewal). With no quote the
+// notice waits for the next sweep. It returns d as recorded.
+func (s *Server) mailRenewNotice(ctx context.Context, d boughtDomain, now time.Time) boughtDomain {
+	if noticed(d) || !s.domainsOn() {
+		return d
 	}
-	if price <= 0 {
-		return
+	p, err := s.domains.Registrar.Pricing(ctx, d.Name, domainRenewYears)
+	if err != nil || p.Premium || !p.Renewal.OK() || p.Renewal.Cents <= 0 {
+		s.log.WarnContext(ctx, "domains: a renewal notice waits for the registrar's price", "domain", d.Name, "err", errText(err))
+		return d
 	}
+	price := termPriceCents(p.Renewal.Cents, domainRenewYears)
 	on := renewOn(d).Format(domainDateLayout)
 	if now.After(renewOn(d)) {
 		on = now.Format(domainDateLayout)
 	}
-	s.mailTeamAdmins(ctx, d.TeamID, d.Name, func(acct int64) string { return domainExpiryMailKey(d.Name, d.ExpiresAt, mailKindNotice, 0, acct) },
-		fmt.Sprintf(domainNoticeSubject, d.Name, on), fmt.Sprintf(domainNoticeBody, d.Name, on, dollars(price), s.publicURL, d.Name))
+	if !s.mailTeamAdmins(ctx, d.TeamID, d.Name, func(acct int64) string { return domainExpiryMailKey(d.Name, d.ExpiresAt, mailKindNotice, 0, acct) },
+		fmt.Sprintf(domainNoticeSubject, d.Name, on), fmt.Sprintf(domainNoticeBody, d.Name, on, dollars(price), s.publicURL, d.Name)) {
+		return d
+	}
+	if err := s.store.NoteRenewNotice(d.Name, price, d.ExpiresAt); err != nil {
+		s.log.ErrorContext(ctx, "domains: a renewal notice's price could not be recorded", "domain", d.Name, "err", err)
+		return d
+	}
+	exp := d.ExpiresAt
+	d.RenewPriceCents, d.RenewNoticedFor = price, &exp
+	return d
 }
 
 // mailTeamAdmins queues subject and body to each admin of team, under the
-// outbox key key(account), so each is sent once.
-func (s *Server) mailTeamAdmins(ctx context.Context, teamID int64, name string, key func(int64) string, subject, body string) {
+// outbox key key(account), so each is sent once. It reports whether every
+// admin's email was queued (true too when there is no admin to tell).
+func (s *Server) mailTeamAdmins(ctx context.Context, teamID int64, name string, key func(int64) string, subject, body string) bool {
 	now := s.now()
 	members, err := s.store.TeamMembers(teamID)
 	if err != nil {
 		s.log.ErrorContext(ctx, "domains: the team to email about a domain could not be read", "domain", name, "err", err)
-		return
+		return false
 	}
 	sent := 0
 	for _, m := range members {
@@ -1026,13 +1110,14 @@ func (s *Server) mailTeamAdmins(ctx context.Context, teamID int64, name string, 
 		}
 		if err := s.enqueueMail(key(m.AccountID), m.Email, subject, body); err != nil {
 			s.log.ErrorContext(ctx, "domains: an email about a domain could not be queued", "domain", name, "err", err)
-			return
+			return false
 		}
 		sent++
 	}
 	if sent == 0 {
 		s.log.WarnContext(ctx, "domains: a domain's email has no admin to go to", "domain", name, "team_id", teamID)
 	}
+	return true
 }
 
 // --- auto-renew on the domain page ---

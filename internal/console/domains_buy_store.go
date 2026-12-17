@@ -37,7 +37,9 @@ type domainOrder struct {
 	// renewal charges ("" for a purchase, which pays through Checkout).
 	Customer, PaymentMethod string
 	// RenewPriceCents is, on a purchase, the yearly renewal price quoted
-	// with it (0 when not known).
+	// with it (0 when not known); on a renewal, the price quoted when it
+	// was made, which is more than PriceCents when the price rose after
+	// the team was told it and the difference was absorbed.
 	RenewPriceCents int64
 }
 
@@ -80,6 +82,12 @@ type boughtDomain struct {
 	RenewDeclines    int
 	RenewBlockedCard string
 	RenewHalted      bool
+	// RenewRefunded is whether tries stopped after a charged renewal was
+	// refused and refunded (else nothing was charged).
+	RenewRefunded bool
+	// RenewNoticedFor is the expiry date of the term whose renewal notice
+	// went out, at RenewPriceCents: that term's renewal never charges more.
+	RenewNoticedFor *time.Time
 }
 
 // Domain order kinds and states, the CHECK values of domain_orders.
@@ -337,24 +345,24 @@ const boughtCols = `name, team_id, order_id, COALESCE(stack_id, ''), COALESCE(ap
 	mail_identity, pointed_at, expires_at, auto_renew, created_at, COALESCE(pointed_by, 0),
 	renew_failures, COALESCE(renew_error, ''), renew_next_at,
 	COALESCE(renew_customer, ''), COALESCE(renew_payment_method, ''), lapsed_at,
-	renew_price_cents, renew_declines, COALESCE(renew_blocked_card, ''), renew_halted`
+	renew_price_cents, renew_declines, COALESCE(renew_blocked_card, ''), renew_halted != 0, renew_halted = 2, renew_noticed_for`
 
 func scanBought(row interface{ Scan(...any) error }) (boughtDomain, error) {
 	var d boughtDomain
-	var pointed, next, lapsed sql.NullString
+	var pointed, next, lapsed, noticed sql.NullString
 	var expires, created string
 	var renew int
 	err := row.Scan(&d.Name, &d.TeamID, &d.OrderID, &d.StackID, &d.AppID, &d.PointError, &d.MailIdentity,
 		&pointed, &expires, &renew, &created, &d.PointedBy, &d.RenewFailures, &d.RenewError, &next,
 		&d.RenewCustomer, &d.RenewPaymentMethod, &lapsed,
-		&d.RenewPriceCents, &d.RenewDeclines, &d.RenewBlockedCard, &d.RenewHalted)
+		&d.RenewPriceCents, &d.RenewDeclines, &d.RenewBlockedCard, &d.RenewHalted, &d.RenewRefunded, &noticed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return boughtDomain{}, ErrNotFound
 	}
 	if err != nil {
 		return boughtDomain{}, err
 	}
-	d.PointedAt, d.RenewNextAt, d.LapsedAt = timeOrNil(pointed), timeOrNil(next), timeOrNil(lapsed)
+	d.PointedAt, d.RenewNextAt, d.LapsedAt, d.RenewNoticedFor = timeOrNil(pointed), timeOrNil(next), timeOrNil(lapsed), timeOrNil(noticed)
 	d.ExpiresAt, d.CreatedAt = parseTS(expires), parseTS(created)
 	d.AutoRenew = renew != 0
 	return d, nil
