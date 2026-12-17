@@ -299,7 +299,7 @@ func TestCanaryRemovesOnlyItsOwnApps(t *testing.T) {
 	other, _ := g.CreateApp(ctx, gateway.AppInput{Name: "orders", Recipe: "uptime-kuma"})
 	left, _ := g.CreateApp(ctx, gateway.AppInput{Name: "canary-1", Recipe: canaryRecipe})
 	for _, id := range []string{left.ID, other.ID} {
-		run, err := e.store.startCanaryRun(row, e.clock.Now().Add(-2*time.Hour))
+		run, err := e.store.startCanaryRun(row, e.clock.Now().Add(-2*canaryEvery))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -322,7 +322,7 @@ func TestCanaryRemovesOnlyItsOwnApps(t *testing.T) {
 }
 
 // With no canary_installs row nothing runs; a server runs once an hour.
-func TestCanaryRunsOnlyWhereListedAndHourly(t *testing.T) {
+func TestCanaryRunsOnlyWhereListedAndDaily(t *testing.T) {
 	e, g, row := canaryEnv(t)
 	if _, err := e.store.db.Exec(`DELETE FROM canary_installs`); err != nil {
 		t.Fatal(err)

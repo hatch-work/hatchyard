@@ -1,6 +1,6 @@
 package console
 
-// The canary: an hourly test customer. On each server listed in
+// The canary: a daily test customer. On each server listed in
 // canary_installs (a row the owner adds by hand) the console walks a
 // customer's path with an app of its own: install it, open it, make it
 // team members only and check that a stranger meets the sign-in, let it
@@ -37,13 +37,13 @@ import (
 
 const (
 	// canaryEvery is how often a server gets a run.
-	canaryEvery = time.Hour
+	canaryEvery = 24 * time.Hour
 	// canaryTick is how often the runner looks for a server that is due.
 	canaryTick = 5 * time.Minute
 	// canaryRecipe is the catalog's unlisted test page.
 	canaryRecipe = "canary"
 	// canaryStoppedWithConsole is a run's note when the console stopped
-	// during it. Such a run does not count as the hour's: the next start
+	// during it. Such a run does not count as the day's: the next start
 	// runs again.
 	canaryStoppedWithConsole = "Stopped with the console."
 	// canaryAppPrefix starts the name of every app the canary makes.
@@ -206,7 +206,7 @@ func (s *Server) canaryRun(ctx context.Context, in *Install) {
 		return
 	}
 	s.raiseProblem(ctx, canaryProblemKey(in.ID), problemCanary, in.TeamID,
-		fmt.Sprintf("The hourly test customer on %s stopped at %s: %s", in.Name, failed, detail))
+		fmt.Sprintf("The daily test customer on %s stopped at %s: %s", in.Name, failed, detail))
 }
 
 // canaryRunner is one run's state.

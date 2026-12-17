@@ -3,14 +3,14 @@ name: canary
 version: "1.37.0"
 revision: 1
 title: Test page
-summary: The console's own hourly check that installing, opening, sleeping, backing up and removing an app works. It is not offered in the marketplace.
+summary: The console's own daily check that installing, opening, sleeping, backing up and removing an app works. It is not offered in the marketplace.
 tags: [test]
 category: monitoring
 # Not in the marketplace, its search, the MCP recipe list or templates.
 # The console installs it by this exact name through the gateway API, so it
 # needs no listing (icon, screenshots, publisher).
 listed: false
-# The shortest idle time allowed, so the hourly check sees it sleep and wake.
+# The shortest idle time allowed, so the daily check sees it sleep and wake.
 sleep: 5m
 homepage: https://busybox.net
 license: GPL-2.0

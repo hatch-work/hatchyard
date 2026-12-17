@@ -324,7 +324,7 @@ Email addresses are never marked verified, so set the app never to link an exist
 ### `listing`: the marketplace page
 Optional, but every recipe Hatchyard ships and offers has one. It is what people read before they trust your recipe with their server.
 
-`listed: false` (a top-level field; the default is `true`) keeps a recipe out of every list people and AIs browse: the marketplace, its search, the recipe list the MCP tools give, and templates (a template that uses it is refused). Its marketplace page and import answer 404. It still installs by its exact name through the gateway API. An unlisted recipe needs no `listing`. Hatchyard's own `canary` recipe, the console's hourly test page, is one.
+`listed: false` (a top-level field; the default is `true`) keeps a recipe out of every list people and AIs browse: the marketplace, its search, the recipe list the MCP tools give, and templates (a template that uses it is refused). Its marketplace page and import answer 404. It still installs by its exact name through the gateway API. An unlisted recipe needs no `listing`. Hatchyard's own `canary` recipe, the console's daily test page, is one.
 
 ```yaml
 listing:
