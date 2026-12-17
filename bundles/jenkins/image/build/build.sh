@@ -10,6 +10,10 @@
 #   registry-token <pull|push,pull> <path>
 #                   a registry token for this build's own image only, from the gateway
 #                   (the registry:push grant), as a docker config at <path>
+#   build-args <path>
+#                   the app's plain settings the Dockerfile declares with ARG, from the
+#                   gateway (the changes:report grant), as base64 NAME=value lines at <path>
+#                   for the kaniko step; the log names them, never a value
 #   scan            trivy over the pushed image (out/image-ref.txt), to out/trivy-image.json
 #   report          verdict under the policy; hatchyard/build commit status; fails when blocked
 #   candidate       send the pushed, scanned image to the gateway for this commit's change;
@@ -87,6 +91,103 @@ registry_token() {
   rm -f "$OUT/token-answer.json" "$OUT/token-request.json"
   chmod 0600 "$path"
   echo "build: registry token for $repo ($actions) written"
+}
+
+# build_args <path>: the app's settings this build gets as build args, the
+# way the built-in builder gives them. The gateway (POST
+# /api/changes/build-settings, the changes:report grant of
+# HATCHYARD_SCANS_KEY, next to HATCHYARD_CANDIDATES_URL) gets the checked-out
+# Dockerfile and picks the plain settings it declares with ARG; never a
+# secret's value. It answers only while this commit's change is building.
+# <path> gets one line per arg, base64 of NAME=value, mode 0600; the kaniko
+# step decodes each line into one argument. <path> must be outside out/,
+# which is archived. No value is printed, nor put in a shell line. The log
+# gets the gateway's "== settings ==" lines, names only.
+build_args() {
+  : "${HATCHYARD_CANDIDATES_URL:?}" "${HATCHYARD_SCANS_KEY:?}" "${REPO_FULL_NAME:?}" "${SHA:?}"
+  check_names
+  local path=${1:?path} url dir answer code tries=0
+  case "$HATCHYARD_CANDIDATES_URL" in
+    */api/changes/candidates) url=${HATCHYARD_CANDIDATES_URL%/candidates}/build-settings ;;
+    *) die "HATCHYARD_CANDIDATES_URL does not end in /api/changes/candidates" ;;
+  esac
+  case "$path" in out/*|./out/*) die "build args must not go under out/, which is archived" ;; esac
+  dir=$(dirname "$path")
+  mkdir -p "$dir"
+  answer="$dir/settings-answer.json"
+  "$PY" - "${SRC:-src}" "$(cat "$OUT/dockerfile.txt")" "$REPO_FULL_NAME" "$SHA" "${COMPONENT:-}" > "$OUT/settings-request.json" <<'PYEOF' || die "the Dockerfile could not be read for the build's settings"
+import json, os, sys
+src, dockerfile, repo, sha, component = sys.argv[1:6]
+with open(os.path.join(src, dockerfile), "rb") as f:
+    text = f.read().decode("utf-8", "replace")
+print(json.dumps({"repo": repo, "commit": sha, "component": component, "dockerfile": text}))
+PYEOF
+  while :; do
+    code=$( (umask 077; curl -sS --max-time 30 -o "$answer" -w '%{http_code}' -X POST -H "Authorization: Bearer $HATCHYARD_SCANS_KEY" \
+      -H 'Content-Type: application/json' --data-binary @"$OUT/settings-request.json" "$url") ) || code=000
+    # The push's change may open a moment after Jenkins starts: ask again.
+    if [ "$code" = 409 ] && [ "$(refusal_reason "$answer")" = no_change_yet ] && [ "$tries" -lt 36 ]; then
+      tries=$((tries + 1))
+      sleep "${SETTINGS_WAIT:-5}"
+      continue
+    fi
+    break
+  done
+  rm -f "$OUT/settings-request.json"
+  if [ "$code" = 409 ] && [ "$(refusal_reason "$answer")" = replaced ]; then
+    rm -f "$answer"
+    ( umask 077; : > "$path" )
+    echo "build: a newer version replaced this one; it builds without the app's settings and is not deployed"
+    return 0
+  fi
+  if [ "$code" != 200 ]; then
+    local why
+    why=$(refusal_error "$answer")
+    rm -f "$answer"
+    die "the gateway gave no settings for this build (status $code): $why"
+  fi
+  ( umask 077; "$PY" - "$answer" "$path" <<'PYEOF'
+import base64, json, re, sys
+answer, path = sys.argv[1:3]
+a = json.load(open(answer, encoding="utf-8"))
+name_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # buildargs.Check's rule
+lines = []
+for arg in a.get("args") or []:
+    name, value = arg.get("name"), arg.get("value")
+    if not isinstance(name, str) or not name_re.fullmatch(name) or not isinstance(value, str) or "\0" in value:
+        raise SystemExit("build: the gateway sent a build arg that is not NAME=value")
+    lines.append(base64.b64encode(f"{name}={value}".encode("utf-8")).decode("ascii") + "\n")
+with open(path, "w", encoding="ascii", newline="\n") as f:
+    f.writelines(lines)
+log = [l for l in (a.get("log") or []) if isinstance(l, str)]
+if log:
+    print("== settings ==")
+    for l in log:
+        print(l.replace("\r", " ").replace("\n", " "))
+PYEOF
+  ) || { rm -f "$answer" "$path"; die "the gateway's answer held no usable build args"; }
+  rm -f "$answer"
+  chmod 0600 "$path"
+}
+
+# refusal_reason <answer.json>: the gateway's "reason", or nothing.
+refusal_reason() {
+  "$PY" -c 'import json,sys
+try:
+    r = json.load(open(sys.argv[1])).get("reason", "")
+except Exception:
+    r = ""
+print(r if isinstance(r, str) else "")' "$1" 2>/dev/null || true
+}
+
+# refusal_error <answer.json>: the gateway's "error" sentence, or nothing.
+refusal_error() {
+  "$PY" -c 'import json,sys
+try:
+    r = json.load(open(sys.argv[1])).get("error", "")
+except Exception:
+    r = ""
+print(r[:300] if isinstance(r, str) else "")' "$1" 2>/dev/null || true
 }
 
 # post_status <context> <state> <description>
@@ -206,24 +307,13 @@ PYEOF
   case "$code" in
     2*) echo "build: built and scanned; it goes live when its change does" ;;
     409)
-      if [ "$(candidate_refusal_reason)" = replaced ]; then
+      if [ "$(refusal_reason "$OUT/candidate-answer.json")" = replaced ]; then
         replaced
       else
         die "the gateway did not take the image for its change (status $code)"
       fi ;;
     *) die "the gateway did not take the image for its change (status $code)" ;;
   esac
-}
-
-# candidate_refusal_reason: the "reason" of the gateway's refusal in
-# out/candidate-answer.json, or nothing.
-candidate_refusal_reason() {
-  "$PY" -c 'import json,sys
-try:
-    r = json.load(open(sys.argv[1])).get("reason", "")
-except Exception:
-    r = ""
-print(r if isinstance(r, str) else "")' "$OUT/candidate-answer.json" 2>/dev/null || true
 }
 
 # replaced: a newer commit's change replaced this commit's while it built.
@@ -255,6 +345,7 @@ for step in "$@"; do
     image-ref) image_ref ;;
     resolve) resolve ;;
     registry-token) shift; registry_token "${1:?actions}" "${2:?path}"; break ;;
+    build-args) shift; build_args "${1:?path}"; break ;;
     scan) scan ;;
     report) report ;;
     candidate) report_candidate ;;

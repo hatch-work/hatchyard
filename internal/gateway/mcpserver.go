@@ -61,6 +61,9 @@ func (g *Gateway) Handler() http.Handler {
 	// And the changes:report grant: what a pipeline outside the gateway
 	// built, for the commit's change.
 	mux.Handle("POST "+CandidatesPath, g.authenticate(http.HandlerFunc(g.apiPostCandidates)))
+	// And, with the same grant, the build args of a commit whose change is
+	// building (env_build_api.go).
+	mux.Handle("POST "+BuildSettingsPath, g.authenticate(http.HandlerFunc(g.apiBuildSettings)))
 	// The agent's routes: the agent grant only, never an operator key.
 	g.registerAgentRoutes(mux)
 	g.registerBackupAgentRoutes(mux)

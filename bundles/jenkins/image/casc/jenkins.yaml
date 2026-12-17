@@ -62,7 +62,7 @@ credentials:
           - string:
               scope: GLOBAL
               id: "hatchyard-scans"
-              description: "The gateway key with the scans:report, registry:push and changes:report grants: posts scan results, gets a build token for the build's own image, hands the image to its change"
+              description: "The gateway key with the scans:report, registry:push and changes:report grants: posts scan results, gets a build token for the build's own image, gets the build's build args, hands the image to its change"
               secret: "${HATCHYARD_SCANS_KEY:-}"
           - usernamePassword:
               scope: GLOBAL

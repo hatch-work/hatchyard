@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/buildargs"
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/registryauth"
 )
@@ -166,7 +167,7 @@ func Validate(r Request) (Request, error) {
 			return r, fmt.Errorf("the git token was given for %q, not for the repo host %s; it is sent to no other host", r.GitTokenHost, u.Hostname())
 		}
 	}
-	if err := checkBuildArgs(r.BuildArgs); err != nil {
+	if err := buildargs.Check(r.BuildArgs); err != nil {
 		return r, err
 	}
 	return r, nil

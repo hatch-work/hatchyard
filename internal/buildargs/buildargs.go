@@ -1,9 +1,11 @@
-package build
-
-// Build args: the app settings a build is given, the way docker build
-// --build-arg gives them. A Dockerfile sees only the names it declares
-// with ARG, so DeclaredArgs reads those names and the build is given no
-// others.
+// Package buildargs is the app settings a build is given, the way docker
+// build --build-arg gives them. A Dockerfile sees only the names it
+// declares with ARG, so Declared reads those names and the build is given
+// no others; a secret is never given, only named in the build log. The
+// built-in builder (internal/builds) and the jenkins building block's
+// pipeline (through the gateway, internal/gateway/env_build.go) both pick
+// a build's args here, so both give and say the same.
+package buildargs
 
 import (
 	"errors"
@@ -13,10 +15,10 @@ import (
 )
 
 const (
-	// MaxBuildArgs is the most build args one build is given.
-	MaxBuildArgs = 200
-	// MaxBuildArgBytes is the most bytes of names and values together.
-	MaxBuildArgBytes = 256 << 10
+	// Max is the most build args one build is given.
+	Max = 200
+	// MaxBytes is the most bytes of names and values together.
+	MaxBytes = 256 << 10
 )
 
 var (
@@ -27,13 +29,13 @@ var (
 	directiveRe = regexp.MustCompile(`^\s*#\s*([A-Za-z][A-Za-z_]*)\s*=\s*(\S+)\s*$`)
 )
 
-// DeclaredArgs is every name the Dockerfile declares with ARG, in every
+// Declared is every name the Dockerfile declares with ARG, in every
 // stage, each once, in the order they first appear. It reads "ARG NAME",
 // "ARG NAME=default" (a default may be quoted), several names on one line,
 // lines continued with the escape character (\ or the one a "# escape="
 // directive sets) and comments. The instruction is read in any case; names
 // are case-sensitive, as Docker reads them.
-func DeclaredArgs(dockerfile []byte) []string {
+func Declared(dockerfile []byte) []string {
 	text := strings.ReplaceAll(string(dockerfile), "\r\n", "\n")
 	text = strings.TrimPrefix(text, "\uFEFF")
 	lines := strings.Split(text, "\n")
@@ -144,12 +146,11 @@ func splitWords(s string, escape byte) []string {
 	return words
 }
 
-// checkBuildArgs checks NAME=value pairs: a name an ARG can declare, each
-// once, a value with no NUL, and no more than MaxBuildArgs and
-// MaxBuildArgBytes in all.
-func checkBuildArgs(args []string) error {
-	if len(args) > MaxBuildArgs {
-		return fmt.Errorf("a build takes at most %d build args, not %d", MaxBuildArgs, len(args))
+// Check checks NAME=value pairs: a name an ARG can declare, each once, a
+// value with no NUL, and no more than Max and MaxBytes in all.
+func Check(args []string) error {
+	if len(args) > Max {
+		return fmt.Errorf("a build takes at most %d build args, not %d", Max, len(args))
 	}
 	total := 0
 	seen := map[string]bool{}
@@ -167,8 +168,8 @@ func checkBuildArgs(args []string) error {
 		}
 		total += len(a)
 	}
-	if total > MaxBuildArgBytes {
-		return fmt.Errorf("the build args come to %d bytes; at most %d", total, MaxBuildArgBytes)
+	if total > MaxBytes {
+		return fmt.Errorf("the build args come to %d bytes; at most %d", total, MaxBytes)
 	}
 	return nil
 }

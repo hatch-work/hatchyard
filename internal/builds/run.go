@@ -15,9 +15,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/hatch-work/hatchyard/internal/buildargs"
 	"github.com/hatch-work/hatchyard/internal/cluster"
 	"github.com/hatch-work/hatchyard/internal/engine/build"
-	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/obs"
@@ -578,12 +578,6 @@ func (r *runner) buildPhase(ctx context.Context) error {
 	return r.s.st.SetBuildDigest(r.b.ID, digest)
 }
 
-// SecretArgWords is the build log's line for a setting the Dockerfile
-// declares with ARG that is a secret: the build never gets it.
-func SecretArgWords(name string) string {
-	return name + " is a secret, so the build doesn't get it; your app reads it when it runs."
-}
-
 // buildArgs are the app's settings the commit's Dockerfile declares with
 // ARG, as NAME=value, the way docker build --build-arg gives them: plain
 // ones only. Each declared secret gets a line in the build log, and the
@@ -611,28 +605,8 @@ func (r *runner) buildArgs(ctx context.Context, gitToken string) ([]string, erro
 		// The clone says the Dockerfile is missing, in its own words.
 		return nil, nil
 	}
-	byName := make(map[string]gateway.BuildSetting, len(settings))
-	for _, s := range settings {
-		byName[s.Name] = s
-	}
-	var args, given, lines []string
-	for _, name := range build.DeclaredArgs(text) {
-		s, ok := byName[name]
-		switch {
-		case !ok:
-		case s.Secret:
-			lines = append(lines, SecretArgWords(name))
-		case s.HasValue:
-			args = append(args, name+"="+s.Value)
-			given = append(given, name)
-		}
-	}
-	if len(given) > 0 {
-		lines = append([]string{"The build gets these settings as build args: " + strings.Join(given, ", ") + "."}, lines...)
-	}
-	if len(lines) > 0 {
-		r.prefix += "== settings ==\n" + strings.Join(lines, "\n") + "\n"
-	}
+	args, lines := buildargs.Pick(text, settings)
+	r.prefix += buildargs.LogPart(lines)
 	return args, nil
 }
 

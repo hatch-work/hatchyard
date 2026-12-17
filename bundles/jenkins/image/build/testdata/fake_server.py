@@ -14,6 +14,10 @@ Every request is appended to the log as one JSON line {"method", "path",
   POST /api/registry/build-tokens    {"token": "reg-tok-1"}
   POST /api/changes/candidates       with FAKE_CANDIDATE_409=replaced: 409 with reason
                                      "replaced"; =waiting: 409 without a reason
+  POST /api/changes/build-settings   SETTINGS_ANSWER: args whose values hold quotes, $, backticks
+                                     and newlines; FAKE_SETTINGS=wait_once: 409 no_change_yet the
+                                     first time; =replaced: 409 replaced; =badname: an arg named
+                                     "BAD NAME"
   anything else                      200 with {}; POST /__stop stops the server.
 """
 import json
@@ -24,6 +28,15 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 port, log = int(sys.argv[1]), sys.argv[2]
 statuses = []
+settings_calls = []
+SETTINGS_ANSWER = {
+    "args": [
+        {"name": "API_URL", "value": "https://api.example.com/v1?a=1&b=2 $HOME `id` \"q\" 'x'; rm -rf /\nline two\n"},
+        {"name": "EMPTY", "value": ""},
+    ],
+    "log": ["The build gets these settings as build args: API_URL, EMPTY.",
+            "STRIPE_KEY is a secret, so the build doesn't get it; your app reads it when it runs."],
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -82,6 +95,18 @@ class Handler(BaseHTTPRequestHandler):
         body = self._record()
         if self.path == "/api/registry/build-tokens":
             self._answer({"token": "reg-tok-1", "expires": "2099-01-01T00:00:00Z"})
+            return
+        if self.path == "/api/changes/build-settings":
+            settings_calls.append(1)
+            mode = os.environ.get("FAKE_SETTINGS", "")
+            if mode == "wait_once" and len(settings_calls) == 1:
+                self._answer({"error": "No change waits for this commit yet.", "reason": "no_change_yet"}, 409)
+            elif mode == "replaced":
+                self._answer({"error": "Change #3 of this commit was replaced by a newer change.", "reason": "replaced"}, 409)
+            elif mode == "badname":
+                self._answer({"args": [{"name": "BAD NAME", "value": "x"}], "log": []})
+            else:
+                self._answer(SETTINGS_ANSWER)
             return
         if self.path == "/api/changes/candidates" and os.environ.get("FAKE_CANDIDATE_409"):
             if os.environ["FAKE_CANDIDATE_409"] == "replaced":

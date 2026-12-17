@@ -164,6 +164,25 @@ What a build does, as the Jenkins pipeline did:
    `hatchyard/build-<component>` per component): pending, then success or
    failure, or error for a cancel or a timeout.
 
+### Settings as build args
+
+A build gets the app's settings the way `docker build --build-arg` gives
+them: each plain setting of the version put live whose name the Dockerfile
+declares with `ARG` (in any stage) reaches kaniko as its own
+`--build-arg=NAME=value` argument, never through a shell line. A setting the
+Dockerfile does not declare is not given. A secret is never given, even when
+declared; the build log says so. The log's `== settings ==` part names what
+the build got, never a value:
+
+```
+== settings ==
+The build gets these settings as build args: API_URL, PUBLIC_SITE_NAME.
+STRIPE_SECRET_KEY is a secret, so the build doesn't get it; your app reads it when it runs.
+```
+
+Values a build uses end up in the app's image, so keep anything private a
+secret. Jenkins builds get the same args and the same log lines (see below).
+
 Each Job is deleted when its phase ends (and `ttlSecondsAfterFinished` deletes
 any Job left behind). The build's log (clone, kaniko and trivy output, the
 last 256 KiB, with every token taken out) and its result and digest stay in
@@ -192,7 +211,16 @@ Where the Jenkins building block is installed, Jenkins builds pushes, as
 before. The gateway still keeps its webhook on each repository, so every
 push opens its change; Jenkins reports the images it built and scanned to
 `POST /api/changes/candidates` with its `changes:report` grant, and only the
-change puts them live. Jenkins no longer holds an ArgoCD token. `builds.start`
+change puts them live. Jenkins no longer holds an ArgoCD token. Before kaniko
+runs, the pipeline sends the commit's Dockerfile to
+`POST /api/changes/build-settings` with the same grant and gets back the
+build args the built-in builder would give (see "Settings as build args"),
+and the log lines that go with them. The gateway answers only while the
+commit's change is building, so the key reads no other app's settings, and
+never sends a secret's value. Each value reaches kaniko as its own argument:
+the pipeline writes them base64-encoded, one per line, to a file that is
+never archived, and the kaniko pod decodes them into its argument list with
+tracing off, so no value is printed or run through a shell line. `builds.start`
 still works. `builds.list` then also lists Jenkins' builds under `jenkins_builds`, each
 with the id minus its Jenkins number (build 10 is id -10), and `builds.get`
 and `builds.log` read one by that id, so the builds tools see what a push did. Templates no longer need Jenkins: they need Gitea, the registry and

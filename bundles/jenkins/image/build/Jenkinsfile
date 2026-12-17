@@ -45,11 +45,17 @@ pipeline {
                 // The registry token is for this image only and ends with the build. It
                 // reaches the kaniko pod as a file. The repository reaches it as a copy of
                 // the checkout above, so no Gitea credential ever enters the pod.
+                // The build args: the app's plain settings the Dockerfile declares with ARG,
+                // from the gateway, never a secret's value. They reach the pod as a file of
+                // base64 lines (never in a Groovy string or a shell line) and leave this
+                // workspace before anything is archived.
                 withCredentials([string(credentialsId: 'hatchyard-scans', variable: 'HATCHYARD_SCANS_KEY')]) {
                     sh 'bash "$BUILD/build.sh" registry-token push,pull .reg/config.json'
+                    sh 'bash "$BUILD/build.sh" build-args .bargs/args.txt'
                 }
                 stash name: 'regcfg', includes: '.reg/config.json'
-                sh 'rm -rf .reg'
+                stash name: 'bargs', includes: '.bargs/args.txt'
+                sh 'rm -rf .reg .bargs'
                 script {
                     def tag = readFile('out/image-tag.txt').trim()
                     def dockerfile = readFile('out/dockerfile.txt').trim()
@@ -59,19 +65,32 @@ pipeline {
                             container('kaniko') {
                                 unstash 'src'
                                 unstash 'regcfg'
+                                unstash 'bargs'
                                 // Both paths are from the repository root and were checked to exist
                                 // in the checkout. kaniko gets absolute paths, so where it looks for
                                 // the Dockerfile does not depend on the context's sub-path.
+                                // Each line of .bargs/args.txt is base64 of NAME=value: decoded, it
+                                // becomes one --build-arg argument ("x" keeps a value's trailing
+                                // newlines). Tracing is off first, so no value is printed.
                                 sh """
+                                  set +x
                                   cp .reg/config.json /kaniko/.docker/config.json
                                   rm -rf .reg
+                                  set --
+                                  while IFS= read -r line; do
+                                    arg=\$(printf '%s' "\$line" | base64 -d; echo x)
+                                    set -- "\$@" "--build-arg=\${arg%x}"
+                                  done < .bargs/args.txt
+                                  rm -rf .bargs
+                                  echo "kaniko: building ${tag} with \$# build args"
                                   /kaniko/executor \\
                                     --context "dir://\$WORKSPACE/src/${contextDir}" \\
                                     --dockerfile "\$WORKSPACE/src/${dockerfile}" \\
                                     --destination "${tag}" \\
                                     --insecure-registry="${env.REGISTRY}" \\
                                     --digest-file /build-out/digest \\
-                                    --cache=false --snapshot-mode=redo
+                                    --cache=false --snapshot-mode=redo \\
+                                    "\$@"
                                   rm -f /kaniko/.docker/config.json
                                   cp /build-out/digest digest.txt
                                 """

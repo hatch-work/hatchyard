@@ -9,16 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+
+	"github.com/hatch-work/hatchyard/internal/buildargs"
 )
 
 // BuildSetting is one setting of an app's built component, as a build sees
 // it: a plain one with its value, a secret one by name only.
-type BuildSetting struct {
-	Name     string
-	Secret   bool
-	Value    string // plain only
-	HasValue bool
-}
+type BuildSetting = buildargs.Setting
 
 // BuildSettings are the settings of the component of repo's app that a
 // build of repo makes ("" for its only one), as the version put live has

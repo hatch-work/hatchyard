@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hatch-work/hatchyard/internal/buildargs"
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
 )
@@ -59,7 +60,7 @@ func TestBuildGetsDeclaredSettings(t *testing.T) {
 		t.Fatal("a value the build must not get is in its Job")
 	}
 	log, _ := h.st.BuildLog(out.Build)
-	if !strings.Contains(log, SecretArgWords("B")) || !strings.Contains(log, "B is a secret, so the build doesn't get it; your app reads it when it runs.") {
+	if !strings.Contains(log, buildargs.SecretWords("B")) || !strings.Contains(log, "B is a secret, so the build doesn't get it; your app reads it when it runs.") {
 		t.Fatalf("log lacks the secret line: %q", log)
 	}
 	if !strings.Contains(log, "build args: A.") {

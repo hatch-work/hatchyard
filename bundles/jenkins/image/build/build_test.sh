@@ -136,6 +136,64 @@ grep -q 'A newer version replaced this one' "$tmp/waiting.jsonl" && { echo "buil
 ( cd "$tmp" && env "${base[@]}" GITEA_URL=http://127.0.0.1:1 HATCHYARD_CANDIDATES_URL=http://127.0.0.1:1/x HATCHYARD_SCANS_KEY=k bash "$here/build.sh" candidate > /dev/null 2>&1 ) \
   && { echo "build_test: candidate must fail when the gateway is unreachable"; exit 1; }
 
+# build-args: the checked-out Dockerfile goes to the gateway with the key; the
+# answer's args land at the path as base64 lines, mode 0600, never under out/;
+# the log has the gateway's lines and no value; the Jenkinsfile's kaniko loop
+# turns each line back into exactly one argument, quotes, $, backticks and
+# newlines kept.
+mkdir -p "$tmp/src"
+printf 'FROM alpine\nARG API_URL EMPTY\n' > "$tmp/src/Dockerfile"
+printf 'Dockerfile' > "$tmp/out/dockerfile.txt"
+bargs() { # <fake mode> <log>; runs build-args into $tmp/.bargs/args.txt
+  rm -rf "$tmp/.bargs"
+  FAKE_SETTINGS=$1 start_fake "$tmp/bargs-$1.jsonl"
+  ( cd "$tmp" && env "${base[@]}" GITEA_URL=https://gitea.example HATCHYARD_CANDIDATES_URL="http://127.0.0.1:$port/api/changes/candidates" HATCHYARD_SCANS_KEY=hy_k-secret-3 SETTINGS_WAIT=0 \
+      bash "$here/build.sh" build-args .bargs/args.txt > "$2" 2>&1 )
+  local rc=$?
+  stop_fake
+  return $rc
+}
+bargs plain "$tmp/bargs.log" || { echo "build_test: build-args failed"; cat "$tmp/bargs.log"; exit 1; }
+for want in '== settings ==' 'The build gets these settings as build args: API_URL, EMPTY.' "STRIPE_KEY is a secret, so the build doesn't get it; your app reads it when it runs."; do
+  grep -qxF "$want" "$tmp/bargs.log" || { echo "build_test: build-args log lacks: $want"; cat "$tmp/bargs.log"; exit 1; }
+done
+grep -qE 'api\.example|line two|rm -rf|hy_k-secret-3' "$tmp/bargs.log" && { echo "build_test: a value or the key is in the build-args log"; cat "$tmp/bargs.log"; exit 1; }
+[ "$(stat -c %a "$tmp/.bargs/args.txt" 2>/dev/null || echo 600)" = 600 ] || { echo "build_test: args file mode"; exit 1; }
+[ ! -e "$tmp/.bargs/settings-answer.json" ] && [ ! -e "$tmp/out/settings-request.json" ] || { echo "build_test: build-args left its request or answer behind"; exit 1; }
+grep -rqE 'api\.example|line two' "$tmp/out" && { echo "build_test: a value reached out/, which is archived"; exit 1; }
+python3 - "$tmp/bargs-plain.jsonl" <<'PYEOF' || exit 1
+import json, sys
+r = next(json.loads(l) for l in open(sys.argv[1]) if l.strip())
+assert r["path"] == "/api/changes/build-settings" and r["auth"] == "Bearer hy_k-secret-3", r
+assert r["body"] == {"repo": "Acme/Site", "commit": "a" * 40, "component": "", "dockerfile": "FROM alpine\nARG API_URL EMPTY\n"}, r["body"]
+PYEOF
+# The kaniko step's loop, taken from the Jenkinsfile itself (Groovy's \$ back to $).
+python3 - "$here/Jenkinsfile" > "$tmp/loop.sh" <<'PYEOF' || { echo "build_test: no kaniko loop in the Jenkinsfile"; exit 1; }
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+start = next(i for i, l in enumerate(lines) if l.strip() == "set --")
+end = next(i for i, l in enumerate(lines) if l.strip() == "done < .bargs/args.txt")
+print("\n".join(l.strip().replace("\\$", "$") for l in lines[start:end + 1]))
+print('for a in "$@"; do printf "%s\\0" "$a"; done')
+PYEOF
+( cd "$tmp" && sh "$tmp/loop.sh" > "$tmp/loop.out" ) || { echo "build_test: the kaniko loop failed"; exit 1; }
+python3 - "$tmp/loop.out" <<'PYEOF' || exit 1
+import sys
+got = open(sys.argv[1], "rb").read().split(b"\0")[:-1]
+want = [b"--build-arg=API_URL=https://api.example.com/v1?a=1&b=2 $HOME `id` \"q\" 'x'; rm -rf /\nline two\n", b"--build-arg=EMPTY="]
+assert got == want, got
+print("build_test: each build arg reaches kaniko as one argument")
+PYEOF
+bargs wait_once "$tmp/bargs-wait.log" || { echo "build_test: build-args must ask again while no change waits"; cat "$tmp/bargs-wait.log"; exit 1; }
+[ "$(grep -c build-settings "$tmp/bargs-wait_once.jsonl")" = 2 ] || { echo "build_test: build-args did not ask again"; exit 1; }
+bargs replaced "$tmp/bargs-repl.log" || { echo "build_test: a replaced build must go on without settings"; cat "$tmp/bargs-repl.log"; exit 1; }
+[ -f "$tmp/.bargs/args.txt" ] && [ ! -s "$tmp/.bargs/args.txt" ] || { echo "build_test: a replaced build must get an empty args file"; exit 1; }
+bargs badname "$tmp/bargs-bad.log" && { echo "build_test: a bad arg name was taken"; exit 1; }
+[ ! -e "$tmp/.bargs/args.txt" ] || { echo "build_test: a bad answer left an args file"; exit 1; }
+( cd "$tmp" && env "${base[@]}" GITEA_URL=https://gitea.example HATCHYARD_CANDIDATES_URL=http://127.0.0.1:1/api/changes/candidates HATCHYARD_SCANS_KEY=k \
+    bash "$here/build.sh" build-args out/args.txt > /dev/null 2>&1 ) && { echo "build_test: build args under out/ were taken"; exit 1; }
+rm -rf "$tmp/src" "$tmp/.bargs" "$tmp/out/dockerfile.txt"
+
 # resolve: DOCKERFILE and CONTEXT are relative, without .., and exist in the checkout.
 chk="$tmp/chk"
 mkdir -p "$chk/src/web" "$chk/src/.hatchyard" "$chk/src/api"
