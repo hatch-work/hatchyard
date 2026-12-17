@@ -92,10 +92,18 @@ type tunnelPeers struct {
 	owner  map[tunnel.PublicKey]string                   // key -> workspace
 	have   map[string]map[tunnel.PublicKey]tunnel.Device // workspace -> applied
 	blocks map[string]netip.Prefix
+	// good is each workspace's last snapshot read, and when.
+	good map[string]goodRead
+}
+
+// goodRead is a workspace's last snapshot its gateway gave, and when.
+type goodRead struct {
+	at   time.Time
+	snap netpeers.Snapshot
 }
 
 func newTunnelPeers(sink deviceSink, self tunnel.PublicKey, log *slog.Logger, ws []tunnelWorkspace) *tunnelPeers {
-	p := &tunnelPeers{sink: sink, self: self, log: log, owner: map[tunnel.PublicKey]string{}, have: map[string]map[tunnel.PublicKey]tunnel.Device{}, blocks: map[string]netip.Prefix{}}
+	p := &tunnelPeers{sink: sink, self: self, log: log, owner: map[tunnel.PublicKey]string{}, have: map[string]map[tunnel.PublicKey]tunnel.Device{}, blocks: map[string]netip.Prefix{}, good: map[string]goodRead{}}
 	for _, w := range ws {
 		p.blocks[w.name] = w.block
 		p.have[w.name] = map[tunnel.PublicKey]tunnel.Device{}
@@ -195,16 +203,12 @@ func (p *tunnelPeers) apply(ws string, snap netpeers.Snapshot) error {
 }
 
 // poll reads ws's gateway every `every` (netpeers.PollEvery) until ctx
-// ends; an unchanged workspace costs a 304. A failed read keeps what the
-// tunnel holds: a gateway restart does not cut every device off.
+// ends; an unchanged workspace costs a 304.
 func (p *tunnelPeers) poll(ctx context.Context, ws string, src netpeers.Source, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		snap, err := src.Snapshot(ctx)
-		if err == nil {
-			err = p.apply(ws, snap)
-		}
+		err := p.sync(ctx, ws, src, time.Now())
 		if err != nil && ctx.Err() == nil {
 			p.log.Warn("tunnel: the workspace's devices could not all be applied", "workspace", ws, "err", err)
 		}
@@ -214,6 +218,35 @@ func (p *tunnelPeers) poll(ctx context.Context, ws string, src netpeers.Source, 
 		case <-t.C:
 		}
 	}
+}
+
+// sync reads ws's gateway once, at now, and applies what it gave. A
+// failed read keeps what the tunnel holds, so a gateway restart does not
+// cut every device off; but once the last good read is
+// netpeers.PeopleFreshFor old, the workspace's people are dropped, as the
+// gateway itself would no longer vouch for its member list. Its
+// connectors stay: an office is not cut off by its gateway being down.
+func (p *tunnelPeers) sync(ctx context.Context, ws string, src netpeers.Source, now time.Time) error {
+	snap, err := src.Snapshot(ctx)
+	if err == nil {
+		p.mu.Lock()
+		p.good[ws] = goodRead{at: now, snap: snap}
+		p.mu.Unlock()
+		return p.apply(ws, snap)
+	}
+	p.mu.Lock()
+	last, ok := p.good[ws]
+	stale := ok && last.snap.PeopleReady && now.Sub(last.at) >= netpeers.PeopleFreshFor
+	if stale {
+		last.snap.PeopleReady = false
+		p.good[ws] = last
+	}
+	p.mu.Unlock()
+	if !stale {
+		return err
+	}
+	p.log.Warn("tunnel: the workspace's gateway has not been read for a week; its people's VPN devices are no longer accepted until it is", "workspace", ws)
+	return errors.Join(err, p.apply(ws, last.snap))
 }
 
 // tunnelInfoMux serves netpeers.InfoPath and StatusPath. allowed is the

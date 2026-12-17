@@ -82,8 +82,8 @@ const (
 	networkRetryEvery = time.Minute
 	// peopleReadyFor is how long a member list read stays good enough to
 	// accept people's devices: after that none is accepted until it is
-	// read again.
-	peopleReadyFor = 7 * 24 * time.Hour
+	// read again. The tunnel holds to the same window.
+	peopleReadyFor = netpeers.PeopleFreshFor
 	// tunnelReadTimeout bounds one read of the tunnel.
 	tunnelReadTimeout = 5 * time.Second
 	// joinCodeKeep is how long a used or expired join code's row is kept.

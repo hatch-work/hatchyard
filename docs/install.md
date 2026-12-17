@@ -652,6 +652,21 @@ or over HTTPS at `connect.<your domain>` where UDP is blocked. Hatchyard's own
 firewall leaves UDP 51830 open; if your cloud provider puts a firewall in
 front of the server, allow UDP 51830 there too.
 
+The server side runs as the `hatchyard-tunnel` pod in `kube-system`, and a
+NetworkPolicy holds it both ways. In: WireGuard on UDP 51830 from anywhere,
+the HTTPS fallback from Traefik only, and its status port from the gateway
+only. Out: Traefik's tunnel entry point, the gateway (where it reads the
+team's devices every 10 seconds), DNS, and UDP to devices, all outside the
+pod network except the first two. It opens no other connection: nothing to
+the internet over TCP, the node, the Kubernetes API or other pods. DNS goes
+to the server's own resolver (the one in `/etc/resolv.conf`), never the
+cluster's.
+
+If the gateway cannot be read, the tunnel keeps the devices it has, so a
+gateway restart cuts no one off. After a week without a good read it stops
+accepting people's VPN devices, as the gateway would once its member list
+is a week old; connectors keep working.
+
 ### Upgrade from the console
 
 A console moves a server to another Hatchyard release with an upgrade request

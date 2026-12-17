@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -375,5 +376,78 @@ func TestTunnelPeersKeyRules(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// scriptSource answers each Snapshot with snap, or err when set.
+type scriptSource struct {
+	snap netpeers.Snapshot
+	err  error
+}
+
+func (s *scriptSource) Snapshot(context.Context) (netpeers.Snapshot, error) { return s.snap, s.err }
+
+// A gateway that cannot be read keeps the tunnel's devices, but not its
+// people's for longer than netpeers.PeopleFreshFor after the last good
+// read; its connectors stay. A good read brings the people back.
+func TestTunnelPeersStaleGatewayDropsPeople(t *testing.T) {
+	sink := newFakeSink()
+	p := newTunnelPeers(sink, tunnel.PublicKey{}, slog.New(slog.DiscardHandler), []tunnelWorkspace{{name: "team-a", block: netip.MustParsePrefix("100.96.1.0/24")}})
+	conn, connS := testKey(t)
+	person, personS := testKey(t)
+	src := &scriptSource{snap: netpeers.Snapshot{Workspace: "team-a", Enabled: true, PeopleReady: true, Devices: []netpeers.Device{
+		{PublicKey: connS, Addr: netip.MustParseAddr("100.96.1.1"), Kind: netpeers.KindConnector},
+		{PublicKey: personS, Addr: netip.MustParseAddr("100.96.1.2"), Kind: netpeers.KindPerson},
+	}}}
+	ctx := context.Background()
+	start := time.Date(2026, 12, 17, 8, 0, 0, 0, time.UTC)
+	has := func(when string, wantPerson bool) {
+		t.Helper()
+		if _, ok := sink.devices[conn]; !ok {
+			t.Fatalf("%s: the connector is gone", when)
+		}
+		if _, ok := sink.devices[person]; ok != wantPerson {
+			t.Fatalf("%s: person device held %v, want %v", when, ok, wantPerson)
+		}
+	}
+	if err := p.sync(ctx, "team-a", src, start); err != nil {
+		t.Fatal(err)
+	}
+	has("after a good read", true)
+
+	src.err = errors.New("gateway down")
+	if err := p.sync(ctx, "team-a", src, start.Add(netpeers.PeopleFreshFor-time.Second)); err == nil {
+		t.Fatal("a failed read reported no error")
+	}
+	has("a failed read within the window", true)
+	if err := p.sync(ctx, "team-a", src, start.Add(netpeers.PeopleFreshFor)); err == nil {
+		t.Fatal("a failed read reported no error")
+	}
+	has("a week without a read", false)
+	sets := sink.sets
+	_ = p.sync(ctx, "team-a", src, start.Add(netpeers.PeopleFreshFor+time.Hour))
+	has("still unreadable", false)
+	if sink.sets != sets {
+		t.Fatalf("the stale workspace was applied again (%d sets, had %d)", sink.sets, sets)
+	}
+
+	src.err = nil
+	if err := p.sync(ctx, "team-a", src, start.Add(netpeers.PeopleFreshFor+2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	has("readable again", true)
+}
+
+// A gateway never read since the tunnel started gives the tunnel nothing
+// to hold, and a failed read changes nothing.
+func TestTunnelPeersNeverReadHoldsNothing(t *testing.T) {
+	sink := newFakeSink()
+	p := newTunnelPeers(sink, tunnel.PublicKey{}, slog.New(slog.DiscardHandler), []tunnelWorkspace{{name: "team-a", block: netip.MustParsePrefix("100.96.1.0/24")}})
+	src := &scriptSource{err: errors.New("gateway down")}
+	if err := p.sync(context.Background(), "team-a", src, time.Now().Add(netpeers.PeopleFreshFor*2)); err == nil {
+		t.Fatal("a failed read reported no error")
+	}
+	if len(sink.devices) != 0 || sink.sets != 0 {
+		t.Fatalf("devices %+v after only failed reads", sink.devices)
 	}
 }

@@ -60,6 +60,14 @@ const (
 // much longer for its first handshake.
 const PollEvery = 10 * time.Second
 
+// PeopleFreshFor is how long a member list read stays good enough to
+// accept people's VPN devices. The gateway reports PeopleReady false once
+// its last read of the team's members is older; the tunnel drops a
+// workspace's people itself once it has had no good read of that
+// workspace's gateway for as long, so a gateway that stays unreadable
+// cannot keep people in. Connectors are unaffected.
+const PeopleFreshFor = 7 * 24 * time.Hour
+
 // The entry a request came in by. Traefik's tunnel entrypoint sets
 // EntryHeader to EntryTunnel on every request it passes on; every other
 // entrypoint (websecure) deletes the header, so a visitor can't set it.
