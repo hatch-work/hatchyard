@@ -432,6 +432,59 @@ func fromTunnel() []networkingv1.NetworkPolicyPeer {
 	return []networkingv1.NetworkPolicyPeer{{NamespaceSelector: namespaceIs(TunnelNamespace), PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": TunnelName}}}}
 }
 
+// tunnelEgress is every connection the tunnel pod opens, and nothing
+// more (replies to what its ingress rules let in need no rule):
+//   - its upstream, Traefik's tunnel entry point (:8444);
+//   - each gateway's devices (netpeers.PeersPath, the gateway pod's port).
+//     Hook: a shared server adds each placed workspace's gateway namespace;
+//   - DNS to the node's resolver (dnsPolicy Default), which may be a router
+//     on the server's own network, so any address but the pod network's:
+//     CoreDNS stays out of reach;
+//   - WireGuard to devices: the server starts a handshake to a device's
+//     last address once the conntrack entry of its flow is gone, on
+//     whatever port the device's NAT gave it.
+//
+// No TCP leaves for the internet, the node, the API server or any other
+// pod. The fallback's WebSocket comes in through Traefik and needs nothing
+// here; the tunnel uses no time server.
+func tunnelEgress(podRanges []string) []networkingv1.NetworkPolicyEgressRule {
+	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
+	dns := intstr.FromInt32(53)
+	outside := outsidePods(podRanges)
+	return []networkingv1.NetworkPolicyEgressRule{
+		{Ports: tcpPort(TunnelEntryPort), To: []networkingv1.NetworkPolicyPeer{{
+			NamespaceSelector: namespaceIs(traefikNamespace), PodSelector: &metav1.LabelSelector{MatchLabels: traefikPodLabels()},
+		}}},
+		{Ports: tcpPort(gatewayPort), To: []networkingv1.NetworkPolicyPeer{{
+			NamespaceSelector: namespaceIs(gatewayNamespace), PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": gatewayName}},
+		}}},
+		{Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}}, To: outside},
+		{Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp}}, To: outside},
+	}
+}
+
+// outsidePods is every address of each family the pod ranges use, but
+// the pod ranges.
+func outsidePods(podRanges []string) []networkingv1.NetworkPolicyPeer {
+	except := map[bool][]string{}
+	for _, r := range podRanges {
+		p, err := netip.ParsePrefix(r)
+		if err != nil {
+			continue // check refused it already
+		}
+		v4 := p.Addr().Unmap().Is4()
+		except[v4] = append(except[v4], p.Masked().String())
+	}
+	var out []networkingv1.NetworkPolicyPeer
+	if e, ok := except[true]; ok {
+		out = append(out, networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: e}})
+	}
+	if e, ok := except[false]; ok {
+		out = append(out, networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: "::/0", Except: e}})
+	}
+	return out
+}
+
 func netpol(name, ns string, pods map[string]string, rules []networkingv1.NetworkPolicyIngressRule) *networkingv1.NetworkPolicy {
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
@@ -460,7 +513,8 @@ func privateNetworkObjects(o PrivateNetworkOpts) ([]any, error) {
 		{Ports: tcpPort(TunnelEntryPort), From: fromTunnel()},
 	})
 	// The tunnel pod: WireGuard from anywhere, the fallback from Traefik
-	// only, the info port from the gateway only. Nothing else.
+	// only, the info port from the gateway only. Nothing else in; out, only
+	// what tunnelEgress lists.
 	udp := corev1.ProtocolUDP
 	tunnelPolicy := netpol(TunnelName, TunnelNamespace, map[string]string{"app.kubernetes.io/name": TunnelName}, []networkingv1.NetworkPolicyIngressRule{
 		{Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: ptr(intstr.FromInt32(TunnelUDPPort))}}},
@@ -473,6 +527,8 @@ func privateNetworkObjects(o PrivateNetworkOpts) ([]any, error) {
 			NamespaceSelector: namespaceIs(gatewayNamespace), PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": gatewayName}},
 		}}},
 	})
+	tunnelPolicy.Spec.PolicyTypes = append(tunnelPolicy.Spec.PolicyTypes, networkingv1.PolicyTypeEgress)
+	tunnelPolicy.Spec.Egress = tunnelEgress(o.PodRanges)
 
 	traefikSvc := &corev1.Service{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},

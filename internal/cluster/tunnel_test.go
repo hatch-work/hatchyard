@@ -234,6 +234,70 @@ func TestPrivateNetworkPolicies(t *testing.T) {
 	if len(np.Spec.Ingress) != 3 {
 		t.Fatalf("tunnel policy has %d rules, want 3", len(np.Spec.Ingress))
 	}
+	checkTunnelEgress(t, np)
+}
+
+// The tunnel pod opens only what it uses: Traefik's :8444, the gateway's
+// port, DNS and UDP outside the pod network. No TCP to anywhere else.
+func checkTunnelEgress(t *testing.T, np networkingv1.NetworkPolicy) {
+	t.Helper()
+	if !slices.Contains(np.Spec.PolicyTypes, networkingv1.PolicyTypeEgress) {
+		t.Fatalf("tunnel policy types %v: egress is not held", np.Spec.PolicyTypes)
+	}
+	eg := np.Spec.Egress
+	if len(eg) != 4 {
+		t.Fatalf("tunnel egress has %d rules, want 4: %+v", len(eg), eg)
+	}
+	to := func(i int, ns, name string, port int32) {
+		t.Helper()
+		r := eg[i]
+		if len(r.Ports) != 1 || !portIn(r.Ports[0], corev1.ProtocolTCP, port) || len(r.To) != 1 ||
+			r.To[0].IPBlock != nil || r.To[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != ns ||
+			r.To[0].PodSelector.MatchLabels["app.kubernetes.io/name"] != name {
+			t.Errorf("egress rule %d: %+v, want TCP %d to %s/%s only", i, r, port, ns, name)
+		}
+	}
+	to(0, "kube-system", "traefik", TunnelEntryPort)
+	to(1, "hatchyard", "hatchyard-gateway", gatewayPort)
+	outside := func(r networkingv1.NetworkPolicyEgressRule) {
+		t.Helper()
+		if len(r.To) != 1 || r.To[0].IPBlock == nil || r.To[0].IPBlock.CIDR != "0.0.0.0/0" ||
+			!slices.Equal(r.To[0].IPBlock.Except, []string{"10.42.0.0/16"}) || r.To[0].PodSelector != nil || r.To[0].NamespaceSelector != nil {
+			t.Errorf("egress %+v: want every address but the pod range", r.To)
+		}
+	}
+	dns := eg[2]
+	if len(dns.Ports) != 2 || !portIn(dns.Ports[0], corev1.ProtocolUDP, 53) || !portIn(dns.Ports[1], corev1.ProtocolTCP, 53) {
+		t.Errorf("DNS egress ports %+v", dns.Ports)
+	}
+	outside(dns)
+	wg := eg[3]
+	if len(wg.Ports) != 1 || wg.Ports[0].Protocol == nil || *wg.Ports[0].Protocol != corev1.ProtocolUDP || wg.Ports[0].Port != nil {
+		t.Errorf("WireGuard egress ports %+v, want UDP on any port", wg.Ports)
+	}
+	outside(wg)
+	// No other TCP: only the two pod rules and DNS name a TCP port.
+	for i, r := range eg {
+		for _, p := range r.Ports {
+			if p.Protocol != nil && *p.Protocol == corev1.ProtocolTCP && p.Port == nil {
+				t.Errorf("egress rule %d opens TCP on every port", i)
+			}
+		}
+		if len(r.Ports) == 0 {
+			t.Errorf("egress rule %d opens every port", i)
+		}
+	}
+}
+
+func TestTunnelEgressFamilies(t *testing.T) {
+	got := outsidePods([]string{"10.42.0.0/16", "fd00:42::/56"})
+	if len(got) != 2 || got[0].IPBlock.CIDR != "0.0.0.0/0" || got[1].IPBlock.CIDR != "::/0" ||
+		!slices.Equal(got[0].IPBlock.Except, []string{"10.42.0.0/16"}) || !slices.Equal(got[1].IPBlock.Except, []string{"fd00:42::/56"}) {
+		t.Fatalf("dual stack: %+v", got)
+	}
+	if got := outsidePods([]string{"10.42.0.0/16"}); len(got) != 1 {
+		t.Fatalf("IPv4 only gave %d blocks, want 1 (no IPv6 open)", len(got))
+	}
 }
 
 func TestPrivateNetworkRoutes(t *testing.T) {
