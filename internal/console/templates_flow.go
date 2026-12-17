@@ -24,6 +24,7 @@ import (
 
 	"github.com/hatch-work/hatchyard/internal/gateway"
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
+	"github.com/hatch-work/hatchyard/internal/gateway/model"
 	"github.com/hatch-work/hatchyard/internal/recipes"
 	"github.com/hatch-work/hatchyard/internal/templates"
 	"github.com/hatch-work/hatchyard/internal/vault"
@@ -907,6 +908,30 @@ func keepPurge(sp templateStep) string {
 	return ""
 }
 
+// removeBusyWords says why an install still running its steps can't be
+// removed yet, and what to do: the step it is on, since when, or the
+// change it waits for, which a person can cancel to stop it.
+func (s *Server) removeBusyWords(id string) string {
+	steps, err := s.store.TemplateSteps(id)
+	if err != nil {
+		return "The install is still running its steps. Wait until it is done or has stopped, then remove it."
+	}
+	for _, sp := range steps {
+		if sp.State == "done" {
+			continue
+		}
+		if n, _, ok := strings.Cut(strings.TrimPrefix(sp.Ref, "change:"), ":"); ok && strings.HasPrefix(sp.Ref, "change:") {
+			return "The install waits for change #" + n + " before it goes live. To remove it instead, cancel that change on the Changes page: the install then stops, and you can remove it."
+		}
+		since := ""
+		if !sp.StartedAt.IsZero() {
+			since = " since " + model.ChangeTimeWords(sp.StartedAt)
+		}
+		return "The install is busy with “" + sp.Title + "”" + since + ". Wait until it is done or has stopped, then remove it."
+	}
+	return "The install is finishing its steps. Try again in a few seconds."
+}
+
 func (s *Server) templateRemove(w http.ResponseWriter, r *http.Request, in *Install) {
 	if !s.canDeploy(r) {
 		s.deployRefused(w)
@@ -921,7 +946,7 @@ func (s *Server) templateRemove(w http.ResponseWriter, r *http.Request, in *Inst
 		return
 	}
 	if !slices.Contains([]string{"done", "failed"}, ti.State) {
-		s.renderTemplateRun(w, r, in, ti, http.StatusConflict, "The install is still running its steps. Wait until it is done or has stopped, then remove it.")
+		s.renderTemplateRun(w, r, in, ti, http.StatusConflict, s.removeBusyWords(ti.ID))
 		return
 	}
 	purge := r.PostForm.Get("purge") != ""

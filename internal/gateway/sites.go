@@ -806,12 +806,12 @@ func (g *Gateway) followChange(ctx context.Context, ans *siteAnswer, deadline ti
 			// Moving on its own: wait.
 		default:
 			ans.Deploy.State = "waiting"
-			ans.Message = fmt.Sprintf("Committed, built and scanned %s. It goes live with change #%d: %s The site keeps running the version before until then; follow it with changes.get.", short, ch.Number, ch.StateReason)
+			ans.Message = fmt.Sprintf("Committed, built and scanned %s, not live yet. %s The site keeps running the version before until then; follow it with changes.get.", short, model.ChangeHeldNote(ch))
 			return false
 		}
 		if time.Now().After(deadline) || !siteSleep(ctx, changeWaitPoll) {
 			ans.Deploy.State = "waiting"
-			ans.Message = fmt.Sprintf("Committed %s; change #%d is %s. Follow it with changes.get.", short, ch.Number, ch.State.Words())
+			ans.Message = fmt.Sprintf("Committed %s, not live yet. %s Follow it with changes.get.", short, model.ChangeHeldNote(ch))
 			return false
 		}
 	}

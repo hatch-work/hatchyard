@@ -51,10 +51,19 @@ func (g *Gateway) holdForChange(ctx context.Context, r InstallRequest, h changeH
 	return ch, nil
 }
 
-// heldWords says, for a tool's answer, what a held request waits for.
-func heldWords(ch model.Change) string {
-	return fmt.Sprintf("It waits for change #%d: %s", ch.Number, model.AnswerOf(ch).Words)
+// heldMessage is a tool's answer about what change ch holds back, while it
+// does: where the change stands, who approves it, and that nothing on the
+// server moves until it goes live (model.ChangeHeldNote). Once the change
+// is going live or live, it is msg, what the call itself did.
+func heldMessage(ch model.Change, msg string) string {
+	if !model.ChangeHolds(ch) {
+		return msg + " " + model.ChangeHeldWords(ch)
+	}
+	return model.ChangeHeldNote(ch) + " " + heldUntilWords + fmt.Sprintf(" changes.get (number %d) shows where it stands.", ch.Number)
 }
+
+// heldUntilWords says nothing moves before a held change goes live.
+const heldUntilWords = "Nothing changes on the server until then."
 
 // requestAnswer is a tool's answer about install request req: fields and
 // msg, with where its change stands when one holds it (change, state,
@@ -65,7 +74,7 @@ func (g *Gateway) requestAnswer(fields map[string]any, req InstallRequest, msg s
 	if req.ChangeID > 0 {
 		if ch, err := g.store.Change(req.ChangeID); err == nil {
 			addChange(fields, ch)
-			msg += " " + heldWords(ch)
+			msg = heldMessage(ch, msg)
 		}
 	}
 	fields["message"] = msg

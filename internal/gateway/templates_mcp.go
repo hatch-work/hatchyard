@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
 	"github.com/hatch-work/hatchyard/internal/templates"
 	"github.com/hatch-work/hatchyard/internal/upload"
 )
@@ -362,7 +363,7 @@ func (g *Gateway) templateAnswer(ctx context.Context, id, msg string, up *Upload
 			addChange(ans, ch)
 			ans["done"] = false
 			if ch.State != model.ChangeLive {
-				ans["message"] = msg + " " + fmt.Sprintf("It goes ahead with change #%d: %s", ch.Number, model.AnswerOf(ch).Words)
+				ans["message"] = msg + " " + model.ChangeHeldNote(ch)
 			}
 		}
 	}
@@ -642,16 +643,31 @@ func removeRunSteps(purge bool) []templateStep {
 
 // removeTemplateApp starts the remove of a template install (apps.remove):
 // the same steps as the console's remove.
+//
+// An install that only waits for its change (waiting for approval, or
+// approved and waiting for its time) is removed all the same: nothing of
+// it runs on the server yet, so its change is closed and the remove takes
+// its place. Only an install truly at work (building, or being set up on
+// the server) refuses, with what it is doing and what to do.
 func (g *Gateway) removeTemplateApp(ctx context.Context, keyName string, a App, purge bool) (json.RawMessage, error) {
+	// The runner moves no run on meanwhile: the install's run is read,
+	// replaced and its change closed as one step.
+	g.tmplRuns.mu.Lock()
+	defer g.tmplRuns.mu.Unlock()
 	run, err := g.loadRun(a.ID)
 	if err != nil {
 		return nil, err
 	}
+	var dropped int64 // the install's change the remove closes
 	if run != nil && run.State == runRunning {
 		if run.Action == runRemove {
 			return g.templateAnswer(ctx, a.ID, "The remove is already running. Follow it with apps.get.", nil)
 		}
-		return nil, refuseFor(ReasonBusy, http.StatusConflict, "%s is still being installed. Remove it once the install has finished or stopped.", a.Name)
+		n, err := g.installOnlyWaits(run, a)
+		if err != nil {
+			return nil, err
+		}
+		dropped = n
 	}
 	if run == nil || run.Plan == nil {
 		// Made in the console: the console keeps its plan and its own
@@ -668,13 +684,87 @@ func (g *Gateway) removeTemplateApp(ctx context.Context, keyName string, a App, 
 	if err := g.saveRun(next); err != nil {
 		return nil, fmt.Errorf("the remove could not be recorded: %w", err)
 	}
+	if dropped > 0 {
+		// The install never reached the server: its change can't go live
+		// any more. One that moved on meanwhile (going live) is left to
+		// its release, which deploys nothing without the install's run.
+		if err := g.closeChange(dropped, fmt.Sprintf(model.ChangeClosedByRemoval, next.Change)); err != nil && !errors.Is(err, store.ErrChangeMoved) {
+			g.changeLog().WarnContext(ctx, "changes: the change of an install that was removed could not be closed; removing the app closes it", "change", dropped, "err", err.Error())
+		}
+	}
 	g.kickTemplates()
 	g.audit(ctx, keyName, "templates.remove", fmt.Sprintf(`{"app":%q,"name":%q,"purge":%t}`, a.ID, a.Name, purge), StatusOK, "")
-	msg := "The remove has started: ArgoCD stops deploying the install, then its space on the server goes; its data is kept until it is removed again with purge. Its repository stays in Gitea. Follow it with apps.get."
+	msg := "The remove is asked for: once its change goes live, ArgoCD stops deploying the install, then its space on the server goes; its data is kept until it is removed again with purge. Its repository stays in Gitea. Follow it with apps.get."
 	if purge {
-		msg = "The remove has started: ArgoCD stops deploying the install, then its space on the server and its data go. Its repository stays in Gitea. Follow it with apps.get."
+		msg = "The remove is asked for: once its change goes live, ArgoCD stops deploying the install, then its space on the server and its data go. Its repository stays in Gitea. Follow it with apps.get."
+	}
+	if dropped > 0 {
+		msg = fmt.Sprintf("The install was only waiting for change #%d, so that change is closed and nothing of it will go live. ", dropped) + msg
 	}
 	return g.templateAnswer(ctx, a.ID, msg, nil)
+}
+
+// removeWhileHeldWords tells an AI that an install waiting for its change
+// can still be removed.
+const removeWhileHeldWords = "To drop the install instead, remove it with apps.remove: that closes its change."
+
+// installOnlyWaits says whether install run of a can make way for a
+// remove: it returns the run's change, which only holds the install back
+// (waiting for approval, or approved and waiting for its time), so nothing
+// of it runs on the server yet. An install at work is refused: what it is
+// doing, since when, and what to do.
+func (g *Gateway) installOnlyWaits(run *templateRun, a App) (int64, error) {
+	i := slices.IndexFunc(run.Steps, func(s templateStep) bool { return s.State != runDone })
+	if i < 0 {
+		return 0, refuseFor(ReasonBusy, http.StatusConflict, "%s is finishing its install. Try apps.remove again in a few seconds.", a.Name)
+	}
+	sp := run.Steps[i]
+	since := run.Started
+	if !sp.Started.IsZero() {
+		since = sp.Started
+	}
+	at := model.ChangeTimeWords(since)
+	switch sp.Kind {
+	case stepAwait:
+		ch, err := g.store.Change(run.Change)
+		if err != nil {
+			return 0, asServerError("the install's change could not be read", err)
+		}
+		if model.ChangeHolds(ch) {
+			return ch.Number, nil
+		}
+		return 0, refuseFor(ReasonBusy, http.StatusConflict, "%s is going live now (change #%d, approved). Wait for it to finish, which apps.get shows, then remove the app.", a.Name, ch.Number)
+	case stepBuild:
+		if b, ok := g.runningBuild(run, sp); ok {
+			began := b.CreatedAt
+			if !b.StartedAt.IsZero() {
+				began = b.StartedAt
+			}
+			return 0, refuseFor(ReasonBusy, http.StatusConflict, "A build of %s is running (build %d, started %s). Wait for it to finish, or cancel it with builds.cancel (id %d), then remove the app.", a.Name, b.ID, model.ChangeTimeWords(began), b.ID)
+		}
+		return 0, refuseFor(ReasonBusy, http.StatusConflict, "The first build of %s is running (since %s). Wait for it to finish, which apps.get shows, or cancel it with builds.cancel (its id is in builds.list), then remove the app.", a.Name, at)
+	}
+	return 0, refuseFor(ReasonBusy, http.StatusConflict, "%s is being set up now (step “%s”, since %s). Wait for it to finish or stop, which apps.get shows, then remove the app.", a.Name, sp.Title, at)
+}
+
+// runningBuild is the build of the queue that build step sp follows and
+// that has not ended, if one is known.
+func (g *Gateway) runningBuild(run *templateRun, sp templateStep) (model.Build, bool) {
+	bs := planStep(run.Plan, templates.StepBuild, sp.N)
+	_, sha, ok := strings.Cut(sp.Ref, ":")
+	if bs == nil || bs.Build == nil || !ok || sha == "" {
+		return model.Build{}, false
+	}
+	builds, err := g.store.BuildsForCommit(bs.Build.Repo, sha)
+	if err != nil {
+		return model.Build{}, false
+	}
+	for i := len(builds) - 1; i >= 0; i-- {
+		if b := builds[i]; !b.Final() && (bs.Build.Component == "" || b.Component == bs.Build.Component) {
+			return b, true
+		}
+	}
+	return model.Build{}, false
 }
 
 // templateProgress is what an AI sees of an install's run. Detail is in

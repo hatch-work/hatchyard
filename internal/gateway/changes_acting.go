@@ -240,7 +240,7 @@ func (g *Gateway) heldRouteFor(route string, h http.HandlerFunc, subject func(ct
 			writeQueueError(w, err)
 			return
 		}
-		ans := map[string]any{"message": "It waits for change #" + strconv.FormatInt(ch.Number, 10) + ": " + model.AnswerOf(ch).Words}
+		ans := map[string]any{"message": strings.TrimSpace(heldMessage(ch, ""))}
 		addChange(ans, ch)
 		writeJSON(w, http.StatusAccepted, ans)
 	}

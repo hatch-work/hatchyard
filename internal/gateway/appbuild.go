@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
 )
 
 // latestBuild is the newest build of repo since an app made at since,
@@ -65,7 +66,22 @@ func (g *Gateway) latestBuild(ctx context.Context, keyName, repo string, since t
 	if words := g.buildStatusWords(ctx, keyName, repo, b.Commit, strOf(newest, "component"), b.State); words != "" {
 		b.Message = words
 	}
+	if b.State == model.BuildSucceeded && b.Commit != "" {
+		if open, err := g.store.ListChanges(store.ChangeFilter{Repo: repo, Commit: b.Commit, Open: true}); err == nil && len(open) > 0 {
+			heldBuild(b, open[0])
+		}
+	}
 	return b
+}
+
+// heldBuild says, on built b, that change ch holds the new version back:
+// it is built, not live, and what it waits for.
+func heldBuild(b *model.AppBuild, ch model.Change) {
+	if !model.ChangeHolds(ch) {
+		return
+	}
+	b.Message = model.BuildWords(model.BuildSucceeded) + " " + model.ChangeHeldWords(ch)
+	b.Next = "It was built and scanned, and isn't live yet. " + model.ChangeHeldNote(ch) + fmt.Sprintf(" changes.get (number %d) shows where it stands.", ch.Number)
 }
 
 // buildStatusWords is what an ended build posted on its commit for a
@@ -128,7 +144,16 @@ func (g *Gateway) appBuild(ctx context.Context, keyName string, a App) *model.Ap
 	if err != nil {
 		return nil
 	}
-	return g.latestBuild(ctx, keyName, tg.full(), a.CreatedAt)
+	b := g.latestBuild(ctx, keyName, tg.full(), a.CreatedAt)
+	if b != nil && b.State == model.BuildSucceeded {
+		// The install's own change holds its first version back.
+		if run, err := g.loadRun(a.ID); err == nil && run != nil && run.State == runRunning && run.Action == runInstall && run.Change > 0 {
+			if ch, err := g.store.Change(run.Change); err == nil {
+				heldBuild(b, ch)
+			}
+		}
+	}
+	return b
 }
 
 // lastLogLines is the end of log, at most n lines.

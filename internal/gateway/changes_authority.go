@@ -109,7 +109,7 @@ func approvalRight(a model.ChangeActor, ch model.Change, p model.ChangePolicy) e
 // mayApprove says whether a may approve (or decline) ch now under p.
 func mayApprove(a model.ChangeActor, ch model.Change, p model.ChangePolicy) error {
 	if ch.State != model.ChangeWaitingApproval {
-		return refuse(http.StatusConflict, "Change #%d isn't waiting for approval: it is %s.", ch.Number, ch.State.Words())
+		return refuse(http.StatusConflict, "Change #%d isn't waiting for approval: it is %s. Only a change waiting for approval can be approved or declined; changes.get shows where it stands.", ch.Number, ch.State.Words())
 	}
 	return approvalRight(a, ch, p)
 }
@@ -147,7 +147,7 @@ func sameKey(a, r model.ChangeActor) bool {
 // for.
 func mayCancel(a model.ChangeActor, ch model.Change, p model.ChangePolicy) error {
 	if !ch.State.Cancellable() {
-		return refuse(http.StatusConflict, "Change #%d can't be cancelled: it is %s.", ch.Number, ch.State.Words())
+		return refuse(http.StatusConflict, "Change #%d can't be cancelled: it is %s. Only a change still building, waiting for approval or scheduled can be; to undo a live one, ask for a rollback (changes.request, kind rollback).", ch.Number, ch.State.Words())
 	}
 	r := ch.RequestedBy
 	if a.AI() && a.Mode != model.ChangeModeAdmin {
@@ -175,7 +175,7 @@ func mayGoLiveNow(a model.ChangeActor, ch model.Change, p model.ChangePolicy, fr
 	case a.AI() || !isAdmin(a, p):
 		return refuse(http.StatusForbidden, "Only an admin may put a change live now.")
 	case ch.State != model.ChangeScheduled:
-		return refuse(http.StatusConflict, "Change #%d isn't approved and waiting to go live: it is %s.", ch.Number, ch.State.Words())
+		return refuse(http.StatusConflict, "Change #%d isn't approved and waiting to go live: it is %s. Only an approved change waiting for its time can go live now; one waiting for approval is approved first.", ch.Number, ch.State.Words())
 	case frozen != nil && !model.ChangeKindRules[ch.Kind].SkipsFreezes:
 		return refuse(http.StatusConflict, "Nothing goes live during a freeze (%s, %s to %s).", freezeWords(*frozen), frozen.From, frozen.To)
 	}

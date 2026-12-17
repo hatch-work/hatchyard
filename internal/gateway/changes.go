@@ -479,7 +479,7 @@ func (g *Gateway) RequestChange(ctx context.Context, actor model.ChangeActor, ap
 	case gone(a) || a.State == "removed":
 		return model.Change{}, false, refuse(http.StatusConflict, "%s is removed, so there is nothing to change.", a.Name)
 	case a.State == "removing":
-		return model.Change{}, false, refuse(http.StatusConflict, "%s is being removed.", a.Name)
+		return model.Change{}, false, refuse(http.StatusConflict, "%s is being removed, so it takes no new changes. Wait for the removal to finish, which apps.get shows; to use it again, install it again.", a.Name)
 	case (in.Kind == model.ChangeKindCode || in.Kind == model.ChangeKindRollback) && a.Template == "":
 		return model.Change{}, false, refuse(http.StatusConflict, "%s is a ready-made app: it has no code of its own to change.", a.Name)
 	}
@@ -627,7 +627,7 @@ func schedule(ch *model.Change, pol model.ChangePolicy, now time.Time) {
 	}
 	if !model.ChangeKindRules[ch.Kind].SkipsFreezes {
 		if _, end, ok := FreezeAt(pol, now); ok {
-			ch.StateReason = "Approved; waits for the freeze to end (" + liveTimeWords(end, pol, now) + "), then goes live at " + liveTimeWords(at, pol, now) + "."
+			ch.StateReason = model.ChangeFreezeWait + " (" + liveTimeWords(end, pol, now) + "), then goes live at " + liveTimeWords(at, pol, now) + "."
 			return
 		}
 	}
@@ -864,7 +864,7 @@ func (g *Gateway) decide(n int64, actor model.ChangeActor, check func(model.Chan
 		return nil
 	})
 	if errors.Is(err, store.ErrChangeMoved) {
-		return model.Change{}, refuse(http.StatusConflict, "Change #%d moved on meanwhile; read it again.", n)
+		return model.Change{}, refuse(http.StatusConflict, "Change #%d moved on while you asked: another decision or its release came first, so nothing was done. Read it again with changes.get, then decide.", n)
 	}
 	if err != nil {
 		return model.Change{}, asServerError("the change could not be saved", err)

@@ -86,7 +86,14 @@ func (g *Gateway) stepAwaitChange(ctx context.Context, run *templateRun, sp *tem
 	case !ch.State.Open():
 		return runResult{state: runFailed, detail: fmt.Sprintf("Change #%d didn't go live (%s).", ch.Number, strings.TrimSuffix(ch.StateReason, ".")), next: callAgain(run) + " to ask again."}
 	}
-	return runResult{state: runRunning, detail: fmt.Sprintf("Waits for change #%d: %s", ch.Number, model.AnswerOf(ch).Words)}
+	res := runResult{state: runRunning, detail: model.ChangeHeldWords(ch)}
+	if ch.State == model.ChangeWaitingApproval {
+		res.next = model.ChangeApproveWhere
+		if run.Action == runInstall {
+			res.next += " " + removeWhileHeldWords
+		}
+	}
+	return res
 }
 
 // runRelease is what deploy step n of run puts live: the commit its build

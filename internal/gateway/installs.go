@@ -373,7 +373,7 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 				return InstallRequest{}, refuse(http.StatusConflict, "a park of this server is already waiting or running; wait for its report")
 			case "bundle":
 			default:
-				what = "app " + r.App
+				return InstallRequest{}, g.appBusyRefusal(r.App)
 			}
 			return InstallRequest{}, refuse(http.StatusConflict, "a request for %s is already waiting or running", what)
 		}
@@ -404,6 +404,48 @@ func (g *Gateway) queueInstall(ctx context.Context, keyName string, in InstallIn
 	}
 	g.wakeWaiters()
 	return g.withInstallID(r), nil
+}
+
+// requestActionWords say what the installer does for each action of an
+// app's request.
+var requestActionWords = map[string]string{
+	"add":        "installing",
+	"upgrade":    "deploying",
+	"remove":     "removing",
+	"publish":    "publishing",
+	RoutesAction: "applying the routes of",
+}
+
+// appBusyRefusal refuses a second request for app id while one is
+// already waiting for the installer or running: which, since when, and
+// what to do. A request held for its change blocks nothing, so is never
+// the one named here.
+func (g *Gateway) appBusyRefusal(id string) error {
+	name := id
+	if a, _, err := g.store.GetApp(id); err == nil {
+		name = a.Name
+	}
+	open, err := g.store.OpenInstallRequests()
+	if err == nil {
+		for _, q := range open {
+			if q.App != id {
+				continue
+			}
+			doing := requestActionWords[q.Action]
+			if doing == "" {
+				doing = "working on"
+			}
+			if q.State == "running" {
+				at := q.StartedAt
+				if at.IsZero() {
+					at = q.CreatedAt
+				}
+				return refuseFor(ReasonBusy, http.StatusConflict, "The installer is %s %s now (started %s); a request for it is already waiting or running. Wait for it to finish, which apps.get shows, then try again.", doing, name, model.ChangeTimeWords(at))
+			}
+			return refuseFor(ReasonBusy, http.StatusConflict, "A request for %s is already waiting or running: the installer starts %s it shortly (asked %s). Wait for it to finish, which apps.get shows, then try again.", name, doing, model.ChangeTimeWords(q.CreatedAt))
+		}
+	}
+	return refuseFor(ReasonBusy, http.StatusConflict, "A request for %s is already waiting or running. Wait for it to finish, which apps.get shows, then try again.", name)
 }
 
 // NextInstall hands out the oldest pending request under a lease, waiting up

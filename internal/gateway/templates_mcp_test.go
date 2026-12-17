@@ -639,7 +639,7 @@ func TestTemplatesInstallOverMCP(t *testing.T) {
 	// Remove with purge: ArgoCD's application first, then the space, then
 	// the record.
 	text, isErr = callText(t, ai, "apps.remove", map[string]any{"name": "acme", "purge": true})
-	if isErr || !strings.Contains(text, "remove has started") {
+	if isErr || !strings.Contains(text, "remove is asked for") {
 		t.Fatalf("remove: %s", text)
 	}
 	for range 3 {

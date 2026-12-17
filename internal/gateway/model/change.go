@@ -128,6 +128,11 @@ const (
 // was removed.
 const ChangeClosedAppRemoved = "The app was removed, so this change was closed."
 
+// ChangeClosedByRemoval is the reason of an install's change closed
+// because the app's removal (the change it names, %d) was asked for while
+// the install still waited for it.
+const ChangeClosedByRemoval = "The app's removal was asked for (change #%d) while this install still waited, so this change was closed."
+
 // ClosableChangeStates are the open states a change is closed from when
 // its app is removed. A change going live is left to its release and its
 // time out (ChangeLiveTimeout): it ends either way.

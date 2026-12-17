@@ -475,7 +475,7 @@ func followDeploy(ctx context.Context, ops templateOps, ref string) stepResult {
 	case v.Change.State == model.ChangeLive:
 		return stepResult{state: "running", ref: "built:" + sha, detail: "Change #" + n + " is live. Waiting for ArgoCD to run the new version…"}
 	case v.Change.State.Open():
-		return stepResult{state: "running", ref: ref, detail: "Change #" + n + ": " + a.Words}
+		return stepResult{state: "running", ref: ref, detail: model.ChangeHeldWords(v.Change)}
 	}
 	return stepResult{state: "failed", ref: ref, detail: "Change #" + n + " didn't go live: " + a.Words + " Try again to ask for a new change."}
 }
@@ -508,13 +508,12 @@ func (s *Server) stepCluster(ctx context.Context, ti *templateInstall, ops templ
 // heldDetail says what a held request waits for: its change, in the
 // change queue's words.
 func heldDetail(ctx context.Context, ops templateOps, n int64) string {
-	num := strconv.FormatInt(n, 10)
 	if dep, ok := ops.(changeDeployOps); ok {
 		if v, err := dep.GetChange(ctx, n); err == nil {
-			return "Change #" + num + ": " + model.AnswerOf(v.Change).Words
+			return model.ChangeHeldWords(v.Change)
 		}
 	}
-	return "Waiting for change #" + num + " to be approved."
+	return model.ChangeHeldWords(model.Change{Number: n, State: model.ChangeWaitingApproval})
 }
 
 func (s *Server) waitRequest(ctx context.Context, ops templateOps, sp templateStep, failWhat string) stepResult {
@@ -743,7 +742,7 @@ func (s *Server) forgetChange(ctx context.Context, ops templateOps, n, ref strin
 	case v.Change.State == model.ChangeLive:
 		return stepResult{}, true
 	case v.Change.State.Open():
-		return stepResult{state: "running", ref: ref, detail: "Waiting for change #" + n + " to forget the install: " + model.AnswerOf(v.Change).Words}, false
+		return stepResult{state: "running", ref: ref, detail: "The install's record is forgotten once its change goes live. " + model.ChangeHeldWords(v.Change)}, false
 	}
 	return stepResult{state: "failed", ref: ref, detail: "Change #" + n + " did not go live, so the install was not forgotten: " + sentence(v.Change.StateReason)}, false
 }

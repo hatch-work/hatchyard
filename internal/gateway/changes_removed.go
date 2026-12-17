@@ -66,6 +66,35 @@ func (g *Gateway) closeAppChanges(id string, removed time.Time) (int, error) {
 	return closed, nil
 }
 
+// closeChange closes change n, still waiting (building, waiting for
+// approval or scheduled), with reason why: what it holds back will never
+// go live. store.ErrChangeMoved says it moved on meanwhile.
+func (g *Gateway) closeChange(n int64, why string) error {
+	g.chg.mu.Lock()
+	defer g.chg.mu.Unlock()
+	ch, err := g.store.Change(n)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(model.ClosableChangeStates, ch.State) {
+		return store.ErrChangeMoved
+	}
+	now := g.now()
+	err = g.store.Changes(func(tx *store.ChangeTx) error {
+		from := ch.State
+		ch.State, ch.EndedAt, ch.StateReason, ch.GoesLiveAt = model.ChangeClosed, now, why, time.Time{}
+		if err := tx.Update(ch, from); err != nil {
+			return err
+		}
+		return tx.Event(model.ChangeEvent{Change: ch.Number, At: now, What: model.ChangeEventClosed, Detail: why})
+	})
+	if err != nil {
+		return err
+	}
+	g.chg.forgetJoin(n)
+	return nil
+}
+
 // appRemovedChanges closes the waiting changes of app id, just removed
 // (or deleted) at removed, and logs what it could not do.
 func (g *Gateway) appRemovedChanges(ctx context.Context, id string, removed time.Time) {
