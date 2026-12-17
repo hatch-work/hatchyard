@@ -74,9 +74,14 @@ func (e *domainsEnv) charges() []url.Values {
 	return out
 }
 
-// warnings is how many expiry emails were queued for name.
+// warnings is how many expiry warnings were queued for name.
 func (e *domainsEnv) warnings(name string) int {
-	return e.count("mail_outbox", "key LIKE ?", "domain-expiry:"+name+":%")
+	return e.count("mail_outbox", "key LIKE ? AND key NOT LIKE ?", "domain-expiry:"+name+":%", "%:"+mailKindNotice+":%")
+}
+
+// notices is how many renewal notices were queued for name.
+func (e *domainsEnv) notices(name string) int {
+	return e.count("mail_outbox", "key LIKE ?", "domain-expiry:"+name+":%:"+mailKindNotice+":%")
 }
 
 func TestDomainRenewChargesFirstThenRenewsOnce(t *testing.T) {
@@ -91,7 +96,7 @@ func TestDomainRenewChargesFirstThenRenewsOnce(t *testing.T) {
 		t.Fatalf("%d charges, %d renewals 31 days ahead", n, e.renewals())
 	}
 	page := plainText(e.admin().do("GET", "/domains/"+renewName, nil).Body.String())
-	if want := "Renews on " + exp.Add(-domainRenewLead).Format(domainDateLayout) + "."; !strings.Contains(page, want) {
+	if want := "Renews on " + exp.Add(-domainRenewLead).Format(domainDateLayout) + " for $17.99."; !strings.Contains(page, want) {
 		t.Errorf("the domain page lacks %q: %s", want, page)
 	}
 
@@ -171,19 +176,20 @@ func TestDomainRenewPaymentDeclinedNeverRenews(t *testing.T) {
 		}
 	}
 
-	// Within the back-off: no new charge, no second warning.
+	// Within the day: no new charge, no second warning.
+	e.clock.Advance(domainRenewRetryMost)
 	e.sweep()
 	if n := len(e.charges()); n != 1 || e.warnings(renewName) != 1 {
-		t.Errorf("%d charges, %d warnings within the back-off", n, e.warnings(renewName))
+		t.Errorf("%d charges, %d warnings within the day", n, e.warnings(renewName))
 	}
 	// After it: charged again under a new order, still declined, the
 	// same threshold not warned twice.
-	e.clock.Advance(domainRenewRetryFirst)
+	e.clock.Advance(domainRenewDeclineWait - domainRenewRetryMost)
 	e.sweep()
 	if n := len(e.charges()); n != 2 || e.renewals() != 0 || e.warnings(renewName) != 1 {
-		t.Errorf("%d charges, %d renewals, %d warnings after the back-off", n, e.renewals(), e.warnings(renewName))
+		t.Errorf("%d charges, %d renewals, %d warnings after a day", n, e.renewals(), e.warnings(renewName))
 	}
-	if d := e.boughtNow(team, renewName); d.RenewFailures != 2 || !d.RenewNextAt.Equal(e.clock.Now().Add(2*domainRenewRetryFirst)) {
+	if d := e.boughtNow(team, renewName); d.RenewFailures != 2 || d.RenewDeclines != 2 || !d.RenewNextAt.Equal(e.clock.Now().Add(domainRenewDeclineWait)) {
 		t.Errorf("bought %+v after the second failure", d)
 	}
 	// The next thresholds, once each.
@@ -196,7 +202,7 @@ func TestDomainRenewPaymentDeclinedNeverRenews(t *testing.T) {
 		t.Errorf("%d warnings, want one at each of 30, 14, 7 and 1 days", n)
 	}
 	for _, days := range domainExpiryWarnDays {
-		if n := e.count("mail_outbox", "key = ?", domainExpiryMailKey(renewName, exp, days, e.adminAcct())); n != 1 {
+		if n := e.count("mail_outbox", "key = ?", domainExpiryMailKey(renewName, exp, mailKindPayment, days, e.adminAcct())); n != 1 {
 			t.Errorf("%d warnings at %d days", n, days)
 		}
 	}
@@ -207,7 +213,7 @@ func TestDomainRenewPaymentDeclinedNeverRenews(t *testing.T) {
 	// A new card: the next try renews, and the problem clears.
 	cus, _ := e.store.BillingCustomer(team)
 	e.stripe.SetDefaultCard(cus, "pm_card_visa")
-	e.clock.Advance(domainRenewRetryMost)
+	e.clock.Advance(domainRenewDeclineWait)
 	e.sweep()
 	if e.renewals() != 1 {
 		t.Fatalf("%d renewals with a good card", e.renewals())
@@ -358,19 +364,39 @@ func TestDomainRenewRegistrarRefusesRefunds(t *testing.T) {
 	if !e.problemOpen(domainRenewKey(renewName)) {
 		t.Error("no Health problem")
 	}
-	// One failure on our side is not emailed yet; the second is.
-	if n := e.warnings(renewName); n != 0 {
-		t.Errorf("%d warnings after one failure on our side", n)
+	// The refusal stops automatic tries: no charge-and-refund loop, the
+	// problem kept open, the admins emailed once.
+	if d := e.boughtNow(team, renewName); !d.RenewHalted {
+		t.Error("tries not stopped after a refusal")
 	}
-	e.reg.FailNext(":renew", http.StatusBadRequest, `{"message":"Bad Request","details":"Domain is locked"}`)
-	e.clock.Advance(domainRenewRetryFirst)
-	e.sweep()
-	if n := e.warnings(renewName); n != 1 {
-		t.Errorf("%d warnings after two failures", n)
+	for range 3 {
+		e.clock.Advance(domainRenewRetryMost)
+		e.sweep()
 	}
-	page := plainText(e.admin().do("GET", "/domains/"+renewName, nil).Body.String())
-	if !strings.Contains(page, "we couldn't renew it yet and keep trying") {
+	if n := len(e.charges()); n != 1 {
+		t.Errorf("%d charges after a refusal, want the one refunded", n)
+	}
+	if !e.problemOpen(domainRenewKey(renewName)) {
+		t.Error("the Health problem closed while tries are stopped")
+	}
+	if n := e.count("mail_outbox", "key LIKE ?", "domain-halted:"+renewName+":%"); n != 1 {
+		t.Errorf("%d refusal emails, want 1", n)
+	}
+	page := plainText(e.freshAdmin().do("GET", "/domains/"+renewName, nil).Body.String())
+	if !strings.Contains(page, domainHaltedLine(e.boughtNow(team, renewName).ExpiresAt)) {
 		t.Errorf("the page does not say so: %s", page)
+	}
+	// Turning auto-renew off and on starts the tries again.
+	for _, v := range []string{"off", "on"} {
+		b := e.freshAdmin()
+		if res := b.do("POST", "/domains/"+renewName+"/renew", url.Values{"csrf": {b.csrf("/domains/" + renewName)}, "auto_renew": {v}}); res.Code != http.StatusOK {
+			t.Fatalf("auto-renew %s: %d", v, res.Code)
+		}
+	}
+	e.clock.Advance(domainRenewRetryMost)
+	e.sweep()
+	if e.renewals() < 2 || e.boughtNow(team, renewName).RenewHalted {
+		t.Errorf("not tried again after auto-renew was turned on: %d renewals", e.renewals())
 	}
 }
 
@@ -429,7 +455,7 @@ func TestDomainAutoRenewOffWarnsInstead(t *testing.T) {
 		t.Errorf("%d warnings at 6 days, want 2", n)
 	}
 	var subject string
-	if err := e.store.db.QueryRow(`SELECT subject FROM mail_outbox WHERE key = ?`, domainExpiryMailKey(renewName, exp, 7, e.adminAcct())).Scan(&subject); err != nil || subject != renewName+" expires in 7 days" {
+	if err := e.store.db.QueryRow(`SELECT subject FROM mail_outbox WHERE key = ?`, domainExpiryMailKey(renewName, exp, mailKindOff, 7, e.adminAcct())).Scan(&subject); err != nil || subject != renewName+" expires in 7 days" {
 		t.Errorf("subject %q, %v", subject, err)
 	}
 

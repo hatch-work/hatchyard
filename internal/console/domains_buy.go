@@ -93,7 +93,7 @@ const (
 	domainConfirming     = "Your payment is being confirmed. We register the domain as soon as it goes through; you can leave this page."
 	domainRegistryNote   = "The registry needs these. We hide them from public lookups where the ending allows it."
 	domainStripeNote     = "Payments are handled by Stripe. We never see your card number."
-	domainRenewCardNote  = "This card will be used to renew the domain each year. You can turn auto-renew off on the domain's page."
+	domainRenewCardNote  = "Renewals are charged to your team's billing card, or this card if there's none."
 	domainBuyTitlePrefix = "Buy "
 )
 
@@ -131,6 +131,11 @@ type domainOffer struct {
 	Name                  string
 	Years                 int
 	CostCents, PriceCents int64
+	// RenewCents is what the team pays a year to renew it (0 when not
+	// known). OnlyTerm offers only Years: its price was quoted for that
+	// term alone.
+	RenewCents int64
+	OnlyTerm   bool
 }
 
 // TotalCents is what the team pays for the whole term.
@@ -268,7 +273,11 @@ func (s *Server) quoteDomain(ctx context.Context, name string, years int) (domai
 	if !p.Purchase.OK() || p.Purchase.Cents <= 0 {
 		return domainOffer{}, notSold
 	}
-	return domainOffer{Name: name, Years: years, CostCents: p.Purchase.Cents, PriceCents: termPriceCents(p.Purchase.Cents, years)}, nil
+	offer := domainOffer{Name: name, Years: years, CostCents: p.Purchase.Cents, PriceCents: termPriceCents(p.Purchase.Cents, years)}
+	if p.Renewal.OK() && p.Renewal.Cents > 0 {
+		offer.RenewCents = termPriceCents(p.Renewal.Cents, years)
+	}
+	return offer, nil
 }
 
 // appChoice is an app a bought domain may point at. StackID is the
@@ -375,6 +384,8 @@ type buyView struct {
 	RegNote    string
 	StripeNote string
 	CardNote   string
+	// Renews is the yearly renewal price ("" when not known).
+	Renews string
 }
 
 // domainsPage is GET /domains. Stripe's cancel address comes back here
@@ -477,9 +488,32 @@ func (s *Server) renderBuy(w http.ResponseWriter, r *http.Request, status int, o
 	w.Header().Set("Content-Security-Policy", domainsCSP)
 	s.render(w, status, "domains_buy", page{Title: domainBuyTitlePrefix + offer.Name, Account: st.account, CSRF: st.session.CSRF,
 		TeamAdmin: true, Notice: notice, Error: errMsg,
-		Buy: &buyView{Name: offer.Name, Price: dollars(offer.PriceCents), ShownCents: offer.PriceCents, Terms: termOptions(offer.PriceCents, offer.Years),
-			Apps: apps, Groups: groupApps(apps), App: app,
+		Buy: &buyView{Name: offer.Name, Price: dollars(offer.PriceCents), ShownCents: offer.PriceCents, Terms: termsOf(offer),
+			Apps: apps, Groups: groupApps(apps), App: app, Renews: renewsWord(offer.RenewCents),
 			Contact: c, RegNote: domainRegistryNote, StripeNote: domainStripeNote, CardNote: domainRenewCardNote}})
+}
+
+// termsOf is the terms offer's page offers: only its own when its price
+// was quoted for that term alone, so every label is its own quote.
+func termsOf(offer domainOffer) []termOption {
+	all := termOptions(offer.PriceCents, offer.Years)
+	if !offer.OnlyTerm {
+		return all
+	}
+	for _, t := range all {
+		if t.Selected {
+			return []termOption{t}
+		}
+	}
+	return all
+}
+
+// renewsWord is a yearly renewal price for the buy page, "" when not known.
+func renewsWord(cents int64) string {
+	if cents <= 0 {
+		return ""
+	}
+	return dollars(cents) + " a year"
 }
 
 // domainsCSP is the policy of the page whose form ends at Stripe.
@@ -556,6 +590,7 @@ func (s *Server) domainCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if offer.PriceCents != shown {
+		offer.OnlyTerm = true
 		s.renderBuy(w, r, http.StatusConflict, offer, apps, app, contact, domainPriceMoved(name, offer.PriceCents), "")
 		return
 	}
@@ -579,7 +614,7 @@ func (s *Server) domainCheckout(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.now()
 	o := domainOrder{ID: id, TeamID: teamID, AccountID: st.account.ID, Kind: domainKindBuy, Domain: name, Years: offer.Years,
-		CostCents: offer.CostCents, PriceCents: offer.TotalCents(), State: domainPendingPayment,
+		CostCents: offer.CostCents, PriceCents: offer.TotalCents(), RenewPriceCents: offer.RenewCents, State: domainPendingPayment,
 		SealedContact: sealed, CreatedAt: now, UpdatedAt: now}
 	if choice != nil {
 		o.StackID, o.AppID = choice.StackID, choice.AppID

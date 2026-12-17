@@ -598,6 +598,10 @@ func (s *Server) renderDomain(w http.ResponseWriter, r *http.Request, status int
 		Expires: d.ExpiresAt.Format(domainDateLayout), Renewal: renewalLine(d, s.now()), AutoRenew: d.AutoRenew,
 		UpdateCard: d.AutoRenew && d.RenewFailures > 0 && d.RenewError == renewFailPayment && d.LapsedAt == nil,
 		CanToggle:  canToggleRenew(d, s.now()), Groups: groupApps(apps)}
+	if s.renewalPaidFor(d.Name) {
+		v.Renewal = domainPaidFinishes + " Registered until " + d.ExpiresAt.Format(domainDateLayout) + " until then."
+		v.UpdateCard = false
+	}
 	if d.StackID != "" && d.AppID != "" {
 		v.Current = d.StackID + "/" + d.AppID
 		v.App = "Your app"

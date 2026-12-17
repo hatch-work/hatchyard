@@ -465,6 +465,7 @@ func (s *Server) SweepDomains(ctx context.Context) {
 		run  func(context.Context, time.Time) error
 	}{
 		{"orders waiting for payment", s.sweepPendingDomains},
+		{"renewals waiting for their charge", s.sweepPendingRenewals},
 		{"paid orders", s.sweepPaidDomains},
 		{"orders being registered", s.sweepRegisteringDomains},
 		{"refunds", s.sweepDomainRefunds},
@@ -483,6 +484,7 @@ func (s *Server) SweepDomains(ctx context.Context) {
 			run  func(context.Context, time.Time) error
 		}{
 			{"orders waiting for payment", s.sweepPendingDomains},
+			{"renewals waiting for their charge", s.sweepPendingRenewals},
 			{"paid orders", s.sweepPaidWhileOff},
 			{"orders being registered", s.sweepRegisteringWhileOff},
 			{"refunds", s.sweepDomainRefunds},

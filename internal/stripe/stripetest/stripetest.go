@@ -71,6 +71,7 @@ type Server struct {
 	prices        map[string]map[string]any
 	priceOrder    []string
 	intents       map[string]map[string]any
+	intentOrder   []string
 	products      map[string]map[string]any
 	webhooks      map[string]map[string]any
 	webhookOrder  []string
@@ -80,6 +81,30 @@ type Server struct {
 	invoices      map[string]map[string]any
 	invoiceOrder  []string
 	setupCard     [2]string // brand and last four of the next saved card
+	loseIntent    bool      // the next payment intent is made, and its answer lost
+}
+
+// LoseNextIntent makes the next payment intent go through as usual, and
+// then answers 500 instead, as when the answer is lost after Stripe acted.
+func (s *Server) LoseNextIntent() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loseIntent = true
+}
+
+// SetIntentStatus sets a payment intent's status, as when a processing
+// payment settles. It panics when the fake has no such payment intent.
+func (s *Server) SetIntentStatus(id, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pi, ok := s.intents[id]
+	if !ok {
+		panic("stripetest: no payment intent " + id)
+	}
+	pi["status"] = status
+	if status == "succeeded" {
+		pi["amount_received"] = pi["amount"]
+	}
 }
 
 // New starts a fake that accepts key, and closes it when the test ends.
@@ -120,6 +145,7 @@ func New(t testing.TB, key string) *Server {
 	mux.HandleFunc("GET /v1/prices", s.listPrices)
 	mux.HandleFunc("POST /v1/payment_intents", s.createIntent)
 	mux.HandleFunc("GET /v1/payment_intents/{id}", s.getIntent)
+	mux.HandleFunc("GET /v1/payment_intents", s.listIntents)
 	mux.HandleFunc("POST /v1/refunds", s.createRefund)
 	mux.HandleFunc("POST /v1/products", s.createProduct)
 	mux.HandleFunc("POST /v1/prices", s.createPrice)
@@ -1131,17 +1157,56 @@ func (s *Server) createIntent(w http.ResponseWriter, r *http.Request) {
 		"amount_received": int64(0), "currency": f.Get("currency"), "customer": f.Get("customer"),
 		"latest_charge": nil, "metadata": nested(f, "metadata"),
 	}
-	s.intents[id] = pi
-	if confirm && f.Get("payment_method") == "pm_card_declined" {
-		pi["status"] = "requires_payment_method"
-		writeErrWith(w, http.StatusPaymentRequired, "card_error", "card_declined", "Your card was declined.",
-			map[string]any{"decline_code": "generic_decline", "payment_intent": public(pi)})
+	if f.Get("payment_method") == "pm_bad_request" {
+		// A test card Stripe refuses the request for, as it does a
+		// payment method it cannot use: nothing is made.
+		writeErr(w, http.StatusBadRequest, "invalid_request_error", "payment_method_unexpected_state", "The payment method cannot be used.")
 		return
 	}
-	if confirm {
+	pi["created"], pi["payment_method"], pi["last_payment_error"] = s.now().Unix(), f.Get("payment_method"), nil
+	s.intents[id] = pi
+	s.intentOrder = append(s.intentOrder, id)
+	// Test cards: pm_card_declined is a soft decline, pm_card_lost a hard
+	// one, pm_card_processing stays processing (pm_bad_request is refused
+	// above).
+	if decline := map[string]string{"pm_card_declined": "generic_decline", "pm_card_lost": "lost_card"}[f.Get("payment_method")]; confirm && decline != "" {
+		pi["status"] = "requires_payment_method"
+		pi["last_payment_error"] = map[string]any{"code": "card_declined", "decline_code": decline}
+		writeErrWith(w, http.StatusPaymentRequired, "card_error", "card_declined", "Your card was declined.",
+			map[string]any{"decline_code": decline, "payment_intent": public(pi)})
+		return
+	}
+	switch {
+	case confirm && f.Get("payment_method") == "pm_card_processing":
+		pi["status"] = "processing"
+	case confirm:
 		pi["status"], pi["amount_received"], pi["latest_charge"] = "succeeded", amount, s.newID("ch")
 	}
+	if s.loseIntent {
+		s.loseIntent = false
+		writeErr(w, http.StatusInternalServerError, "api_error", "", "The answer was lost.")
+		return
+	}
 	writeJSON(w, public(pi))
+}
+
+// listIntents lists payment intents by customer and created[gte], newest
+// first, in one page.
+func (s *Server) listIntents(w http.ResponseWriter, r *http.Request) {
+	f := r.Form
+	since, _ := strconv.ParseInt(f.Get("created[gte]"), 10, 64)
+	var data []map[string]any
+	for i := len(s.intentOrder) - 1; i >= 0; i-- {
+		pi := s.intents[s.intentOrder[i]]
+		if c := f.Get("customer"); c != "" && pi["customer"] != c {
+			continue
+		}
+		if created, _ := pi["created"].(int64); created < since {
+			continue
+		}
+		data = append(data, public(pi))
+	}
+	writeJSON(w, map[string]any{"object": "list", "url": "/v1/payment_intents", "has_more": false, "data": data})
 }
 
 func (s *Server) getIntent(w http.ResponseWriter, r *http.Request) {

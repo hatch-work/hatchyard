@@ -180,6 +180,12 @@ type PaymentIntent struct {
 	LatestCharge   ID                `json:"latest_charge"`
 	PaymentMethod  ID                `json:"payment_method"`
 	Metadata       map[string]string `json:"metadata"`
+	Created        int64             `json:"created"`
+	// LastPaymentError is why the last try to pay failed (nil when none).
+	LastPaymentError *struct {
+		Code        string `json:"code"`
+		DeclineCode string `json:"decline_code"`
+	} `json:"last_payment_error"`
 }
 
 // Refund holds the refund fields billing reads.
@@ -694,6 +700,36 @@ func (c *Client) GetPaymentIntent(ctx context.Context, id string) (*PaymentInten
 		return nil, err
 	}
 	return &out, nil
+}
+
+// maxIntentPages bounds ListPaymentIntents.
+const maxIntentPages = 10
+
+// ListPaymentIntents lists customer's payment intents created at or after
+// since (Unix seconds), newest first, up to 1,000.
+func (c *Client) ListPaymentIntents(ctx context.Context, customer string, since int64) ([]PaymentIntent, error) {
+	if customer == "" {
+		return nil, errors.New("stripe: listing payment intents needs a customer")
+	}
+	var all []PaymentIntent
+	after := ""
+	for range maxIntentPages {
+		params := map[string]any{"customer": customer, "limit": 100, "created": map[string]any{"gte": since}}
+		setString(params, "starting_after", after)
+		var out struct {
+			Data    []PaymentIntent `json:"data"`
+			HasMore bool            `json:"has_more"`
+		}
+		if err := c.call(ctx, http.MethodGet, "/v1/payment_intents", params, "", &out); err != nil {
+			return nil, err
+		}
+		all = append(all, out.Data...)
+		if !out.HasMore || len(out.Data) == 0 {
+			return all, nil
+		}
+		after = out.Data[len(out.Data)-1].ID
+	}
+	return nil, errors.New("stripe: too many payment intents to list")
 }
 
 // RefundParams refunds a payment intent: in full (Full), or Amount in the

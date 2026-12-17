@@ -160,7 +160,7 @@ func TestDomainLapsesAfterRenewWindow(t *testing.T) {
 		t.Fatal("lapsed while still renewable")
 	}
 	// Still tried within the window.
-	e.clock.Advance(domainRenewRetryMost)
+	e.clock.Advance(domainRenewDeclineWait)
 	before := len(e.charges())
 	e.sweep()
 	if len(e.charges()) == before {

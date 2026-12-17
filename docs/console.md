@@ -829,33 +829,59 @@ caught in the middle of registering is listed on the Health page for you to
 check.
 
 **Renewals.** A bought domain renews on its own, one year at a time, about
-30 days before it expires. Its page says "Renews on 10 Feb 2027." The
-console first charges the team's card (the plan's card, else the default
-card on Billing, else the card the domain was bought with, which checkout
-saves for this and says so) at the domain's renewal price, worked out like the purchase
-price, and renews at the registrar only once the payment went through. If
-the registrar then refuses, the payment is refunded in full. A renewal is
-never made twice: one renewal order per domain at a time, a claim on its
-charge and on its renewal in the database (safe with two consoles), and
-the registrar is asked to renew only while the domain still expires on the
-date the order was made against.
+30 days before it expires. Its page says "Renews on 10 Feb 2027 for
+$17.99.", and the buy page shows the yearly renewal price next to the
+purchase price. 30 days before the renewal date the team's admins get one
+email: "example.com renews on 10 Feb 2027 for $17.99", with how to turn
+auto-renew off. The renewal is charged to the team's billing card (the
+plan's card, else the default card on Billing), or the card the domain was
+bought with if there is none; checkout saves that card and says so.
 
-A renewal that fails is tried again an hour later, then after 2, 4, 8 and
-then every 12 hours, until 30 days after the expiry date. While it fails:
+Before charging, the console reads the domain at the registrar: it must
+still be on the account and expire on the date the renewal was made
+against. A domain renewed some other way (by hand, say) is recorded as
+such and not charged. Then the card is charged, and the domain is renewed
+at the registrar only once the payment went through. A renewal is never
+made or charged twice: one renewal order per domain at a time, a claim
+with a lease on its charge and a claim on its renewal in the database
+(safe with two consoles), and the registrar is asked to renew only while
+the domain still expires on the order's date. A charge whose answer was
+lost, or that Stripe is still processing, is looked up at Stripe (by its
+payment intent, else by the order's id in its metadata), never sent again;
+while its outcome is unknown the order stays open, nothing new is charged,
+and after an hour it is listed on the admin Health page. Renewal orders
+waiting for their charge are settled whatever auto-renew and domain buying
+are set to: a charge that went through after auto-renew was turned off, or
+with domain buying off, is refunded in full. A renewal already paid for
+finishes even if auto-renew is then turned off, and the domain's page
+says so.
+
+If the registrar refuses a renewal (before the charge, or after it, when
+the payment is refunded in full), the console stops trying on its own,
+keeps the Health problem open, and emails the team's admins once. Turning
+auto-renew off and on again starts the tries again. A renewal price that
+moved between the quote and the renewal is refunded and quoted again.
+
+A declined card is tried again at most once a day, and at most 8 times.
+After the 8th decline, or at once after a hard decline (a lost, stolen,
+expired or closed card, a card that is not supported, "do not honor",
+fraud, and similar), that card is not charged again until the team's card
+changes. Any other failure (the registrar or Stripe not answering) is
+tried again an hour later, then after 2, 4, 8 and then every 12 hours,
+until 30 days after the expiry date. While it fails:
 
 - the domain's page says why, for example "Expires on 12 Mar 2027 —
   renewal failed, update your payment method", with a link to Billing;
 - the team's admins get an email at 30, 14, 7 and 1 days before expiry,
-  once each (a declined payment at once, a failure on our side after two
-  tries);
-- the admin Health page lists it until it renews. A charge Stripe never
-  confirmed within 20 hours is closed and listed too, so you can check the
-  Stripe dashboard for a payment to refund.
+  once each (a declined payment or a refusal at once, a failure on our
+  side after two tries);
+- the admin Health page lists it until it renews.
 
 A team admin can turn **auto-renew** off on the domain's page. The console
 then never renews or charges for it, and the team's admins get an email at
 30, 14, 7 and 1 days before it expires instead. Turning it back on renews it
-at the next sweep when it is within 30 days of expiry.
+at the next sweep when it is within 30 days of expiry (after a declined
+card, once the day's wait is over).
 
 **Expired domains.** A domain that passes its expiry date without renewing
 gets one email to the team's admins that day. Once it will not be renewed

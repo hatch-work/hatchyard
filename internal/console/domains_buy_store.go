@@ -36,6 +36,9 @@ type domainOrder struct {
 	// Customer and PaymentMethod are the Stripe customer and card a
 	// renewal charges ("" for a purchase, which pays through Checkout).
 	Customer, PaymentMethod string
+	// RenewPriceCents is, on a purchase, the yearly renewal price quoted
+	// with it (0 when not known).
+	RenewPriceCents int64
 }
 
 // boughtDomain is a domain the console registered for a team. StackID is
@@ -68,6 +71,15 @@ type boughtDomain struct {
 	// expiry and not renewing (auto-renew off, or past
 	// domainRenewAfterExpiry). nil while it is not.
 	LapsedAt *time.Time
+	// RenewPriceCents is the yearly renewal price as last quoted (0 when
+	// not known). RenewDeclines counts declined charges since the last
+	// renewal; RenewBlockedCard is the card no longer charged until the
+	// team's card changes; RenewHalted stops automatic tries after the
+	// registrar refused one, until an admin turns auto-renew on again.
+	RenewPriceCents  int64
+	RenewDeclines    int
+	RenewBlockedCard string
+	RenewHalted      bool
 }
 
 // Domain order kinds and states, the CHECK values of domain_orders.
@@ -93,7 +105,7 @@ var ErrDomainBusy = errors.New("domain already bought or being bought")
 const domainOrderCols = `id, team_id, COALESCE(account_id, 0), kind, domain, years, cost_cents, price_cents, state,
 	COALESCE(stack_id, ''), COALESCE(app_id, ''), COALESCE(stripe_session_id, ''), COALESCE(payment_intent_id, ''),
 	paid_at, attempts, refund_attempts, next_try_at, sealed_contact, COALESCE(last_error, ''), created_at, updated_at,
-	renew_from, COALESCE(renew_customer, ''), COALESCE(renew_payment_method, '')`
+	renew_from, COALESCE(renew_customer, ''), COALESCE(renew_payment_method, ''), renew_price_cents`
 
 func scanDomainOrder(row interface{ Scan(...any) error }) (domainOrder, error) {
 	var o domainOrder
@@ -102,7 +114,7 @@ func scanDomainOrder(row interface{ Scan(...any) error }) (domainOrder, error) {
 	err := row.Scan(&o.ID, &o.TeamID, &o.AccountID, &o.Kind, &o.Domain, &o.Years, &o.CostCents, &o.PriceCents, &o.State,
 		&o.StackID, &o.AppID, &o.SessionID, &o.PaymentIntentID,
 		&paid, &o.Attempts, &o.RefundAttempts, &next, &o.SealedContact, &o.LastError, &created, &updated,
-		&from, &o.Customer, &o.PaymentMethod)
+		&from, &o.Customer, &o.PaymentMethod, &o.RenewPriceCents)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domainOrder{}, ErrNotFound
 	}
@@ -172,12 +184,12 @@ func (s *Store) CreateDomainOrder(o domainOrder) error {
 	}
 	_, err = tx.Exec(`INSERT INTO domain_orders (id, team_id, account_id, kind, domain, years, cost_cents, price_cents, state,
 		stack_id, app_id, stripe_session_id, payment_intent_id, paid_at, attempts, refund_attempts, next_try_at,
-		sealed_contact, last_error, created_at, updated_at, renew_from, renew_customer, renew_payment_method)
+		sealed_contact, last_error, created_at, updated_at, renew_from, renew_customer, renew_payment_method, renew_price_cents)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?,
-		?, NULLIF(?, ''), NULLIF(?, ''))`,
+		?, NULLIF(?, ''), NULLIF(?, ''), ?)`,
 		o.ID, o.TeamID, account, o.Kind, o.Domain, o.Years, o.CostCents, o.PriceCents, o.State,
 		o.StackID, o.AppID, o.SessionID, o.PaymentIntentID, tsOrNil(o.PaidAt), o.Attempts, o.RefundAttempts, tsOrNil(o.NextTryAt),
-		o.SealedContact, o.LastError, ts(o.CreatedAt), ts(o.UpdatedAt), tsOrNil(o.RenewFrom), o.Customer, o.PaymentMethod)
+		o.SealedContact, o.LastError, ts(o.CreatedAt), ts(o.UpdatedAt), tsOrNil(o.RenewFrom), o.Customer, o.PaymentMethod, o.RenewPriceCents)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed: domain_orders.domain") {
 			return ErrDomainBusy
@@ -310,8 +322,8 @@ func (s *Store) RecordBoughtDomain(o domainOrder, expires time.Time, at time.Tim
 	}
 	// The row's team, name and app come from the stored order, not from o.
 	if _, err := tx.Exec(`INSERT INTO bought_domains (name, team_id, order_id, stack_id, app_id, expires_at, created_at,
-		renew_customer, renew_payment_method)
-		SELECT domain, team_id, id, stack_id, app_id, ?, ?, renew_customer, renew_payment_method FROM domain_orders WHERE id = ?`,
+		renew_customer, renew_payment_method, renew_price_cents)
+		SELECT domain, team_id, id, stack_id, app_id, ?, ?, renew_customer, renew_payment_method, renew_price_cents FROM domain_orders WHERE id = ?`,
 		ts(expires), ts(at), o.ID); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed: bought_domains.") {
 			return ErrDomainBusy
@@ -324,7 +336,8 @@ func (s *Store) RecordBoughtDomain(o domainOrder, expires time.Time, at time.Tim
 const boughtCols = `name, team_id, order_id, COALESCE(stack_id, ''), COALESCE(app_id, ''), COALESCE(point_error, ''),
 	mail_identity, pointed_at, expires_at, auto_renew, created_at, COALESCE(pointed_by, 0),
 	renew_failures, COALESCE(renew_error, ''), renew_next_at,
-	COALESCE(renew_customer, ''), COALESCE(renew_payment_method, ''), lapsed_at`
+	COALESCE(renew_customer, ''), COALESCE(renew_payment_method, ''), lapsed_at,
+	renew_price_cents, renew_declines, COALESCE(renew_blocked_card, ''), renew_halted`
 
 func scanBought(row interface{ Scan(...any) error }) (boughtDomain, error) {
 	var d boughtDomain
@@ -333,7 +346,8 @@ func scanBought(row interface{ Scan(...any) error }) (boughtDomain, error) {
 	var renew int
 	err := row.Scan(&d.Name, &d.TeamID, &d.OrderID, &d.StackID, &d.AppID, &d.PointError, &d.MailIdentity,
 		&pointed, &expires, &renew, &created, &d.PointedBy, &d.RenewFailures, &d.RenewError, &next,
-		&d.RenewCustomer, &d.RenewPaymentMethod, &lapsed)
+		&d.RenewCustomer, &d.RenewPaymentMethod, &lapsed,
+		&d.RenewPriceCents, &d.RenewDeclines, &d.RenewBlockedCard, &d.RenewHalted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return boughtDomain{}, ErrNotFound
 	}

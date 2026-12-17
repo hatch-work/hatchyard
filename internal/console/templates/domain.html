@@ -14,10 +14,10 @@
   {{if .CanToggle}}<form method="post" action="/domains/{{.Name}}/renew" class="form">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     {{if .AutoRenew}}<input type="hidden" name="auto_renew" value="off">
-    <p class="help">We renew it for one year about a month before it expires, and charge your card then. Turn auto-renew off to let it expire; your team's admins get an email before it does.</p>
+    <p class="help">We renew it for one year about a month before it expires, and charge your team's billing card then, or the card it was bought with if there's none. Turn auto-renew off to let it expire; your team's admins get an email before it does.</p>
     <div class="btn-row"><button type="submit" class="btn-secondary">Turn off auto-renew</button></div>
     {{else}}<input type="hidden" name="auto_renew" value="on">
-    <p class="help">With auto-renew on, we renew it for one year about a month before it expires, and charge your card then.</p>
+    <p class="help">With auto-renew on, we renew it for one year about a month before it expires, and charge your team's billing card then, or the card it was bought with if there's none.</p>
     <div class="btn-row"><button type="submit">Turn on auto-renew</button></div>
     {{end}}</form>{{end}}
 </section>
