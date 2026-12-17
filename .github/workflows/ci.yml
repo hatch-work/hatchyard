@@ -14,20 +14,42 @@ permissions:
 jobs:
   # The jobs run side by side. test is the long one; lint holds every
   # check that is not a test run, so it adds nothing to the time CI takes.
+  #
+  # test runs on two machines: one runs internal/console's tests, the other
+  # every other package's (scripts/race-tests.sh), so between them every
+  # test runs. A failure in one does not stop the other.
   test:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: console
+            shards: 4
+            # Its own cache key: with the same key as rest, whichever job
+            # ends first saves the cache, and the other starts colder.
+            cache-key-files: |
+              go.sum
+              scripts/race-tests.sh
+          - part: rest
+            shards: 3
+            cache-key-files: go.sum
+    name: test (${{ matrix.part }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache-dependency-path: ${{ matrix.cache-key-files }}
       # One run, under the race detector: it runs the same tests as a plain
       # go test ./... and fails on the same assertions, so there is no plain
-      # run as well. internal/console is split across three processes beside
-      # the other packages (scripts/race-tests.sh), so the runner's cores are
-      # all used; it fails if any test fails.
+      # run as well. internal/console and internal/gateway are each split
+      # across several processes (scripts/race-tests.sh), so the runner's
+      # cores are all used; it fails if any test fails.
       - name: Test with the race detector
-        run: bash scripts/race-tests.sh
+        env:
+          SHARDS: ${{ matrix.shards }}
+        run: bash scripts/race-tests.sh "${{ matrix.part }}"
 
   lint:
     runs-on: ubuntu-24.04
@@ -43,6 +65,18 @@ jobs:
             .github/workflows/ci.yml
       - name: Build
         run: go build ./...
+      # The release binaries, built as the release builds them, so a change
+      # that breaks the arm64 or CGO-free build is found here, and so this
+      # job's cache, which the release's binaries job restores, holds every
+      # package they need already compiled.
+      - name: Build the release binaries
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+        run: |
+          for arch in amd64 arm64; do
+            GOARCH=$arch go build -trimpath -ldflags "-s -w" -o /dev/null ./cmd/hatchyard
+          done
       - name: Vet
         run: go vet ./...
       - name: Check for known vulnerabilities

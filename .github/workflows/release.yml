@@ -24,6 +24,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # Only gofmt runs here: restoring the build cache (most of a
+          # gigabyte) took longer than everything else in this job.
+          cache: false
       - name: Check the Jenkins image is pinned
         run: |
           if grep -qF '# digest: pending the first jenkins-image workflow run (docs/releasing.md)' bundles/jenkins/values.yaml; then
@@ -107,6 +110,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # The runner is thrown away after the job; removing the builder
+          # first only added 15 to 25 seconds.
+          cleanup: false
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -159,6 +166,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # The runner is thrown away after the job; removing the builder
+          # first only added 15 to 25 seconds.
+          cleanup: false
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -211,6 +222,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # The runner is thrown away after the job; removing the builder
+          # first only added 15 to 25 seconds.
+          cleanup: false
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -271,6 +286,13 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # The cache of ci's lint job on main, which builds these same
+          # binaries (CGO off, -trimpath, linux amd64 and arm64): only the
+          # packages changed since are compiled here. A tag can read the
+          # caches of main; what it saves itself only it can read.
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/ci.yml
       - name: Build
         env:
           TAG: ${{ github.ref_name }}
