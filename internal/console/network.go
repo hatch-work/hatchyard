@@ -100,14 +100,15 @@ const (
 	netAppPhone = "On a phone: scan this with the WireGuard app."
 	netAppFile  = "On a computer: download the file, then open it in the WireGuard app."
 	netAppFree  = "The WireGuard app is free, for phones and for computers."
-	// netDockerDesktop is the join card's line for Docker Desktop, with the
-	// connector's address setting (design §10 "Names and joining").
-	netDockerDesktop = "On Docker Desktop for Mac or Windows, put -p 443:443 -p 80:80 in place of --network host, and add -e HATCHYARD_LAN_ADDR= with the machine's address in your office. Ports 443 and 80 must be free on that machine."
-	netOnceUsedVPN   = "This VPN setup was already made. Revoke it below if you did not keep it."
-	netOnceUsedJoin  = "This connector was already added. Remove it below if you did not keep its join code."
-	netOnceStale     = "The form is out of date. Reload the page and try again. Nothing was changed."
-	netOnceFull      = "Try again in a few minutes." // the cap frees as values age out (netOnceLife)
-	netMaybeMade     = "We could not tell whether it was made. Check the list below before trying again."
+	// netConnectorWhere says where a connector runs, on the add form and
+	// the join card: at the network level, never a person's computer
+	// (owner, 12-16).
+	netConnectorWhere = "Run it on a Linux machine or VM on your office network that stays on, such as a small server: it uses that machine's network, and ports 443 and 80 must be free there. A laptop or desktop with Docker Desktop does not work, because Docker Desktop keeps containers off the office network."
+	netOnceUsedVPN    = "This VPN setup was already made. Revoke it below if you did not keep it."
+	netOnceUsedJoin   = "This connector was already added. Remove it below if you did not keep its join code."
+	netOnceStale      = "The form is out of date. Reload the page and try again. Nothing was changed."
+	netOnceFull       = "Try again in a few minutes." // the cap frees as values age out (netOnceLife)
+	netMaybeMade      = "We could not tell whether it was made. Check the list below before trying again."
 	// netLockedText is an app already reached only through the network on
 	// a server whose release does not have it (or is not known): it stays
 	// private.
@@ -632,8 +633,8 @@ type networkView struct {
 	Join  *netJoinShown
 	Setup *netSetupShown
 	// Words the page draws, from the constants above.
-	JoinLife, VPNName                         string
-	DockerDesktop, AppPhone, AppFile, AppFree string
+	JoinLife, VPNName                          string
+	ConnectorWhere, AppPhone, AppFile, AppFree string
 	// Ways are netWays.
 	Ways    [3]string
 	NameMax int
@@ -848,7 +849,7 @@ func (s *Server) networkViewOf(r *http.Request, in *Install, n client.Network) *
 	now := s.now()
 	v := &networkView{Base: "/installs/" + in.ID + "/network", Admin: admin, Overlap: strings.TrimSpace(n.RangeOverlapWarning),
 		JoinLife: netJoinLife, NameMax: netNameMax, VPNName: netDefaultDevice,
-		DockerDesktop: netDockerDesktop, AppPhone: netAppPhone, AppFile: netAppFile, AppFree: netAppFree, Ways: netWays}
+		ConnectorWhere: netConnectorWhere, AppPhone: netAppPhone, AppFile: netAppFile, AppFree: netAppFree, Ways: netWays}
 	if !n.TunnelReady {
 		v.NotReady = netRestartText
 	}

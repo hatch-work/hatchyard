@@ -14,7 +14,7 @@ take them off the page when it is left, so Back cannot bring them up from the br
     <div class="code-label">Run this on a machine in your office that stays on <button type="button" class="btn btn-ghost btn-sm" data-copy="{{.DockerRun}}" aria-label="Copy the docker run line">Copy</button></div>
     <pre class="secret">{{.DockerRun}}</pre>
   </div>
-  <p class="hint">{{$n.DockerDesktop}}</p>
+  <p class="hint">{{$n.ConnectorWhere}}</p>
 </section>
 {{end}}{{with $n.Setup}}<section class="card" aria-labelledby="h-setup" data-once>
   <p class="callout callout-warn"><strong>Save it now; it is not shown again.</strong> It holds this device's key: keep it to yourself. Lost it? Revoke {{.Name}} below and get a new one.</p>
@@ -50,7 +50,7 @@ take them off the page when it is left, so Back cannot bring them up from the br
       <input id="conn-name" name="name" type="text" maxlength="{{$n.NameMax}}" required placeholder="Head office">
     </div>
     <button type="submit" class="secondary">Add connector</button>
-    <p class="help">You get a join code and a docker run line to start it with. The code works once and expires in {{$n.JoinLife}}.</p>
+    <p class="help">You get a join code and a docker run line to start it with. The code works once and expires in {{$n.JoinLife}}. {{$n.ConnectorWhere}}</p>
   </form>{{else}}<p class="hint">Only a team admin can add or remove connectors.</p>{{end}}
 </section>
 <section class="card" aria-labelledby="h-people">

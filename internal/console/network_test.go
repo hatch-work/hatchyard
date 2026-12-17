@@ -276,7 +276,7 @@ func TestNetworkConnectorJoinShownOnce(t *testing.T) {
 		t.Fatalf("add: %d %s", code, body)
 	}
 	text := visibleText(body)
-	for _, want := range []string{"Set up Branch office", fakeJoinCode, "docker run", "expires in 1 hour", "it is not shown again"} {
+	for _, want := range []string{"Set up Branch office", fakeJoinCode, "docker run", "expires in 1 hour", "it is not shown again", netConnectorWhere} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the answer lacks %q", want)
 		}
