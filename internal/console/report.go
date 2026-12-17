@@ -38,6 +38,12 @@ const (
 
 	reportTextRule  = "Write between 10 and 2,000 characters about what went wrong."
 	reportLimitText = "You have sent the most reports for today. If it is urgent, reply to any email from us."
+	// reportIntro is the page's first line; reportPageText says the page
+	// the person came from goes with the report, when it does, and
+	// reportReplyText where we answer (the account's address follows).
+	reportIntro     = "Tell us what went wrong. It goes to the people who run Hatchyard, by email."
+	reportPageText  = "The address of the page you came from goes with it, so we can find the problem. "
+	reportReplyText = "We reply by email to "
 )
 
 // reportMigration keeps each report: who sent it, from where, and what
@@ -66,6 +72,9 @@ type reportForm struct {
 	TextMax                  int
 	// Sent is the notice after a report: where we will reply.
 	Sent string
+	// Intro and Sends are the lines above the form: what the report
+	// carries and where we reply.
+	Intro, Sends string
 }
 
 // problemReport is one report to store.
@@ -190,6 +199,10 @@ func reportInstallOf(page string) string {
 func (s *Server) renderReport(w http.ResponseWriter, r *http.Request, status int, f reportForm, errMsg string) {
 	st := stateOf(r)
 	f.TextMax = reportTextMax
+	f.Intro, f.Sends = reportIntro, reportReplyText+st.account.Email+"."
+	if f.Page != "" {
+		f.Sends = reportPageText + f.Sends
+	}
 	s.render(w, status, "report", page{Title: reportTitle, Account: st.account, CSRF: st.session.CSRF, Report: &f, Error: errMsg})
 }
 

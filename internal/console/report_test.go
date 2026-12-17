@@ -2,6 +2,7 @@ package console
 
 import (
 	"database/sql"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -229,5 +230,23 @@ func TestReportWithoutTeamKeepsNoWorkspace(t *testing.T) {
 	var install string
 	if err := f.e.store.db.QueryRow(`SELECT install_row FROM problem_reports`).Scan(&install); err != nil || install != "" {
 		t.Fatalf("kept install %q (%v)", install, err)
+	}
+}
+
+// The form says what goes with a report as the code sends it: the page's
+// address only when the person came from a console page, and the address
+// we reply to.
+func TestReportSaysWhatGoesWithIt(t *testing.T) {
+	f := newAppTeam(t)
+	reply := html.EscapeString(reportReplyText + "boss@example.test.")
+	f.admin.header.Set("Referer", testPublicURL+"/installs/"+f.adminIn+"/apps")
+	from := f.admin.do("GET", "/report", nil).Body.String()
+	f.admin.header.Del("Referer")
+	if !strings.Contains(from, html.EscapeString(reportPageText)+reply) {
+		t.Errorf("from a page, the form lacks %q", reportPageText+reply)
+	}
+	direct := f.admin.do("GET", "/report", nil).Body.String()
+	if !strings.Contains(direct, reply) || strings.Contains(direct, html.EscapeString(reportPageText)) {
+		t.Error("opened directly, the form says a page address goes with it, or not where we reply")
 	}
 }
