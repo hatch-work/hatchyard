@@ -454,18 +454,29 @@ func (g *Gateway) changeAppRepo(a App) string {
 	return g.runRepo(a.ID)
 }
 
-// runRepo is the repository app id's install plan named, or "".
+// runRepo is the repository app id's install plan named, or "" (also
+// when the plan cannot be read).
 func (g *Gateway) runRepo(id string) string {
+	repo, _ := g.planRepo(id)
+	return repo
+}
+
+// planRepo is the repository app id's install plan named, "" when it has
+// no plan or names none, or the error reading it.
+func (g *Gateway) planRepo(id string) (string, error) {
 	run, err := g.loadRun(id)
-	if err != nil || run == nil || run.Plan == nil {
-		return ""
+	if err != nil {
+		return "", err
+	}
+	if run == nil || run.Plan == nil {
+		return "", nil
 	}
 	for _, st := range run.Plan.Steps {
 		if st.Repo != nil && st.Repo.Org != "" && st.Repo.Name != "" {
-			return st.Repo.Org + "/" + st.Repo.Name
+			return st.Repo.Org + "/" + st.Repo.Name, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // RequestChange opens a change for actor. existing is true when the client

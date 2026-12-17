@@ -129,3 +129,87 @@ func TestImageGoneTimesOut(t *testing.T) {
 		t.Fatal("the check waited on a hung registry")
 	}
 }
+
+// An install plan that cannot be read fails the cleanup: a Jenkins
+// release it would name is not skipped, nothing is deleted.
+func TestImageCleanupPlanUnreadable(t *testing.T) {
+	h := newImageGCHarness(t)
+	tpl := h.app(t, "tpl", "running", false)
+	h.reg.push("yard/tpl", "c1", dgst(70))
+	for i := range 6 {
+		h.reg.push("yard/tpl", fmt.Sprintf("x%d", i), dgst(71+i))
+	}
+	n1 := h.openChange(t, model.Change{Kind: model.ChangeKindInstall, State: model.ChangeLive, AppID: tpl.ID, AppName: tpl.Name})
+	if err := h.g.store.PutReleases([]model.ReleaseRecord{{AppID: tpl.ID, Change: n1, Commit: "c1", At: h.g.now()}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.store.SaveTemplateRun(tpl.ID, "{not json", h.g.now()); err != nil {
+		t.Fatal(err)
+	}
+	h.advance(registrygc.Grace + time.Hour)
+	if _, err := h.g.CleanImages(context.Background(), false); err == nil || !strings.Contains(err.Error(), "install plan") {
+		t.Fatalf("err %v", err)
+	}
+	for i := range 7 {
+		if !h.reg.has("yard/tpl", dgst(70+i)) {
+			t.Fatalf("image %d deleted with the plan unread", i)
+		}
+	}
+}
+
+// failRegistry answers Digest with an error.
+type failRegistry struct{ *memRegistry }
+
+func (failRegistry) Digest(context.Context, string, string) (string, error) {
+	return "", errors.New("registry down")
+}
+
+// A rollback to a Jenkins-built version (named by commit only) whose tag
+// is gone from every repository of its family is refused; one whose tag
+// is in any of them, or a registry that cannot answer, is not.
+func TestRollbackToCleanedJenkinsRelease(t *testing.T) {
+	h := newChangesHarness(t)
+	ctx := context.Background()
+	h.policy(t, 2, func(p *model.ChangePolicy) { p.AnyTime = true })
+	reg := &memRegistry{repos: map[string]map[string]string{}, created: map[string]time.Time{}}
+	h.g.SetImageCleanup(ImageCleanup{Registry: reg, InUse: func(context.Context) ([]string, error) { return nil, nil }})
+	var live []model.Change
+	for _, c := range []string{commitA, commitB} {
+		ch := h.request(t, admin1, "code", "site", map[string]any{"commit": c})
+		if err := h.g.OfferCandidates(ctx, ch.Repo, c, []model.ChangeCandidate{{Component: "web", Image: img("yard/x"), Digest: dgst(9), Scan: model.ChangeScanPassed}}); err != nil {
+			t.Fatal(err)
+		}
+		h.tick(t)
+		live = append(live, ch)
+		if err := h.g.store.PutReleases([]model.ReleaseRecord{{AppID: ch.AppID, Component: "web", Change: ch.Number, Commit: c, At: h.g.now()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// This harness's app has no plan: give it one naming its repository.
+	if err := h.g.saveRun(&templateRun{App: live[0].AppID, Plan: &templates.Plan{Steps: []templates.Step{{Repo: &templates.RepoStep{Org: "yard", Name: "site"}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	fam := familyOfRepo("yard/site")
+	web := fam + "--c-web"
+	other := fam + "--c-api"
+	reg.push(web, commitB, dgst(41))
+	reg.push(other, commitB, dgst(42))
+	rollback := func() (int, string) {
+		code, _, raw := h.change(t, "POST", "/api/changes", map[string]any{"acting": admin1, "kind": "rollback", "app": "site", "summary": "back", "rollback_to": live[0].Number})
+		return code, raw
+	}
+	if code, raw := rollback(); code != http.StatusConflict || !strings.Contains(raw, "cleaned up") || !strings.Contains(raw, commitA[:12]) {
+		t.Fatalf("rollback to a cleaned Jenkins release: %d %s", code, raw)
+	}
+	reg.push(other, commitA, dgst(43))
+	if code, raw := rollback(); code >= 300 {
+		t.Fatalf("rollback to a tag one repository still holds: %d %s", code, raw)
+	}
+	if err := reg.Delete(ctx, other, dgst(43)); err != nil {
+		t.Fatal(err)
+	}
+	h.g.SetImageCleanup(ImageCleanup{Registry: failRegistry{reg}, InUse: func(context.Context) ([]string, error) { return nil, nil }})
+	if code, raw := rollback(); code >= 300 {
+		t.Fatalf("a registry that cannot answer blocked: %d %s", code, raw)
+	}
+}

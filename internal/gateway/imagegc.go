@@ -538,7 +538,7 @@ func (g *Gateway) imageKeep(ctx context.Context, c *ImageCleanup, purged map[str
 	}
 
 	count := map[string]int{}
-	planRepo := map[string]string{}
+	plans := map[string]string{}
 	for _, r := range releases {
 		repo := registrygc.Repository(r.Image)
 		family := familyOf(repo)
@@ -551,17 +551,9 @@ func (g *Gateway) imageKeep(ctx context.Context, c *ImageCleanup, purged map[str
 			// The manifests' own image at the commit (a build by Jenkins,
 			// or a rollback to one): the family of the change's
 			// repository, kept by the commit's tag.
-			src := repoOf[r.Change]
-			if src == "" && strings.HasPrefix(r.AppID, model.ChangeRepoAppPrefix) {
-				src = strings.TrimPrefix(r.AppID, model.ChangeRepoAppPrefix)
-			}
-			if src == "" {
-				// A template install's change names no repository: its
-				// plan does.
-				if _, ok := planRepo[r.AppID]; !ok {
-					planRepo[r.AppID] = g.runRepo(r.AppID)
-				}
-				src = planRepo[r.AppID]
+			src, err := g.releaseSource(r, repoOf[r.Change], plans)
+			if err != nil {
+				return nil, nil, fmt.Errorf("the install plan of %s could not be read, so nothing is deleted: %w", r.AppID, err)
 			}
 			if family = familyOfRepo(src); family == "" || r.Commit == "" {
 				continue
@@ -636,6 +628,75 @@ func (g *Gateway) keepRunBuilds(keep *registrygc.Keep, apps []string) error {
 	return nil
 }
 
+// releaseSource is the repository a release with no image of its own was
+// built from: its change's (changeRepo), an app of a repository's own, or
+// the install plan's (a template install's change names none). plans
+// caches the plans read.
+func (g *Gateway) releaseSource(r model.ReleaseRecord, changeRepo string, plans map[string]string) (string, error) {
+	if changeRepo != "" {
+		return changeRepo, nil
+	}
+	if strings.HasPrefix(r.AppID, model.ChangeRepoAppPrefix) {
+		return strings.TrimPrefix(r.AppID, model.ChangeRepoAppPrefix), nil
+	}
+	if src, ok := plans[r.AppID]; ok {
+		return src, nil
+	}
+	src, err := g.planRepo(r.AppID)
+	if err != nil {
+		return "", err
+	}
+	plans[r.AppID] = src
+	return src, nil
+}
+
+// commitGone reports whether the registry says no repository of release
+// r's family holds its commit's tag any more: a release named by commit
+// only (a build by Jenkins). Anything not known never counts as gone.
+func (g *Gateway) commitGone(ctx context.Context, r model.ReleaseRecord) bool {
+	c := g.imageCleanup()
+	if c == nil || r.Commit == "" {
+		return false
+	}
+	family := familyOf(registrygc.Repository(r.Image))
+	if r.Image == "" {
+		var changeRepo string
+		if ch, err := g.store.Change(r.Change); err == nil {
+			changeRepo = ch.Repo
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return false
+		}
+		src, err := g.releaseSource(r, changeRepo, map[string]string{})
+		if err != nil {
+			return false
+		}
+		family = familyOfRepo(src)
+	}
+	if family == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, imageCheckTimeout)
+	defer cancel()
+	repos, err := c.Registry.Repositories(ctx)
+	if err != nil {
+		return false
+	}
+	seen := false
+	for _, repo := range repos {
+		if !registrygc.InFamily(repo, family) {
+			continue
+		}
+		seen = true
+		d, err := c.Registry.Digest(ctx, repo, r.Commit)
+		if err != nil || d != "" {
+			return false
+		}
+	}
+	// No repository of the family at all says nothing certain (a
+	// family read wrong): never blocks.
+	return seen
+}
+
 // imageGone reports whether the registry says it no longer holds image
 // (with or without a tag) at digest. Without the image cleanup, or when
 // the registry cannot answer, it is not known to be gone.
@@ -660,7 +721,11 @@ func (g *Gateway) goneRelease(ctx context.Context, app string, n int64) (model.R
 		return model.ReleaseRecord{}, false // not known: never blocks
 	}
 	for _, r := range recs {
-		if g.imageGone(ctx, r.Image, r.Digest) {
+		if registrygc.DigestOK(r.Digest) {
+			if g.imageGone(ctx, r.Image, r.Digest) {
+				return r, true
+			}
+		} else if g.commitGone(ctx, r) {
 			return r, true
 		}
 	}
