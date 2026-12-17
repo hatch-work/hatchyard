@@ -531,3 +531,15 @@ func values(m map[string]string) []string {
 	}
 	return out
 }
+
+// An install reads its apps' readiness every second unless told otherwise:
+// a five-second poll left each app of a stack up to five seconds longer in
+// installing after it was ready.
+func TestReadyPollDefaultsToOneSecond(t *testing.T) {
+	if got := (&Engine{}).readyPoll(); got != time.Second {
+		t.Fatalf("default ready poll %s, want %s", got, time.Second)
+	}
+	if got := (&Engine{Poll: 3 * time.Millisecond}).readyPoll(); got != 3*time.Millisecond {
+		t.Fatalf("ready poll with Poll set: %s", got)
+	}
+}

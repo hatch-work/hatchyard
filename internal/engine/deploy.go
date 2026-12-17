@@ -74,6 +74,11 @@ const (
 	// DefaultPullGrace is added to a recipe's health.start for pulling the
 	// image and scheduling.
 	DefaultPullGrace = 5 * time.Minute
+	// DefaultReadyPoll is how often a workload's readiness is read while
+	// an install waits for it: one GET of its Deployment or Rollout, so
+	// cheap, and short enough that a ready app is seen within a second
+	// rather than up to five later for each app of a stack.
+	DefaultReadyPoll = time.Second
 )
 
 // Engine deploys apps.
@@ -93,8 +98,8 @@ type Engine struct {
 	// handles before they are written.
 	Log func(string)
 	Now func() time.Time
-	// Poll is how often readiness is checked (5s); Progress how often a
-	// progress line is written while waiting (10s).
+	// Poll is how often readiness is checked (DefaultReadyPoll); Progress
+	// how often a progress line is written while waiting (10s).
 	Poll, Progress time.Duration
 	PullGrace      time.Duration
 	// MaxWait, when set, caps how long one app is waited for (tests).
@@ -686,6 +691,14 @@ func (e *Engine) resolve(ctx context.Context, r *run, all map[string]*recipes.Re
 	return res, nil
 }
 
+// readyPoll is how often wait reads readiness: e.Poll, or DefaultReadyPoll.
+func (e *Engine) readyPoll() time.Duration {
+	if e.Poll > 0 {
+		return e.Poll
+	}
+	return DefaultReadyPoll
+}
+
 // wait waits for the node's workload to be ready, up to health.start plus
 // the pull grace, writing a progress line every e.Progress.
 func (e *Engine) wait(ctx context.Context, r *run, ns string, n *node) error {
@@ -698,10 +711,7 @@ func (e *Engine) wait(ctx context.Context, r *run, ns string, n *node) error {
 	if kind == "" {
 		return nil
 	}
-	poll, progress, grace := e.Poll, e.Progress, e.PullGrace
-	if poll <= 0 {
-		poll = 5 * time.Second
-	}
+	poll, progress, grace := e.readyPoll(), e.Progress, e.PullGrace
 	if progress <= 0 {
 		progress = 10 * time.Second
 	}
