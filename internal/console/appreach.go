@@ -26,6 +26,15 @@ import (
 	"github.com/hatch-work/hatchyard/internal/gateway/client"
 )
 
+// The card's words: each choice's one line under it, and the fold that
+// holds the add form while the app is not on Only these networks.
+const (
+	reachAnyoneNote   = "Anyone on the internet who has its address."
+	reachNetworksNote = "Only the networks you list, such as an office."
+	reachPrivateNote  = "Only people in an office with your connector, or on your VPN."
+	reachAddLabel     = "Add a network"
+)
+
 // reachBox is the card.
 type reachBox struct {
 	// Restricted: only the listed networks can reach the app.
@@ -63,6 +72,8 @@ type reachBox struct {
 	// Point, on a private app, are the lines for its names the console
 	// does not keep: the team points each at its office (privnames.go).
 	Point []string
+	// The card's words (the const block above).
+	AnyoneNote, NetworksNote, PrivateNote, AddLabel string
 }
 
 // reachRow is one network: its address or range and its name.
@@ -76,7 +87,8 @@ func (s *Server) reachBoxOf(r *http.Request, in *Install, a gateway.App, ours bo
 	}
 	b := &reachBox{Restricted: a.AllowMode == gateway.AllowNetworks, CanEdit: ours && s.canAdmin(r),
 		Action: "/installs/" + in.ID + "/apps/" + a.ID + "/reach", Private: a.AllowMode == client.AllowTunnel,
-		PrivateLabel: netReachChoice, PrivateValue: reachPrivateValue}
+		PrivateLabel: netReachChoice, PrivateValue: reachPrivateValue,
+		AnyoneNote: reachAnyoneNote, NetworksNote: reachNetworksNote, PrivateNote: reachPrivateNote, AddLabel: reachAddLabel}
 	b.NetChoice, b.NetReady = s.reachNetOf(r.Context(), in, a)
 	if b.NetChoice && !b.NetReady {
 		b.NetNone = netNoDevicesText

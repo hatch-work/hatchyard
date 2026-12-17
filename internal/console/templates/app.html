@@ -199,16 +199,42 @@ a member types into are outside them. */}}
   </section>
   {{with $v.Reach}}<section aria-labelledby="h-reach">
     <div class="rh"><h2 id="h-reach">Who can reach it</h2></div>
-    {{if .Door}}{{$href := .DoorHref}}{{if .CanEdit}}<form method="post" action="{{.Action}}" class="field">
+    {{if .CanEdit}}{{$href := .DoorHref}}<div class="choices" role="group" aria-labelledby="h-reach">
+      {{if .Door}}<div class="choice"><label class="check"><input form="reach-choice" type="radio" name="access" value="anyone"{{if not .Members}} checked{{end}}> Anyone</label></div>
+      <div class="choice"><label class="check"><input form="reach-choice" type="radio" name="access" value="members"{{if .Members}} checked{{end}}{{if and .DoorOff (not .Members)}} disabled{{end}}> Team members only</label>{{with .DoorOff}}<div class="choice-body"><p class="l">{{.}}{{with $href}} <a href="{{.}}">Sign-in settings</a>{{end}}</p></div>{{end}}</div>
+      {{else}}<div class="choice"><label class="check"><input form="reach-choice" aria-describedby="reach-d-anyone" type="radio" name="mode" value="anyone"{{if and (not .Restricted) (not .Private)}} checked{{end}}{{if .NetLocked}} disabled{{end}}> Anyone</label><div class="choice-body"><p class="l" id="reach-d-anyone">{{.AnyoneNote}}</p></div></div>{{end}}
+      <div class="choice"><label class="check"><input form="reach-choice" aria-describedby="reach-d-networks" {{if .Door}}type="checkbox" name="networks" value="on"{{else}}type="radio" name="mode" value="networks"{{end}}{{if .Restricted}} checked{{end}}{{if .NetLocked}} disabled{{end}}> Only these networks</label>
+      <div class="choice-body"><p class="l" id="reach-d-networks">{{.NetworksNote}}</p>
+      {{if .Restricted}}{{$act := .Action}}<div class="reach-nets">{{range .Rows}}<div class="raddr"><span class="mono">{{.CIDR}}</span>{{with .Label}}<span>{{.}}</span>{{end}}<form method="post" action="{{$act}}">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="hidden" name="cidr" value="{{.CIDR}}">
+        <button type="submit" name="action" value="remove" class="btn btn-ghost btn-sm" aria-label="Remove {{.CIDR}}">Remove</button>
+      </form></div>
+      {{else}}<p class="l">Nobody can reach it yet. Add the networks that may.</p>{{end}}</div>{{else if not .NetLocked}}<details class="disclose"><summary>{{.AddLabel}}</summary>
+      {{if not .MoveOut}}<p class="l">Adding a network limits {{$.App.Name}} to the networks listed.</p>{{end}}{{end}}
+      {{if not .NetLocked}}<form method="post" action="{{.Action}}" class="field" autocomplete="off">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <label for="reach-cidr">Network address or range (for example 203.0.113.0/24)</label>
+        <input id="reach-cidr" name="cidr" type="text" maxlength="64" required spellcheck="false" autocapitalize="off">
+        <label for="reach-label">Name (for example Head office)</label>
+        <input id="reach-label" name="label" type="text" maxlength="60">
+        {{with .MoveOut}}<p class="l">{{.}}</p>
+        <label class="check"><input type="checkbox" name="mode" value="networks" required> Move it to Only these networks</label>{{end}}
+        <button type="submit" name="action" value="add" class="btn btn-secondary btn-sm">Add network</button>
+      </form>{{end}}
+      {{if .Restricted}}{{if not .Door}}<p class="l">Choosing Anyone clears the list.</p>{{end}}{{else if not .NetLocked}}</details>{{end}}</div></div>
+      {{if .NetChoice}}<div class="choice"><label class="check"><input form="reach-choice" aria-describedby="reach-d-private" {{if .Door}}type="checkbox" name="{{.PrivateValue}}" value="on"{{else}}type="radio" name="mode" value="{{.PrivateValue}}"{{end}}{{if .Private}} checked{{end}}{{if or .NetLocked (and (not .NetReady) (not .Private))}} disabled{{end}}> {{.PrivateLabel}}</label>
+      <div class="choice-body"><p class="l" id="reach-d-private">{{.PrivateNote}}</p>{{with .NetNone}}<p class="l">{{.}}</p>{{end}}{{range .Point}}<p class="l">{{.}}</p>{{end}}</div></div>{{end}}
+    </div>
+    <form id="reach-choice" method="post" action="{{.Action}}" class="field">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <label class="check"><input type="radio" name="access" value="anyone"{{if not .Members}} checked{{end}}> Anyone</label>
-      <label class="check"><input type="radio" name="access" value="members"{{if .Members}} checked{{end}}{{if and .DoorOff (not .Members)}} disabled{{end}}> Team members only</label>
-      {{with .DoorOff}}<p class="l">{{.}}{{with $href}} <a href="{{.}}">Sign-in settings</a>{{end}}</p>{{end}}
-      <label class="check"><input type="checkbox" name="networks" value="on"{{if .Restricted}} checked{{end}}{{if .NetLocked}} disabled{{end}}> Only these networks</label>
-      {{if .NetChoice}}{{if not .NetLocked}}<input type="hidden" name="private_shown" value="1">{{end}}<label class="check"><input type="checkbox" name="{{.PrivateValue}}" value="on"{{if .Private}} checked{{end}}{{if or .NetLocked (and (not .NetReady) (not .Private))}} disabled{{end}}> {{.PrivateLabel}}</label>
-      {{with .NetNone}}<p class="l">{{.}}</p>{{end}}{{end}}
-      <button type="submit" name="action" value="who" class="btn btn-secondary btn-sm">Save</button>
-    </form>{{else}}<p class="l">{{if .Members}}Team members only.{{else}}Anyone.{{end}}{{if .Restricted}} Only these networks.{{end}}{{if .Private}} {{.PrivateLabel}}.{{end}}</p>{{end}}
+      {{if and .Door .NetChoice (not .NetLocked)}}<input type="hidden" name="private_shown" value="1">{{end}}
+      {{if .Door}}<button type="submit" name="action" value="who" class="btn btn-secondary btn-sm">Save</button>{{else if not .NetLocked}}<button type="submit" name="action" value="mode" class="btn btn-secondary btn-sm">Save</button>{{end}}
+    </form>{{else}}<p class="l">{{if .Door}}{{if .Members}}Team members only.{{else}}Anyone.{{end}}{{if .Restricted}} Only these networks.{{end}}{{if .Private}} {{.PrivateLabel}}.{{end}}{{else}}{{if .Restricted}}Only these networks.{{else if .Private}}{{.PrivateLabel}}.{{else}}Anyone.{{end}}{{end}}</p>
+    {{range .Point}}<p class="l">{{.}}</p>{{end}}
+    {{if .Restricted}}<div class="reach-nets">{{range .Rows}}<div class="raddr"><span class="mono">{{.CIDR}}</span>{{with .Label}}<span>{{.}}</span>{{end}}</div>
+    {{else}}<p class="l">Nobody can reach it yet. Add the networks that may.</p>{{end}}</div>{{end}}
+    <p class="l">Only team admins can change who can reach it.</p>{{end}}
     {{if .Members}}<h3>Which team members</h3>
     {{if .CanEdit}}<form method="post" action="{{.Action}}" class="field">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -217,32 +243,6 @@ a member types into are outside them. */}}
       {{$listed := .People}}<ul class="reach-people">{{range .PeopleRows}}<li>{{if and $listed .Ticked (not .Admin)}}<input type="hidden" name="was" value="{{.ID}}">{{end}}<label class="check"><input type="checkbox" name="member" value="{{.ID}}"{{if .Ticked}} checked{{end}}{{if .Admin}} disabled{{end}}> <span>{{.Name}}<br><span class="em">{{.Email}}{{if .Admin}} · admin, always included{{end}}</span></span></label></li>{{end}}</ul>
       <button type="submit" name="action" value="people" class="btn btn-secondary btn-sm">Save people</button>
     </form>{{else if .People}}<ul class="reach-people">{{range .PeopleRows}}{{if .Ticked}}<li>{{.Name}} <span class="em">{{.Email}}{{if .Admin}} · admin{{end}}</span></li>{{end}}{{end}}</ul>{{else}}<p class="l">Everyone on the team.</p>{{end}}{{end}}
-    {{else}}{{if .CanEdit}}<form method="post" action="{{.Action}}" class="field">
-      <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <label class="check"><input type="radio" name="mode" value="anyone"{{if and (not .Restricted) (not .Private)}} checked{{end}}{{if .NetLocked}} disabled{{end}}> Anyone</label>
-      <label class="check"><input type="radio" name="mode" value="networks"{{if .Restricted}} checked{{end}}{{if .NetLocked}} disabled{{end}}> Only these networks</label>
-      {{if .NetChoice}}<label class="check"><input type="radio" name="mode" value="{{.PrivateValue}}"{{if .Private}} checked{{end}}{{if or .NetLocked (and (not .NetReady) (not .Private))}} disabled{{end}}> {{.PrivateLabel}}</label>
-      {{with .NetNone}}<p class="l">{{.}}</p>{{end}}{{end}}
-      {{if not .NetLocked}}<button type="submit" name="action" value="mode" class="btn btn-secondary btn-sm">Save</button>{{end}}
-    </form>{{else}}<p class="l">{{if .Restricted}}Only these networks.{{else if .Private}}{{.PrivateLabel}}.{{else}}Anyone.{{end}}</p>{{end}}{{end}}
-    {{range .Point}}<p class="l">{{.}}</p>{{end}}
-    {{if .Restricted}}{{$act := .Action}}{{$edit := .CanEdit}}{{range .Rows}}<div class="raddr"><span class="mono">{{.CIDR}}</span>{{with .Label}}<span>{{.}}</span>{{end}}{{if $edit}}<form method="post" action="{{$act}}">
-      <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <input type="hidden" name="cidr" value="{{.CIDR}}">
-      <button type="submit" name="action" value="remove" class="btn btn-ghost btn-sm" aria-label="Remove {{.CIDR}}">Remove</button>
-    </form>{{end}}</div>
-    {{else}}<p class="l">Nobody can reach it yet. Add the networks that may.</p>{{end}}{{end}}
-    {{if and .CanEdit (not .NetLocked)}}<form method="post" action="{{.Action}}" class="field" autocomplete="off">
-      <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <label for="reach-cidr">Network address or range (for example 203.0.113.0/24)</label>
-      <input id="reach-cidr" name="cidr" type="text" maxlength="64" required spellcheck="false" autocapitalize="off">
-      <label for="reach-label">Name (for example Head office)</label>
-      <input id="reach-label" name="label" type="text" maxlength="60">
-      {{with .MoveOut}}<p class="l">{{.}}</p>
-      <label class="check"><input type="checkbox" name="mode" value="networks" required> Move it to Only these networks</label>{{end}}
-      <button type="submit" name="action" value="add" class="btn btn-secondary btn-sm">Add network</button>
-    </form>
-    {{if .MoveOut}}{{else if not .Restricted}}<p class="l">Adding a network limits {{$.App.Name}} to the networks listed.</p>{{else if not .Door}}<p class="l">Choosing Anyone clears the list.</p>{{end}}{{else}}<p class="l">Only team admins can change who can reach it.</p>{{end}}
     {{if .History}}<h3>Access history</h3>
     <ul class="reach-hist">{{range .History}}<li><p>{{.Who}} asked · {{.Asked}}</p>{{if .Reason}}<p class="l pre">{{.Reason}}</p>{{end}}<p class="l">{{.Outcome}}</p>{{if .Note}}<p class="l pre">Note: {{.Note}}</p>{{end}}</li>{{end}}</ul>{{end}}
     {{with $v.SignIn}}{{template "appsignin" .}}{{end}}
