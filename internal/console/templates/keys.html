@@ -45,8 +45,12 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
     </div>
     {{if .Grants}}<fieldset>
       <legend>What this key may do</legend>
-      <div class="checks">
-      {{range .Grants}}<label class="check"><input type="checkbox" name="grant" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Value}}{{if .Label}} <span class="muted">{{.Label}}</span>{{end}}</label>
+      <div class="grant-groups">
+      {{range .GrantGroups}}{{$g := .}}<div class="grant-group">
+        <div class="grant-name"><strong>{{.Title}}</strong>{{if ne .Title .Name}} <code>{{.Name}}</code>{{end}}
+          {{range .Notes}}<p class="help"><b>{{.Scope}}</b>: {{.Label}}</p>{{end}}</div>
+        <div class="grant-scopes">{{range .Grants}}<label class="check"><input type="checkbox" name="grant" value="{{.Value}}"{{if .Checked}} checked{{end}}> <span class="sr-only">{{$g.Name}}:</span>{{.Scope}}</label>{{end}}</div>
+      </div>
       {{end}}</div>
     </fieldset>{{else}}<p class="callout callout-warn">The console cannot read this workspace's apps right now, so it cannot offer choices.</p>{{end}}
     <button type="submit">Create API key</button>
@@ -55,9 +59,9 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
 <section class="card">
   <h2>Keys in this workspace</h2>
   {{if .Keys}}<div class="table-wrap"><table class="list-table">
-    <tr><th>Name</th><th>May do</th>{{if .TeamAdmin}}<th>Changes</th>{{end}}<th>Created</th><th>Last used</th><th></th></tr>
-    {{range .Keys}}<tr><td><strong>{{.Name}}</strong>{{if .Overview}}<span class="sub">Read-only, for the team overview. Revoked, it is made again.</span>{{end}}</td><td data-label="May do">{{.Grants}}</td>{{if $.TeamAdmin}}<td data-label="Changes" data-key-changes="{{.Name}}">{{with .Changes}}{{.ModeWords}}<span class="sub">{{.AppsWords}} · Approved by: {{.ApproversWords}}{{if .MayApprove}} · {{.MayApproveLabel}}{{end}}{{if .OwnerNote}}</span><span class="pill pill-warn pill-plain">{{.Owner}}</span>{{else}} · Acts for {{.Owner}}</span>{{end}}
-      <details><summary>Change</summary>
+    <tr><th>Name</th><th>Access</th>{{if .TeamAdmin}}<th>Approval</th>{{end}}<th>Last used</th><th>Created</th><th><span class="sr-only">Revoke</span></th></tr>
+    {{range .Keys}}<tr><td class="nowrap"><strong>{{.Name}}</strong>{{if .Overview}}<span class="sub">Read-only, for the team overview. Revoked, it is made again.</span>{{end}}</td><td data-label="Access"><span class="chips">{{range .Grants}}<span class="pill pill-plain mono">{{.}}</span>{{end}}</span></td>{{if $.TeamAdmin}}<td data-label="Approval" data-key-changes="{{.Name}}">{{with .Changes}}<details class="row-edit"><summary><span class="pill pill-plain">{{.ModeWords}}</span>{{if .OwnerNote}} <span class="pill pill-warn pill-plain">{{.Owner}}</span>{{end}} <span class="row-edit-more">Change</span></summary>
+        <p class="hint">{{.AppsWords}} · Approved by: {{.ApproversWords}}{{if .MayApprove}} · {{.MayApproveLabel}}{{end}}{{if not .OwnerNote}} · Acts for {{.Owner}}{{end}}</p>
         {{if .StepUp}}<p class="callout callout-warn">{{.StepUp}} <a href="{{.StepUpHref}}">Sign in again</a></p>{{end}}
         <form method="post" action="{{.Action}}" class="form">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -79,9 +83,9 @@ Header:  Authorization: Bearer &lt;the key&gt;</pre>
           <p class="help">Only while it acts as an admin, and only if the admin who made it is still one.</p>
           <button type="submit" class="secondary"{{if .StepUp}} disabled{{end}}>Save</button>
         </form>
-      </details>{{else}}<span class="muted">—</span>{{end}}</td>{{end}}<td data-label="Created">{{.Created}}</td><td data-label="Last used">{{if .LastUsed}}{{.LastUsed}}{{else}}never{{end}}</td><td class="actions">{{if .Revoked}}<span class="pill pill-bad">revoked</span>{{else if .Operator}}<span class="pill pill-neutral">operator key</span>{{else if .UsedBy}}<span class="sub">{{.UsedBy}}</span>{{else if and .RevokeName $.TeamAdmin}}<form method="post" action="/installs/{{$.Install.ID}}/keys/{{.RevokeName}}/revoke">
+      </details>{{else}}<span class="muted">—</span>{{end}}</td>{{end}}<td class="nowrap" data-label="Last used">{{if .LastUsed}}<time datetime="{{.LastUsedISO}}" title="{{.LastUsedAt}}">{{.LastUsed}}</time>{{else}}never{{end}}</td><td class="nowrap" data-label="Created">{{if .Created}}<time datetime="{{.CreatedISO}}" title="{{.CreatedAt}}">{{.Created}}</time>{{else}}<span class="muted">—</span>{{end}}</td><td class="actions">{{if .Revoked}}<span class="pill pill-bad">revoked</span>{{else if .Operator}}<span class="pill pill-neutral">operator key</span>{{else if .UsedBy}}<span class="sub">{{.UsedBy}}</span>{{else if and .RevokeName $.TeamAdmin}}<form method="post" action="/installs/{{$.Install.ID}}/keys/{{.RevokeName}}/revoke">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <button type="submit" class="btn-danger-ghost">Revoke</button>
+      <button type="submit" class="btn btn-danger-ghost btn-sm">Revoke</button>
     </form>{{end}}</td></tr>
     {{end}}
   </table></div>{{else if .KeysRead}}<div class="empty">

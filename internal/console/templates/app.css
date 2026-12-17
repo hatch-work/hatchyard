@@ -454,6 +454,18 @@ details.row-edit > summary { list-style: none; cursor: pointer; }
 details.row-edit > summary::-webkit-details-marker { display: none; }
 details.row-edit[open] > summary { margin-bottom: 0.5rem; }
 td.actions details.row-edit > form, details.row-edit > form { display: grid; margin: 0; text-align: left; }
+/* A row's disclosure that opens on its own badge: the badge, then a quiet word. */
+details.row-edit > summary:has(.row-edit-more) { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; }
+.row-edit-more { color: var(--muted-foreground); font-size: var(--text-compact); font-weight: 500; }
+details.row-edit > summary:hover .row-edit-more { color: var(--foreground); }
+/* A row with its disclosure open reads from the top. */
+tr:has(details.row-edit[open]) > td { vertical-align: top; }
+/* A short cell that keeps to one line, such as a name or "3 days ago". */
+td.nowrap { white-space: nowrap; }
+td.nowrap .sub { white-space: normal; }
+/* Small chips of a row's values, such as a key's grants. */
+.chips { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
+.chips .pill.mono { font-size: 0.72rem; }
 .card-narrow { max-width: 40rem; }
 /* A card of actions that cannot be undone: set apart by its rule, not colour. */
 .card-danger { border-color: color-mix(in oklab, var(--foreground) 22%, var(--border)); }
@@ -1402,7 +1414,7 @@ div.stack-item { color: var(--foreground); }
   }
   .list-table td.actions { padding-top: 0.5rem; }
   /* A quiet row action lines up with the text above it. */
-  .list-table td.actions > :is(.btn-ghost, .btn-danger-ghost), .list-table td.actions > details > summary { margin-left: -0.625rem; }
+  .list-table td.actions > :is(.btn-ghost, .btn-danger-ghost), .list-table td.actions > form:first-child > :is(.btn-ghost, .btn-danger-ghost), .list-table td.actions > details > summary { margin-left: -0.625rem; }
   .list-table td.actions form { margin: 0 0.25rem 0 0; }
   .list-table code { white-space: normal; overflow-wrap: anywhere; }
   .list-table .row-form { min-width: 0; }
@@ -2679,6 +2691,17 @@ form:has(.sf-opt:has(.sf-pick:checked) [data-upload]) .install-go { display: non
 .env-hist p { margin: 0; }
 .env-hist .l { color: var(--muted-foreground); font-size: 0.78rem; }
 .env-hist .pre { white-space: pre-wrap; }
+
+/* The keys page's grants: one row per building block, its name beside its
+   scopes, least power first. */
+.grant-groups { display: grid; }
+.grant-group { display: grid; grid-template-columns: minmax(0, 16rem) minmax(0, 1fr); gap: 0.375rem 1.5rem; align-items: start; padding: 0.625rem 0; }
+.grant-group + .grant-group { border-top: 1px solid var(--border); }
+.grant-name { min-width: 0; font-size: 0.875rem; overflow-wrap: anywhere; }
+.grant-name code { color: var(--muted-foreground); font-size: 0.78rem; }
+.grant-name .help { margin: 0.125rem 0 0; }
+.grant-scopes { display: flex; flex-wrap: wrap; gap: 0.375rem 1.25rem; }
+@media (max-width: 640px) { .grant-group { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---------- private network (network.go) ---------- */
 /* The header's VPN line: the state dot and words, a link to the page. */

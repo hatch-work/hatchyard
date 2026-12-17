@@ -51,12 +51,15 @@ func (l *keyLimit) take(accountID int64, now time.Time) bool {
 }
 
 type keyRow struct {
-	Name     string
-	Grants   string
-	Created  string
-	LastUsed string
-	Revoked  bool
-	Operator bool // never revoked from the console
+	Name string
+	// Grants is what the key may do, each grant shortened.
+	Grants []string
+	// Created and LastUsed are how long ago, such as "3 days ago", and
+	// CreatedAt and LastUsedAt the full times, for a title and datetime.
+	Created, CreatedAt, CreatedISO    string
+	LastUsed, LastUsedAt, LastUsedISO string
+	Revoked                           bool
+	Operator                          bool // never revoked from the console
 	// Overview is the console's own read-only key for the team overview.
 	Overview bool
 	// UsedBy is a plain note, shown in place of Revoke, for a key the
@@ -75,6 +78,35 @@ type grantChoice struct {
 	// alone does not; else "".
 	Label   string
 	Checked bool
+	// Scope is the part of Value after the colon, as a group lists it.
+	Scope string
+}
+
+// grantGroup is one building block's grants on the keys page's form: its
+// name, its title, and its scopes from least to most power. Notes are the
+// labels of the scopes whose names alone don't say what they allow.
+type grantGroup struct {
+	Name, Title string
+	Grants      []grantChoice
+	Notes       []grantChoice
+}
+
+// grantGroupsOf groups grants, in grantChoices' order, by building block.
+func grantGroupsOf(grants []grantChoice) []grantGroup {
+	var out []grantGroup
+	for _, g := range grants {
+		name, scope, _ := strings.Cut(g.Value, ":")
+		g.Scope = scope
+		if len(out) == 0 || out[len(out)-1].Name != name {
+			out = append(out, grantGroup{Name: name, Title: bundleTitle(name)})
+		}
+		last := &out[len(out)-1]
+		last.Grants = append(last.Grants, g)
+		if g.Label != "" {
+			last.Notes = append(last.Notes, g)
+		}
+	}
+	return out
 }
 
 // createdKey is what the one page that shows a new key draws.
@@ -173,6 +205,7 @@ func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install,
 		for _, g := range grantChoices(bundles) {
 			p.Grants = append(p.Grants, grantChoice{Value: g, Label: grantLabelOf(g), Checked: checked[g]})
 		}
+		p.GrantGroups = grantGroupsOf(p.Grants)
 	}
 	var apps []string
 	var members map[string]Membership
@@ -184,11 +217,18 @@ func (s *Server) renderKeys(w http.ResponseWriter, r *http.Request, in *Install,
 	}
 	if errK == nil {
 		p.KeysRead = true
+		now := s.now()
 		for _, k := range keys[:min(len(keys), maxListedKeys)] {
-			kr := keyRow{Name: shorten(k.Name), Grants: shorten(strings.Join(k.Grants, ", ")), Created: day(k.CreatedAt), Revoked: k.Revoked, Operator: k.IsOperator(),
+			kr := keyRow{Name: shorten(k.Name), Revoked: k.Revoked, Operator: k.IsOperator(),
 				Overview: k.IsObserver() && strings.HasPrefix(k.Name, overviewKeyPrefix+"-")}
+			for _, g := range k.Grants {
+				kr.Grants = append(kr.Grants, shorten(g))
+			}
+			if !k.CreatedAt.IsZero() {
+				kr.Created, kr.CreatedAt, kr.CreatedISO = agoText(now, k.CreatedAt), day(k.CreatedAt), k.CreatedAt.UTC().Format(time.RFC3339)
+			}
 			if !k.LastUsedAt.IsZero() {
-				kr.LastUsed = day(k.LastUsedAt)
+				kr.LastUsed, kr.LastUsedAt, kr.LastUsedISO = agoText(now, k.LastUsedAt), day(k.LastUsedAt), k.LastUsedAt.UTC().Format(time.RFC3339)
 			}
 			if !k.Revoked && !k.IsOperator() {
 				kr.UsedBy = platformKeyNote(k, bundles)

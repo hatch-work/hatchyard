@@ -1655,13 +1655,15 @@ type page struct {
 	Request *requestRow
 	Refresh bool
 	// Keys, calls and scans.
-	Keys      []keyRow
-	KeysRead  bool
-	Grants    []grantChoice
-	MCPURL    string
-	NewKey    *createdKey
-	Calls     []callRow
-	CallsRead bool
+	Keys     []keyRow
+	KeysRead bool
+	Grants   []grantChoice
+	// GrantGroups is Grants by building block, for the keys page's form.
+	GrantGroups []grantGroup
+	MCPURL      string
+	NewKey      *createdKey
+	Calls       []callRow
+	CallsRead   bool
 	// Changes is Workspace changes on Activity.
 	Changes   []changeRow
 	Scans     []scanRow

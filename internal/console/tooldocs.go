@@ -180,6 +180,18 @@ func (s *Server) bundleToolDefs(name string) ([]docTool, map[string][]string, er
 	return out, m.Scopes, nil
 }
 
+// bundleTitle is a bundle's name as pages title it: the gateway's own
+// tools by their words, a building block by its platform title.
+func bundleTitle(name string) string {
+	switch name {
+	case "apps":
+		return "Apps"
+	case "builds":
+		return "Builds"
+	}
+	return platformTitle(name)
+}
+
 // bundleToolGroups documents a bundle's tools, one group per scope, each
 // tool under the least right that opens it. keyGrants, when not nil, marks
 // the groups the template's own key holds.
@@ -197,13 +209,7 @@ func (s *Server) bundleToolGroups(name string, keyGrants []string) ([]toolGroup,
 		names = append(names, sc)
 	}
 	sort.Slice(names, func(i, j int) bool { return scopePlaceLess(names[i], names[j]) })
-	title := platformTitle(name)
-	switch name { // the gateway's own tools
-	case "apps":
-		title = "Apps"
-	case "builds":
-		title = "Builds"
-	}
+	title := bundleTitle(name)
 	placed := map[string]bool{}
 	var out []toolGroup
 	for _, sc := range names {

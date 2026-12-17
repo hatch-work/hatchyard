@@ -94,8 +94,8 @@ func TestGiteaProposeAndMergeGroups(t *testing.T) {
 	}
 }
 
-// Connect your AI offers propose and merge with their labels, each
-// building block's grants from least to most power.
+// Connect your AI offers propose and merge with their labels beside the
+// building block's name, and its grants from least to most power.
 func TestKeysPageOffersProposeAndMerge(t *testing.T) {
 	_, a, g, id := keysSetup(t)
 	g.bundles = []gateway.Bundle{
@@ -104,11 +104,13 @@ func TestKeysPageOffersProposeAndMerge(t *testing.T) {
 	}
 	body := a.do("GET", "/installs/"+id+"/keys", nil).Body.String()
 	inOrder(t, "keys page", body,
-		`value="gitea:read"> gitea:read</label>`,
-		`value="gitea:propose"> gitea:propose <span class="muted">`+html.EscapeString(proposeLabel)+`</span></label>`,
-		`value="gitea:write"> gitea:write</label>`,
-		`value="gitea:merge"> gitea:merge <span class="muted">`+mergeLabel+`</span></label>`,
-		`value="gitea:admin"> gitea:admin</label>`,
+		`<b>propose</b>: `+html.EscapeString(proposeLabel)+`</p>`,
+		`<b>merge</b>: `+mergeLabel+`</p>`,
+		`value="gitea:read"> <span class="sr-only">gitea:</span>read</label>`,
+		`value="gitea:propose"> <span class="sr-only">gitea:</span>propose</label>`,
+		`value="gitea:write"> <span class="sr-only">gitea:</span>write</label>`,
+		`value="gitea:merge"> <span class="sr-only">gitea:</span>merge</label>`,
+		`value="gitea:admin"> <span class="sr-only">gitea:</span>admin</label>`,
 		`value="scans:report"`)
 	if rec := a.createKey(id, "proposer", "gitea:read", "gitea:propose"); rec.Code != http.StatusOK {
 		t.Fatalf("create with propose: %d", rec.Code)
