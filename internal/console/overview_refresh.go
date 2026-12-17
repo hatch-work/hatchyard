@@ -42,43 +42,31 @@ type stackRead struct {
 // refresh already running, unless the team refreshed less than
 // overviewRefreshGap ago. It returns when the refresh ends or the viewer
 // leaves; the refresh goes on either way.
+//
+// Whether to start a refresh and the refresh itself are noted under one
+// hold of overviewMu, so a view that comes a moment after another started
+// one always finds it and waits for it, rather than drawing a cache the
+// refresh has not filled yet.
 func (s *Server) refreshTeam(viewer context.Context, teamID int64, ins []Install) {
-	s.overviewMu.Lock()
-	if last, ok := s.overviewLast[teamID]; ok && s.now().Sub(last) < overviewRefreshGap && s.now().Sub(last) >= 0 {
-		s.overviewMu.Unlock()
-		// A refresh may still be running: wait for it.
-		s.waitFlight(viewer, teamID, nil)
-		return
-	}
-	if s.overviewLast == nil {
-		s.overviewLast = map[int64]time.Time{}
-	}
-	s.overviewLast[teamID] = s.now()
-	s.overviewMu.Unlock()
-	s.waitFlight(viewer, teamID, ins)
-}
-
-// waitFlight joins the team's running refresh, starting one with ins when
-// ins is not nil and none runs, and waits for it or for the viewer to leave.
-func (s *Server) waitFlight(viewer context.Context, teamID int64, ins []Install) {
 	key := strconv.FormatInt(teamID, 10)
-	var ch <-chan struct{}
-	if ins == nil {
-		s.overviewMu.Lock()
-		ch = s.overviewFlights[key]
-		s.overviewMu.Unlock()
-		if ch == nil {
+	s.overviewMu.Lock()
+	ch, running := s.overviewFlights[key]
+	if !running {
+		if last, ok := s.overviewLast[teamID]; ok && s.now().Sub(last) < overviewRefreshGap && s.now().Sub(last) >= 0 {
+			s.overviewMu.Unlock()
 			return
 		}
-	} else {
-		res := s.overviewFlight.DoChan(key, func() (any, error) {
-			done := make(chan struct{})
-			s.overviewMu.Lock()
-			if s.overviewFlights == nil {
-				s.overviewFlights = map[string]<-chan struct{}{}
-			}
-			s.overviewFlights[key] = done
-			s.overviewMu.Unlock()
+		if s.overviewLast == nil {
+			s.overviewLast = map[int64]time.Time{}
+		}
+		if s.overviewFlights == nil {
+			s.overviewFlights = map[string]<-chan struct{}{}
+		}
+		s.overviewLast[teamID] = s.now()
+		done := make(chan struct{})
+		s.overviewFlights[key] = done
+		ch = done
+		go func() {
 			defer func() {
 				s.overviewMu.Lock()
 				delete(s.overviewFlights, key)
@@ -87,14 +75,9 @@ func (s *Server) waitFlight(viewer context.Context, teamID int64, ins []Install)
 			}()
 			s.readTeam(ins)
 			s.bell.forget(teamID)
-			return nil, nil
-		})
-		select {
-		case <-res:
-		case <-viewer.Done():
-		}
-		return
+		}()
 	}
+	s.overviewMu.Unlock()
 	select {
 	case <-ch:
 	case <-viewer.Done():

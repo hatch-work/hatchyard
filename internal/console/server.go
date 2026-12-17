@@ -400,7 +400,6 @@ type Server struct {
 	overviewLocks   map[string]*sync.Mutex
 	overviewLast    map[int64]time.Time
 	overviewFlights map[string]<-chan struct{}
-	overviewFlight  singleflight.Group
 	overviewSem     chan struct{}
 	// sweep is the overview sweep's slots and back-off (overview_sweep.go).
 	sweep sweepState
