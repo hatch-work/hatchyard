@@ -14,6 +14,7 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -40,6 +41,13 @@ const (
 	envRetypeText    = "Type the secret values again."
 	envStaleKeptText = "Someone else saved changes while you were editing. Your new rows are kept; make your other changes again."
 	envNotOursText   = "Not shown here"
+	// envPendingText is the notice when the saved version is not the one
+	// the app last restarted with; envRunningText the quiet line when it
+	// is. %d is the version.
+	envPendingText = "Saved version %d is not running yet."
+	envRunningText = "Running version %d"
+	// envSecretBadge marks a secret's row next to its name.
+	envSecretBadge = "Secret"
 )
 
 // envSavePath is the Environment page, and the address a save posts to.
@@ -63,9 +71,10 @@ var envNameTextsJSON = func() string {
 	return string(b)
 }()
 
-// envBlankRows is how many empty rows the page has for new variables
-// (with JavaScript, Add a row makes more).
-const envBlankRows = 3
+// envBlankRows is how many empty rows the page has for new variables:
+// one, so the page works without JavaScript. With it, the empty row stays
+// hidden until Add variable, which makes more.
+const envBlankRows = 1
 
 // envMaxRows bounds the rows one save may post: every variable a
 // component may have, and as many new ones.
@@ -83,7 +92,8 @@ type envView struct {
 	// (stepup.go), and StepUpHref the page that confirms it's you.
 	StepUp, StepUpHref string
 	Cards              []envCard
-	Note               string
+	// Note is said under the list; SecretBadge marks a secret's row.
+	Note, SecretBadge string
 	// The limits and the secret words the page's script checks with, from
 	// the gateway model: never typed again in the script.
 	Words, Prefixes, NamePattern string
@@ -148,8 +158,11 @@ type envState struct {
 	// Shown is a customer state (shownRunning, shownSettingUp,
 	// shownNeedsInput) and Word its label; Line the sentence.
 	Shown, Word, Line string
-	// Restart offers Restart now; Wire offers Add it back.
-	Restart, Wire bool
+	// Pending says the saved version is not the one the app last
+	// restarted with: the page shows a notice, with Restart now when
+	// Restart is set. Restart offers Restart now; Wire offers Add it back.
+	// Quiet is a settled state, said as one muted line.
+	Pending, Restart, Wire, Quiet bool
 }
 
 // envComponents are app a's built components (builtComponents).
@@ -251,17 +264,17 @@ func envStateOf(env gateway.AppEnv, a gateway.App, canEdit bool) envState {
 	case env.State == gateway.EnvStateWriting:
 		return envState{Shown: shownSettingUp, Word: shownLabel(shownSettingUp), Line: "Saving them on the server."}
 	}
-	st := envState{Shown: shownRunning, Word: shownLabel(shownRunning)}
+	st := envState{Shown: shownRunning, Word: shownLabel(shownRunning), Quiet: true}
 	switch {
 	case env.SavedVersion == 0:
 		st.Line = "No variables yet."
 	case appAtRest(a.State):
 		st.Line = "Saved version " + strconv.Itoa(env.SavedVersion) + ". " + envWhenStarts
 	case env.RestartedVersion < env.SavedVersion:
-		st.Line = "Saved version " + strconv.Itoa(env.SavedVersion) + " · last restart used version " + strconv.Itoa(env.RestartedVersion)
+		st.Line, st.Pending, st.Quiet = fmt.Sprintf(envPendingText, env.SavedVersion), true, false
 		st.Restart = canEdit && shownState(a.State) == shownRunning // the gateway state, as CanRestart
 	default:
-		st.Line = "Saved version " + strconv.Itoa(env.SavedVersion) + " · in use since the last restart"
+		st.Line = fmt.Sprintf(envRunningText, env.SavedVersion)
 	}
 	return st
 }
@@ -425,7 +438,7 @@ func (s *Server) renderEnv(w http.ResponseWriter, r *http.Request, in *Install, 
 	v := &envView{Action: "/installs/" + in.ID + "/apps/" + a.ID + "/env", AppHref: "/installs/" + in.ID + "/apps/" + a.ID,
 		// The gateway state, not shownStateOf: an app whose address is not
 		// answering still runs, and a restart is often what fixes it.
-		CanEdit: canEdit, CanRestart: canDeploy && shownState(a.State) == shownRunning, Note: envNote,
+		CanEdit: canEdit, CanRestart: canDeploy && shownState(a.State) == shownRunning, Note: envNote, SecretBadge: envSecretBadge,
 		Words: strings.Join(gateway.SecretKeyWords, " "), Prefixes: strings.Join(gateway.EnvReservedPrefixes, " "), NamePattern: gateway.EnvNamePattern, WireNote: envWireNote,
 		MaxVars: gateway.EnvMaxVars, MaxName: gateway.EnvMaxNameLen,
 		NameTexts: envNameTextsJSON, ShownLen: gateway.EnvShownNameLen}

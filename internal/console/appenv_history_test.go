@@ -86,7 +86,7 @@ func TestEnvNamesPrefill(t *testing.T) {
 	_, path := envApp(t, f)
 	page := f.admin.do("GET", path+"?names="+url.QueryEscape("OPENAI_API_KEY,PUBLIC_URL,9bad,DATABASE_URL,SITE_TITLE,HATCHYARD_X,PUBLIC_URL,http_proxy,database_url, "), nil).Body.String()
 	for _, want := range []string{`name="name.3" type="text"`, `value="OPENAI_API_KEY"`, `name="secret.3" value="on" checked`,
-		`value="PUBLIC_URL"`, `value="http_proxy"`, `name="rows" value="9"`, "Some names weren&#39;t added because they can&#39;t be used here."} {
+		`value="PUBLIC_URL"`, `value="http_proxy"`, `name="rows" value="7"`, "Some names weren&#39;t added because they can&#39;t be used here."} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %q", want)
 		}

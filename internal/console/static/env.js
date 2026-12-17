@@ -15,16 +15,20 @@
 //   and stops the save. While the session has to confirm it's you
 //   (data-env-stepup holds the sentence), a new row whose name is a
 //   secret's is stopped the same way: the console would refuse it.
-// - Add a row makes one more empty row, up to the most variables a
-//   component may have.
-// - Paste a .env file turns its lines into rows: a name already listed
+// - The page draws one empty row for a new variable, so it works without
+//   this script. With it, empty rows stay hidden until Add variable (in
+//   the card's head), which shows one, or makes one more, up to the most
+//   variables a component may have. The table itself is hidden while it
+//   has no row to show.
+// - Paste .env (in the card's head) opens the Paste a .env file box,
+//   which stays hidden while closed. It turns its lines into rows: a name already listed
 //   gets the new value, any other a new row. The text itself is never
 //   sent (the box has no name); the rows go through the same Save.
 //   parseDotenv takes "export ", # comments, blank lines, single and
 //   double quotes, = inside values and CRLF; a value over several lines,
 //   or with \n in double quotes, is left for the person to add by hand.
-// Without this script the page works with its empty rows and its button,
-// and the paste box stays hidden.
+// Without this script the page works with its empty row and its Save
+// button; Add variable, Paste .env and the paste box stay hidden.
 (function () {
   "use strict";
 
@@ -178,9 +182,35 @@
     }
   }
 
-  // addRow adds an empty row to form and answers it, or null at the
-  // limit.
+  // isEmpty says a new row has no name and no value typed.
+  function isEmpty(row) {
+    var n = row.querySelector("input[name^='name.']");
+    var v = valueOf(row);
+    return n && n.value.trim() === "" && (!v || v.value === "");
+  }
+
+  // syncTable hides form's table while it has no row to show.
+  function syncTable(form) {
+    var wrap = form.querySelector(".table-wrap");
+    if (wrap) {
+      wrap.hidden = form.querySelector("tr:not([hidden]) td") === null;
+    }
+  }
+
+  // show makes a hidden row visible and answers it.
+  function show(form, row) {
+    row.hidden = false;
+    syncTable(form);
+    return row;
+  }
+
+  // addRow shows a hidden empty row of form, or adds one, and answers it,
+  // or null at the limit.
   function addRow(form) {
+    var waiting = form.querySelector("tr[data-env-new][hidden]");
+    if (waiting) {
+      return show(form, waiting);
+    }
     var rows = form.querySelector("[data-env-rows]");
     var news = form.querySelectorAll("tr[data-env-new]");
     var all = form.querySelectorAll("tr input[name^='value.']").length;
@@ -190,6 +220,10 @@
     }
     var last = news[news.length - 1];
     var row = last.cloneNode(true);
+    var problem = row.querySelector("[data-env-problem]");
+    if (problem) {
+      problem.parentNode.removeChild(problem);
+    }
     var inputs = row.querySelectorAll("input");
     for (var k = 0; k < inputs.length; k++) {
       if (inputs[k].type === "checkbox") {
@@ -205,7 +239,7 @@
     last.parentNode.appendChild(row);
     wireRow(form, row);
     showSecret(form, row);
-    return row;
+    return show(form, row);
   }
 
   // parseDotenv reads a .env file: its rows as {name, value}, and the
@@ -285,7 +319,7 @@
     for (var i = 0; i < news.length; i++) {
       var n = news[i].querySelector("input[name^='name.']");
       if (n && n.value.trim() === "") {
-        return news[i];
+        return show(form, news[i]);
       }
     }
     return addRow(form);
@@ -327,13 +361,29 @@
   var forms = document.querySelectorAll("form.env-form");
   for (var f = 0; f < forms.length; f++) {
     (function (form) {
+      var card = form.closest("section") || form;
       var trs = form.querySelectorAll("tr");
       for (var r = 0; r < trs.length; r++) {
         wireRow(form, trs[r]);
+        if (trs[r].hasAttribute("data-env-new") && isEmpty(trs[r])) {
+          trs[r].hidden = true;
+        }
       }
+      syncTable(form);
       var box = form.querySelector("[data-env-paste]");
-      if (box) {
-        box.hidden = false;
+      var open = card.querySelector("[data-env-paste-open]");
+      if (box && open) {
+        open.hidden = false;
+        open.addEventListener("click", function () {
+          box.hidden = false;
+          box.open = true;
+          box.querySelector("[data-env-paste-text]").focus();
+        });
+        box.addEventListener("toggle", function () {
+          // Closed, the box goes away again: Paste .env opens it.
+          box.hidden = !box.open;
+          open.setAttribute("aria-expanded", box.open ? "true" : "false");
+        });
         var text = box.querySelector("[data-env-paste-text]");
         var note = box.querySelector("[data-env-paste-note]");
         box.querySelector("[data-env-paste-go]").addEventListener("click", function () {
@@ -354,7 +404,7 @@
           form.reportValidity();
         }
       });
-      var add = form.querySelector("[data-env-add]");
+      var add = card.querySelector("[data-env-add]");
       if (add) {
         add.hidden = false;
         add.addEventListener("click", function () {

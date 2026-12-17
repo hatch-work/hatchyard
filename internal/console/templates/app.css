@@ -880,6 +880,16 @@ tr:last-child td { border-bottom: 0; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 td.actions { text-align: right; white-space: nowrap; }
 td.actions form { display: inline-block; margin: 0 0 0 0.25rem; }
+/* A button a script shows, a table with no row to show, a row not asked for yet. */
+.btn[hidden], .table-wrap[hidden], .list-table tr[hidden] { display: none; }
+/* A row action that marks the row for the form's save: a checkbox drawn as a
+   quiet button, pressed while ticked. The box keeps the form field. */
+.toggle-btn { position: relative; color: var(--muted-foreground); }
+.toggle-btn input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
+.toggle-btn:has(input:focus-visible) { box-shadow: var(--ring-focus); }
+.toggle-btn:has(input:checked) { color: var(--destructive-text); background: color-mix(in oklab, var(--destructive) 8%, transparent); border-color: color-mix(in oklab, var(--destructive) 30%, transparent); }
+.toggle-btn:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
+tr:has(.toggle-btn input:checked) td:first-child code { text-decoration: line-through; color: var(--muted-foreground); }
 td .sub { display: block; color: var(--muted-foreground); font-size: 0.75rem; }
 td code { white-space: nowrap; }
 td a { font-weight: 500; }
@@ -2652,10 +2662,18 @@ form:has(.sf-opt:has(.sf-pick:checked) [data-upload]) .install-go { display: non
    paste box and the history. */
 .env .stl { display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem 0.625rem; margin: 0 0 1rem; font-size: 0.84375rem; }
 .env .stl form { margin: 0; }
+.env .calm { color: var(--muted-foreground); font-size: 0.84375rem; margin: 0 0 1rem; }
+.env-acts { margin: 0; gap: 0.5rem; }
+.env-pending { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; margin: 0 0 1rem; }
+.env-pending p { margin: 0; }
+.env-pending form { margin: 0; }
+.env-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; min-width: 0; }
 .env-table code { overflow-wrap: anywhere; }
 .env-table input[type="text"], .env-table input[type="password"] { width: 100%; min-width: 10rem; font-family: var(--font-mono); font-size: var(--text-compact); }
 .env-table .l { margin: 0 0 0.25rem; color: var(--muted-foreground); font-size: 0.78rem; }
 .env-paste { margin-top: 1rem; }
+.env-paste > summary { width: fit-content; cursor: pointer; font-size: var(--text-compact); font-weight: 500; }
+.env-paste > label { display: block; margin: 0.5rem 0; color: var(--muted-foreground); font-size: var(--text-compact); }
 .env-paste textarea { width: 100%; font-family: var(--font-mono); font-size: var(--text-compact); }
 .env-hist { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; gap: 0.75rem; font-size: 0.84375rem; }
 .env-hist p { margin: 0; }

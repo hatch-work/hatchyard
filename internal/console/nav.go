@@ -104,6 +104,7 @@ var pageSections = map[string]string{
 	"apps":              "apps",
 	"app":               "apps",
 	"app_domains":       "apps",
+	"app_env":           "apps",
 	"app_new":           "marketplace",
 	"apps_cleanup":      "apps",
 	"templates":         "apps",
@@ -274,9 +275,10 @@ func (s *Server) crumbsFor(name string, p *page, n navInfo) []crumb {
 			return []crumb{root, {p.Order.Name, "/servers/" + p.Order.ID}, here}
 		}
 		return []crumb{root, here}
-	case "app_domains":
+	case "app_domains", "app_env":
 		if p.App != nil && p.App.ID != "" {
-			return []crumb{root, {p.App.Name, n.Base + "/apps/" + p.App.ID}, {Label: "Domains"}}
+			label := map[string]string{"app_domains": "Domains", "app_env": "Environment"}[name]
+			return []crumb{root, {p.App.Name, n.Base + "/apps/" + p.App.ID}, {Label: label}}
 		}
 		return []crumb{root, here}
 	case "template_run":

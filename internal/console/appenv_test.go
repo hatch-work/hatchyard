@@ -86,7 +86,7 @@ func TestEnvPageShowsNoSecret(t *testing.T) {
 		t.Fatalf("page: %d %s", rec.Code, body)
 	}
 	assertCustomerPage(t, path, body, "SITE_TITLE", "STRIPE_SECRET_KEY", "Secret · set 3 days ago by Ana Lopez",
-		"Needs a value", "Saved version 3 · last restart used version 2", "Restart now", envNote)
+		"Needs a value", "Saved version 3 is not running yet.", "Restart now", envNote)
 	if strings.Contains(body, envSecretValue) || strings.Contains(body, "<b>Hi</b>") {
 		t.Fatal("the page shows a secret or an unescaped value")
 	}
@@ -94,7 +94,7 @@ func TestEnvPageShowsNoSecret(t *testing.T) {
 		`data-env-max-name="128"`, `data-env-prefixes="KUBERNETES_ HATCHYARD_"`, `data-env-shown-len="40"`,
 		`data-env-reserved="` + strings.Join(gateway.EnvReservedNames, " "), ` DATABASE_URL"`,
 		`data-env-name-texts="{&#34;bad&#34;:`,
-		`action="/installs/` + f.adminIn + `/apps/` + id + `/restart"`, `name="from" value="env"`, `name="base" value="3"`, `name="rows" value="6"`,
+		`action="/installs/` + f.adminIn + `/apps/` + id + `/restart"`, `name="from" value="env"`, `name="base" value="3"`, `name="rows" value="4"`,
 		`type="password" autocomplete="new-password"`, `src="/static/env.js?v=`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
