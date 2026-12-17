@@ -225,7 +225,7 @@ func TestTemplateClusterWaitsForItsChange(t *testing.T) {
 	for range 3 {
 		e.srv.AdvanceTemplates(ctx)
 	}
-	if steps := stepsOf(t, e, loc); steps[0].Kind != runCluster || !strings.Contains(steps[0].Detail, "Change #9") {
+	if steps := stepsOf(t, e, loc); steps[0].Kind != runCluster || !strings.Contains(steps[0].Detail, "Waiting for a person to approve change #9 before it goes live.") {
 		t.Fatalf("the run doesn't say what it waits for: %+v", steps[0])
 	}
 	if n := f.called("gitea.create_org_repo") + f.called("changes.deploy"); n != 0 {
