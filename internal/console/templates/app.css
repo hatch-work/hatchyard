@@ -1358,10 +1358,17 @@ div.stack-item { color: var(--foreground); }
   .stat { border-left: 0; border-top: 1px solid var(--border); margin: -1px 0 0; }
 }
 @media (max-width: 480px) {
+  /* The logo mark alone, and the VPN dot without its words, so the
+     workspace name keeps its room; both words stay for screen readers. */
+  .topbar .wordmark-text, .topbar .vpn [data-vpn-word] {
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
+  }
+  .topbar .search { flex: 0 0 2.75rem; }
   /* The bar fits a phone: the workspace name gives way (cut with "…")
      before anything runs past the screen. */
   .topbar { gap: 0.5rem; }
-  .topbar-start { flex: 0 1 auto; }
+  .topbar-start { flex: 1 1 0; min-width: 0; }
   .switcher, .switcher > summary { min-width: 0; }
   .auth-top { padding: 1rem 1.25rem; }
   .auth-box { padding: 1.5rem 1.25rem; }
