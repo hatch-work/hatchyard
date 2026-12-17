@@ -8,6 +8,19 @@
     <dt>Registered until</dt><dd>{{.Expires}}</dd>
   </dl>
 </section>
+<section class="card card-narrow" aria-labelledby="renew-h">
+  <h2 id="renew-h">Renewal</h2>
+  <p>{{.Renewal}}{{if .UpdateCard}} <a href="/billing">Update payment method</a>{{end}}</p>
+  <form method="post" action="/domains/{{.Name}}/renew" class="form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    {{if .AutoRenew}}<input type="hidden" name="auto_renew" value="off">
+    <p class="help">We renew it for one year about a month before it expires, and charge your card then. Turn auto-renew off to let it expire; your team's admins get an email before it does.</p>
+    <div class="btn-row"><button type="submit" class="btn-secondary">Turn off auto-renew</button></div>
+    {{else}}<input type="hidden" name="auto_renew" value="on">
+    <p class="help">With auto-renew on, we renew it for one year about a month before it expires, and charge your card then.</p>
+    <div class="btn-row"><button type="submit">Turn on auto-renew</button></div>
+    {{end}}</form>
+</section>
 <section class="card card-narrow" aria-labelledby="point-h">
   <h2 id="point-h">Point at an app</h2>
   <form method="post" action="/domains/{{.Name}}/app" class="form">

@@ -795,12 +795,15 @@ domain page, and another team's domain or order is never shown.
    names that can be bought, each with its price for one year. A team may
    search 30 times in 10 minutes. Premium names, names under the workspace
    domain and names the registrar does not sell are not offered.
-2. Choose a name, fill in the contact details the registrar needs, and
-   choose the app it should point at (or none for now). The price is what
-   the registrar charges plus 20% or $5, whichever is more, rounded up to
-   the next dollar less one cent: a name that costs $10.99 is sold for
-   $15.99. If the price changed since the search, the page shows the new one
-   and nothing is charged.
+2. Choose a name, how many years to buy it for (1 to 5), fill in the
+   contact details the registrar needs, and choose the app it should point
+   at (or none for now). The yearly price is what the registrar charges a
+   year plus 20% or $5, whichever is more, rounded up to the next dollar
+   less one cent: a name that costs $10.99 is sold for $15.99 a year, and
+   for $47.97 for three years. Some endings can't be registered for that
+   many years; the page then says so and nothing is charged. If the price
+   changed since the search, the page shows the new one and nothing is
+   charged.
 3. Pay on Stripe's page. Back in the console the domain says **Setting up**
    while it is registered and pointed at the app, which usually takes a few
    minutes. It then says **Running**. A domain that points at no app says
@@ -825,8 +828,36 @@ refunded in full, refunds already under way are tried again, and an order
 caught in the middle of registering is listed on the Health page for you to
 check.
 
-Not built yet: renewals (a domain due within 45 days is listed on the Health
-page), editing a domain's DNS records or name servers, and transfers.
+**Renewals.** A bought domain renews on its own, one year at a time, about
+30 days before it expires. Its page says "Renews on 10 Feb 2027." The
+console first charges the team's card (the plan's card, or the default card
+on Billing) at the domain's renewal price, worked out like the purchase
+price, and renews at the registrar only once the payment went through. If
+the registrar then refuses, the payment is refunded in full. A renewal is
+never made twice: one renewal order per domain at a time, a claim on its
+charge and on its renewal in the database (safe with two consoles), and
+the registrar is asked to renew only while the domain still expires on the
+date the order was made against.
+
+A renewal that fails is tried again an hour later, then after 2, 4, 8 and
+then every 12 hours, until 30 days after the expiry date. While it fails:
+
+- the domain's page says why, for example "Expires on 12 Mar 2027 —
+  renewal failed, update your payment method", with a link to Billing;
+- the team's admins get an email at 30, 14, 7 and 1 days before expiry,
+  once each (a declined payment at once, a failure on our side after two
+  tries);
+- the admin Health page lists it until it renews. A charge Stripe never
+  confirmed within 20 hours is closed and listed too, so you can check the
+  Stripe dashboard for a payment to refund.
+
+A team admin can turn **auto-renew** off on the domain's page. The console
+then never renews or charges for it, and the team's admins get an email at
+30, 14, 7 and 1 days before it expires instead. Turning it back on renews it
+at the next sweep when it is within 30 days of expiry.
+
+Not built yet: editing a domain's DNS records or name servers, and
+transfers.
 
 ## Finish setup
 

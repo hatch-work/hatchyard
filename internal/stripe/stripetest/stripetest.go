@@ -286,6 +286,24 @@ func (s *Server) SetupCard(brand, last4 string) {
 	s.setupCard = [2]string{brand, last4}
 }
 
+// SetDefaultCard saves a card with id pmID for customer and makes it the
+// customer's default, as a card saved on Billing would be. A confirmed
+// payment intent with "pm_card_declined" is declined. It panics when the
+// fake has no such customer.
+func (s *Server) SetDefaultCard(customer, pmID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.customers[customer]
+	if !ok {
+		panic("stripetest: no customer " + customer)
+	}
+	s.methods[pmID] = map[string]any{
+		"id": pmID, "object": "payment_method", "type": "card", "created": s.now().Unix(), "customer": customer,
+		"card": map[string]any{"brand": s.setupCard[0], "last4": s.setupCard[1], "exp_month": int64(12), "exp_year": int64(2030)},
+	}
+	c["invoice_settings"] = map[string]any{"default_payment_method": pmID}
+}
+
 // SetupIntentJSON is the setup intent id as it stands. It panics when the
 // fake has no such setup intent.
 func (s *Server) SetupIntentJSON(id string) json.RawMessage {

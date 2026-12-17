@@ -38,11 +38,14 @@ const (
 	problemDomainOvercharged    = "domain_overcharged"
 	problemDomainPointStuck     = "domain_point_stuck"
 	problemDomainRenewalDue     = "domain_renewal_due"
-	problemPlanUnpaid           = "plan_unpaid"
-	problemPlanEnded            = "plan_ended"
-	problemDomainPaidWhileOff   = "domain_paid_while_off"
-	problemDomainSweep          = "domain_sweep_failed"
-	problemDomainOffRegistering = "domain_registering_while_off"
+	// problemDomainRenewChargeUnknown: a renewal's charge was never
+	// confirmed, so it may have been taken without a renewal.
+	problemDomainRenewChargeUnknown = "domain_renew_charge_unknown"
+	problemPlanUnpaid               = "plan_unpaid"
+	problemPlanEnded                = "plan_ended"
+	problemDomainPaidWhileOff       = "domain_paid_while_off"
+	problemDomainSweep              = "domain_sweep_failed"
+	problemDomainOffRegistering     = "domain_registering_while_off"
 
 	// A template remove found an ArgoCD application with a planned name that
 	// is not the install's (templates_run.go).

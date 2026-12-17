@@ -611,26 +611,6 @@ func TestDomainCheckoutExpiredEvent(t *testing.T) {
 	e.order(other, buyName, domainPendingPayment)
 }
 
-func TestDomainRenewalDueSeam(t *testing.T) {
-	e := newRegisterEnv(t)
-	_, team := e.adminTeam()
-	e.bought(team, "example.net")
-	e.bought(team, buyName)
-	if _, err := e.store.db.Exec(`UPDATE bought_domains SET expires_at = ? WHERE name = ?`, ts(e.clock.Now().AddDate(0, 0, 40)), "example.net"); err != nil {
-		t.Fatal(err)
-	}
-	e.sweep()
-	if !e.problemOpen(domainRenewKey("example.net")) {
-		t.Error("no renewal problem for a domain expiring in 40 days")
-	}
-	if e.problemOpen(domainRenewKey(buyName)) {
-		t.Error("a renewal problem for a domain expiring in a year")
-	}
-	if e.problemOpen(domainSweepKey) {
-		t.Error("the sweep raised its own problem")
-	}
-}
-
 func TestDomainSweepNeverPanics(t *testing.T) {
 	e := newRegisterEnv(t)
 	e.store.db.Close() // every read fails

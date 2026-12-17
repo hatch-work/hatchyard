@@ -1193,6 +1193,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 		handle("GET /domains/return", s.withBrowserSession(s.requireBillingAdmin(s.domainReturn)))
 		handle("GET /domains/{name}", s.requireBillingAdmin(s.domainPage))
 		handle("POST /domains/{name}/app", s.requireBillingAdmin(s.domainSetApp))
+		handle("POST /domains/{name}/renew", s.requireBillingAdmin(s.domainSetAutoRenew))
 	}
 	handle("/", func(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusNotFound, "Page not found", "There is no page at this address. Go to the start page.")

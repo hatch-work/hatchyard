@@ -49,9 +49,6 @@ const (
 	domainSweepBound = time.Minute
 	// domainSweepBatch is the most rows one sweep step takes.
 	domainSweepBatch = 50
-	// domainRenewalNotice is how long before expiry a bought domain raises
-	// problemDomainRenewalDue, until renewals are built (spec §7).
-	domainRenewalNotice = 45 * 24 * time.Hour
 )
 
 // Refund reasons kept in last_error (registrar refusal codes are kept as
@@ -200,6 +197,10 @@ func (s *Server) advanceDomainOrder(ctx context.Context, id string) {
 	if o.State != domainPaid || (o.NextTryAt != nil && now.Before(*o.NextTryAt)) {
 		return
 	}
+	if o.Kind == domainKindRenew {
+		s.renewPaid(ctx, o)
+		return
+	}
 	won, err := s.store.ClaimDomainRegister(id, o.Attempts, now)
 	if err != nil {
 		s.log.ErrorContext(ctx, "domains: an order's registration could not be claimed; the sweep tries again", "order_id", id, "err", err)
@@ -215,7 +216,7 @@ func (s *Server) advanceDomainOrder(ctx context.Context, id string) {
 		s.refundFor(ctx, o, refundContact)
 		return
 	}
-	d, err := s.domains.Registrar.Register(ctx, registrar.Registration{Domain: o.Domain, Years: 1, Contact: contact,
+	d, err := s.domains.Registrar.Register(ctx, registrar.Registration{Domain: o.Domain, Years: o.Years, Contact: contact,
 		MaxCents: o.CostCents, Key: o.ID, Since: *o.PaidAt})
 	switch code := registrar.CodeOf(err); {
 	case err == nil:
@@ -429,8 +430,10 @@ func (s *Server) domainChargeRefunded(ctx context.Context, ev *stripe.Event) err
 //     (sweepGoneTargets, sweepGoneApps); bought domains not pointed at their app yet are
 //     pointed (sweepPointDomains), raising problemDomainPointStuck after an
 //     hour
-//   - f. bought domains expiring within domainRenewalNotice raise
-//     problemDomainRenewalDue, until renewals are built
+//   - f. bought domains expiring within domainRenewLead are renewed
+//     (sweepDomainRenewals): charged, then renewed at the registrar, with
+//     warnings by email and on the Health page while renewal keeps failing
+//     or auto-renew is off
 //
 // With domain buying off it still runs while billing is on: a pending
 // order's payment and a paid order are refunded, refunds are retried, and
@@ -465,7 +468,7 @@ func (s *Server) SweepDomains(ctx context.Context) {
 		{"domains whose workspace is gone", s.sweepGoneTargets},
 		{"domains whose app is gone", s.sweepGoneApps},
 		{"domains to point at apps", s.sweepPointDomains},
-		{"domains near their expiry", s.sweepDomainRenewals},
+		{"domains to renew", s.sweepDomainRenewals},
 	}
 	if !s.domainsOn() {
 		// Domain buying was turned off with orders under way: payments
@@ -540,6 +543,11 @@ func (s *Server) sweepPendingDomains(ctx context.Context, now time.Time) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		if o.Kind == domainKindRenew {
+			// A renewal's charge has no Checkout Session: it is made, and
+			// tried again, by sweepDomainRenewals.
+			continue
+		}
 		if now.Sub(o.UpdatedAt) < domainSessionGrace {
 			continue
 		}
@@ -612,6 +620,15 @@ func (s *Server) sweepRegisteringDomains(ctx context.Context, now time.Time) err
 		if now.Sub(o.UpdatedAt) < domainStuckRegistering {
 			continue
 		}
+		if o.Kind == domainKindRenew {
+			// Tried again: the registrar renews only while the domain
+			// still expires on the date the order was made against, so a
+			// renewal that went through is found, not sent twice.
+			if err := s.store.RetryDomainLater(o.ID, now, "", now); err != nil {
+				s.log.ErrorContext(ctx, "domains: a stuck renewal could not be put back to try again", "order_id", o.ID, "err", err)
+			}
+			continue
+		}
 		func() {
 			sctx, cancel := context.WithTimeout(ctx, domainSweepBound)
 			defer cancel()
@@ -658,21 +675,6 @@ func (s *Server) sweepDomainRefunds(ctx context.Context, now time.Time) error {
 			defer cancel()
 			s.refundDomainOrder(sctx, o)
 		}()
-	}
-	return nil
-}
-
-// sweepDomainRenewals is step f, the renewals seam: until renewals are
-// built (spec §7), a bought domain near its expiry is raised for the owner.
-func (s *Server) sweepDomainRenewals(ctx context.Context, now time.Time) error {
-	due, err := s.store.BoughtExpiringBefore(now.Add(domainRenewalNotice), domainSweepBatch)
-	if err != nil {
-		return err
-	}
-	for _, d := range due {
-		s.raiseProblem(ctx, domainRenewKey(d.Name), problemDomainRenewalDue, d.TeamID,
-			fmt.Sprintf("%s expires on %s, and the console cannot renew domains yet. Renew it with the registrar and charge the team by hand.",
-				d.Name, d.ExpiresAt.Format("2 January 2006")))
 	}
 	return nil
 }

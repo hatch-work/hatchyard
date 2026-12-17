@@ -109,15 +109,37 @@ func domainPriceMoved(name string, cents int64) string {
 	return "The price of " + name + " is now " + dollars(cents) + " a year. Check it and continue."
 }
 
-// errNotSold is a name the console does not sell: premium, with no
-// one-year price, or not a name the registrar takes.
-var errNotSold = errors.New("domain not sold")
+// domainTermNotSold is the refusal of a term the registrar does not sell
+// for a name's ending.
+func domainTermNotSold(name string, years int) string {
+	return name + " can't be registered for " + yearsWord(years) + ". Choose fewer years."
+}
 
-// domainOffer is a name the console sells, with what the registrar charges
-// (CostCents) and what the team pays (PriceCents), both for one year.
+// errNotSold is a name the console does not sell: premium, with no
+// one-year price, or not a name the registrar takes. errTermNotSold is a
+// longer term the registrar does not sell for the name.
+var (
+	errNotSold     = errors.New("domain not sold")
+	errTermNotSold = errors.New("domain not sold for that many years")
+)
+
+// domainOffer is a name the console sells for Years (1 when not chosen
+// yet): CostCents is what the registrar charges for the whole term, and
+// PriceCents what the team pays a year. The team pays Years × PriceCents.
 type domainOffer struct {
 	Name                  string
+	Years                 int
 	CostCents, PriceCents int64
+}
+
+// TotalCents is what the team pays for the whole term.
+func (o domainOffer) TotalCents() int64 { return int64(max(o.Years, 1)) * o.PriceCents }
+
+// termPriceCents is what the team pays a year for a term of years the
+// registrar charges costCents for in all: the yearly cost rounded up,
+// priced as domainPriceCents. One year is domainPriceCents(costCents).
+func termPriceCents(costCents int64, years int) int64 {
+	return domainPriceCents(ceilDiv(costCents, int64(max(years, 1))))
 }
 
 // offerOf is a's one-year offer, or false when a is not sold here.
@@ -125,7 +147,7 @@ func offerOf(a registrar.Availability) (domainOffer, bool) {
 	if !a.Purchasable || a.Premium || !a.Purchase.OK() || a.Purchase.Cents <= 0 {
 		return domainOffer{}, false
 	}
-	return domainOffer{Name: a.Domain, CostCents: a.Purchase.Cents, PriceCents: domainPriceCents(a.Purchase.Cents)}, true
+	return domainOffer{Name: a.Domain, Years: 1, CostCents: a.Purchase.Cents, PriceCents: domainPriceCents(a.Purchase.Cents)}, true
 }
 
 // asciiDomain is a typed name cleaned as cleanDomain does, in punycode, or
@@ -224,20 +246,28 @@ func ignoreRefusal(err error) error {
 	return err
 }
 
-// quoteDomain is the one-year price of name now. errNotSold for a premium
-// name, one with no one-year price, or one the registrar refuses to price.
-func (s *Server) quoteDomain(ctx context.Context, name string) (domainOffer, error) {
-	p, err := s.domains.Registrar.Pricing(ctx, name, 1)
+// quoteDomain is the price of name for years now. errNotSold for a
+// premium name, or one the registrar refuses to price or has no price for;
+// errTermNotSold when that is so only for more than one year.
+func (s *Server) quoteDomain(ctx context.Context, name string, years int) (domainOffer, error) {
+	notSold := errNotSold
+	if years > 1 {
+		notSold = errTermNotSold
+	}
+	p, err := s.domains.Registrar.Pricing(ctx, name, years)
 	if err != nil {
 		if registrar.CodeOf(err) != "" {
-			return domainOffer{}, errNotSold
+			return domainOffer{}, notSold
 		}
 		return domainOffer{}, err
 	}
-	if p.Premium || !p.Purchase.OK() || p.Purchase.Cents <= 0 {
+	if p.Premium {
 		return domainOffer{}, errNotSold
 	}
-	return domainOffer{Name: name, CostCents: p.Purchase.Cents, PriceCents: domainPriceCents(p.Purchase.Cents)}, nil
+	if !p.Purchase.OK() || p.Purchase.Cents <= 0 {
+		return domainOffer{}, notSold
+	}
+	return domainOffer{Name: name, Years: years, CostCents: p.Purchase.Cents, PriceCents: termPriceCents(p.Purchase.Cents, years)}, nil
 }
 
 // appChoice is an app a bought domain may point at. StackID is the
@@ -330,11 +360,13 @@ type offerRow struct {
 	Name, Price, BuyHref string
 }
 
-// buyView is the page before payment for one domain.
+// buyView is the page before payment for one domain. Price is the yearly
+// price shown (ShownCents), Terms the years the admin may choose.
 type buyView struct {
 	Name       string
 	Price      string
 	ShownCents int64
+	Terms      []termOption
 	Apps       []appChoice
 	Groups     []appGroup
 	App        string
@@ -411,7 +443,7 @@ func (s *Server) domainBuyPage(w http.ResponseWriter, r *http.Request) {
 	if s.refuseUnplaced(w, r) {
 		return
 	}
-	offer, err := s.quoteDomain(ctx, name)
+	offer, err := s.quoteDomain(ctx, name, 1)
 	switch {
 	case errors.Is(err, errNotSold):
 		s.message(w, http.StatusBadRequest, "Not sold here", domainCantBuy(name))
@@ -443,7 +475,8 @@ func (s *Server) renderBuy(w http.ResponseWriter, r *http.Request, status int, o
 	w.Header().Set("Content-Security-Policy", domainsCSP)
 	s.render(w, status, "domains_buy", page{Title: domainBuyTitlePrefix + offer.Name, Account: st.account, CSRF: st.session.CSRF,
 		TeamAdmin: true, Notice: notice, Error: errMsg,
-		Buy: &buyView{Name: offer.Name, Price: dollars(offer.PriceCents), ShownCents: offer.PriceCents, Apps: apps, Groups: groupApps(apps), App: app,
+		Buy: &buyView{Name: offer.Name, Price: dollars(offer.PriceCents), ShownCents: offer.PriceCents, Terms: termOptions(offer.PriceCents, offer.Years),
+			Apps: apps, Groups: groupApps(apps), App: app,
 			Contact: c, RegNote: domainRegistryNote, StripeNote: domainStripeNote}})
 }
 
@@ -484,10 +517,15 @@ func (s *Server) domainCheckout(w http.ResponseWriter, r *http.Request) {
 	contact := contactOf(r)
 	app := r.PostFormValue("app")
 	shown, _ := strconv.ParseInt(r.PostFormValue("shown_cents"), 10, 64)
+	years, yearsOK := parseYears(r.PostFormValue("years"))
 	// Until the quote below, the page is drawn again at the price the
 	// admin saw; that price is only ever shown, never charged.
-	seen := domainOffer{Name: name, PriceCents: shown}
+	seen := domainOffer{Name: name, Years: max(years, 1), PriceCents: shown}
 	apps := s.teamAppChoices(ctx, teamID)
+	if !yearsOK {
+		s.renderBuy(w, r, http.StatusBadRequest, seen, apps, app, contact, "", domainYearsInvalid)
+		return
+	}
 	if contact, err = contact.Normalize(); err != nil {
 		s.renderBuy(w, r, http.StatusBadRequest, seen, apps, app, contact, "", sentence(err.Error()))
 		return
@@ -502,10 +540,13 @@ func (s *Server) domainCheckout(w http.ResponseWriter, r *http.Request) {
 		s.renderBuy(w, r, http.StatusBadRequest, seen, apps, "", contact, "", "Choose one of your apps, or No app.")
 		return
 	}
-	offer, err := s.quoteDomain(ctx, name)
+	offer, err := s.quoteDomain(ctx, name, years)
 	switch {
 	case errors.Is(err, errNotSold):
 		s.message(w, http.StatusBadRequest, "Not sold here", domainCantBuy(name))
+		return
+	case errors.Is(err, errTermNotSold):
+		s.renderBuy(w, r, http.StatusBadRequest, domainOffer{Name: name, Years: 1, PriceCents: shown}, apps, app, contact, "", domainTermNotSold(name, years))
 		return
 	case err != nil:
 		s.log.WarnContext(ctx, "domains: the registrar did not price a name at checkout; nothing was charged", "team_id", teamID, "err", err)
@@ -535,8 +576,8 @@ func (s *Server) domainCheckout(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	now := s.now()
-	o := domainOrder{ID: id, TeamID: teamID, AccountID: st.account.ID, Kind: domainKindBuy, Domain: name, Years: 1,
-		CostCents: offer.CostCents, PriceCents: offer.PriceCents, State: domainPendingPayment,
+	o := domainOrder{ID: id, TeamID: teamID, AccountID: st.account.ID, Kind: domainKindBuy, Domain: name, Years: offer.Years,
+		CostCents: offer.CostCents, PriceCents: offer.TotalCents(), State: domainPendingPayment,
 		SealedContact: sealed, CreatedAt: now, UpdatedAt: now}
 	if choice != nil {
 		o.StackID, o.AppID = choice.StackID, choice.AppID
@@ -553,7 +594,7 @@ func (s *Server) domainCheckout(w http.ResponseWriter, r *http.Request) {
 		Mode: "payment", Customer: customer, ClientReferenceID: id,
 		SuccessURL: s.publicURL + "/domains/return?o=" + id,
 		CancelURL:  s.publicURL + "/domains?cancelled=1",
-		LineItems: []stripe.LineItem{{Quantity: 1, PriceData: &stripe.PriceData{Currency: "usd", UnitAmount: o.PriceCents,
+		LineItems: []stripe.LineItem{{Quantity: int64(offer.Years), PriceData: &stripe.PriceData{Currency: "usd", UnitAmount: offer.PriceCents,
 			ProductName: name + " (1 year)"}}},
 		ExpiresAt:             now.Add(checkoutExpiry),
 		Metadata:              map[string]string{"team_id": team, "domain_order_id": id},
@@ -580,7 +621,7 @@ func (s *Server) domainCheckout(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusServiceUnavailable, "Payments are unavailable", domainPaymentsOff)
 		return
 	}
-	s.audit(st.account.ID, "domain_checkout", "order "+id+" domain "+name+" price "+strconv.FormatInt(o.PriceCents, 10))
+	s.audit(st.account.ID, "domain_checkout", "order "+id+" domain "+name+" years "+strconv.Itoa(o.Years)+" price "+strconv.FormatInt(o.PriceCents, 10))
 	seeOther(w, cs.URL)
 }
 

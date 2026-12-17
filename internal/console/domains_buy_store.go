@@ -10,7 +10,7 @@ import (
 	"github.com/hatch-work/hatchyard/internal/registrar"
 )
 
-// domainOrder is one domain a team is buying (or, later, renewing). ID is
+// domainOrder is one domain a team is buying or renewing. ID is
 // random and is also the Stripe idempotency key. SealedContact is the WHOIS
 // contact sealed with sealContact; it is wiped (nil) once the order ends.
 // SessionID and PaymentIntentID are "" until Stripe gives them.
@@ -29,6 +29,13 @@ type domainOrder struct {
 	PaidAt, NextTryAt     *time.Time
 	SealedContact         []byte
 	CreatedAt, UpdatedAt  time.Time
+	// RenewFrom is the expiry date a renewal order was made against (nil
+	// for a purchase): the registrar renews only while the domain still
+	// expires then, so an order never renews twice.
+	RenewFrom *time.Time
+	// Customer and PaymentMethod are the Stripe customer and card a
+	// renewal charges ("" for a purchase, which pays through Checkout).
+	Customer, PaymentMethod string
 }
 
 // boughtDomain is a domain the console registered for a team. StackID is
@@ -46,6 +53,13 @@ type boughtDomain struct {
 	ExpiresAt time.Time
 	AutoRenew bool
 	CreatedAt time.Time
+	// RenewFailures counts the failed renewal tries since the last
+	// renewal, RenewError is why the last one failed (renewFailPayment,
+	// renewFailOurs; "" while none failed), and RenewNextAt is when the
+	// next try may start (nil: as soon as one is due).
+	RenewFailures int
+	RenewError    string
+	RenewNextAt   *time.Time
 }
 
 // Domain order kinds and states, the CHECK values of domain_orders.
@@ -70,22 +84,24 @@ var ErrDomainBusy = errors.New("domain already bought or being bought")
 
 const domainOrderCols = `id, team_id, COALESCE(account_id, 0), kind, domain, years, cost_cents, price_cents, state,
 	COALESCE(stack_id, ''), COALESCE(app_id, ''), COALESCE(stripe_session_id, ''), COALESCE(payment_intent_id, ''),
-	paid_at, attempts, refund_attempts, next_try_at, sealed_contact, COALESCE(last_error, ''), created_at, updated_at`
+	paid_at, attempts, refund_attempts, next_try_at, sealed_contact, COALESCE(last_error, ''), created_at, updated_at,
+	renew_from, COALESCE(renew_customer, ''), COALESCE(renew_payment_method, '')`
 
 func scanDomainOrder(row interface{ Scan(...any) error }) (domainOrder, error) {
 	var o domainOrder
-	var paid, next sql.NullString
+	var paid, next, from sql.NullString
 	var created, updated string
 	err := row.Scan(&o.ID, &o.TeamID, &o.AccountID, &o.Kind, &o.Domain, &o.Years, &o.CostCents, &o.PriceCents, &o.State,
 		&o.StackID, &o.AppID, &o.SessionID, &o.PaymentIntentID,
-		&paid, &o.Attempts, &o.RefundAttempts, &next, &o.SealedContact, &o.LastError, &created, &updated)
+		&paid, &o.Attempts, &o.RefundAttempts, &next, &o.SealedContact, &o.LastError, &created, &updated,
+		&from, &o.Customer, &o.PaymentMethod)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domainOrder{}, ErrNotFound
 	}
 	if err != nil {
 		return domainOrder{}, err
 	}
-	o.PaidAt, o.NextTryAt = timeOrNil(paid), timeOrNil(next)
+	o.PaidAt, o.NextTryAt, o.RenewFrom = timeOrNil(paid), timeOrNil(next), timeOrNil(from)
 	o.CreatedAt, o.UpdatedAt = parseTS(created), parseTS(updated)
 	return o, nil
 }
@@ -148,11 +164,12 @@ func (s *Store) CreateDomainOrder(o domainOrder) error {
 	}
 	_, err = tx.Exec(`INSERT INTO domain_orders (id, team_id, account_id, kind, domain, years, cost_cents, price_cents, state,
 		stack_id, app_id, stripe_session_id, payment_intent_id, paid_at, attempts, refund_attempts, next_try_at,
-		sealed_contact, last_error, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?)`,
+		sealed_contact, last_error, created_at, updated_at, renew_from, renew_customer, renew_payment_method)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?,
+		?, NULLIF(?, ''), NULLIF(?, ''))`,
 		o.ID, o.TeamID, account, o.Kind, o.Domain, o.Years, o.CostCents, o.PriceCents, o.State,
 		o.StackID, o.AppID, o.SessionID, o.PaymentIntentID, tsOrNil(o.PaidAt), o.Attempts, o.RefundAttempts, tsOrNil(o.NextTryAt),
-		o.SealedContact, o.LastError, ts(o.CreatedAt), ts(o.UpdatedAt))
+		o.SealedContact, o.LastError, ts(o.CreatedAt), ts(o.UpdatedAt), tsOrNil(o.RenewFrom), o.Customer, o.PaymentMethod)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed: domain_orders.domain") {
 			return ErrDomainBusy
@@ -296,22 +313,23 @@ func (s *Store) RecordBoughtDomain(o domainOrder, expires time.Time, at time.Tim
 }
 
 const boughtCols = `name, team_id, order_id, COALESCE(stack_id, ''), COALESCE(app_id, ''), COALESCE(point_error, ''),
-	mail_identity, pointed_at, expires_at, auto_renew, created_at, COALESCE(pointed_by, 0)`
+	mail_identity, pointed_at, expires_at, auto_renew, created_at, COALESCE(pointed_by, 0),
+	renew_failures, COALESCE(renew_error, ''), renew_next_at`
 
 func scanBought(row interface{ Scan(...any) error }) (boughtDomain, error) {
 	var d boughtDomain
-	var pointed sql.NullString
+	var pointed, next sql.NullString
 	var expires, created string
 	var renew int
 	err := row.Scan(&d.Name, &d.TeamID, &d.OrderID, &d.StackID, &d.AppID, &d.PointError, &d.MailIdentity,
-		&pointed, &expires, &renew, &created, &d.PointedBy)
+		&pointed, &expires, &renew, &created, &d.PointedBy, &d.RenewFailures, &d.RenewError, &next)
 	if errors.Is(err, sql.ErrNoRows) {
 		return boughtDomain{}, ErrNotFound
 	}
 	if err != nil {
 		return boughtDomain{}, err
 	}
-	d.PointedAt = timeOrNil(pointed)
+	d.PointedAt, d.RenewNextAt = timeOrNil(pointed), timeOrNil(next)
 	d.ExpiresAt, d.CreatedAt = parseTS(expires), parseTS(created)
 	d.AutoRenew = renew != 0
 	return d, nil
@@ -351,13 +369,13 @@ func (s *Store) TeamBoughtDomains(teamID int64) ([]boughtDomain, error) {
 	return s.boughtDomains(`SELECT `+boughtCols+` FROM bought_domains WHERE team_id = ? ORDER BY name`, teamID)
 }
 
-// TeamDomainOrders is the team's orders that took payment and are not yet a
-// bought domain (paid, registering, refunding, refunded), changed since
-// since, newest first.
+// TeamDomainOrders is the team's purchases that took payment and are not
+// yet a bought domain (paid, registering, refunding, refunded), changed
+// since since, newest first. Renewals are shown on their domain's page.
 func (s *Store) TeamDomainOrders(teamID int64, since time.Time) ([]domainOrder, error) {
 	return s.domainOrders(`SELECT `+domainOrderCols+` FROM domain_orders
-		WHERE team_id = ? AND updated_at >= ? AND state IN (?, ?, ?, ?) ORDER BY updated_at DESC, id`,
-		teamID, ts(since), domainPaid, domainRegistering, domainRefunding, domainRefunded)
+		WHERE team_id = ? AND kind = ? AND updated_at >= ? AND state IN (?, ?, ?, ?) ORDER BY updated_at DESC, id`,
+		teamID, domainKindBuy, ts(since), domainPaid, domainRegistering, domainRefunding, domainRefunded)
 }
 
 // DomainOrdersIn is up to limit orders in state, oldest change first.
@@ -456,11 +474,11 @@ func (s *Store) UnpointedBought(limit int) ([]boughtDomain, error) {
 		WHERE app_id IS NOT NULL AND pointed_at IS NULL ORDER BY created_at, name LIMIT ?`, limit)
 }
 
-// BoughtExpiringBefore is up to limit bought domains that expire before t,
-// soonest first.
-func (s *Store) BoughtExpiringBefore(t time.Time, limit int) ([]boughtDomain, error) {
-	return s.boughtDomains(`SELECT `+boughtCols+` FROM bought_domains WHERE expires_at < ? ORDER BY expires_at, name LIMIT ?`,
-		ts(t), limit)
+// BoughtExpiringBetween is up to limit bought domains that expire after
+// from and before to, soonest first.
+func (s *Store) BoughtExpiringBetween(from, to time.Time, limit int) ([]boughtDomain, error) {
+	return s.boughtDomains(`SELECT `+boughtCols+` FROM bought_domains WHERE expires_at > ? AND expires_at < ?
+		ORDER BY expires_at, name LIMIT ?`, ts(from), ts(to), limit)
 }
 
 // domainContactAAD binds a sealed contact to its order, so a contact copied

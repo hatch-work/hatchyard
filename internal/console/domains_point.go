@@ -435,6 +435,8 @@ func domainRefundedNotice(name string) string {
 // has no status: /domains shows the refund notice instead.
 func domainWords(o *domainOrder, d *boughtDomain, issued bool) (status, line string) {
 	switch {
+	case d != nil && d.AutoRenew && d.RenewFailures > 0 && d.RenewError == renewFailPayment:
+		return shownLabel(shownNeedsInput), domainRenewPaymentLine(d.ExpiresAt)
 	case d != nil && (d.StackID == "" || d.AppID == ""):
 		return shownLabel(shownNeedsInput), domainNoAppLine(d.Name)
 	case d != nil && d.PointedAt == nil && d.PointError == domainPointerLeftText:
@@ -542,8 +544,14 @@ type domainView struct {
 	// Workspace its workspace.
 	App, AppHref, Workspace string
 	Expires                 string
-	Groups                  []appGroup
-	Current                 string
+	// Renewal is its renewal in words (renewalLine), AutoRenew whether it
+	// renews on its own, and UpdateCard whether its renewal waits for a
+	// new payment method.
+	Renewal    string
+	AutoRenew  bool
+	UpdateCard bool
+	Groups     []appGroup
+	Current    string
 }
 
 // teamBought is the request's team's bought domain named in the path, or
@@ -579,7 +587,8 @@ func (s *Server) renderDomain(w http.ResponseWriter, r *http.Request, status int
 	}
 	word, line := domainWords(nil, &d, s.boughtIssued(r.Context(), []boughtDomain{d})[0])
 	v := &domainView{Name: d.Name, Word: word, Class: stClass(shownOfLabel(word)), Line: line,
-		Expires: d.ExpiresAt.Format("2 Jan 2006"), Groups: groupApps(apps)}
+		Expires: d.ExpiresAt.Format(domainDateLayout), Renewal: renewalLine(d, s.now()), AutoRenew: d.AutoRenew,
+		UpdateCard: d.AutoRenew && d.RenewFailures > 0 && d.RenewError == renewFailPayment, Groups: groupApps(apps)}
 	if d.StackID != "" && d.AppID != "" {
 		v.Current = d.StackID + "/" + d.AppID
 		v.App = "Your app"
