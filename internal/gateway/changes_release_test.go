@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hatch-work/hatchyard/internal/gateway/model"
+	"github.com/hatch-work/hatchyard/internal/gateway/store"
 )
 
 // putPolicy sends the team's change policy as the console does: admin 1,
@@ -111,6 +112,52 @@ func TestAdminPublishGoesLiveAtOnce(t *testing.T) {
 	ch := changeNow(t, h.g, ans.Change)
 	if ch.State != model.ChangeLive || ch.ApprovalNeeded || ch.RequestedBy.Mode != model.ChangeModeAdmin || len(images.releases()) != 1 {
 		t.Fatalf("change %+v, releases %+v", ch, images.releases())
+	}
+}
+
+// A publish whose change is going live, its release run by the queue's own
+// tick rather than the publish, answers only once the change is live; past
+// its deadline it answers with the change still going live.
+func TestPublishWaitsForAReleaseRunningElsewhere(t *testing.T) {
+	h, _, _ := siteHarness(t)
+	releasedImages(h)
+	dev := heldSession(t, h, "sites:publish", "gitea:write", "builds:build")
+	ans, text, _ := publish(t, dev, map[string]any{"name": "acme", "files": map[string]any{"index.html": "<h1>Elsewhere</h1>"}})
+	if ans.Change == 0 || ans.State != model.ChangeWaitingApproval {
+		t.Fatalf("publish: %s", text)
+	}
+	// The queue has taken the change and its release is running.
+	if err := h.g.store.Changes(func(tx *store.ChangeTx) error {
+		cur, err := tx.Get(ans.Change)
+		if err != nil {
+			return err
+		}
+		goingLive(&cur, h.g.now())
+		return tx.Update(cur, model.ChangeWaitingApproval)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	past := siteAnswer{Change: ans.Change}
+	if !h.g.followChange(context.Background(), &past, time.Now().Add(-time.Second), "abc") || past.State != model.ChangeGoingLive {
+		t.Fatalf("past its deadline: %+v", past)
+	}
+	released := make(chan error, 1)
+	go func() {
+		time.Sleep(3 * changeWaitPoll)
+		released <- h.g.store.Changes(func(tx *store.ChangeTx) error {
+			cur, err := tx.Get(ans.Change)
+			if err != nil {
+				return err
+			}
+			return wentLive(tx, cur, h.g.now())
+		})
+	}()
+	got := siteAnswer{Change: ans.Change}
+	if !h.g.followChange(context.Background(), &got, time.Now().Add(time.Minute), "abc") || got.State != model.ChangeLive {
+		t.Fatalf("answered before the release ended: %+v", got)
+	}
+	if err := <-released; err != nil {
+		t.Fatal(err)
 	}
 }
 

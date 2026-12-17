@@ -782,8 +782,11 @@ func (ans *siteAnswer) setChange(ch model.Change) {
 
 // followChange waits, until deadline, for the publish's change to leave
 // building and, when it is due, to go live. It reports whether the commit
-// is going live (or live), so ArgoCD is followed next; when not, ans says
-// what the change waits for.
+// is live, so ArgoCD is followed next; when not, ans says what the change
+// waits for. A change going live has its release running, perhaps on the
+// queue's own tick rather than this call: it is waited for until live, so
+// the answer gives the state the change ends in. Still going live at the
+// deadline, the answer says so and ArgoCD is read all the same.
 func (g *Gateway) followChange(ctx context.Context, ans *siteAnswer, deadline time.Time, short string) bool {
 	for {
 		ch, err := g.store.Change(ans.Change)
@@ -794,8 +797,13 @@ func (g *Gateway) followChange(ctx context.Context, ans *siteAnswer, deadline ti
 		ans.setChange(ch)
 		due := ch.State == model.ChangeScheduled && !ch.GoesLiveAt.IsZero() && !ch.GoesLiveAt.After(g.now())
 		switch {
-		case ch.State == model.ChangeGoingLive || ch.State == model.ChangeLive:
+		case ch.State == model.ChangeLive:
 			return true
+		case ch.State == model.ChangeGoingLive:
+			// Its release is running: wait for it, up to the deadline.
+			if time.Now().After(deadline) {
+				return true
+			}
 		case !ch.State.Open():
 			ans.Message = fmt.Sprintf("Committed and built %s, but change #%d won't go live: %s The site keeps running the version before.", short, ch.Number, ch.StateReason)
 			return false
