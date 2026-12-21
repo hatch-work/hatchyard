@@ -1,7 +1,7 @@
 recipe: 1
 name: activepieces
-version: "0.94.0-hotfix.1"
-revision: 4
+version: "0.95.0"
+revision: 1
 title: Activepieces
 summary: A no-code automation builder with hundreds of ready-made connectors, AI steps and webhooks, with its data in Postgres and its job queue in Valkey.
 headline: Automate tasks across your apps, no code needed
@@ -19,7 +19,7 @@ maintainers: [hatch-work]
 source:
   # The release's hotfix build. The update bot follows plain releases
   # (0.95.0 and later); a later hotfix of this release is pinned by hand.
-  image: ghcr.io/activepieces/activepieces:0.94.0-hotfix.1@sha256:a5c27a6de7f3de4ba0192f43a0e6860f83254fb43b2bf5ab83965c44cc97d132
+  image: ghcr.io/activepieces/activepieces:0.95.0@sha256:bd0e6e935689f8a644a912db9511c2d71b944d90a15e128b1eff7535eb1adf39
 run:
   # The image sets no user. Upstream's own OpenShift setup runs it as a
   # non-root user with every capability dropped, on port 8080.
