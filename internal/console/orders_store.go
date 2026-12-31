@@ -264,6 +264,15 @@ func (s *Store) CreateOrder(o Order, l orderLimits) error {
 // claimSlug claims o's address for o inside tx: errSlugTaken while another
 // order holds it, errSlugHeld while a released one is still held.
 func claimSlug(tx *sql.Tx, o Order) error {
+	// A server added by hand that holds the address for its certificate
+	// (acme_linked_slugs) keeps it.
+	var linked int
+	if err := tx.QueryRow(`SELECT count(*) FROM acme_linked_slugs WHERE slug = ?`, o.Slug).Scan(&linked); err != nil {
+		return err
+	}
+	if linked > 0 {
+		return errSlugTaken
+	}
 	res, err := tx.Exec(`INSERT INTO workspace_slugs (slug, order_id) VALUES (?, ?)
 		ON CONFLICT(slug) DO UPDATE SET order_id = excluded.order_id, released_at = NULL, named_at = NULL
 		WHERE released_at IS NOT NULL AND released_at <= ?`,
@@ -591,6 +600,9 @@ func (s *Store) DeleteOrder(accountID int64, id, reason string, at time.Time) er
 	}
 	if installRow.Valid && installRow.String != "" {
 		if _, err := tx.Exec(`DELETE FROM installs WHERE id = ? AND team_id = (SELECT team_id FROM orders WHERE id = ?)`, installRow.String, id); err != nil {
+			return err
+		}
+		if err := forgetACME(tx, installRow.String); err != nil {
 			return err
 		}
 	}

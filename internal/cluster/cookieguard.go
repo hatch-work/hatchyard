@@ -294,10 +294,12 @@ func ApplyCookieGuard(ctx context.Context, k *Kube, email string, dns *DNSChalle
 	// The private network's entry point stays as the cluster has it
 	// (tunnel.go).
 	tun := liveTunnel(live)
-	if tun != nil {
-		if u, err = traefikObject(email, dns, guard, true, tun); err != nil {
-			return err
-		}
+	// The DNS credential's stamp as ApplyTraefikACME keeps it.
+	if dns, err = k.stampDNS(ctx, dns, live, false); err != nil {
+		return err
+	}
+	if u, err = traefikObject(email, dns, guard, true, tun); err != nil {
+		return err
 	}
 	if guard == nil {
 		if err := k.applyDoorStrip(ctx); err != nil {

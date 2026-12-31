@@ -10,17 +10,22 @@ package console
 // The workspace addresses a server holds: an ordered server, its order's
 // address (workspace_slugs, not released); a server added by hand with
 // sign-in on, the address of its own gateway, yard.<slug>.<domain>, when
-// no order holds that address or held it within its hold. An address
-// under another domain is none.
+// no order holds that address or held it within its hold, and it claimed
+// it first (acme_linked_slugs, taken when it asks for its credential; no
+// order or other install may take it then). An address under another
+// domain is none.
 //
 // The server first takes its credential, with its door client (HTTP Basic
 // gw-<n>:<secret>, form-encoded, as for /api/door/*):
 //
 //	POST /api/acme/credential?install=<n>
-//	-> {"username": "acme-…", "password": "…", "endpoint": "https://<console>/api/acme"}
+//	-> {"username": "acme-…", "password": "…", "endpoint": "https://<console>/api/acme", "zone": "<slug>.<domain>"}
 //
-// The answer is shown once (no-store) and replaces any earlier credential
-// of that server at once. Traefik's lego then runs with
+// It is refused unless the server holds its own address now; zone is that
+// address, the one domain the credential's certificate can be for. The
+// answer is shown once (no-store) and replaces any earlier credential of
+// that server at once. Turning sign-in off, or removing the server or its
+// order, deletes the credential. Traefik's lego then runs with
 // HTTPREQ_ENDPOINT=<endpoint>, HTTPREQ_USERNAME and HTTPREQ_PASSWORD (kept
 // in a kube-system Secret), in httpreq's default mode, and calls
 //
@@ -97,6 +102,10 @@ const (
 	acmeTooMany  = "this name already has two challenge values; clean one up first"
 	// acmeNoAddress takes the workspace domain.
 	acmeNoAddress = "this server's address is not a workspace address under %s, so the console cannot answer its certificate challenges; use a DNS token of your own instead (--dns-provider digitalocean)"
+	// acmeAddressTaken takes the address.
+	acmeAddressTaken = "the workspace address %s already belongs to another server or order, so the console cannot answer this server's certificate challenges; move this server to an address of its own, or use a DNS token of your own (--dns-provider digitalocean)"
+	// acmeNotHeld takes the workspace domain.
+	acmeNotHeld = "this server does not hold a workspace address under %s now (its address was released, or never given), so the console cannot answer its certificate challenges; use a DNS token of your own (--dns-provider digitalocean), or turn wildcard certificates off"
 )
 
 // acmeCredentialAPI is POST /api/acme/credential?install=<n>: a fresh
@@ -113,17 +122,17 @@ func (s *Server) acmeCredentialAPI(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// An ordered server has its order's address; one added by hand, its
-	// gateway's, when that is under the workspace domain. present checks
-	// each name against what the server holds then.
-	_, err := s.store.acmeOrderOfInstall(d.InstallRow)
-	switch {
-	case errors.Is(err, ErrNotFound) && acmeLinkedSlug(&d.Install, names.Domain) == "":
-		writeDoorError(w, http.StatusNotFound, fmt.Sprintf(acmeNoAddress, names.Domain))
-		return
-	case err != nil && !errors.Is(err, ErrNotFound):
+	// The server's own workspace address: its order's, or for one added by
+	// hand its gateway's, claimed now. It must hold it, and the answer
+	// names it, so the server can check its own domain is that zone.
+	slug, status, msg, err := s.acmeOwnSlug(&d.Install, d.InstallRow, names.Domain)
+	if err != nil {
 		s.log.ErrorContext(r.Context(), "an ACME credential could not be made", "err", err)
 		writeDoorError(w, http.StatusInternalServerError, acmeTryLater)
+		return
+	}
+	if status != 0 {
+		writeDoorError(w, status, msg)
 		return
 	}
 	var u [16]byte
@@ -147,7 +156,44 @@ func (s *Server) acmeCredentialAPI(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 		Endpoint string `json:"endpoint"`
-	}{username, password, strings.TrimRight(s.publicURL, "/") + "/api/acme"})
+		Zone     string `json:"zone"`
+	}{username, password, strings.TrimRight(s.publicURL, "/") + "/api/acme", slug + "." + names.Domain})
+}
+
+// acmeOwnSlug is the workspace address the server of install row row
+// holds now, which its credential is for. A server added by hand claims
+// its gateway's address here. A refusal is a status and its sentence.
+func (s *Server) acmeOwnSlug(in *Install, row, domain string) (slug string, status int, msg string, err error) {
+	order, err := s.store.acmeOrderOfInstall(row)
+	switch {
+	case err == nil:
+		if slug, err = s.store.orderSlug(order); err != nil {
+			return "", 0, "", err
+		}
+	case errors.Is(err, ErrNotFound):
+		if slug = acmeLinkedSlug(in, domain); slug == "" || s.acmeConsoleName(slug, domain) {
+			return "", http.StatusNotFound, fmt.Sprintf(acmeNoAddress, domain), nil
+		}
+		ok, err := s.store.claimLinkedSlug(slug, row, s.now())
+		if err != nil {
+			return "", 0, "", err
+		}
+		if !ok {
+			return "", http.StatusConflict, fmt.Sprintf(acmeAddressTaken, slug+"."+domain), nil
+		}
+	default:
+		return "", 0, "", err
+	}
+	holds := false
+	if slug != "" {
+		if holds, err = s.acmeHolds(row, slug, domain); err != nil {
+			return "", 0, "", err
+		}
+	}
+	if !holds {
+		return "", http.StatusForbidden, fmt.Sprintf(acmeNotHeld, domain), nil
+	}
+	return slug, 0, "", nil
 }
 
 // acmeCaller authenticates a present or cleanup call with HTTP Basic, or
@@ -280,14 +326,8 @@ func acmeSlugOf(fqdn, domain string) (string, bool) {
 // <slug>.<domain> being one of the console's own names, or a reserved
 // slug, never does.
 func (s *Server) acmeHolds(row, slug, domain string) (bool, error) {
-	if reserved[slug] {
+	if s.acmeConsoleName(slug, domain) {
 		return false, nil
-	}
-	host := slug + "." + domain
-	if u, err := url.Parse(s.publicURL); err == nil {
-		if h := strings.ToLower(u.Hostname()); h == host || strings.HasSuffix(h, "."+host) {
-			return false, nil
-		}
 	}
 	order, err := s.store.acmeOrderOfInstall(row)
 	switch {
@@ -314,7 +354,26 @@ func (s *Server) acmeHolds(row, slug, domain string) (bool, error) {
 		return false, nil
 	}
 	claimed, err := s.store.acmeSlugClaimed(slug)
-	return err == nil && !claimed, err
+	if err != nil || claimed {
+		return false, err
+	}
+	holder, err := s.store.linkedSlugHolder(slug)
+	return err == nil && holder == row, err
+}
+
+// acmeConsoleName says whether slug is reserved, or <slug>.<domain> is
+// (under) one of the console's own names: never a server's.
+func (s *Server) acmeConsoleName(slug, domain string) bool {
+	if reserved[slug] {
+		return true
+	}
+	host := slug + "." + domain
+	if u, err := url.Parse(s.publicURL); err == nil {
+		if h := strings.ToLower(u.Hostname()); h == host || strings.HasSuffix(h, "."+host) {
+			return true
+		}
+	}
+	return false
 }
 
 // acmeLinkedSlug is the workspace address of in, a server added by hand:

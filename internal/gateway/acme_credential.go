@@ -16,6 +16,7 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -28,6 +29,9 @@ type ACMECredential struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Endpoint string `json:"endpoint"`
+	// Zone is the server's workspace address, the one domain the
+	// console answers its certificate challenges for.
+	Zone string `json:"zone"`
 }
 
 // acmeCredentialPath is the console's credential route, under its issuer.
@@ -46,8 +50,22 @@ var (
 // console's credential, and what to do.
 const NotLinkedText = "This server is not linked to a console with sign-in on, so the console cannot answer its certificate challenges. Turn on sign-in for this server in the console's settings for it (a server the console ordered has it from the start), wait a few minutes, then run again. Or use your own DNS token: --dns-provider digitalocean --dns-token-file <file>."
 
-// CheckACMECredential checks a credential the console sent for issuer.
-func CheckACMECredential(c ACMECredential, issuer string) error {
+// SameZone says whether the console's zone is domain.
+func SameZone(zone, domain string) bool {
+	zone, domain = strings.TrimSuffix(zone, "."), strings.TrimSuffix(domain, ".")
+	return zone != "" && strings.EqualFold(zone, domain)
+}
+
+// ZoneMismatchText is why a server whose domain is not the console's
+// zone for it cannot have its certificates through the console.
+func ZoneMismatchText(zone, domain string) string {
+	return fmt.Sprintf("the console answers certificate challenges only for this server's workspace address %s, but the server's domain is %s. Move the server to %s first (sudo hatchyard move --domain %s), or use your own DNS token: --dns-provider digitalocean --dns-token-file <file>", zone, domain, zone, zone)
+}
+
+// CheckACMECredential checks a credential the console sent for issuer,
+// for a server whose domain is domain: the console must answer for that
+// domain, or the server's certificate could never be issued.
+func CheckACMECredential(c ACMECredential, issuer, domain string) error {
 	switch {
 	case !acmeUsernameRe.MatchString(c.Username):
 		return refuse(http.StatusBadGateway, "the console's ACME username is not one it makes")
@@ -55,6 +73,10 @@ func CheckACMECredential(c ACMECredential, issuer string) error {
 		return refuse(http.StatusBadGateway, "the console's ACME password is not one it makes")
 	case c.Endpoint != ACMEEndpoint(issuer):
 		return refuse(http.StatusBadGateway, "the console's ACME endpoint is not under its own address %s", issuer)
+	case c.Zone == "":
+		return refuse(http.StatusBadGateway, "the console did not say which address its certificate credential is for, so it may be older than this server. Use your own DNS token instead: --dns-provider digitalocean --dns-token-file <file>")
+	case !SameZone(c.Zone, domain):
+		return refuse(http.StatusConflict, "%s", ZoneMismatchText(c.Zone, domain))
 	}
 	return nil
 }
@@ -85,7 +107,7 @@ func (g *Gateway) ConsoleACMECredential(ctx context.Context) (ACMECredential, er
 	case err != nil:
 		return ACMECredential{}, refuse(http.StatusBadGateway, "%s", err.Error())
 	}
-	if err := CheckACMECredential(out, c.Issuer); err != nil {
+	if err := CheckACMECredential(out, c.Issuer, g.opts.Domain); err != nil {
 		return ACMECredential{}, err
 	}
 	return out, nil

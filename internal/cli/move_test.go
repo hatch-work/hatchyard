@@ -149,6 +149,7 @@ func TestMoveStartRefuses(t *testing.T) {
 	domain := &config.Install{Domain: "example.com"}
 	moving := &config.Install{Domain: moveTo, MovingFrom: "example.com"}
 	ip := &config.Install{Mode: config.ModeIP, IP: moveAddr}
+	viaConsole := &config.Install{Domain: "example.com", Certificates: &config.Certificates{DNSProvider: config.DNSProviderConsole}}
 	for name, tc := range map[string]struct {
 		cfg      *config.Install
 		to, want string
@@ -161,6 +162,7 @@ func TestMoveStartRefuses(t *testing.T) {
 		"IP mode":                 {ip, moveTo, "IP mode", false},
 		"another domain mid-move": {moving, "other.example.com", "A move from example.com to new.example.com is not finished. Finish it first with: sudo hatchyard move --domain new.example.com", false},
 		"back mid-move":           {moving, "example.com", "is not finished", false},
+		"console certificates":    {viaConsole, moveTo, "Turn them off first with: sudo hatchyard upgrade --dns-provider none", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := moveStart(tc.cfg, tc.to)

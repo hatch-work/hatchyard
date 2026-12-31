@@ -35,6 +35,9 @@ CREATE INDEX acme_challenges_created ON acme_challenges(created_at);
 // challenge records belong to the calling server's install row, not to an
 // order, so a server added by hand (with sign-in on) can have one too. No
 // server took a credential before this, so the old table goes as it is.
+// acme_linked_slugs are the workspace addresses servers added by hand
+// claimed when they took their credential: no order (claimSlug) and no
+// other install may take one while it is claimed.
 const acmeInstallMigration = `
 DROP TABLE acme_credentials;
 CREATE TABLE acme_credentials (
@@ -44,7 +47,78 @@ CREATE TABLE acme_credentials (
   created_at  TEXT NOT NULL
 );
 ALTER TABLE acme_challenges RENAME COLUMN order_id TO install_row;
+CREATE TABLE acme_linked_slugs (
+  slug        TEXT PRIMARY KEY,
+  install_row TEXT NOT NULL,
+  claimed_at  INTEGER NOT NULL
+);
+CREATE INDEX acme_linked_slugs_row ON acme_linked_slugs(install_row);
 `
+
+// sqlExec is a database or a transaction.
+type sqlExec interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+// forgetACME deletes, on ex, the ACME credential of a removed install row
+// and the workspace address it claimed.
+func forgetACME(ex sqlExec, row string) error {
+	if _, err := ex.Exec(`DELETE FROM acme_credentials WHERE install_row = ?`, row); err != nil {
+		return err
+	}
+	_, err := ex.Exec(`DELETE FROM acme_linked_slugs WHERE install_row = ?`, row)
+	return err
+}
+
+// claimLinkedSlug claims slug for the server added by hand at install row
+// row, and drops any other address that row claimed before (its gateway
+// moved). It reports false when an order holds or held slug, or another
+// install claimed it first.
+func (s *Store) claimLinkedSlug(slug, row string, at time.Time) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM workspace_slugs WHERE slug = ?`, slug).Scan(&n); err != nil || n > 0 {
+		return false, err
+	}
+	if _, err := tx.Exec(`DELETE FROM acme_linked_slugs WHERE install_row = ? AND slug != ?`, row, slug); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO acme_linked_slugs (slug, install_row, claimed_at) VALUES (?, ?, ?) ON CONFLICT(slug) DO NOTHING`, slug, row, at.Unix()); err != nil {
+		return false, err
+	}
+	var holder string
+	if err := tx.QueryRow(`SELECT install_row FROM acme_linked_slugs WHERE slug = ?`, slug).Scan(&holder); err != nil {
+		return false, err
+	}
+	if holder != row {
+		return false, nil
+	}
+	return true, tx.Commit()
+}
+
+// linkedSlugHolder is the install row that claimed slug, or "".
+func (s *Store) linkedSlugHolder(slug string) (string, error) {
+	var row string
+	err := s.db.QueryRow(`SELECT install_row FROM acme_linked_slugs WHERE slug = ?`, slug).Scan(&row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return row, err
+}
+
+// orderSlug is order id's workspace address, "" for none.
+func (s *Store) orderSlug(id string) (string, error) {
+	var slug string
+	err := s.db.QueryRow(`SELECT slug FROM orders WHERE id = ?`, id).Scan(&slug)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return slug, err
+}
 
 // acmeChallenge is one stored challenge record, made for the server of
 // install row InstallRow. Name is relative to Domain, as DigitalOcean

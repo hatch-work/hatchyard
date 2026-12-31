@@ -313,14 +313,27 @@ func (s *Store) setInstallSignIn(teamID int64, installRow string, on bool) error
 	if on {
 		v = 1
 	}
-	res, err := s.db.Exec(`UPDATE installs SET mcp_signin = ? WHERE id = ? AND team_id = ?`, v, installRow, teamID)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE installs SET mcp_signin = ? WHERE id = ? AND team_id = ?`, v, installRow, teamID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	// Off on a server added by hand: its ACME credential goes too (an
+	// ordered server keeps sign-in, and its credential, through its order).
+	if !on {
+		if _, err := tx.Exec(`DELETE FROM acme_credentials WHERE install_row = ?
+			AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.install_row = ? AND o.state != ?)`, installRow, installRow, orderDeleted); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // signInStateOf says whether a live order registered installRow

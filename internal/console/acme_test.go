@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,7 +57,7 @@ func newACMEFix(t *testing.T) *acmeFix {
 // client.
 func acmeCredentialOf(t *testing.T, f *doorFix) (string, string) {
 	t.Helper()
-	rec := f.doorCall("POST", "/api/acme/credential?install="+gwNum(f.gw), f.client, f.secret, "")
+	rec := credentialCall(f)
 	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("credential: %d %q %s", rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
 	}
@@ -64,17 +65,35 @@ func acmeCredentialOf(t *testing.T, f *doorFix) (string, string) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 		Endpoint string `json:"endpoint"`
+		Zone     string `json:"zone"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Username == "" || len(out.Password) != 43 || out.Endpoint != testPublicURL+"/api/acme" {
+	if out.Username == "" || len(out.Password) != 43 || out.Endpoint != testPublicURL+"/api/acme" || !strings.HasSuffix(out.Zone, ".example.com") {
 		t.Fatalf("credential answer %+v", out)
 	}
 	if strings.Contains(out.Username, acmeOrderID) || out.Username == f.client || !regexp.MustCompile(`^acme-[0-9a-f]{32}$`).MatchString(out.Username) {
 		t.Fatalf("the username %q names the order or server", out.Username)
 	}
 	return out.Username, out.Password
+}
+
+// credentialCall asks for f's server's ACME credential.
+func credentialCall(f *doorFix) *httptest.ResponseRecorder {
+	return f.doorCall("POST", "/api/acme/credential?install="+gwNum(f.gw), f.client, f.secret, "")
+}
+
+// credentialZone is the zone the credential answer names.
+func credentialZone(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var out struct {
+		Zone string `json:"zone"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.Zone
 }
 
 // call is lego's httpreq call: POST <endpoint>/<op> with Basic auth.
@@ -441,6 +460,99 @@ func TestACMEHandLinkedServer(t *testing.T) {
 	}
 }
 
+// I2: the credential names the zone it serves, and a server that does not
+// hold its own address now gets none.
+func TestACMECredentialNamesItsZone(t *testing.T) {
+	a := newACMEFix(t)
+	rec := credentialCall(a.doorFix)
+	if rec.Code != http.StatusOK || credentialZone(t, rec) != "acme.example.com" {
+		t.Fatalf("ordered: %d %s", rec.Code, rec.Body.String())
+	}
+	linked := newDoorFixIn(t, a.e, "hand@example.test", "192.0.2.170", "ffffffffffffffffffffffffffffffff", "https://yard.byhand.example.com")
+	if rec := credentialCall(linked); rec.Code != http.StatusOK || credentialZone(t, rec) != "byhand.example.com" {
+		t.Fatalf("by hand: %d %s", rec.Code, rec.Body.String())
+	}
+	// The order's address was released: no credential, in plain words.
+	if _, err := a.e.store.db.Exec(`UPDATE workspace_slugs SET released_at = ? WHERE slug = 'acme'`, a.e.clock.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	rec = credentialCall(a.doorFix)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "does not hold a workspace address under example.com") {
+		t.Fatalf("released: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// M1: a server added by hand that took its credential holds its address:
+// no order and no other install can take it then; removing the server
+// frees it.
+func TestACMELinkedSlugIsClaimed(t *testing.T) {
+	a := newACMEFix(t)
+	linked := newDoorFixIn(t, a.e, "hand@example.test", "192.0.2.170", "ffffffffffffffffffffffffffffffff", "https://yard.byhand.example.com")
+	acmeCredentialOf(t, linked)
+	o := Order{ID: "efefefefefefefefefefefefefefefef", TeamID: a.team, AccountID: a.adminID, Name: "x", State: "pending", TokenHash: "h",
+		TokenExpiresAt: a.e.clock.Now().Add(time.Hour), Region: "nyc3", Size: "s-2vcpu-4gb", Image: "ubuntu-24-04-x64", CreatedAt: a.e.clock.Now(), Slug: "byhand"}
+	if err := a.e.store.CreateOrder(o, orderLimits{99, 99, 99, 99}); !errors.Is(err, errSlugTaken) {
+		t.Fatalf("an order took a claimed address: %v", err)
+	}
+	other := newDoorFixIn(t, a.e, "other@example.test", "192.0.2.173", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "https://yard.byhand.example.com")
+	if rec := credentialCall(other); rec.Code != http.StatusConflict {
+		t.Fatalf("another install took a claimed address: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := a.e.store.DeleteInstall(linked.team, linked.row); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.e.store.CreateOrder(o, orderLimits{99, 99, 99, 99}); err != nil {
+		t.Fatalf("after the server went: %v", err)
+	}
+}
+
+// M2: turning sign-in off, or removing the server or its order, deletes
+// its credential.
+func TestACMECredentialDeleted(t *testing.T) {
+	count := func(t *testing.T, a *acmeFix, row string) int {
+		t.Helper()
+		var n int
+		if err := a.e.store.db.QueryRow(`SELECT count(*) FROM acme_credentials WHERE install_row = ?`, row).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	t.Run("sign-in off", func(t *testing.T) {
+		a := newACMEFix(t)
+		linked := newDoorFixIn(t, a.e, "hand@example.test", "192.0.2.170", "ffffffffffffffffffffffffffffffff", "https://yard.byhand.example.com")
+		acmeCredentialOf(t, linked)
+		if err := a.e.store.setInstallSignIn(linked.team, linked.row, false); err != nil {
+			t.Fatal(err)
+		}
+		if count(t, a, linked.row) != 0 {
+			t.Fatal("the credential outlived sign-in")
+		}
+	})
+	t.Run("install removed", func(t *testing.T) {
+		a := newACMEFix(t)
+		linked := newDoorFixIn(t, a.e, "hand@example.test", "192.0.2.170", "ffffffffffffffffffffffffffffffff", "https://yard.byhand.example.com")
+		acmeCredentialOf(t, linked)
+		if err := a.e.store.DeleteInstall(linked.team, linked.row); err != nil {
+			t.Fatal(err)
+		}
+		if count(t, a, linked.row) != 0 {
+			t.Fatal("the credential outlived its install")
+		}
+	})
+	t.Run("order removed", func(t *testing.T) {
+		a := newACMEFix(t)
+		if count(t, a, a.row) != 1 {
+			t.Fatal("no credential to start with")
+		}
+		if err := a.e.store.DeleteOrder(a.adminID, a.order, "", a.e.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if count(t, a, a.row) != 0 {
+			t.Fatal("the credential outlived its order")
+		}
+	})
+}
+
 // An address an order holds, or held and still keeps from reuse, is never
 // a hand-linked server's, whatever its gateway address says; nor is an
 // address under another domain, which gets no credential at all.
@@ -448,8 +560,7 @@ func TestACMEHandLinkedServerRefused(t *testing.T) {
 	a := newACMEFix(t)
 	// Another team's hand-added copy of the ordered server's address.
 	copied := newDoorFixIn(t, a.e, "copy@example.test", "192.0.2.171", "abababababababababababababababab", "https://yard.acme.example.com")
-	cu, cp := acmeCredentialOf(t, copied)
-	if rec := a.call("present", cu, cp, acmeBody(acmeName, acmeValue("c"))); rec.Code != http.StatusForbidden {
+	if rec := credentialCall(copied); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "acme.example.com already belongs to another server") {
 		t.Fatalf("an order's address: %d %s", rec.Code, rec.Body.String())
 	}
 	// Released, and still kept from reuse.
@@ -458,9 +569,12 @@ func TestACMEHandLinkedServerRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone := newDoorFixIn(t, a.e, "gone@example.test", "192.0.2.172", "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", "https://yard.gone.example.com")
-	gu, gp := acmeCredentialOf(t, gone)
-	if rec := a.call("present", gu, gp, acmeBody("_acme-challenge.gone.example.com.", acmeValue("g"))); rec.Code != http.StatusForbidden {
+	if rec := credentialCall(gone); rec.Code != http.StatusConflict {
 		t.Fatalf("a released order's address: %d %s", rec.Code, rec.Body.String())
+	}
+	var claims int
+	if err := a.e.store.db.QueryRow(`SELECT count(*) FROM acme_linked_slugs`).Scan(&claims); err != nil || claims != 0 {
+		t.Fatalf("refused servers claimed %d addresses (%v)", claims, err)
 	}
 	// Not under the workspace domain, or not a gateway address: no credential.
 	for i, u := range []string{"https://yard.byhand.example.org", "https://yard.a.b.example.com", "https://byhand.example.com"} {

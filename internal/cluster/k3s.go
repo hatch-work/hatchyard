@@ -507,6 +507,7 @@ func traefikACME(email string, dns *DNSChallenge, guard *CookieGuard, strip bool
 			return nil, err
 		}
 		values.CertificatesResolvers[ingress.WildcardResolver] = dnsResolver(email, p)
+		addDNSStamp(&values, dns.stamp)
 		values.Env = dnsEnvVars(p)
 	}
 	// The door strip is always on (doorstrip.go); the cookie guard with a
@@ -561,9 +562,6 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 		if tokenChanged, err = k.putDNSCredential(ctx, dns); err != nil {
 			return err
 		}
-		// A new console credential replaced the one a running Traefik
-		// read, even when it was saved before this (PutConsoleACME).
-		tokenChanged = tokenChanged || dns.Console != nil
 	}
 	// A fresh k3s answers on its API a few seconds before its Helm
 	// controller registers the helm.cattle.io kinds. Give it time; when
@@ -597,8 +595,23 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 			return err
 		}
 	}
+	var guard *CookieGuard
 	if runsCookieGuard(live) {
-		if u, err = traefikObject(email, dns, &CookieGuard{}, true, tun); err != nil {
+		guard = &CookieGuard{}
+		if u, err = traefikObject(email, dns, guard, true, tun); err != nil {
+			return err
+		}
+	}
+	// The credential's stamp on Traefik's pods: the hash of the Secret
+	// they must have read. Whenever the Secret differs from what Traefik
+	// last started with, the settings differ and Traefik restarts, also
+	// after a run cut off between saving a credential and restarting.
+	if dns != nil {
+		force := tokenChanged || !sameValues(live, u)
+		if dns, err = k.stampDNS(ctx, dns, live, force); err != nil {
+			return err
+		}
+		if u, err = traefikObject(email, dns, guard, true, tun); err != nil {
 			return err
 		}
 	}
@@ -612,16 +625,8 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 		if err := k.dropUnusedDNSSecrets(ctx, dns); err != nil {
 			return err
 		}
-		if !tokenChanged {
-			log("HTTPS settings in Traefik are unchanged.")
-			return k.waitTraefikSettled(ctx, log)
-		}
-		before := k.traefikGeneration(ctx)
-		if err := k.restartTraefik(ctx); err != nil {
-			return err
-		}
-		log("Waiting for Traefik to restart with the new DNS credential…")
-		return k.waitTraefikRollout(ctx, before)
+		log("HTTPS settings in Traefik are unchanged.")
+		return k.waitTraefikSettled(ctx, log)
 	}
 	before := k.traefikGeneration(ctx)
 	if err := k.applySystemObject(ctx, u); err != nil {

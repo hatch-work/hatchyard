@@ -102,6 +102,11 @@ func moveStart(cfg *config.Install, to string) (from string, err error) {
 	if to == cfg.Domain {
 		return "", usageError(fmt.Sprintf("This server already uses %s, so there is nothing to move.", to))
 	}
+	// The console answers certificate challenges only for the server's
+	// workspace address, its domain now: never for another one.
+	if c := cfg.Certificates; c != nil && c.DNSProvider == config.DNSProviderConsole {
+		return "", fmt.Errorf("Wildcard certificates on this server go through the console, which answers certificate challenges only for its workspace address %s, not for %s. Turn them off first with: sudo hatchyard upgrade --dns-provider none. Then move the server, and turn them on again with your own DNS token (--dns-provider digitalocean --dns-token-file <file>). Nothing was changed.", cfg.Domain, to)
+	}
 	return cfg.Domain, nil
 }
 

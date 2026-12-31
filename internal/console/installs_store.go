@@ -235,9 +235,21 @@ func clearUnder(gwID, url, domain string) sqlStmt {
 }
 
 // DeleteInstall removes one of the team's installs from the console. The
-// gateway and its box are not touched.
+// gateway and its box are not touched. Its ACME credential and the
+// workspace address it claimed for its certificate go with it.
 func (s *Store) DeleteInstall(teamID int64, id string) error {
-	return oneRow(s.db.Exec(`DELETE FROM installs WHERE id = ? AND team_id = ?`, id, teamID))
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := oneRow(tx.Exec(`DELETE FROM installs WHERE id = ? AND team_id = ?`, id, teamID)); err != nil {
+		return err
+	}
+	if err := forgetACME(tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // adminInstall is an install with its account's email, for the Health page.

@@ -65,7 +65,11 @@ func consoleACME(ctx context.Context, env *installEnv, kube *cluster.Kube, check
 	if err != nil {
 		return nil, err
 	}
-	if st.Present && !check && !renew {
+	domain := env.cfg.Domain
+	// A credential for another zone than the server's domain could never
+	// get its certificate: such a one is replaced, or refused below.
+	kept := st.Present && gateway.SameZone(st.Zone, domain)
+	if kept && !check && !renew {
 		return nil, nil
 	}
 	key, err := operatorKey(env.dir)
@@ -76,7 +80,8 @@ func consoleACME(ctx context.Context, env *installEnv, kube *cluster.Kube, check
 	door, err := consoleACMEDeps.doorClient(ctx, url, key)
 	switch {
 	case errors.Is(err, client.ErrNotFound):
-		return nil, errors.New(gateway.NotLinkedText)
+		// A gateway older than the door client has no such route.
+		return nil, errGatewayTooOld
 	case err != nil:
 		return nil, fmt.Errorf("could not ask the gateway at %s whether this server is linked to a console: %s", url, sentence(err))
 	case !door.Set:
@@ -84,11 +89,13 @@ func consoleACME(ctx context.Context, env *installEnv, kube *cluster.Kube, check
 	}
 	endpoint := gateway.ACMEEndpoint(door.Issuer)
 	switch {
-	case st.Present && !renew && st.Endpoint == endpoint:
+	case kept && !renew && st.Endpoint == endpoint:
 		log("The console's certificate credential is in the cluster already; keeping it.")
 		return nil, nil
-	case st.Present && !renew:
+	case kept && !renew:
 		log("The certificate credential in the cluster is for another console address; getting a new one from " + door.Issuer + "…")
+	case st.Present && !renew:
+		log("The certificate credential in the cluster is not for " + domain + "; getting a new one from " + door.Issuer + "…")
 	default:
 		log("Getting a certificate credential from the console at " + door.Issuer + "…")
 	}
@@ -99,10 +106,11 @@ func consoleACME(ctx context.Context, env *installEnv, kube *cluster.Kube, check
 	case err != nil:
 		return nil, fmt.Errorf("the console did not give a certificate credential: %s", sentence(err))
 	}
-	if err := gateway.CheckACMECredential(cred, door.Issuer); err != nil {
+	// The gateway checks this too; an older one may not check the zone.
+	if err := gateway.CheckACMECredential(cred, door.Issuer, domain); err != nil {
 		return nil, err
 	}
-	c := &cluster.ConsoleACME{Endpoint: cred.Endpoint, Username: cred.Username, Password: cluster.DNSToken(cred.Password)}
+	c := &cluster.ConsoleACME{Endpoint: cred.Endpoint, Username: cred.Username, Password: cluster.DNSToken(cred.Password), Zone: cred.Zone}
 	// The console dropped the credential before this one: keep the new
 	// one at once, so a run that stops here still leaves a working one.
 	if err := consoleACMEDeps.put(ctx, kube, c); err != nil {

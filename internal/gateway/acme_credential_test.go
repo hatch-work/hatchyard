@@ -12,6 +12,9 @@ import (
 // acmeTestPass looks like a console ACME password and is not one.
 const acmeTestPass = "gAtEwAyAcMePaSs0000000000000000000000000000"
 
+// acmeTestZone is the test server's domain, its workspace address.
+const acmeTestZone = "ws.example.com"
+
 // acmeConsole is a console's credential route: it checks the door
 // client and answers with answer, or refuses with status and msg.
 type acmeConsole struct {
@@ -29,7 +32,7 @@ func newACMEConsole(t *testing.T) *acmeConsole {
 	t.Helper()
 	c := &acmeConsole{secret: strings.Repeat("d", 40)}
 	c.answer = func(base string) map[string]string {
-		return map[string]string{"username": "acme-" + strings.Repeat("1a", 16), "password": acmeTestPass, "endpoint": base + "/api/acme"}
+		return map[string]string{"username": "acme-" + strings.Repeat("1a", 16), "password": acmeTestPass, "endpoint": base + "/api/acme", "zone": acmeTestZone}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/acme/credential", func(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +65,7 @@ func TestACMECredentialFromTheConsole(t *testing.T) {
 	h := newSleepHarness(t)
 	c := newACMEConsole(t)
 	h.g.tokenHTTP = c.srv.Client()
+	h.g.opts.Domain = acmeTestZone
 
 	// No door client: not linked, and the console is not asked.
 	code, _, raw := h.do(t, h.operator, "POST", "/api/admin/acme-credential", nil)
@@ -96,8 +100,22 @@ func TestACMECredentialFromTheConsole(t *testing.T) {
 	if code != http.StatusBadGateway || strings.Contains(raw, acmeTestPass) {
 		t.Fatalf("another endpoint: %d %s", code, raw)
 	}
+	// I2: a credential for another zone than this server's domain, or for
+	// none, is refused in plain words.
+	for zone, want := range map[string]string{
+		"other.example.com": "only for this server's workspace address other.example.com, but the server's domain is ws.example.com",
+		"":                  "did not say which address",
+	} {
+		c.answer = func(base string) map[string]string {
+			return map[string]string{"username": "acme-" + strings.Repeat("1a", 16), "password": acmeTestPass, "endpoint": base + "/api/acme", "zone": zone}
+		}
+		code, _, raw = h.do(t, h.operator, "POST", "/api/admin/acme-credential", nil)
+		if code/100 == 2 || !strings.Contains(raw, want) || strings.Contains(raw, acmeTestPass) {
+			t.Fatalf("zone %q: %d %s", zone, code, raw)
+		}
+	}
 	c.answer = func(base string) map[string]string {
-		return map[string]string{"username": "someone", "password": "short", "endpoint": base + "/api/acme"}
+		return map[string]string{"username": "someone", "password": "short", "endpoint": base + "/api/acme", "zone": acmeTestZone}
 	}
 	if code, _, raw := h.do(t, h.operator, "POST", "/api/admin/acme-credential", nil); code != http.StatusBadGateway {
 		t.Fatalf("a bad shape: %d %s", code, raw)

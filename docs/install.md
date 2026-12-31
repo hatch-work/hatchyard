@@ -1689,7 +1689,11 @@ workspace address under the console's workspace domain: for a server whose
 gateway is `yard.acme.example.com`, that is `acme.example.com`, and the
 certificate is for `acme.example.com` and `*.acme.example.com`. An address
 the console gave an ordered server stays that server's, even after the
-order is gone, until the console lets it be used again.
+order is gone, until the console lets it be used again. A server added by
+hand holds its address from the moment it takes its credential: no order
+and no other server can take it then, until the server is removed from the
+console. Turning sign-in off, or removing the server or its order, deletes
+its credential in the console.
 
 On the server, run:
 
@@ -1728,7 +1732,9 @@ Traefik restarts once to read it.
 Hatchyard refuses, before it changes anything, when the server is not
 linked to a console with sign-in on (turn it on, wait a few minutes, then
 run again), and the console refuses a server whose address is not under
-its workspace domain (use a token of your own for that domain). A gateway
+its workspace domain, or that does not hold its address now (use a token
+of your own for that domain). The console's answer names the address it is
+for, and Hatchyard refuses it unless that is the server's domain. A gateway
 older than this release cannot ask for the credential yet: then the
 upgrade updates it with the certificate settings as they are, and says to
 run `sudo hatchyard upgrade --dns-provider console` once more.
@@ -1741,8 +1747,16 @@ sudo k3s kubectl -n kube-system get secret traefik-acme-console
 ```
 
 To turn it off, run `sudo hatchyard upgrade --dns-provider none`, which
-deletes the Secret. `hatchyard move` keeps it on, so the new domain must be
-a workspace address the console gives this server too.
+deletes the Secret. `hatchyard move` refuses while certificates go through
+the console, since the console answers only for the server's address now:
+turn them off first with `sudo hatchyard upgrade --dns-provider none`, move
+the server, then turn them on again with a token of your own.
+
+If a run stops after it saved a new credential but before Traefik
+restarted, the next `sudo hatchyard upgrade` restarts Traefik: Traefik's
+pods carry a hash of the credential they started with (the annotation
+`hatchyard.dev/dns-credential`), and a Secret that no longer matches it
+restarts them. This holds for a DigitalOcean token too.
 
 ### Cookies for the parent domain
 

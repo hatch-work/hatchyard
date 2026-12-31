@@ -800,7 +800,11 @@ func EnsurePrivateNetwork(ctx context.Context, k *Kube, o PrivateNetworkOpts, tu
 	if runsCookieGuard(live) {
 		guard = &CookieGuard{}
 	}
-	u, err := traefikObject(o.Email, o.DNS, guard, stripAnnotation(live) != "", &traefikTunnel{TrustedIPs: o.PodRanges})
+	dns, err := k.stampDNS(ctx, o.DNS, live, false)
+	if err != nil {
+		return err
+	}
+	u, err := traefikObject(o.Email, dns, guard, stripAnnotation(live) != "", &traefikTunnel{TrustedIPs: o.PodRanges})
 	if err != nil {
 		return err
 	}

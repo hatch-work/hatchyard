@@ -24,20 +24,23 @@ package cluster
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/hatch-work/hatchyard/internal/config"
 )
@@ -51,9 +54,11 @@ const (
 	dnsStorage = "/data/acme-dns.json"
 	// maxTokenFile is the most a token file may hold.
 	maxTokenFile = 4096
-	// restartAnnotation makes Traefik restart when only its token changed:
-	// an environment variable from a Secret is read when the pod starts.
-	restartAnnotation = "hatchyard.dev/restarted-at"
+	// dnsStampAnnotation, on Traefik's pods, is the SHA-256 of the DNS
+	// Secret they were started with: an environment variable from a Secret
+	// is read only when the pod starts, so a Secret that no longer matches
+	// changes the settings and restarts Traefik (stampDNS).
+	dnsStampAnnotation = "hatchyard.dev/dns-credential"
 )
 
 const (
@@ -63,6 +68,9 @@ const (
 	consoleEndpointKey = "endpoint"
 	consoleUserKey     = "username"
 	consolePassKey     = "password"
+	// consoleZoneKey is the workspace address the credential is for; lego
+	// does not read it.
+	consoleZoneKey = "zone"
 )
 
 // dnsEnv is one environment variable lego reads, from a key of the
@@ -121,6 +129,9 @@ type DNSChallenge struct {
 	Provider string
 	Token    DNSToken
 	Console  *ConsoleACME
+	// stamp is the hash of the provider's Secret that Traefik's pods are
+	// stamped with (stampDNS); "" leaves them unstamped.
+	stamp string
 }
 
 // ConsoleACME is a credential for the console's ACME endpoint. The
@@ -128,6 +139,9 @@ type DNSChallenge struct {
 type ConsoleACME struct {
 	Endpoint, Username string
 	Password           DNSToken
+	// Zone is the workspace address the console answers for: the
+	// server's domain.
+	Zone string
 }
 
 // ConsoleDNSChallenge is wildcard certificates through the console, with
@@ -138,10 +152,12 @@ func ConsoleDNSChallenge(cred *ConsoleACME) *DNSChallenge {
 
 // ConsoleACMEState is what the cluster holds of the console's credential,
 // without the password: Present when Hatchyard's Secret has all three
-// values, and the endpoint they are for.
+// values, the endpoint they are for, and the zone the console answers for
+// ("" in a Secret that has none).
 type ConsoleACMEState struct {
 	Present  bool
 	Endpoint string
+	Zone     string
 }
 
 // errConsoleACMEMissing is wildcard certificates through the console
@@ -272,11 +288,11 @@ func (k *Kube) putDNSCredential(ctx context.Context, dns *DNSChallenge) (bool, e
 		return k.putDNSSecret(ctx, p.secret, map[string][]byte{dnsTokenKey: []byte(string(dns.Token))})
 	case dns.Console != nil:
 		c := dns.Console
-		if c.Endpoint == "" || c.Username == "" || c.Password == "" {
+		if c.Endpoint == "" || c.Username == "" || c.Password == "" || c.Zone == "" {
 			return false, errors.New("the console's certificate credential is incomplete")
 		}
 		return k.putDNSSecret(ctx, p.secret, map[string][]byte{
-			consoleEndpointKey: []byte(c.Endpoint), consoleUserKey: []byte(c.Username), consolePassKey: []byte(string(c.Password)),
+			consoleEndpointKey: []byte(c.Endpoint), consoleUserKey: []byte(c.Username), consolePassKey: []byte(string(c.Password)), consoleZoneKey: []byte(c.Zone),
 		})
 	}
 	st, err := k.ConsoleACMESecret(ctx)
@@ -362,7 +378,7 @@ func (k *Kube) ConsoleACMESecret(ctx context.Context) (ConsoleACMEState, error) 
 		return ConsoleACMEState{}, fmt.Errorf("the Secret %s/%s already exists and Hatchyard did not make it; remove it or rename it, then run again", traefikNamespace, consoleACMESecret)
 	}
 	present := len(cur.Data[consoleEndpointKey]) > 0 && len(cur.Data[consoleUserKey]) > 0 && len(cur.Data[consolePassKey]) > 0
-	return ConsoleACMEState{Present: present, Endpoint: string(cur.Data[consoleEndpointKey])}, nil
+	return ConsoleACMEState{Present: present, Endpoint: string(cur.Data[consoleEndpointKey]), Zone: string(cur.Data[consoleZoneKey])}, nil
 }
 
 // dropUnusedDNSSecrets removes the Secret of every provider but dns's:
@@ -401,17 +417,82 @@ func (k *Kube) dropDNSSecret(ctx context.Context, name string) error {
 	return nil
 }
 
-// restartTraefik restarts Traefik's pods, as kubectl rollout restart does.
-func (k *Kube) restartTraefik(ctx context.Context) error {
-	patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, restartAnnotation, time.Now().UTC().Format(time.RFC3339))
-	_, err := k.typed.AppsV1().Deployments(traefikNamespace).Patch(ctx, traefikName, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{FieldManager: fieldManager})
-	if apierrors.IsNotFound(err) {
-		return nil
+// secretDataHash is the hex SHA-256 of a Secret's keys and values, in
+// key order, each length-prefixed. The values are random tokens and
+// passwords, so the hash gives nothing of them away.
+func secretDataHash(data map[string][]byte) string {
+	keys := make([]string, 0, len(data))
+	for k := range data {
+		keys = append(keys, k)
 	}
+	slices.Sort(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		fmt.Fprintf(h, "%d:%s%d:", len(k), k, len(data[k]))
+		h.Write(data[k])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// stampDNS is dns with the hash of its provider's Secret as it is now, for
+// Traefik's pods. A Traefik whose live settings carry no stamp yet (one
+// set up before the stamp) is stamped only with force: when its settings
+// change or its Secret changed in this run anyway. Stamping alone would
+// restart it for nothing, since it read the Secret when it last started.
+func (k *Kube) stampDNS(ctx context.Context, dns *DNSChallenge, live *unstructured.Unstructured, force bool) (*DNSChallenge, error) {
+	if dns == nil {
+		return nil, nil
+	}
+	c := *dns
+	c.stamp = ""
+	if !force && dnsStampOf(live) == "" {
+		return &c, nil
+	}
+	p, err := providerOf(dns.Provider)
 	if err != nil {
-		return fmt.Errorf("could not restart Traefik to read the new DNS credential: %s. Restart it with: kubectl -n kube-system rollout restart deployment/traefik", apiReason(err))
+		return nil, err
 	}
-	return nil
+	cur, err := k.typed.CoreV1().Secrets(traefikNamespace).Get(ctx, p.secret, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return &c, nil
+	case err != nil:
+		return nil, fmt.Errorf("could not read the Secret %s/%s: %s", traefikNamespace, p.secret, apiReason(err))
+	}
+	c.stamp = secretDataHash(cur.Data)
+	return &c, nil
+}
+
+// addDNSStamp puts the credential's stamp on Traefik's pods.
+func addDNSStamp(v *traefikValues, stamp string) {
+	if stamp == "" {
+		return
+	}
+	if v.Deployment == nil {
+		v.Deployment = &traefikDeploymentValues{}
+	}
+	if v.Deployment.PodAnnotations == nil {
+		v.Deployment.PodAnnotations = map[string]string{}
+	}
+	v.Deployment.PodAnnotations[dnsStampAnnotation] = stamp
+}
+
+// dnsStampOf is the credential stamp of live Traefik settings, "" when
+// they have none.
+func dnsStampOf(live *unstructured.Unstructured) string {
+	if live == nil {
+		return ""
+	}
+	vc, _, _ := unstructured.NestedString(live.Object, "spec", "valuesContent")
+	var v struct {
+		Deployment struct {
+			PodAnnotations map[string]string `json:"podAnnotations"`
+		} `json:"deployment"`
+	}
+	if vc == "" || sigsyaml.Unmarshal([]byte(vc), &v) != nil {
+		return ""
+	}
+	return v.Deployment.PodAnnotations[dnsStampAnnotation]
 }
 
 // apiReason is a short reason from a Kubernetes API error, which never

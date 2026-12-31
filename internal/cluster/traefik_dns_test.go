@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	sigsyaml "sigs.k8s.io/yaml"
@@ -318,29 +319,117 @@ func TestApplyTraefikACMENewTokenRestartsTraefik(t *testing.T) {
 		t.Fatal(err)
 	}
 	existingTraefikValues(h, dig(t, obj, "spec", "valuesContent").(string))
-	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", testDNS(), func(string) {}); err != nil {
+	var logs []string
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", testDNS(), func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
 	}
 	s, _ := h.typed.CoreV1().Secrets("kube-system").Get(ctx, "traefik-dns-token", metav1.GetOptions{})
 	if string(s.Data["token"]) != testToken {
 		t.Fatal("the Secret was not updated")
 	}
-	d, _ := h.typed.AppsV1().Deployments("kube-system").Get(ctx, "traefik", metav1.GetOptions{})
-	if d.Spec.Template.Annotations[restartAnnotation] == "" {
-		t.Fatal("Traefik was not restarted to read the new token")
+	if got := lastStamp(t, h); got != secretDataHash(s.Data) || strings.Contains(strings.Join(logs, "\n"), "unchanged") {
+		t.Fatalf("Traefik was not restarted to read the new token: stamp %q, logs %q", got, logs)
 	}
 
 	// The same token again restarts nothing.
-	d.Spec.Template.Annotations = nil
-	if _, err := h.typed.AppsV1().Deployments("kube-system").Update(ctx, d, metav1.UpdateOptions{}); err != nil {
+	liveStamped(t, h, testDNS(), secretDataHash(s.Data))
+	logs = nil
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", testDNS(), func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
 	}
-	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", testDNS(), func(string) {}); err != nil {
+	if !strings.Contains(strings.Join(logs, "\n"), "unchanged") {
+		t.Fatalf("restarted Traefik for an unchanged token: %q", logs)
+	}
+}
+
+// lastStamp is the DNS credential stamp of the last Traefik settings
+// applied.
+func lastStamp(t *testing.T, h *harness) string {
+	t.Helper()
+	var last any
+	for _, a := range h.applies() {
+		if a.Resource == "helmchartconfigs" {
+			last = a.Body
+		}
+	}
+	if last == nil {
+		t.Fatal("no Traefik settings were applied")
+	}
+	b, _ := json.Marshal(last)
+	var obj map[string]any
+	if err := json.Unmarshal(b, &obj); err != nil {
 		t.Fatal(err)
 	}
-	d, _ = h.typed.AppsV1().Deployments("kube-system").Get(ctx, "traefik", metav1.GetOptions{})
-	if d.Spec.Template.Annotations[restartAnnotation] != "" {
-		t.Fatal("restarted Traefik for an unchanged token")
+	u := &unstructured.Unstructured{Object: obj}
+	return dnsStampOf(u)
+}
+
+// liveStamped makes Traefik's live settings those of dns stamped with
+// stamp ("" for none).
+func liveStamped(t *testing.T, h *harness, dns *DNSChallenge, stamp string) {
+	t.Helper()
+	c := *dns
+	c.stamp = stamp
+	out, err := TraefikACME("a@b.com", &c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj map[string]any
+	if err := sigsyaml.Unmarshal(out, &obj); err != nil {
+		t.Fatal(err)
+	}
+	existingTraefikValues(h, dig(t, obj, "spec", "valuesContent").(string))
+}
+
+// I1: a run saved a new credential and stopped before Traefik restarted.
+// The next run, which brings no credential of its own, sees that the
+// Secret no longer matches Traefik's stamp and restarts it.
+func TestApplyTraefikACMERestartsAfterAnInterruptedRotation(t *testing.T) {
+	ctx := context.Background()
+	c := testConsoleCred()
+	oldData := map[string][]byte{"endpoint": []byte(c.Endpoint), "username": []byte(c.Username), "password": []byte("the-revoked-password")}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "traefik-acme-console", Namespace: "kube-system", Labels: map[string]string{ManagedByLabel: "hatchyard"}},
+		Data:       map[string][]byte{"endpoint": []byte(c.Endpoint), "username": []byte(c.Username), "password": []byte(testConsolePass)},
+	}
+	h := dnsHarness(t, secret)
+	liveStamped(t, h, ConsoleDNSChallenge(nil), secretDataHash(oldData))
+	var logs []string
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", ConsoleDNSChallenge(nil), func(s string) { logs = append(logs, s) }); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastStamp(t, h); got != secretDataHash(secret.Data) || strings.Contains(strings.Join(logs, "\n"), "unchanged") {
+		t.Fatalf("Traefik kept the revoked password: stamp %q, logs %q", got, logs)
+	}
+	if strings.Contains(strings.Join(logs, "\n"), testConsolePass) {
+		t.Fatal("the password was logged")
+	}
+}
+
+// A Traefik set up before the stamp, running its settings, is not
+// restarted only to stamp it; a changed Secret stamps it.
+func TestApplyTraefikACMEStampsAnOldTraefikOnlyOnChange(t *testing.T) {
+	ctx := context.Background()
+	ours := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "traefik-dns-token", Namespace: "kube-system", Labels: map[string]string{ManagedByLabel: "hatchyard"}},
+		Data:       map[string][]byte{"token": []byte(testToken)},
+	}
+	h := dnsHarness(t, ours)
+	liveStamped(t, h, testDNS(), "")
+	var logs []string
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", testDNS(), func(s string) { logs = append(logs, s) }); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "unchanged") || lastStamp(t, h) != "" {
+		t.Fatalf("restarted an old Traefik only to stamp it: %q", logs)
+	}
+	fresh := &DNSChallenge{Provider: "digitalocean", Token: DNSToken("dop_v1_" + strings.Repeat("2", 64))}
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", fresh, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := h.typed.CoreV1().Secrets("kube-system").Get(ctx, "traefik-dns-token", metav1.GetOptions{})
+	if lastStamp(t, h) != secretDataHash(s.Data) {
+		t.Fatal("a new token did not stamp and restart Traefik")
 	}
 }
 
@@ -364,7 +453,7 @@ func TestApplyTraefikACMEKeepsForeignSecret(t *testing.T) {
 const testConsolePass = "cOnSoLePaSsWoRd0000000000000000000000000000"
 
 func testConsoleCred() *ConsoleACME {
-	return &ConsoleACME{Endpoint: "https://console.example.test/api/acme", Username: "acme-" + strings.Repeat("ab", 16), Password: DNSToken(testConsolePass)}
+	return &ConsoleACME{Endpoint: "https://console.example.test/api/acme", Username: "acme-" + strings.Repeat("ab", 16), Password: DNSToken(testConsolePass), Zone: "ws.example.com"}
 }
 
 // The console: the same DNS-01 resolver and storage, with lego's httpreq
@@ -427,7 +516,7 @@ func TestApplyTraefikACMEWithConsole(t *testing.T) {
 	}
 	c := testConsoleCred()
 	if string(s.Data["endpoint"]) != c.Endpoint || string(s.Data["username"]) != c.Username || string(s.Data["password"]) != testConsolePass ||
-		s.Labels[ManagedByLabel] != "hatchyard" || len(s.Data) != 3 {
+		s.Labels[ManagedByLabel] != "hatchyard" || string(s.Data["zone"]) != c.Zone || len(s.Data) != 4 {
 		t.Fatalf("Secret = %+v", s.ObjectMeta)
 	}
 	if _, err := h.typed.CoreV1().Secrets("kube-system").Get(ctx, "traefik-dns-token", metav1.GetOptions{}); err == nil {
@@ -454,7 +543,7 @@ func TestApplyTraefikACMEWithConsole(t *testing.T) {
 // Without a new credential the cluster's own is used, and there must be
 // one: none refuses before Traefik changes. Keeping it restarts nothing; a
 // new one with the same settings restarts Traefik, even when it was saved
-// already (PutConsoleACME), since the console dropped the one before.
+// already (PutConsoleACME): the Secret no longer matches Traefik's stamp.
 func TestApplyTraefikACMEConsoleKeepsOrNeedsTheSecret(t *testing.T) {
 	ctx := context.Background()
 	h := dnsHarness(t)
@@ -472,40 +561,27 @@ func TestApplyTraefikACMEConsoleKeepsOrNeedsTheSecret(t *testing.T) {
 		Data:       map[string][]byte{"endpoint": []byte(c.Endpoint), "username": []byte(c.Username), "password": []byte(testConsolePass)},
 	}
 	h = dnsHarness(t, ours)
-	want, err := TraefikACME("a@b.com", ConsoleDNSChallenge(nil), nil)
-	if err != nil {
+	liveStamped(t, h, ConsoleDNSChallenge(nil), secretDataHash(ours.Data))
+	var logs []string
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", ConsoleDNSChallenge(nil), func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
 	}
-	var obj map[string]any
-	if err := sigsyaml.Unmarshal(want, &obj); err != nil {
-		t.Fatal(err)
-	}
-	existingTraefikValues(h, dig(t, obj, "spec", "valuesContent").(string))
-	restarted := func() bool {
-		d, _ := h.typed.AppsV1().Deployments("kube-system").Get(ctx, "traefik", metav1.GetOptions{})
-		return d.Spec.Template.Annotations[restartAnnotation] != ""
-	}
-	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", ConsoleDNSChallenge(nil), func(string) {}); err != nil {
-		t.Fatal(err)
-	}
-	if restarted() {
-		t.Fatal("restarted Traefik for the credential it has")
+	if !strings.Contains(strings.Join(logs, "\n"), "unchanged") {
+		t.Fatalf("restarted Traefik for the credential it has: %q", logs)
 	}
 	fresh := testConsoleCred()
 	fresh.Password = DNSToken(strings.Repeat("n", 43))
 	if err := h.kube.PutConsoleACME(ctx, fresh); err != nil {
 		t.Fatal(err)
 	}
-	if restarted() {
-		t.Fatal("saving the credential restarted Traefik")
-	}
-	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", ConsoleDNSChallenge(fresh), func(string) {}); err != nil {
+	logs = nil
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", ConsoleDNSChallenge(fresh), func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
 	}
-	if !restarted() {
+	s, _ := h.typed.CoreV1().Secrets("kube-system").Get(ctx, "traefik-acme-console", metav1.GetOptions{})
+	if lastStamp(t, h) != secretDataHash(s.Data) || strings.Contains(strings.Join(logs, "\n"), "unchanged") {
 		t.Fatal("Traefik was not restarted to read the new credential")
 	}
-	s, _ := h.typed.CoreV1().Secrets("kube-system").Get(ctx, "traefik-acme-console", metav1.GetOptions{})
 	if string(s.Data["password"]) != string(fresh.Password) {
 		t.Fatal("the Secret does not hold the new credential")
 	}
