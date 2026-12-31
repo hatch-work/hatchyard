@@ -208,6 +208,9 @@ func (s *Store) MoveInstall(accountID, teamID int64, id, gwID, oldURL, newURL, o
 		// No gateway tokens for the old address: the issuer sweep tells
 		// the server its new one, and tokens start again.
 		{`UPDATE mcp_gateways SET issuer_set_at = NULL WHERE install_row IN (SELECT id FROM installs WHERE install_id = ?)`, []any{gwID}},
+		// The workspace address a server added by hand claimed for its
+		// certificate was its old one: it no longer holds it.
+		{`DELETE FROM acme_linked_slugs WHERE install_row = ? OR install_row IN (SELECT id FROM installs WHERE install_id = ?)`, []any{id, gwID}},
 		{`INSERT INTO audit (at, account_id, action, detail) VALUES (?, ?, ?, ?)`, []any{ts(at), accountID, "install_moved", "install " + id + " stack " + gwID + " to " + newDomain}},
 	} {
 		if _, err := tx.Exec(q.sql, q.args...); err != nil {

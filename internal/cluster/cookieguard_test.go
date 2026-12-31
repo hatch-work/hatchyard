@@ -423,6 +423,38 @@ func TestApplyCookieGuardIsANoOpTheSecondTime(t *testing.T) {
 	}
 }
 
+// The guard in force, and only the DNS stamp out of date: the cookie
+// guard step restarts nothing; that restart is ApplyTraefikACME's.
+func TestApplyCookieGuardLeavesAStaleStampAlone(t *testing.T) {
+	ctx := context.Background()
+	h := cookieGuardHarness(t, true)
+	if _, err := h.typed.CoreV1().Secrets("kube-system").Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "traefik-dns-token", Namespace: "kube-system", Labels: map[string]string{ManagedByLabel: "hatchyard"}},
+		Data:       map[string][]byte{"token": []byte(testToken)},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	stale := *testDNS()
+	stale.stamp = secretDataHash(map[string][]byte{"token": []byte("the-old-token")})
+	out, err := TraefikACME("a@b.com", &stale, testGuard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj map[string]any
+	if err := sigsyaml.Unmarshal(out, &obj); err != nil {
+		t.Fatal(err)
+	}
+	existingTraefikValues(h, obj["spec"].(map[string]any)["valuesContent"].(string))
+	var logs []string
+	if err := ApplyCookieGuard(ctx, h.kube, "a@b.com", testDNS(), testGuard(), nil, func(s string) { logs = append(logs, s) }); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"configmaps kube-system/traefik-cookieguard", "middlewares kube-system/cookieguard"}
+	if got := appliedNames(h); !reflect.DeepEqual(got, want) || len(logs) != 0 {
+		t.Fatalf("applied %q, logs %q: a stale stamp alone restarted Traefik", got, logs)
+	}
+}
+
 func TestApplyCookieGuardWithoutMiddlewareKind(t *testing.T) {
 	h := cookieGuardHarness(t, false)
 	h.kube.kindWait = 5 * time.Millisecond

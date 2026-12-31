@@ -592,6 +592,37 @@ func existingTraefikConfig(h *harness, err error, managers ...string) {
 	})
 }
 
+// Settings that cannot be read would look changed and restart Traefik:
+// every step that applies them stops first, in plain words, and changes
+// nothing, not even the DNS Secret.
+func TestTraefikStepsStopWhenSettingsUnread(t *testing.T) {
+	ctx := context.Background()
+	want := "couldn't read Traefik's current settings (forbidden), so nothing was changed; run the upgrade again"
+	steps := map[string]func(h *harness) error{
+		"ApplyTraefikACME": func(h *harness) error {
+			return ApplyTraefikACME(ctx, h.kube, "a@b.com", testDNS(), nil)
+		},
+		"ApplyCookieGuard": func(h *harness) error {
+			return ApplyCookieGuard(ctx, h.kube, "a@b.com", nil, &CookieGuard{Zone: "example.com"}, nil, nil)
+		},
+	}
+	for name, step := range steps {
+		t.Run(name, func(t *testing.T) {
+			h := dnsHarness(t)
+			existingTraefikConfig(h, errors.New("forbidden"))
+			if err := step(h); err == nil || err.Error() != want {
+				t.Fatalf("err %v", err)
+			}
+			if n := len(h.allApplies()); n != 0 {
+				t.Fatalf("applied %d objects", n)
+			}
+			if _, err := h.typed.CoreV1().Secrets("kube-system").Get(ctx, "traefik-dns-token", metav1.GetOptions{}); err == nil {
+				t.Fatal("saved the DNS token anyway")
+			}
+		})
+	}
+}
+
 func TestApplyTraefikACMENotesCustomSettings(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -603,7 +634,6 @@ func TestApplyTraefikACMENotesCustomSettings(t *testing.T) {
 		{"ours", nil, []string{"hatchyard"}, false},
 		{"k3s deploy controller", nil, []string{"deploy@server-1"}, true},
 		{"edited by hand", nil, []string{"hatchyard", "kubectl-edit"}, true},
-		{"get fails", errors.New("forbidden"), nil, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -463,6 +463,31 @@ func (k *Kube) stampDNS(ctx context.Context, dns *DNSChallenge, live *unstructur
 	return &c, nil
 }
 
+// traefikWithStamp renders Traefik's settings for a step other than
+// ApplyTraefikACME (the cookie guard, the private network). When nothing
+// but the DNS stamp would differ from live, live's stamp is kept, so the
+// step restarts nothing: a credential's restart is ApplyTraefikACME's.
+// When the settings change anyway, Traefik restarts and reads the Secret
+// as it is now, so they carry that Secret's stamp.
+func (k *Kube) traefikWithStamp(ctx context.Context, live *unstructured.Unstructured, dns *DNSChallenge, render func(*DNSChallenge) (*unstructured.Unstructured, error)) (*DNSChallenge, *unstructured.Unstructured, error) {
+	var kept *DNSChallenge
+	if dns != nil {
+		c := *dns
+		c.stamp = dnsStampOf(live)
+		kept = &c
+	}
+	u, err := render(kept)
+	if err != nil || sameValues(live, u) || dns == nil {
+		return kept, u, err
+	}
+	fresh, err := k.stampDNS(ctx, dns, live, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	u, err = render(fresh)
+	return fresh, u, err
+}
+
 // addDNSStamp puts the credential's stamp on Traefik's pods.
 func addDNSStamp(v *traefikValues, stamp string) {
 	if stamp == "" {

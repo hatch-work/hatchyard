@@ -290,15 +290,16 @@ func ApplyCookieGuard(ctx context.Context, k *Kube, email string, dns *DNSChalle
 		return fmt.Errorf("could not read the Traefik settings: %v", err)
 	}
 	u := &unstructured.Unstructured{Object: obj}
-	live := k.liveTraefikConfig(ctx, u)
+	live, err := k.readTraefikConfig(ctx, u)
+	if err != nil {
+		return err
+	}
 	// The private network's entry point stays as the cluster has it
 	// (tunnel.go).
 	tun := liveTunnel(live)
-	// The DNS credential's stamp as ApplyTraefikACME keeps it.
-	if dns, err = k.stampDNS(ctx, dns, live, false); err != nil {
-		return err
-	}
-	if u, err = traefikObject(email, dns, guard, true, tun); err != nil {
+	if dns, u, err = k.traefikWithStamp(ctx, live, dns, func(d *DNSChallenge) (*unstructured.Unstructured, error) {
+		return traefikObject(email, d, guard, true, tun)
+	}); err != nil {
 		return err
 	}
 	if guard == nil {

@@ -759,7 +759,10 @@ func EnsurePrivateNetwork(ctx context.Context, k *Kube, o PrivateNetworkOpts, tu
 	if err := k.waitForKind(ctx, schema.GroupVersion{Group: "helm.cattle.io", Version: "v1"}, "HelmChartConfig", log); err != nil {
 		return err
 	}
-	live := k.liveTraefikConfig(ctx, traefikConfigRef())
+	live, err := k.readTraefikConfig(ctx, traefikConfigRef())
+	if err != nil {
+		return err
+	}
 	inForce := liveTunnel(live)
 	if inForce == nil && !turnOn {
 		return nil
@@ -773,7 +776,6 @@ func EnsurePrivateNetwork(ctx context.Context, k *Kube, o PrivateNetworkOpts, tu
 	if err := k.ensureTunnelSecrets(ctx); err != nil {
 		return err
 	}
-	var err error
 	if o.Workspaces, err = k.tunnelWorkspaces(ctx); err != nil {
 		return err
 	}
@@ -800,11 +802,9 @@ func EnsurePrivateNetwork(ctx context.Context, k *Kube, o PrivateNetworkOpts, tu
 	if runsCookieGuard(live) {
 		guard = &CookieGuard{}
 	}
-	dns, err := k.stampDNS(ctx, o.DNS, live, false)
-	if err != nil {
-		return err
-	}
-	u, err := traefikObject(o.Email, dns, guard, stripAnnotation(live) != "", &traefikTunnel{TrustedIPs: o.PodRanges})
+	_, u, err := k.traefikWithStamp(ctx, live, o.DNS, func(d *DNSChallenge) (*unstructured.Unstructured, error) {
+		return traefikObject(o.Email, d, guard, stripAnnotation(live) != "", &traefikTunnel{TrustedIPs: o.PodRanges})
+	})
 	if err != nil {
 		return err
 	}

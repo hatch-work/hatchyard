@@ -15,6 +15,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -557,12 +558,6 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 	if err != nil {
 		return err
 	}
-	tokenChanged := false
-	if dns != nil {
-		if tokenChanged, err = k.putDNSCredential(ctx, dns); err != nil {
-			return err
-		}
-	}
 	// A fresh k3s answers on its API a few seconds before its Helm
 	// controller registers the helm.cattle.io kinds. Give it time; when
 	// the kind never comes, applySystemObject says what is missing.
@@ -574,7 +569,18 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 		return fmt.Errorf("could not read the Traefik settings: %v", err)
 	}
 	u := &unstructured.Unstructured{Object: obj}
-	live := k.liveTraefikConfig(ctx, u)
+	// Unread settings would look changed and restart Traefik: stop before
+	// anything changes, the Secret included.
+	live, err := k.readTraefikConfig(ctx, u)
+	if err != nil {
+		return err
+	}
+	tokenChanged := false
+	if dns != nil {
+		if tokenChanged, err = k.putDNSCredential(ctx, dns); err != nil {
+			return err
+		}
+	}
 	if managedByOthers(live) {
 		log(customTraefikNote)
 	}
@@ -672,19 +678,31 @@ const (
 // liveTraefikConfig is the cluster's copy of Hatchyard's Traefik settings,
 // or nil when there is none or it cannot be read.
 func (k *Kube) liveTraefikConfig(ctx context.Context, obj *unstructured.Unstructured) *unstructured.Unstructured {
+	live, _ := k.readTraefikConfig(ctx, obj)
+	return live
+}
+
+// readTraefikConfig is the cluster's copy of Hatchyard's Traefik
+// settings: nil when there is none (or no such kind, off k3s), and an
+// error when the cluster did not answer. Applying without them could
+// restart Traefik for nothing, so callers stop there.
+func (k *Kube) readTraefikConfig(ctx context.Context, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
 	gv, err := schema.ParseGroupVersion(obj.GetAPIVersion())
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	mapping, err := k.mapper.RESTMapping(schema.GroupKind{Group: gv.Group, Kind: obj.GetKind()}, gv.Version)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	live, err := k.dyn.Resource(mapping.Resource).Namespace(obj.GetNamespace()).Get(ctx, obj.GetName(), metav1.GetOptions{})
-	if err != nil {
-		return nil
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("couldn't read Traefik's current settings (%s), so nothing was changed; run the upgrade again", apiReason(err))
 	}
-	return live
+	return live, nil
 }
 
 // sameValues reports whether live already carries obj's valuesContent.

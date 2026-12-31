@@ -506,6 +506,30 @@ func TestACMELinkedSlugIsClaimed(t *testing.T) {
 	}
 }
 
+// A server added by hand that moves no longer holds its old address: the
+// move drops its claim, and the old address is free.
+func TestACMELinkedSlugDroppedOnMove(t *testing.T) {
+	a := newACMEFix(t)
+	linked := newDoorFixIn(t, a.e, "hand@example.test", "192.0.2.170", "ffffffffffffffffffffffffffffffff", "https://yard.byhand.example.com")
+	acmeCredentialOf(t, linked)
+	in, err := a.e.store.installByRow(linked.row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.e.store.MoveInstall(linked.adminID, linked.team, linked.row, in.InstallID, in.URL, "https://yard.moved.example.com",
+		"byhand.example.com", "moved.example.com", false, a.e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if holder, err := a.e.store.linkedSlugHolder("byhand"); err != nil || holder != "" {
+		t.Fatalf("the old address is still claimed by %q (%v)", holder, err)
+	}
+	o := Order{ID: "efefefefefefefefefefefefefefefef", TeamID: a.team, AccountID: a.adminID, Name: "x", State: "pending", TokenHash: "h",
+		TokenExpiresAt: a.e.clock.Now().Add(time.Hour), Region: "nyc3", Size: "s-2vcpu-4gb", Image: "ubuntu-24-04-x64", CreatedAt: a.e.clock.Now(), Slug: "byhand"}
+	if err := a.e.store.CreateOrder(o, orderLimits{99, 99, 99, 99}); err != nil {
+		t.Fatalf("the old address after the move: %v", err)
+	}
+}
+
 // M2: turning sign-in off, or removing the server or its order, deletes
 // its credential.
 func TestACMECredentialDeleted(t *testing.T) {
