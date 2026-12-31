@@ -51,6 +51,7 @@ func (g *Gateway) newAPI() http.Handler {
 	mux.HandleFunc("PUT /api/admin/door-client", g.apiPutDoorClient)
 	mux.HandleFunc("GET /api/admin/door-client", g.apiGetDoorClient)
 	mux.HandleFunc("DELETE /api/admin/door-client", g.apiDeleteDoorClient)
+	mux.HandleFunc("POST /api/admin/acme-credential", g.apiPostACMECredential)
 	mux.HandleFunc("PUT /api/admin/console-link", g.apiPutConsoleLink)
 	mux.HandleFunc("GET /api/admin/console-link", g.apiGetConsoleLink)
 	mux.HandleFunc("DELETE /api/admin/console-link", g.apiDeleteConsoleLink)

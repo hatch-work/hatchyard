@@ -360,6 +360,178 @@ func TestApplyTraefikACMEKeepsForeignSecret(t *testing.T) {
 	}
 }
 
+// testConsolePass looks like a console ACME password and is not one.
+const testConsolePass = "cOnSoLePaSsWoRd0000000000000000000000000000"
+
+func testConsoleCred() *ConsoleACME {
+	return &ConsoleACME{Endpoint: "https://console.example.test/api/acme", Username: "acme-" + strings.Repeat("ab", 16), Password: DNSToken(testConsolePass)}
+}
+
+// The console: the same DNS-01 resolver and storage, with lego's httpreq
+// provider, and its three settings from the console's Secret by reference.
+func TestTraefikACMEWithConsole(t *testing.T) {
+	out, err := TraefikACME("a@b.com", ConsoleDNSChallenge(testConsoleCred()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{testConsolePass, testConsoleCred().Username, "console.example.test", "DO_AUTH_TOKEN", "traefik-dns-token"} {
+		if strings.Contains(string(out), s) {
+			t.Fatalf("the HelmChartConfig has %q:\n%s", s, out)
+		}
+	}
+	v := traefikValuesOf(t, out)
+	if got := dig(t, v, "certificatesResolvers", "letsencrypt-dns", "acme", "dnsChallenge", "provider"); got != "httpreq" {
+		t.Fatalf("provider = %v", got)
+	}
+	if got := dig(t, v, "certificatesResolvers", "letsencrypt-dns", "acme", "storage"); got != "/data/acme-dns.json" {
+		t.Fatalf("storage = %v", got)
+	}
+	if got := dig(t, v, "certificatesResolvers", "letsencrypt", "acme", "storage"); got != "/data/acme.json" {
+		t.Fatalf("the HTTP-01 resolver's storage = %v", got)
+	}
+	env, _ := v["env"].([]any)
+	want := map[string]string{"HTTPREQ_ENDPOINT": "endpoint", "HTTPREQ_USERNAME": "username", "HTTPREQ_PASSWORD": "password"}
+	if len(env) != len(want) {
+		t.Fatalf("env = %v", v["env"])
+	}
+	for _, x := range env {
+		e := x.(map[string]any)
+		name, _ := e["name"].(string)
+		if e["value"] != nil || dig(t, e, "valueFrom", "secretKeyRef", "name") != "traefik-acme-console" || dig(t, e, "valueFrom", "secretKeyRef", "key") != want[name] {
+			t.Fatalf("env %v", e)
+		}
+		delete(want, name)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing env %v", want)
+	}
+}
+
+// A new credential goes into Hatchyard's Secret before Traefik's settings
+// change; switching from DigitalOcean drops the token Secret. The password
+// is in no log line and no setting.
+func TestApplyTraefikACMEWithConsole(t *testing.T) {
+	do := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "traefik-dns-token", Namespace: "kube-system", Labels: map[string]string{ManagedByLabel: "hatchyard"}},
+		Data:       map[string][]byte{"token": []byte(testToken)},
+	}
+	h := dnsHarness(t, do)
+	ctx := context.Background()
+	var logs []string
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", ConsoleDNSChallenge(testConsoleCred()), func(s string) { logs = append(logs, s) }); err != nil {
+		t.Fatal(err)
+	}
+	s, err := h.typed.CoreV1().Secrets("kube-system").Get(ctx, "traefik-acme-console", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("no console Secret: %v", err)
+	}
+	c := testConsoleCred()
+	if string(s.Data["endpoint"]) != c.Endpoint || string(s.Data["username"]) != c.Username || string(s.Data["password"]) != testConsolePass ||
+		s.Labels[ManagedByLabel] != "hatchyard" || len(s.Data) != 3 {
+		t.Fatalf("Secret = %+v", s.ObjectMeta)
+	}
+	if _, err := h.typed.CoreV1().Secrets("kube-system").Get(ctx, "traefik-dns-token", metav1.GetOptions{}); err == nil {
+		t.Fatal("the DigitalOcean token Secret is still there")
+	}
+	body, _ := json.Marshal(h.applies())
+	if strings.Contains(string(body), testConsolePass) || !strings.Contains(string(body), "httpreq") {
+		t.Fatalf("applied %s", body)
+	}
+	for _, l := range logs {
+		if strings.Contains(l, testConsolePass) {
+			t.Fatalf("the password was logged: %q", l)
+		}
+	}
+	st, err := h.kube.ConsoleACMESecret(ctx)
+	if err != nil || !st.Present || st.Endpoint != c.Endpoint {
+		t.Fatalf("state %+v, %v", st, err)
+	}
+	if strings.Contains(fmt.Sprintf("%v %+v %#v", c, c, st), testConsolePass) {
+		t.Fatal("the credential prints its password")
+	}
+}
+
+// Without a new credential the cluster's own is used, and there must be
+// one: none refuses before Traefik changes. Keeping it restarts nothing; a
+// new one with the same settings restarts Traefik, even when it was saved
+// already (PutConsoleACME), since the console dropped the one before.
+func TestApplyTraefikACMEConsoleKeepsOrNeedsTheSecret(t *testing.T) {
+	ctx := context.Background()
+	h := dnsHarness(t)
+	err := ApplyTraefikACME(ctx, h.kube, "a@b.com", ConsoleDNSChallenge(nil), func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "hatchyard upgrade --dns-provider console") {
+		t.Fatalf("no Secret: %v", err)
+	}
+	if len(h.applies()) != 0 {
+		t.Fatal("changed Traefik without a credential")
+	}
+
+	c := testConsoleCred()
+	ours := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "traefik-acme-console", Namespace: "kube-system", Labels: map[string]string{ManagedByLabel: "hatchyard"}},
+		Data:       map[string][]byte{"endpoint": []byte(c.Endpoint), "username": []byte(c.Username), "password": []byte(testConsolePass)},
+	}
+	h = dnsHarness(t, ours)
+	want, err := TraefikACME("a@b.com", ConsoleDNSChallenge(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj map[string]any
+	if err := sigsyaml.Unmarshal(want, &obj); err != nil {
+		t.Fatal(err)
+	}
+	existingTraefikValues(h, dig(t, obj, "spec", "valuesContent").(string))
+	restarted := func() bool {
+		d, _ := h.typed.AppsV1().Deployments("kube-system").Get(ctx, "traefik", metav1.GetOptions{})
+		return d.Spec.Template.Annotations[restartAnnotation] != ""
+	}
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", ConsoleDNSChallenge(nil), func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if restarted() {
+		t.Fatal("restarted Traefik for the credential it has")
+	}
+	fresh := testConsoleCred()
+	fresh.Password = DNSToken(strings.Repeat("n", 43))
+	if err := h.kube.PutConsoleACME(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if restarted() {
+		t.Fatal("saving the credential restarted Traefik")
+	}
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", ConsoleDNSChallenge(fresh), func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if !restarted() {
+		t.Fatal("Traefik was not restarted to read the new credential")
+	}
+	s, _ := h.typed.CoreV1().Secrets("kube-system").Get(ctx, "traefik-acme-console", metav1.GetOptions{})
+	if string(s.Data["password"]) != string(fresh.Password) {
+		t.Fatal("the Secret does not hold the new credential")
+	}
+
+	// Turning wildcard certificates off drops the console's Secret too.
+	if err := ApplyTraefikACME(ctx, h.kube, "a@b.com", nil, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := h.kube.ConsoleACMESecret(ctx); err != nil || st.Present {
+		t.Fatalf("after off: %+v %v", st, err)
+	}
+}
+
+// A console Secret Hatchyard did not make is never read as its own.
+func TestConsoleACMESecretForeign(t *testing.T) {
+	foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "traefik-acme-console", Namespace: "kube-system"},
+		Data: map[string][]byte{"endpoint": []byte("x"), "username": []byte("y"), "password": []byte("z")}}
+	h := dnsHarness(t, foreign)
+	if _, err := h.kube.ConsoleACMESecret(context.Background()); err == nil || !strings.Contains(err.Error(), "did not make it") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := LoadDNSChallenge("console", "/etc/hatchyard/dns-token"); err == nil {
+		t.Fatal("the console took a token file")
+	}
+}
+
 // Turning DNS-01 off removes Hatchyard's token Secret, and only that.
 func TestApplyTraefikACMEOffRemovesToken(t *testing.T) {
 	ours := &corev1.Secret{

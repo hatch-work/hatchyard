@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -374,8 +375,8 @@ func TestACMECredentialRotation(t *testing.T) {
 	}
 }
 
-// Only the server's own door client gets its credential, and only an
-// ordered server has one.
+// Only the server's own door client gets its credential, and only a server
+// with a workspace address has one.
 func TestACMECredentialNeedsTheServersOwnClient(t *testing.T) {
 	a := newACMEFix(t)
 	other := newDoorFixIn(t, a.e, "out@example.test", "192.0.2.160", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "https://yard.other.example.test")
@@ -389,7 +390,7 @@ func TestACMECredentialNeedsTheServersOwnClient(t *testing.T) {
 	if rec := a.doorCall("POST", path(a.gw), a.client, "wrong-"+strings.Repeat("w", 40), ""); rec.Code != http.StatusUnauthorized {
 		t.Errorf("a wrong secret: %d", rec.Code)
 	}
-	// The other server was not ordered: no workspace, no credential.
+	// The other server is not under the workspace domain: no credential.
 	if rec := other.doorCall("POST", path(other.gw), other.client, other.secret, ""); rec.Code != http.StatusNotFound {
 		t.Errorf("a server that was not ordered: %d %s", rec.Code, rec.Body.String())
 	}
@@ -399,6 +400,96 @@ func TestACMECredentialNeedsTheServersOwnClient(t *testing.T) {
 	// The refusals left the first credential in place.
 	if rec := a.present(acmeName, acmeValue("v")); rec.Code != http.StatusOK {
 		t.Fatalf("present: %d", rec.Code)
+	}
+}
+
+// A server added by hand with sign-in on, whose gateway is at
+// yard.<slug>.<domain>, holds that workspace address: it gets a
+// credential and may answer for <slug>, and only for it. The other
+// servers may not answer for it.
+func TestACMEHandLinkedServer(t *testing.T) {
+	a := newACMEFix(t)
+	linked := newDoorFixIn(t, a.e, "hand@example.test", "192.0.2.170", "ffffffffffffffffffffffffffffffff", "https://yard.byhand.example.com")
+	lu, lp := acmeCredentialOf(t, linked)
+	name, v := "_acme-challenge.byhand.example.com.", acmeValue("linked")
+	if rec := a.call("present", lu, lp, acmeBody(name, v)); rec.Code != http.StatusOK {
+		t.Fatalf("its own address: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := a.dns.held(); len(got) != 1 || got[0].Name != "_acme-challenge.byhand" || got[0].Data != v {
+		t.Fatalf("records %+v", got)
+	}
+	for _, other := range []string{acmeName, "_acme-challenge.other.example.com.", "_acme-challenge.console.example.com."} {
+		if rec := a.call("present", lu, lp, acmeBody(other, v)); rec.Code != http.StatusForbidden {
+			t.Errorf("the linked server on %s: %d", other, rec.Code)
+		}
+	}
+	// The ordered server may not answer for the linked one's address, and
+	// its cleanup of the same pair deletes nothing.
+	if rec := a.present(name, acmeValue("o")); rec.Code != http.StatusForbidden {
+		t.Errorf("the ordered server on the linked address: %d", rec.Code)
+	}
+	if rec := a.call("cleanup", lu, lp, acmeBody(name, v)); rec.Code != http.StatusOK || len(a.dns.held()) != 0 {
+		t.Fatalf("cleanup: %d, held %+v", rec.Code, a.dns.held())
+	}
+
+	// Sign-in turned off: the credential stops working.
+	if err := a.e.store.setInstallSignIn(linked.team, linked.row, false); err != nil {
+		t.Fatal(err)
+	}
+	if rec := a.call("present", lu, lp, acmeBody(name, v)); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("sign-in off: %d", rec.Code)
+	}
+}
+
+// An address an order holds, or held and still keeps from reuse, is never
+// a hand-linked server's, whatever its gateway address says; nor is an
+// address under another domain, which gets no credential at all.
+func TestACMEHandLinkedServerRefused(t *testing.T) {
+	a := newACMEFix(t)
+	// Another team's hand-added copy of the ordered server's address.
+	copied := newDoorFixIn(t, a.e, "copy@example.test", "192.0.2.171", "abababababababababababababababab", "https://yard.acme.example.com")
+	cu, cp := acmeCredentialOf(t, copied)
+	if rec := a.call("present", cu, cp, acmeBody(acmeName, acmeValue("c"))); rec.Code != http.StatusForbidden {
+		t.Fatalf("an order's address: %d %s", rec.Code, rec.Body.String())
+	}
+	// Released, and still kept from reuse.
+	if _, err := a.e.store.db.Exec(`INSERT INTO workspace_slugs (slug, order_id, released_at, named_at) VALUES ('gone', 'cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd', ?, ?)`,
+		a.e.clock.Now().Unix(), a.e.clock.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	gone := newDoorFixIn(t, a.e, "gone@example.test", "192.0.2.172", "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", "https://yard.gone.example.com")
+	gu, gp := acmeCredentialOf(t, gone)
+	if rec := a.call("present", gu, gp, acmeBody("_acme-challenge.gone.example.com.", acmeValue("g"))); rec.Code != http.StatusForbidden {
+		t.Fatalf("a released order's address: %d %s", rec.Code, rec.Body.String())
+	}
+	// Not under the workspace domain, or not a gateway address: no credential.
+	for i, u := range []string{"https://yard.byhand.example.org", "https://yard.a.b.example.com", "https://byhand.example.com"} {
+		f := newDoorFixIn(t, a.e, "n"+strconv.Itoa(i)+"@example.test", "192.0.2.18"+strconv.Itoa(i), strings.Repeat(strconv.Itoa(i+1), 32), u)
+		rec := f.doorCall("POST", "/api/acme/credential?install="+gwNum(f.gw), f.client, f.secret, "")
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "not a workspace address under example.com") {
+			t.Errorf("%s: %d %s", u, rec.Code, rec.Body.String())
+		}
+	}
+	if a.dns.createCount() != 0 {
+		t.Fatalf("refused names made %d records", a.dns.createCount())
+	}
+}
+
+func TestACMELinkedSlug(t *testing.T) {
+	for u, want := range map[string]string{
+		"https://yard.byhand.example.com":      "byhand",
+		"https://yard.byhand.example.com:443/": "byhand",
+		"http://yard.byhand.example.com":       "",
+		"https://yard.example.com":             "",
+		"https://yard.a.b.example.com":         "",
+		"https://byhand.example.com":           "",
+		"https://yard.byhand.example.com.evil": "",
+		"https://yard.by_hand.example.com":     "",
+		"https://198.51.100.7":                 "",
+	} {
+		if got := acmeLinkedSlug(&Install{URL: u}, "example.com"); got != want {
+			t.Errorf("%s: %q, want %q", u, got, want)
+		}
 	}
 }
 

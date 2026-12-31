@@ -39,6 +39,7 @@ func runUpgrade(args []string, io IO) int {
 	var dnsF dnsFlags
 	fs.StringVar(&dnsF.provider, "dns-provider", "", dnsProviderUsage)
 	fs.StringVar(&dnsF.tokenFile, "dns-token-file", "", dnsTokenFileUsage)
+	fs.BoolVar(&dnsF.renew, "renew-acme-credential", false, renewACMEUsage)
 	cookieZoneF := fs.String("cookie-zone", "", cookieZoneUsage)
 	privateNet := fs.Bool("private-network", false, privateNetworkUsage)
 	dataDisk := fs.String("data-disk", "", "the server's data disk, checked and grown to fill the disk (auto or its path). A server without one moves its data with: sudo hatchyard move-data --data-disk auto")
@@ -50,8 +51,8 @@ func runUpgrade(args []string, io IO) int {
 	if zoneF.given && len(pos) != 0 {
 		return fail2(io, "--cookie-zone is for the server's cookie filter: run hatchyard upgrade --cookie-zone <zone>|none without a tool name")
 	}
-	if dnsF.given() && len(pos) != 0 {
-		return fail2(io, "--dns-provider and --dns-token-file are for the stack's certificates: run hatchyard upgrade --dns-provider digitalocean --dns-token-file <file> without a tool name")
+	if (dnsF.given() || dnsF.renew) && len(pos) != 0 {
+		return fail2(io, "--dns-provider, --dns-token-file and --renew-acme-credential are for the stack's certificates: run hatchyard upgrade --dns-provider digitalocean --dns-token-file <file>, or hatchyard upgrade --dns-provider console, without a tool name")
 	}
 	if *listen != "" && len(pos) != 0 {
 		return fail2(io, "--listen is for the gateway: run hatchyard upgrade --listen local|public without a tool name")
@@ -363,14 +364,20 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 			return fail2(io, errDNSNeedsK3s.Error())
 		}
 	}
+	viaConsole := certs != nil && certs.DNSProvider == config.DNSProviderConsole
+	if dnsF.renew && !viaConsole {
+		return fail2(io, errRenewNeedsConsole.Error())
+	}
 	var dns *cluster.DNSChallenge
-	if dnsF.given() && certs != nil {
+	if dnsF.given() && certs != nil && config.DNSProviderTakesToken(certs.DNSProvider) {
 		if dns, err = cluster.LoadDNSChallenge(certs.DNSProvider, certs.TokenFile); err != nil {
 			return fail2(io, "--dns-token-file: "+err.Error())
 		}
 	} else if dns, err = loadDNSChallenge(certs); err != nil {
 		return fail(io, err)
 	}
+	// switchCerts is whether this run saves new certificate settings.
+	switchCerts := dnsF.given()
 	// The cookie zone: the flag changes the saved one; without it the saved
 	// one stays, checked against the domain.
 	zone := env.cfg.CookieZone
@@ -449,6 +456,32 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 		}
 	}
 	log := stepLogger(io.Stderr)
+	if viaConsole && onK3s && !ipMode {
+		// The console's credential, checked (and got when the cluster has
+		// none) before anything changes.
+		cred, err := consoleACME(ctx, env, kube, dnsF.given(), dnsF.renew, log)
+		switch {
+		case errors.Is(err, errGatewayTooOld) && switchCerts && !dnsF.renew:
+			// The gateway is updated below; the switch waits for the next
+			// run, with the certificates as they were.
+			log(sentence(err) + " This upgrade updates it with the certificate settings as they are; then turn the console's certificates on with: sudo hatchyard upgrade --dns-provider console")
+			switchCerts = false
+			certs = env.cfg.Certificates
+			if dns, err = loadDNSChallenge(certs); err != nil {
+				return fail(io, err)
+			}
+			opts.Wildcard = ""
+			if dns != nil {
+				opts.Wildcard = env.cfg.Domain
+			}
+		case errors.Is(err, errGatewayTooOld):
+			return fail(io, fmt.Errorf("%s Update it first with: sudo hatchyard upgrade, then run this again.", sentence(err)))
+		case err != nil:
+			return fail(io, fmt.Errorf("%s Nothing was changed on this server.", sentence(err)))
+		default:
+			dns.Console = cred
+		}
+	}
 	if ipMode && listen == config.ListenLocal {
 		log("Checking that other machines cannot reach this server's 127.0.0.1 ports…")
 		if err := installDeps.checkLoopback(ctx); err != nil {
@@ -497,16 +530,22 @@ func upgradeGateway(io IO, f installFlags, image string, rotateAgent bool, liste
 			}
 		}
 	}
-	if dnsF.given() {
+	if switchCerts {
 		// Saved first, so a run that stops part way is finished by a plain
 		// hatchyard upgrade, and the agent's next deploy uses it.
+		was := env.cfg.Certificates
 		env.cfg.Certificates = certs
 		if err := config.SaveInstall(env.dir, env.cfg); err != nil {
 			return fail(io, fmt.Errorf("%s Nothing was changed. Then run again.", sentence(err)))
 		}
-		if certs != nil {
+		switch {
+		case viaConsole && was != nil && was.DNSProvider == config.DNSProviderConsole:
+			log("Wildcard certificates stay on, through the console's DNS.")
+		case viaConsole:
+			log("Wildcard certificates are on: names under " + env.cfg.Domain + " share one certificate, through the console's DNS. Traefik restarts once to take the new settings; certificates it has already keep working until the shared one is issued.")
+		case certs != nil:
 			log("Wildcard certificates are on: names under " + env.cfg.Domain + " share one certificate, from " + certs.DNSProvider + " DNS.")
-		} else {
+		default:
 			log("Wildcard certificates are off: each name gets its own certificate again.")
 		}
 	}

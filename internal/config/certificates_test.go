@@ -61,3 +61,44 @@ func TestCertificatesRoundTrip(t *testing.T) {
 		t.Fatalf("loaded %+v", got.Certificates)
 	}
 }
+
+// The console takes no token file: a saved one is refused, and the
+// settings survive a save and load without one.
+func TestCertificatesConsoleProvider(t *testing.T) {
+	for _, p := range DNSProviders {
+		if err := ValidateDNSProvider(p); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if err := ValidateDNSProvider("httpreq"); err == nil || !strings.Contains(err.Error(), "digitalocean and console") {
+		t.Errorf("httpreq: %v", err)
+	}
+	if DNSProviderTakesToken(DNSProviderConsole) || !DNSProviderTakesToken(DNSProviderDigitalOcean) {
+		t.Error("only the console takes no token")
+	}
+	on := Install{Domain: "acme.example.com", Certificates: &Certificates{DNSProvider: DNSProviderConsole}}
+	if err := on.checkMode(); err != nil || on.WildcardZone() != "acme.example.com" {
+		t.Fatalf("console: %v, zone %q", err, on.WildcardZone())
+	}
+	withFile := Install{Domain: "acme.example.com", Certificates: &Certificates{DNSProvider: DNSProviderConsole, TokenFile: "/etc/hatchyard/dns-token"}}
+	if err := withFile.checkMode(); err == nil || !strings.Contains(err.Error(), "takes no token file") {
+		t.Fatalf("console with a token file: %v", err)
+	}
+	ip := Install{Mode: ModeIP, IP: "203.0.113.10", Certificates: &Certificates{DNSProvider: DNSProviderConsole}}
+	if err := ip.checkMode(); err == nil {
+		t.Fatal("console in IP mode was accepted")
+	}
+	dir := t.TempDir()
+	in := &Install{Domain: "acme.example.com", Email: "me@example.com", Bundles: map[string]Installed{}, Certificates: &Certificates{DNSProvider: DNSProviderConsole}}
+	if err := SaveInstall(dir, in); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, installFile))
+	if strings.Contains(string(b), "tokenFile") {
+		t.Fatalf("the console's settings wrote a token file:\n%s", b)
+	}
+	got, err := LoadInstall(dir)
+	if err != nil || got.Certificates == nil || *got.Certificates != *in.Certificates {
+		t.Fatalf("loaded %+v, %v", got, err)
+	}
+}

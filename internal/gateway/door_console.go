@@ -194,6 +194,16 @@ func (g *Gateway) revokeDoorRefresh(ctx context.Context, s store.DoorSession) {
 // doorGet GETs a console address with the door client's credentials and
 // decodes its JSON answer into v. status is 0 when it could not be reached.
 func (g *Gateway) doorConsoleJSON(ctx context.Context, c *doorClient, method, u string, in, v any) (int, error) {
+	return g.doorConsoleDo(ctx, c, method, u, in, v, nil)
+}
+
+// doorConsoleCall is doorConsoleJSON with no body, which also reads a
+// refusal's JSON into errV.
+func (g *Gateway) doorConsoleCall(ctx context.Context, c *doorClient, method, u string, v, errV any) (int, error) {
+	return g.doorConsoleDo(ctx, c, method, u, nil, v, errV)
+}
+
+func (g *Gateway) doorConsoleDo(ctx context.Context, c *doorClient, method, u string, in, v, errV any) (int, error) {
 	var body io.Reader
 	if in != nil {
 		b, _ := json.Marshal(in)
@@ -218,6 +228,9 @@ func (g *Gateway) doorConsoleJSON(ctx context.Context, c *doorClient, method, u 
 		return resp.StatusCode, errors.New("the console's answer could not be read")
 	}
 	if resp.StatusCode/100 != 2 {
+		if errV != nil {
+			_ = json.Unmarshal(b, errV)
+		}
 		return resp.StatusCode, fmt.Errorf("the console answered %d", resp.StatusCode)
 	}
 	if v != nil {

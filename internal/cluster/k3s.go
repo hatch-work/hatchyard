@@ -502,12 +502,12 @@ func traefikACME(email string, dns *DNSChallenge, guard *CookieGuard, strip bool
 		Service: traefikService{Spec: traefikServiceSpec{ExternalTrafficPolicy: string(corev1.ServiceExternalTrafficPolicyLocal)}},
 	}
 	if dns != nil {
-		env, err := dnsTokenEnvVar(dns.Provider)
+		p, err := providerOf(dns.Provider)
 		if err != nil {
 			return nil, err
 		}
-		values.CertificatesResolvers[ingress.WildcardResolver] = dnsResolver(email, dns.Provider)
-		values.Env = []corev1.EnvVar{env}
+		values.CertificatesResolvers[ingress.WildcardResolver] = dnsResolver(email, p)
+		values.Env = dnsEnvVars(p)
 	}
 	// The door strip is always on (doorstrip.go); the cookie guard with a
 	// zone. Both run on the websecure entry point, the strip first.
@@ -539,9 +539,10 @@ const customTraefikNote = "Note: Traefik already had custom settings on this mac
 // itself ships no HelmChartConfig for Traefik, so any other manager means
 // custom settings.
 //
-// With dns, the token is saved in its Secret first, so Traefik finds it
-// when it restarts; when only the token changed, Traefik is restarted to
-// read it. Without dns, a token Secret left from before is removed.
+// With dns, the token (or the console's credential) is saved in its
+// Secret first, so Traefik finds it when it restarts; when only that
+// changed, Traefik is restarted to read it. The Secrets of the other
+// providers, and all of them without dns, are removed.
 //
 // The cookie guard stays as it is when Traefik already runs this version
 // of it, and is left out otherwise: turning it on, or onto a new version,
@@ -557,9 +558,12 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 	}
 	tokenChanged := false
 	if dns != nil {
-		if tokenChanged, err = k.putDNSToken(ctx, dns.Token); err != nil {
+		if tokenChanged, err = k.putDNSCredential(ctx, dns); err != nil {
 			return err
 		}
+		// A new console credential replaced the one a running Traefik
+		// read, even when it was saved before this (PutConsoleACME).
+		tokenChanged = tokenChanged || dns.Console != nil
 	}
 	// A fresh k3s answers on its API a few seconds before its Helm
 	// controller registers the helm.cattle.io kinds. Give it time; when
@@ -605,10 +609,8 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 		if err := k.applySystemObject(ctx, u); err != nil {
 			return err
 		}
-		if dns == nil {
-			if err := k.dropDNSToken(ctx); err != nil {
-				return err
-			}
+		if err := k.dropUnusedDNSSecrets(ctx, dns); err != nil {
+			return err
 		}
 		if !tokenChanged {
 			log("HTTPS settings in Traefik are unchanged.")
@@ -618,23 +620,22 @@ func ApplyTraefikACME(ctx context.Context, k *Kube, email string, dns *DNSChalle
 		if err := k.restartTraefik(ctx); err != nil {
 			return err
 		}
-		log("Waiting for Traefik to restart with the new DNS token…")
+		log("Waiting for Traefik to restart with the new DNS credential…")
 		return k.waitTraefikRollout(ctx, before)
 	}
 	before := k.traefikGeneration(ctx)
 	if err := k.applySystemObject(ctx, u); err != nil {
 		return err
 	}
-	if dns == nil {
-		if err := k.dropDNSToken(ctx); err != nil {
-			return err
-		}
-	}
 	// New settings restart Traefik, and a starting Traefik asks Let's
 	// Encrypt for certificates before traffic reaches it. Nothing that
 	// needs a certificate may be created until the restart is over.
 	log("Waiting for Traefik to restart with the new settings…")
 	if err := k.waitTraefikRollout(ctx, before); err != nil {
+		return err
+	}
+	// A provider's Secret goes once the Traefik that read it is gone.
+	if err := k.dropUnusedDNSSecrets(ctx, dns); err != nil {
 		return err
 	}
 	// A door strip Traefik cannot load takes down every route on the

@@ -25,6 +25,18 @@ func (c *Client) SetDoorClient(ctx context.Context, in gateway.DoorClientInput) 
 	return out, err
 }
 
+// ACMECredential has the gateway ask its console for a new ACME
+// credential with POST /api/admin/acme-credential (an operator key), for
+// wildcard certificates through the console. The console drops the
+// server's earlier credential at once. A gateway with no door client
+// answers 409, a console refusal 502; a gateway older than the route
+// answers 404 (ErrNotFound).
+func (c *Client) ACMECredential(ctx context.Context) (gateway.ACMECredential, error) {
+	var out gateway.ACMECredential
+	err := c.do(ctx, http.MethodPost, "/api/admin/acme-credential", nil, &out)
+	return out, err
+}
+
 // DoorClient reads the gateway's door client, without its secret; Set is
 // false when none is set. A gateway older than the route answers 404
 // (ErrNotFound).

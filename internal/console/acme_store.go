@@ -31,34 +31,60 @@ CREATE TABLE acme_challenges (
 CREATE INDEX acme_challenges_created ON acme_challenges(created_at);
 `
 
-// acmeChallenge is one stored challenge record. Name is relative to
-// Domain, as DigitalOcean takes it: _acme-challenge.<slug>.
+// acmeInstallMigration is migration 68 (acme.go): credentials and
+// challenge records belong to the calling server's install row, not to an
+// order, so a server added by hand (with sign-in on) can have one too. No
+// server took a credential before this, so the old table goes as it is.
+const acmeInstallMigration = `
+DROP TABLE acme_credentials;
+CREATE TABLE acme_credentials (
+  install_row TEXT PRIMARY KEY,
+  username    TEXT NOT NULL UNIQUE,
+  secret_hash TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+);
+ALTER TABLE acme_challenges RENAME COLUMN order_id TO install_row;
+`
+
+// acmeChallenge is one stored challenge record, made for the server of
+// install row InstallRow. Name is relative to Domain, as DigitalOcean
+// takes it: _acme-challenge.<slug>.
 type acmeChallenge struct {
-	RecordID int64
-	OrderID  string
-	Domain   string
-	Name     string
-	Value    string
+	RecordID   int64
+	InstallRow string
+	Domain     string
+	Name       string
+	Value      string
 }
 
-// putACMECredential makes username and secretHash the credential of
-// order orderID, replacing any it had.
-func (s *Store) putACMECredential(orderID, username, secretHash string, at time.Time) error {
-	_, err := s.db.Exec(`INSERT INTO acme_credentials (order_id, username, secret_hash, created_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT(order_id) DO UPDATE SET username = excluded.username, secret_hash = excluded.secret_hash, created_at = excluded.created_at`,
-		orderID, username, secretHash, ts(at))
+// putACMECredential makes username and secretHash the credential of the
+// server of install row row, replacing any it had.
+func (s *Store) putACMECredential(row, username, secretHash string, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO acme_credentials (install_row, username, secret_hash, created_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(install_row) DO UPDATE SET username = excluded.username, secret_hash = excluded.secret_hash, created_at = excluded.created_at`,
+		row, username, secretHash, ts(at))
 	return err
 }
 
-// acmeCredential is the order and secret hash of username, or ErrNotFound.
-// The credential of a deleted order is never found.
-func (s *Store) acmeCredential(username string) (orderID, secretHash string, err error) {
-	err = s.db.QueryRow(`SELECT c.order_id, c.secret_hash FROM acme_credentials c JOIN orders o ON o.id = c.order_id
-		WHERE c.username = ? AND o.state != ?`, username, orderDeleted).Scan(&orderID, &secretHash)
+// acmeCredential is the install row and secret hash of username, or
+// ErrNotFound. The credential of a server that was removed, or whose
+// sign-in is off (signInLive: a deleted order, or a server added by hand
+// with sign-in turned off), is never found.
+func (s *Store) acmeCredential(username string) (row, secretHash string, err error) {
+	err = s.db.QueryRow(`SELECT c.install_row, c.secret_hash FROM acme_credentials c JOIN installs i ON i.id = c.install_row
+		WHERE c.username = ? AND `+signInLive, username, orderDeleted).Scan(&row, &secretHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", ErrNotFound
 	}
-	return orderID, secretHash, err
+	return row, secretHash, err
+}
+
+// acmeSlugClaimed says whether any order holds slug, or held it and the
+// address is still kept from reuse (workspace_slugs).
+func (s *Store) acmeSlugClaimed(slug string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM workspace_slugs WHERE slug = ?`, slug).Scan(&n)
+	return n > 0, err
 }
 
 // acmeOrderOfInstall is the live order whose server is install row row, or
@@ -110,7 +136,7 @@ func (s *Store) staleACMEChallenges(before time.Time) ([]acmeChallenge, error) {
 }
 
 func (s *Store) acmeChallengesWhere(where string, args ...any) ([]acmeChallenge, error) {
-	rows, err := s.db.Query(`SELECT record_id, order_id, domain, name, value FROM acme_challenges WHERE `+where+` ORDER BY created_at, record_id`, args...)
+	rows, err := s.db.Query(`SELECT record_id, install_row, domain, name, value FROM acme_challenges WHERE `+where+` ORDER BY created_at, record_id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +144,7 @@ func (s *Store) acmeChallengesWhere(where string, args ...any) ([]acmeChallenge,
 	var out []acmeChallenge
 	for rows.Next() {
 		var c acmeChallenge
-		if err := rows.Scan(&c.RecordID, &c.OrderID, &c.Domain, &c.Name, &c.Value); err != nil {
+		if err := rows.Scan(&c.RecordID, &c.InstallRow, &c.Domain, &c.Name, &c.Value); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -128,8 +154,8 @@ func (s *Store) acmeChallengesWhere(where string, args ...any) ([]acmeChallenge,
 
 // addACMEChallenge stores a record the endpoint just made.
 func (s *Store) addACMEChallenge(c acmeChallenge, at time.Time) error {
-	_, err := s.db.Exec(`INSERT INTO acme_challenges (record_id, order_id, domain, name, value, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		c.RecordID, c.OrderID, c.Domain, c.Name, c.Value, at.Unix())
+	_, err := s.db.Exec(`INSERT INTO acme_challenges (record_id, install_row, domain, name, value, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		c.RecordID, c.InstallRow, c.Domain, c.Name, c.Value, at.Unix())
 	return err
 }
 

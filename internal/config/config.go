@@ -9,6 +9,7 @@ import (
 	"net/mail"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -114,25 +115,38 @@ func parentOf(domain string) string {
 // domain (<domain> and *.<domain>) by a DNS-01 challenge. It names the
 // token file; the token itself is never in hatchyard.yaml.
 type Certificates struct {
-	// DNSProvider is the DNS host Traefik writes the challenge record at:
-	// DNSProviderDigitalOcean.
+	// DNSProvider is who writes the challenge record: one of DNSProviders.
 	DNSProvider string `yaml:"dnsProvider"`
 	// TokenFile is the file holding the provider's API token, read at every
-	// up, upgrade and move.
-	TokenFile string `yaml:"tokenFile"`
+	// up, upgrade and move. Empty for DNSProviderConsole, which takes none.
+	TokenFile string `yaml:"tokenFile,omitempty"`
 }
 
-// DNSProviderDigitalOcean is DigitalOcean DNS, the one DNS provider
-// wildcard certificates support so far.
-const DNSProviderDigitalOcean = "digitalocean"
+const (
+	// DNSProviderDigitalOcean is DigitalOcean DNS, with the server's own
+	// API token.
+	DNSProviderDigitalOcean = "digitalocean"
+	// DNSProviderConsole is the console the server is linked to: it holds
+	// the zone's DNS token and writes this server's challenge records
+	// only, so no token is on the server.
+	DNSProviderConsole = "console"
+)
+
+// DNSProviders are the DNS providers wildcard certificates support, in
+// the order messages list them.
+var DNSProviders = []string{DNSProviderDigitalOcean, DNSProviderConsole}
 
 // ValidateDNSProvider accepts a DNS provider wildcard certificates support.
 func ValidateDNSProvider(s string) error {
-	if s == DNSProviderDigitalOcean {
+	if slices.Contains(DNSProviders, s) {
 		return nil
 	}
-	return fmt.Errorf("%q is not a DNS provider Hatchyard supports for wildcard certificates; the one it supports is %s", s, DNSProviderDigitalOcean)
+	return fmt.Errorf("%q is not a DNS provider Hatchyard supports for wildcard certificates; it supports %s", s, strings.Join(DNSProviders, " and "))
 }
+
+// DNSProviderTakesToken says whether provider needs a token file on the
+// server: every provider but the console.
+func DNSProviderTakesToken(provider string) bool { return provider != DNSProviderConsole }
 
 // WildcardZone is the domain whose wildcard certificate serves the
 // stack's names, or "" when wildcard certificates are off (the default,
@@ -595,6 +609,12 @@ func (in *Install) checkMode() error {
 		}
 		if err := ValidateDNSProvider(c.DNSProvider); err != nil {
 			return fmt.Errorf("certificates.dnsProvider: %v", err)
+		}
+		if !DNSProviderTakesToken(c.DNSProvider) {
+			if c.TokenFile != "" {
+				return fmt.Errorf("certificates.tokenFile: the %s DNS provider takes no token file; remove the line", c.DNSProvider)
+			}
+			return nil
 		}
 		if !filepath.IsAbs(c.TokenFile) && !strings.HasPrefix(c.TokenFile, "/") {
 			return fmt.Errorf("certificates.tokenFile must be a full path, like /etc/hatchyard/dns-token (found %q)", c.TokenFile)

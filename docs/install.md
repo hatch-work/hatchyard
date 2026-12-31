@@ -1590,8 +1590,17 @@ and every name directly under it), and all its names share it.
 
 Let's Encrypt then checks the domain through DNS rather than over port 80:
 Traefik writes a TXT record, `_acme-challenge.example.com`, at your DNS
-provider, and removes it afterwards. So Hatchyard needs an API token for your
-DNS. So far Hatchyard supports one DNS provider for this: DigitalOcean DNS.
+provider, and removes it afterwards. There are two ways to do that:
+
+- **Through the console** (`--dns-provider console`), for a server whose
+  domain is a workspace address the console gave it, such as
+  `acme.example.com` under the console's workspace domain `example.com`.
+  The console holds the only DNS token, and writes the challenge records
+  for this server's own address and nothing else. No token is on the
+  server. See [Through the console](#through-the-console) below.
+- **With your own DNS token** (`--dns-provider digitalocean`), for a domain
+  in your own DigitalOcean DNS. Steps 1 to 4 below.
+
 This is optional; without it, any DNS host works.
 
 Names that are not directly under the domain, such as an app's own domain
@@ -1668,6 +1677,72 @@ Secret. Delete the token in DigitalOcean too.
 
 `hatchyard move` keeps wildcard certificates on for the new domain, so the
 token must reach that domain as well.
+
+#### Through the console
+
+A server linked to a console can have its wildcard certificate through the
+console instead of a token of its own. Linked means the console has the
+server and sign-in is on for it: a server the console ordered has it from
+the start; for a server added by hand, a team admin turns it on in the
+server's settings in the console. The server's domain must be its
+workspace address under the console's workspace domain: for a server whose
+gateway is `yard.acme.example.com`, that is `acme.example.com`, and the
+certificate is for `acme.example.com` and `*.acme.example.com`. An address
+the console gave an ordered server stays that server's, even after the
+order is gone, until the console lets it be used again.
+
+On the server, run:
+
+```sh
+sudo hatchyard upgrade --dns-provider console
+```
+
+There is no token file. The gateway asks the console for a credential with
+its sign-in client, and Hatchyard keeps it in the Kubernetes Secret
+`kube-system/traefik-acme-console` (the console's address, a user name and
+a password). Traefik's DNS-01 resolver then uses lego's `httpreq` provider:
+it asks the console to write each challenge record, and the console writes
+it only for this server's own address. Hatchyard never prints the password,
+and never puts it in `hatchyard.yaml`, which keeps only
+`dnsProvider: console`.
+
+**Traefik restarts once**, to take the new settings. Every app keeps
+answering: the certificates Traefik already has stay in its store and are
+served until the shared certificate is issued, a minute or two later. Apps
+and tools deployed before keep their own certificates, which go on working
+and renewing, until they are next deployed or upgraded, as with a token of
+your own.
+
+Each new credential makes the console drop the one before, so a later
+`sudo hatchyard upgrade` keeps the credential the cluster has: it asks for
+a new one only when the Secret is missing, or when the console moved to
+another address. To get a new one anyway, for example if you think the
+password leaked, run:
+
+```sh
+sudo hatchyard upgrade --renew-acme-credential
+```
+
+Traefik restarts once to read it.
+
+Hatchyard refuses, before it changes anything, when the server is not
+linked to a console with sign-in on (turn it on, wait a few minutes, then
+run again), and the console refuses a server whose address is not under
+its workspace domain (use a token of your own for that domain). A gateway
+older than this release cannot ask for the credential yet: then the
+upgrade updates it with the certificate settings as they are, and says to
+run `sudo hatchyard upgrade --dns-provider console` once more.
+
+To check it, list the Secret (do not print its contents) and look at
+Traefik's log and the certificate as in step 4:
+
+```sh
+sudo k3s kubectl -n kube-system get secret traefik-acme-console
+```
+
+To turn it off, run `sudo hatchyard upgrade --dns-provider none`, which
+deletes the Secret. `hatchyard move` keeps it on, so the new domain must be
+a workspace address the console gives this server too.
 
 ### Cookies for the parent domain
 

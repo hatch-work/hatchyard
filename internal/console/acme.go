@@ -1,10 +1,17 @@
 package console
 
 // The ACME DNS-01 endpoint for workspace wildcard certificates. Each
-// ordered server's Traefik gets one *.<slug>.<domain> certificate per
-// workspace through lego's httpreq provider pointed at this console, which
-// alone holds the DNS token for the whole zone. So this endpoint writes
-// nothing but the asking server's own challenge records.
+// server's Traefik gets one *.<slug>.<domain> certificate per workspace
+// through lego's httpreq provider pointed at this console, which alone
+// holds the DNS token for the whole zone (hatchyard upgrade --dns-provider
+// console). So this endpoint writes nothing but the asking server's own
+// challenge records.
+//
+// The workspace addresses a server holds: an ordered server, its order's
+// address (workspace_slugs, not released); a server added by hand with
+// sign-in on, the address of its own gateway, yard.<slug>.<domain>, when
+// no order holds that address or held it within its hold. An address
+// under another domain is none.
 //
 // The server first takes its credential, with its door client (HTTP Basic
 // gw-<n>:<secret>, form-encoded, as for /api/door/*):
@@ -37,6 +44,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -87,7 +95,8 @@ const (
 	acmeBadValue = "value must be exactly 43 base64url characters"
 	acmeBadBody  = `the body must be JSON {"fqdn": "...", "value": "..."} and at most 1 KiB`
 	acmeTooMany  = "this name already has two challenge values; clean one up first"
-	acmeNoOrder  = "this server was not ordered through the console, so it has no workspace certificate"
+	// acmeNoAddress takes the workspace domain.
+	acmeNoAddress = "this server's address is not a workspace address under %s, so the console cannot answer its certificate challenges; use a DNS token of your own instead (--dns-provider digitalocean)"
 )
 
 // acmeCredentialAPI is POST /api/acme/credential?install=<n>: a fresh
@@ -95,7 +104,8 @@ const (
 // door client (doorCaller).
 func (s *Server) acmeCredentialAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if s.liveNames() == nil {
+	names := s.liveNames()
+	if names == nil {
 		writeDoorError(w, http.StatusNotFound, acmeNamesOff)
 		return
 	}
@@ -103,12 +113,15 @@ func (s *Server) acmeCredentialAPI(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	order, err := s.store.acmeOrderOfInstall(d.InstallRow)
-	if errors.Is(err, ErrNotFound) {
-		writeDoorError(w, http.StatusNotFound, acmeNoOrder)
+	// An ordered server has its order's address; one added by hand, its
+	// gateway's, when that is under the workspace domain. present checks
+	// each name against what the server holds then.
+	_, err := s.store.acmeOrderOfInstall(d.InstallRow)
+	switch {
+	case errors.Is(err, ErrNotFound) && acmeLinkedSlug(&d.Install, names.Domain) == "":
+		writeDoorError(w, http.StatusNotFound, fmt.Sprintf(acmeNoAddress, names.Domain))
 		return
-	}
-	if err != nil {
+	case err != nil && !errors.Is(err, ErrNotFound):
 		s.log.ErrorContext(r.Context(), "an ACME credential could not be made", "err", err)
 		writeDoorError(w, http.StatusInternalServerError, acmeTryLater)
 		return
@@ -123,12 +136,12 @@ func (s *Server) acmeCredentialAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	username := "acme-" + hex.EncodeToString(u[:])
 	password := base64.RawURLEncoding.EncodeToString(p[:])
-	if err := s.store.putACMECredential(order, username, hashToken(password), s.now()); err != nil {
+	if err := s.store.putACMECredential(d.InstallRow, username, hashToken(password), s.now()); err != nil {
 		s.log.ErrorContext(r.Context(), "an ACME credential could not be saved", "err", err)
 		writeDoorError(w, http.StatusInternalServerError, acmeTryLater)
 		return
 	}
-	s.audit(0, "acme_credential", "order "+order+": a new ACME credential replaced any earlier one")
+	s.audit(0, "acme_credential", "install "+d.InstallRow+": a new ACME credential replaced any earlier one")
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
 		Username string `json:"username"`
@@ -149,7 +162,7 @@ func (s *Server) acmeCaller(w http.ResponseWriter, r *http.Request) (string, boo
 	}
 	ip, at := clientIP(r, s.proxyHops), s.now()
 	reserved := s.tokenFails.reserve(ip, at)
-	order, err := s.acmeAuthenticate(r)
+	row, err := s.acmeAuthenticate(r)
 	if reserved && !errors.Is(err, errClientAuth) {
 		s.tokenFails.release(ip, at)
 	}
@@ -167,15 +180,15 @@ func (s *Server) acmeCaller(w http.ResponseWriter, r *http.Request) (string, boo
 		writeDoorError(w, http.StatusInternalServerError, acmeTryLater)
 		return "", false
 	}
-	if wait, ok := s.acmeCalls.takeOrWait(order, at); !ok {
+	if wait, ok := s.acmeCalls.takeOrWait(row, at); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		writeDoorError(w, http.StatusTooManyRequests, "too many ACME calls from this server; try again later")
 		return "", false
 	}
-	return order, true
+	return row, true
 }
 
-// acmeAuthenticate is the order of the request's ACME credential, or
+// acmeAuthenticate is the install row of the request's ACME credential, or
 // errClientAuth. The password's hash is compared in constant time, with a
 // dummy hash for an unknown user.
 func (s *Server) acmeAuthenticate(r *http.Request) (string, error) {
@@ -183,7 +196,7 @@ func (s *Server) acmeAuthenticate(r *http.Request) (string, error) {
 	if !ok {
 		return "", errClientAuth
 	}
-	order, stored, err := s.store.acmeCredential(user)
+	row, stored, err := s.store.acmeCredential(user)
 	if errors.Is(err, ErrNotFound) {
 		s.compareSecret(hashToken(pass), acmeDummyHash)
 		return "", errClientAuth
@@ -194,13 +207,14 @@ func (s *Server) acmeAuthenticate(r *http.Request) (string, error) {
 	if !s.compareSecret(hashToken(pass), stored) {
 		return "", errClientAuth
 	}
-	return order, nil
+	return row, nil
 }
 
 // acmeRequest reads a present or cleanup body and checks it: the value's
 // shape, then that the name is _acme-challenge.<slug>.<domain>. for an
-// address order's machine holds. It answers the refusal and reports false.
-func (s *Server) acmeRequest(w http.ResponseWriter, r *http.Request, order string) (acmeChallenge, bool) {
+// address the server of install row row holds. It answers the refusal and
+// reports false.
+func (s *Server) acmeRequest(w http.ResponseWriter, r *http.Request, row string) (acmeChallenge, bool) {
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		writeDoorError(w, http.StatusBadRequest, acmeBadBody)
 		return acmeChallenge{}, false
@@ -233,25 +247,25 @@ func (s *Server) acmeRequest(w http.ResponseWriter, r *http.Request, order strin
 		writeDoorError(w, http.StatusBadRequest, acmeBadName)
 		return acmeChallenge{}, false
 	}
-	owner, err := s.acmeOwnerOf(order, slug, names.Domain)
+	holds, err := s.acmeHolds(row, slug, names.Domain)
 	if err != nil {
 		s.log.ErrorContext(r.Context(), "an ACME call's name could not be checked", "err", err)
 		writeDoorError(w, http.StatusInternalServerError, acmeTryLater)
 		return acmeChallenge{}, false
 	}
-	if owner == "" {
+	if !holds {
 		s.log.WarnContext(r.Context(), "an ACME credential asked for a name that is not its server's; it was refused",
-			"order_id", order, "name", capLen(in.FQDN, 300))
+			"install_row", row, "name", capLen(in.FQDN, 300))
 		writeDoorError(w, http.StatusForbidden, acmeNotYours)
 		return acmeChallenge{}, false
 	}
-	return acmeChallenge{OrderID: owner, Domain: names.Domain, Name: acmeChallengeLabel + "." + slug, Value: in.Value}, true
+	return acmeChallenge{InstallRow: row, Domain: names.Domain, Name: acmeChallengeLabel + "." + slug, Value: in.Value}, true
 }
 
 // acmeSlugOf is the slug of fqdn when fqdn is exactly
 // _acme-challenge.<slug>.<domain>. with slug one valid, unreserved label.
 // The zone apex, wildcards, extra labels, upper case and anything after
-// the final dot never are. A reserved slug passes here; acmeOwnerOf
+// the final dot never are. A reserved slug passes here; acmeHolds
 // refuses it.
 func acmeSlugOf(fqdn, domain string) (string, bool) {
 	rest, ok := strings.CutSuffix(fqdn, "."+domain+".")
@@ -261,32 +275,74 @@ func acmeSlugOf(fqdn, domain string) (string, bool) {
 	return strings.TrimPrefix(rest, acmeChallengeLabel+"."), true
 }
 
-// acmeOwnerOf is the order on order's machine that holds slug now, or ""
-// when none does or <slug>.<domain> is one of the console's own names.
-func (s *Server) acmeOwnerOf(order, slug, domain string) (string, error) {
+// acmeHolds says whether the server of install row row holds the
+// workspace address slug under domain now (see the top of this file).
+// <slug>.<domain> being one of the console's own names, or a reserved
+// slug, never does.
+func (s *Server) acmeHolds(row, slug, domain string) (bool, error) {
 	if reserved[slug] {
-		return "", nil
+		return false, nil
 	}
 	host := slug + "." + domain
 	if u, err := url.Parse(s.publicURL); err == nil {
 		if h := strings.ToLower(u.Hostname()); h == host || strings.HasSuffix(h, "."+host) {
-			return "", nil
+			return false, nil
 		}
 	}
-	orders, err := s.store.acmeMachineOrders(order)
-	if err != nil {
-		return "", err
+	order, err := s.store.acmeOrderOfInstall(row)
+	switch {
+	case err == nil:
+		orders, err := s.store.acmeMachineOrders(order)
+		if err != nil {
+			return false, err
+		}
+		owner, err := s.store.acmeSlugOwner(slug, orders)
+		return owner != "", err
+	case !errors.Is(err, ErrNotFound):
+		return false, err
 	}
-	return s.store.acmeSlugOwner(slug, orders)
+	// Added by hand: its gateway's own address, which no order may hold
+	// or have held while the address is kept from reuse.
+	in, err := s.store.installByRow(row)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if acmeLinkedSlug(&in, domain) != slug {
+		return false, nil
+	}
+	claimed, err := s.store.acmeSlugClaimed(slug)
+	return err == nil && !claimed, err
+}
+
+// acmeLinkedSlug is the workspace address of in, a server added by hand:
+// the slug of its gateway address https://yard.<slug>.<domain>, when that
+// is one valid label directly under the workspace domain; else "".
+func acmeLinkedSlug(in *Install, domain string) string {
+	u, err := url.Parse(in.URL)
+	if err != nil || u.Scheme != "https" || domain == "" {
+		return ""
+	}
+	stack, ipBased := stackDomainOf(in.URL)
+	if ipBased || !strings.HasPrefix(strings.ToLower(u.Hostname()), "yard.") {
+		return ""
+	}
+	slug, ok := strings.CutSuffix(stack, "."+domain)
+	if !ok || !acmeChallengeName.MatchString(acmeChallengeLabel+"."+slug) {
+		return ""
+	}
+	return slug
 }
 
 // acmePresentAPI is POST /api/acme/present.
 func (s *Server) acmePresentAPI(w http.ResponseWriter, r *http.Request) {
-	order, ok := s.acmeCaller(w, r)
+	row, ok := s.acmeCaller(w, r)
 	if !ok {
 		return
 	}
-	c, ok := s.acmeRequest(w, r, order)
+	c, ok := s.acmeRequest(w, r, row)
 	if !ok {
 		return
 	}
@@ -299,7 +355,7 @@ func (s *Server) acmePresentAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, h := range held {
-		if h.Value == c.Value && h.OrderID == c.OrderID {
+		if h.Value == c.Value && h.InstallRow == c.InstallRow {
 			writeACMEOK(w)
 			return
 		}
@@ -317,31 +373,31 @@ func (s *Server) acmePresentAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := names.DNS.CreateRecord(ctx, c.Domain, DNSRecord{Type: "TXT", Name: c.Name, Data: c.Value, TTL: acmeTTL})
 	if err != nil {
-		s.log.ErrorContext(r.Context(), "an ACME challenge record could not be made", "order_id", c.OrderID, "name", c.Name, "err", err)
+		s.log.ErrorContext(r.Context(), "an ACME challenge record could not be made", "install_row", c.InstallRow, "name", c.Name, "err", err)
 		writeDoorError(w, http.StatusBadGateway, "the challenge record could not be made; try again in a minute")
 		return
 	}
 	c.RecordID = id
 	if err := s.store.addACMEChallenge(c, s.now()); err != nil {
-		s.log.ErrorContext(r.Context(), "an ACME challenge record could not be stored; deleting it", "order_id", c.OrderID, "name", c.Name, "err", err)
+		s.log.ErrorContext(r.Context(), "an ACME challenge record could not be stored; deleting it", "install_row", c.InstallRow, "name", c.Name, "err", err)
 		if derr := names.DNS.DeleteRecord(ctx, c.Domain, id); derr != nil {
 			s.log.ErrorContext(r.Context(), "an unstored ACME challenge record could not be deleted", "record_id", id, "err", derr)
 		}
 		writeDoorError(w, http.StatusInternalServerError, acmeTryLater)
 		return
 	}
-	s.audit(0, "acme_present", "order "+c.OrderID+": "+c.Name+"."+c.Domain)
-	s.log.InfoContext(r.Context(), "made an ACME challenge record", "order_id", c.OrderID, "name", c.Name)
+	s.audit(0, "acme_present", "install "+c.InstallRow+": "+c.Name+"."+c.Domain)
+	s.log.InfoContext(r.Context(), "made an ACME challenge record", "install_row", c.InstallRow, "name", c.Name)
 	writeACMEOK(w)
 }
 
 // acmeCleanupAPI is POST /api/acme/cleanup.
 func (s *Server) acmeCleanupAPI(w http.ResponseWriter, r *http.Request) {
-	order, ok := s.acmeCaller(w, r)
+	row, ok := s.acmeCaller(w, r)
 	if !ok {
 		return
 	}
-	c, ok := s.acmeRequest(w, r, order)
+	c, ok := s.acmeRequest(w, r, row)
 	if !ok {
 		return
 	}
@@ -354,16 +410,16 @@ func (s *Server) acmeCleanupAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, h := range held {
-		if h.Value != c.Value || h.OrderID != c.OrderID {
+		if h.Value != c.Value || h.InstallRow != c.InstallRow {
 			continue
 		}
 		if err := s.dropACMEChallenge(r.Context(), h); err != nil {
-			s.log.ErrorContext(r.Context(), "an ACME challenge record could not be deleted", "order_id", h.OrderID, "name", h.Name, "err", err)
+			s.log.ErrorContext(r.Context(), "an ACME challenge record could not be deleted", "install_row", h.InstallRow, "name", h.Name, "err", err)
 			writeDoorError(w, http.StatusBadGateway, "the challenge record could not be deleted; the console deletes it within the hour")
 			return
 		}
-		s.audit(0, "acme_cleanup", "order "+h.OrderID+": "+h.Name+"."+h.Domain)
-		s.log.InfoContext(r.Context(), "deleted an ACME challenge record", "order_id", h.OrderID, "name", h.Name)
+		s.audit(0, "acme_cleanup", "install "+h.InstallRow+": "+h.Name+"."+h.Domain)
+		s.log.InfoContext(r.Context(), "deleted an ACME challenge record", "install_row", h.InstallRow, "name", h.Name)
 	}
 	writeACMEOK(w)
 }
@@ -398,11 +454,11 @@ func (s *Server) sweepACMEChallenges(ctx context.Context) {
 	}
 	for _, c := range stale {
 		if err := s.dropACMEChallenge(ctx, c); err != nil {
-			s.log.ErrorContext(ctx, "sweep: a stale ACME challenge record could not be deleted", "order_id", c.OrderID, "name", c.Name, "err", err)
+			s.log.ErrorContext(ctx, "sweep: a stale ACME challenge record could not be deleted", "install_row", c.InstallRow, "name", c.Name, "err", err)
 			continue
 		}
-		s.audit(0, "acme_cleanup", "order "+c.OrderID+": "+c.Name+"."+c.Domain+" (older than an hour)")
-		s.log.InfoContext(ctx, "sweep: deleted a stale ACME challenge record", "order_id", c.OrderID, "name", c.Name)
+		s.audit(0, "acme_cleanup", "install "+c.InstallRow+": "+c.Name+"."+c.Domain+" (older than an hour)")
+		s.log.InfoContext(ctx, "sweep: deleted a stale ACME challenge record", "install_row", c.InstallRow, "name", c.Name)
 	}
 }
 
