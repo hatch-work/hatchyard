@@ -23,7 +23,7 @@ func TestContributorWithoutDaysHasNoEnd(t *testing.T) {
 	if err != nil || m.Role != RoleContributor || !m.Expires.IsZero() {
 		t.Fatalf("membership %+v %v, want a contributor with no end", m, err)
 	}
-	if body := admin.do("GET", "/team", nil).Body.String(); !strings.Contains(body, "no end") {
+	if body := admin.do("GET", "/team", nil).Body.String(); !strings.Contains(body, "No end date") {
 		t.Error("the team page does not say the contributor has no end")
 	}
 	e.clock.Advance(91 * 24 * time.Hour)
@@ -70,14 +70,14 @@ func TestContributorWithDaysEnds(t *testing.T) {
 func TestChangeToContributorWithoutDays(t *testing.T) {
 	f := newTeam(t)
 	tok := f.admin.csrf("/team")
-	if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {tok}, "role": {"contributor"}, "days": {""}}); rec.Code != http.StatusOK {
+	if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {tok}, "role": {"contributor"}, "days": {""}}); rec.Code != http.StatusOK {
 		t.Fatalf("change: %d %s", rec.Code, rec.Body.String())
 	}
 	m, err := f.e.store.MembershipOf(f.devID)
 	if err != nil || m.Role != RoleContributor || !m.Expires.IsZero() {
 		t.Fatalf("membership %+v %v, want a contributor with no end", m, err)
 	}
-	if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {tok}, "role": {"contributor"}, "days": {"5"}}); rec.Code != http.StatusOK {
+	if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {tok}, "role": {"contributor"}, "days": {"5"}}); rec.Code != http.StatusOK {
 		t.Fatalf("change with days: %d", rec.Code)
 	}
 	if m, _ := f.e.store.MembershipOf(f.devID); !m.Expires.Equal(f.e.clock.Now().Add(5 * 24 * time.Hour)) {
@@ -101,7 +101,7 @@ func TestContributorDaysRefused(t *testing.T) {
 		if res.StatusCode != http.StatusBadRequest || link != "" {
 			t.Errorf("invite with %q: %d %q", days, res.StatusCode, link)
 		}
-		rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {f.admin.csrf("/team")}, "role": {"contributor"}, "days": {days}})
+		rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {f.admin.csrf("/team")}, "role": {"contributor"}, "days": {days}})
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), contributorDaysMsg) {
 			t.Errorf("role change with %q: %d", days, rec.Code)
 		}
@@ -110,7 +110,7 @@ func TestContributorDaysRefused(t *testing.T) {
 		t.Fatalf("role %s after refused changes", m.Role)
 	}
 	page := f.admin.do("GET", "/team", nil).Body.String()
-	if !strings.Contains(page, "Access ends (optional): number of days, up to 90. Leave blank to keep access until removed.") {
+	if !strings.Contains(page, "Contributors only, up to 90 days. Leave it blank to keep access until removed.") {
 		t.Error("the team page does not explain the optional days")
 	}
 }

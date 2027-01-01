@@ -30,7 +30,7 @@ func TestTeamAdminCannotLockOutSiteAdmin(t *testing.T) {
 				}
 				site.mustSignIn("site@example.test", "a long test password")
 			case "demote":
-				if rec := other.do("POST", "/team/members/"+itoa(siteID)+"/role", url.Values{"csrf": {tok}, "role": {"contributor"}, "days": {"1"}}); rec.Code != http.StatusOK {
+				if rec := other.do("POST", "/team/members/"+itoa(siteID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {tok}, "role": {"contributor"}, "days": {"1"}}); rec.Code != http.StatusOK {
 					t.Fatalf("demote: %d %s", rec.Code, rec.Body.String())
 				}
 				e.clock.Advance(25 * time.Hour)
@@ -97,13 +97,13 @@ func TestDisabledAccountIsNotAMember(t *testing.T) {
 func TestDisabledAdminDoesNotCount(t *testing.T) {
 	f := newTeam(t)
 	tok := f.admin.csrf("/team")
-	if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {tok}, "role": {"admin"}}); rec.Code != http.StatusOK {
+	if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {tok}, "role": {"admin"}}); rec.Code != http.StatusOK {
 		t.Fatalf("promote: %d", rec.Code)
 	}
 	if err := f.e.store.SetDisabled(f.devID, true, f.e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if rec := f.admin.do("POST", "/team/members/"+itoa(f.adminID)+"/role", url.Values{"csrf": {tok}, "role": {"developer"}}); rec.Code != http.StatusBadRequest {
+	if rec := f.admin.do("POST", "/team/members/"+itoa(f.adminID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {tok}, "role": {"developer"}}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("the last turned-on admin stepped down: %d", rec.Code)
 	}
 }
@@ -184,7 +184,7 @@ func TestTeamInvitesDieWithTheirMaker(t *testing.T) {
 		t.Run(how, func(t *testing.T) {
 			f := newTeam(t)
 			tok := f.admin.csrf("/team")
-			if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {tok}, "role": {"admin"}}); rec.Code != http.StatusOK {
+			if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {tok}, "role": {"admin"}}); rec.Code != http.StatusOK {
 				t.Fatalf("promote: %d", rec.Code)
 			}
 			_, link := teamInvite(t, f.dev, "admin", "")
@@ -193,7 +193,7 @@ func TestTeamInvitesDieWithTheirMaker(t *testing.T) {
 			}
 			switch how {
 			case "demote":
-				f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {tok}, "role": {"developer"}})
+				f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {tok}, "role": {"developer"}})
 			case "remove":
 				f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/remove", url.Values{"csrf": {tok}})
 			case "disable":
@@ -226,7 +226,7 @@ func TestDemotionToContributorDropsBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tok := f.admin.csrf("/team")
-	if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {tok}, "role": {"contributor"}, "days": {"30"}}); rec.Code != http.StatusOK {
+	if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {tok}, "role": {"contributor"}, "days": {"30"}}); rec.Code != http.StatusOK {
 		t.Fatalf("demote: %d", rec.Code)
 	}
 	if _, err := f.e.srv.vault.Resolve(ctx, team, "app-1", vault.Ref{CredentialID: f.devP}); !errors.Is(err, vault.ErrUnusable) {

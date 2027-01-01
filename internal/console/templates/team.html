@@ -1,42 +1,104 @@
 {{define "content"}}<p class="lead">Admins manage the team and its credentials. Developers manage their own credentials and see the team's. Contributors manage only their own, until an admin removes them or the end date you chose, if any.</p>
 {{if .PlanLine}}<p class="hint">{{.PlanLine}}</p>{{end}}
-<section class="card">
-  <div class="card-head"><h2>Members</h2><span class="pill pill-neutral pill-plain">{{len .Members}} {{if eq (len .Members) 1}}person{{else}}people{{end}}</span></div>
-  <div class="table-wrap"><table>
-    <tr><th>Email</th><th>Role</th><th>Access ends</th><th>Changes</th>{{if .TeamAdmin}}<th>Change</th>{{end}}</tr>
-    {{range .Members}}<tr>
-      <td><span class="person">{{template "avatar" .Avatar}}<span><strong>{{.Email}}</strong>{{if .Self}} <span class="pill pill-info pill-plain">you</span>{{end}}</span></span></td><td><span class="pill pill-neutral pill-plain">{{.Role}}</span></td><td>{{.Expires}}</td>
-      <td data-approver="{{.ID}}">{{if .Admin}}<span class="muted">{{.AdminNote}}</span>{{else if and $.TeamAdmin .MayApprove}}<form method="post" action="/team/members/{{.ID}}/approver" class="row-form">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <input type="hidden" name="approver" value="{{if .Approver}}off{{else}}on{{end}}">
-          <span class="pill pill-{{if .Approver}}ok{{else}}neutral{{end}} pill-plain">{{.ApproverLabel}}: {{if .Approver}}yes{{else}}no{{end}}</span>
-          <button type="submit" class="secondary">{{if .Approver}}Stop approving{{else}}Let approve{{end}}</button>
-        </form>{{else if .Approver}}<span class="pill pill-ok pill-plain">{{.ApproverLabel}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
-      {{if $.TeamAdmin}}<td>
-        <form method="post" action="/team/members/{{.ID}}/role" class="row-form">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+<section class="card team-members" aria-labelledby="h-members">
+  <div class="card-head"><div><h2 id="h-members">Members</h2><p class="card-sub">{{len .Members}} {{if eq (len .Members) 1}}person{{else}}people{{end}}{{with .Invites}} · {{len .}} open {{if eq (len .) 1}}invite{{else}}invites{{end}}{{end}}</p></div></div>
+  {{if .TeamAdmin}}<details class="invite" id="invite"{{if .InviteOpen}} open{{end}}>
+    <summary class="btn btn-sm">Invite people</summary>
+    <div class="invite-panel">
+      <form method="post" action="/team/invites" class="form">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <div class="compact-form">
           <div class="field">
-            <label for="role-{{.ID}}">Role</label>
-            <select id="role-{{.ID}}" name="role">
-              <option value="admin"{{if eq .Role "admin"}} selected{{end}}>admin</option>
-              <option value="developer"{{if eq .Role "developer"}} selected{{end}}>developer</option>
-              <option value="contributor"{{if eq .Role "contributor"}} selected{{end}}>contributor</option>
+            <label for="email">Email (optional)</label>
+            <input id="email" name="email" type="email" autocomplete="off" aria-describedby="email-help">
+          </div>
+          <div class="field">
+            <label for="role">Role</label>
+            <select id="role" name="role">
+              <option value="developer">developer</option>
+              <option value="contributor">contributor</option>
+              <option value="admin">admin (link works 48 hours)</option>
             </select>
           </div>
           <div class="field">
-            <label for="days-{{.ID}}">Access ends (optional): number of days, up to {{$.MaxDays}}. Leave blank to keep access until removed.</label>
-            <input id="days-{{.ID}}" name="days" type="number" min="1" max="{{$.MaxDays}}">
+            <label for="days">Access ends after (days, optional)</label>
+            <input id="days" name="days" type="number" min="1" max="{{.MaxDays}}" aria-describedby="days-help">
           </div>
-          <button type="submit" class="secondary">Change role</button>
-        </form>
-        {{if not .Self}}<form method="post" action="/team/members/{{.ID}}/remove" class="row-remove">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button type="submit" class="secondary">Remove from the team</button>
-        </form>{{end}}
-      </td>{{end}}
-    </tr>
+        </div>
+        <p class="help" id="email-help">With an email, only that address can use the invite{{if .MailOn}}, and we email it to them{{end}}. Without one, anyone you send the link to can.</p>
+        <p class="help" id="days-help">Contributors only, up to {{.MaxDays}} days. Leave it blank to keep access until removed.</p>
+        <button type="submit">Make the invite</button>
+      </form>
+      {{if .NewLink}}<div class="code">
+        <div class="code-label">The invite link, shown only once <button type="button" class="btn btn-ghost btn-sm" data-copy="{{.NewLink}}" aria-label="Copy the invite link">Copy</button></div>
+        <pre class="secret"><code>{{.NewLink}}</code></pre>
+      </div>{{end}}
+    </div>
+  </details>{{end}}
+  {{with .RoleConfirm}}<div class="stopq" role="group" aria-labelledby="role-q"><p id="role-q"><strong>{{.Title}}</strong> {{.Text}}</p>
+    <div class="btns"><form method="post" action="/team/members/{{.ID}}/role"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="role" value="{{.Role}}"><input type="hidden" name="days" value="{{.Days}}"><input type="hidden" name="confirm" value="yes"><button type="submit" class="btn btn-sm">Confirm</button></form><a class="btn btn-secondary btn-sm" href="/team">Cancel</a></div></div>{{end}}
+  <ul class="member-list">
+    {{range .Members}}<li class="member" data-member="{{.ID}}">
+      <span class="person">{{template "avatar" .Avatar}}<span class="member-who"><strong>{{.Email}}</strong>{{if .Self}} <span class="pill pill-info pill-plain">you</span>{{end}}</span></span>
+      <span class="member-role">{{if $.TeamAdmin}}<form method="post" action="/team/members/{{.ID}}/role" class="member-role-form">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <label class="sr-only" for="role-{{.ID}}">Role of {{.Email}}</label>
+        <select id="role-{{.ID}}" name="role" data-autosubmit>
+          <option value="admin"{{if eq .Role "admin"}} selected{{end}}>admin</option>
+          <option value="developer"{{if eq .Role "developer"}} selected{{end}}>developer</option>
+          <option value="contributor"{{if eq .Role "contributor"}} selected{{end}}>contributor</option>
+        </select>
+        <noscript><button type="submit" class="btn btn-secondary btn-sm">Save</button></noscript>
+      </form>{{else}}<span class="pill pill-neutral pill-plain">{{.Role}}</span>{{end}}</span>
+      <span class="member-meta">{{.Access}}{{with .AccessDate}} {{template "localdate" .}}{{end}}</span>
+      <span class="member-meta" data-approver="{{.ID}}">{{if .Admin}}{{.AdminNote}}{{else if .Approver}}<span class="pill pill-ok pill-plain">{{.ApproverLabel}}</span>{{else}}<span aria-hidden="true">—</span>{{end}}</span>
+      <span class="member-more">{{if and $.TeamAdmin .More}}<details class="rowmenu">
+        <summary class="btn btn-ghost btn-sm" aria-label="More for {{.Email}}">More</summary>
+        <div class="menu rowmenu-panel">
+          {{if .MayApprove}}<form method="post" action="/team/members/{{.ID}}/approver">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="approver" value="{{if .Approver}}off{{else}}on{{end}}">
+            <button type="submit" class="menu-button">{{if .Approver}}Stop approving changes{{else}}Let approve changes{{end}}</button>
+          </form>{{end}}
+          {{if .Contributor}}<form method="post" action="/team/members/{{.ID}}/role" class="rowmenu-form">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="role" value="contributor">
+            <label for="days-{{.ID}}">Access ends after (days)</label>
+            <div class="rowmenu-line"><input id="days-{{.ID}}" name="days" type="number" min="1" max="{{$.MaxDays}}" value="{{.Days}}" aria-describedby="days-help-{{.ID}}"><button type="submit" class="btn btn-secondary btn-sm">Save</button></div>
+            <p class="help" id="days-help-{{.ID}}">Up to {{$.MaxDays}}. Blank keeps access until removed.</p>
+          </form>{{end}}
+          {{if not .Self}}<form method="post" action="/team/members/{{.ID}}/remove" class="menu-sub">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button type="submit" class="menu-button menu-danger">Remove from the team</button>
+          </form>{{end}}
+        </div>
+      </details>{{end}}</span>
+    </li>
     {{end}}
-  </table></div>
+  </ul>
+  {{if .TeamAdmin}}{{if .Invites}}<h3 class="member-h">Open invites</h3>
+  <ul class="member-list">
+    {{range .Invites}}<li class="member member-invite">
+      <span class="member-who"><strong>{{.Lock}}</strong></span>
+      <span class="member-role"><span class="pill pill-neutral pill-plain">{{.Role}}</span></span>
+      <span class="member-meta">Made {{template "localdate" .CreatedOn}}</span>
+      <span class="member-meta">Expires {{template "localdate" .ExpiresOn}}</span>
+      <span class="member-more"><form method="post" action="/team/invites/{{.ID}}/withdraw"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="btn-danger-ghost btn-sm">Withdraw</button></form></span>
+    </li>
+    {{end}}
+  </ul>{{end}}
+  {{with .PastInvites}}<details class="past-invites"><summary>Past invites ({{len .}})</summary>
+    <ul class="member-list">
+      {{range .}}<li class="member member-invite">
+        <span class="member-who">{{.Lock}}</span>
+        <span class="member-role"><span class="pill pill-neutral pill-plain">{{.Role}}</span></span>
+        <span class="member-meta">Made {{template "localdate" .CreatedOn}}</span>
+        <span class="member-meta"><span class="pill pill-{{tone .Status}}">{{.Status}}</span></span>
+        <span class="member-more"></span>
+      </li>
+      {{end}}
+    </ul>
+  </details>{{end}}{{end}}
 </section>
 {{if .TeamAdmin}}<section class="card" aria-labelledby="h-team-settings">
   <h2 id="h-team-settings">Team settings</h2>
@@ -107,39 +169,4 @@
     <button type="submit" class="secondary"{{if .StepUp}} disabled{{end}}>Save changes settings</button>
   </form>
 </section>
-{{end}}<section class="card">
-  <h2>Invite someone to the team</h2>
-  <form method="post" action="/team/invites" class="form">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <div class="compact-form">
-      <div class="field">
-        <label for="email">Only this email may use it (optional)</label>
-        <input id="email" name="email" type="email" autocomplete="off">
-      </div>
-      <div class="field">
-        <label for="role">Role</label>
-        <select id="role" name="role">
-          <option value="developer">developer</option>
-          <option value="contributor">contributor</option>
-          <option value="admin">admin (link works 48 hours)</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="days">Access ends (optional): number of days, up to {{.MaxDays}}. Leave blank to keep access until removed.</label>
-        <input id="days" name="days" type="number" min="1" max="{{.MaxDays}}">
-      </div>
-    </div>
-    <button type="submit">Make an invite link</button>
-  </form>
-  {{if .NewLink}}<div class="code">
-    <div class="code-label">Send this link to the person. It is shown only once: <span>Select to copy</span></div>
-    <pre class="secret"><code>{{.NewLink}}</code></pre>
-  </div>{{end}}
-  {{if .Invites}}<h3>Invites</h3>
-  <div class="table-wrap"><table>
-    <tr><th>For</th><th>Role</th><th>Made</th><th>Expires</th><th>State</th><th></th></tr>
-    {{range .Invites}}<tr><td>{{.Lock}}</td><td>{{.Role}}</td><td>{{.Created}}</td><td>{{.Expires}}</td><td><span class="pill pill-{{tone .Status}}">{{.Status}}</span></td>
-      <td class="actions">{{if .Open}}<form method="post" action="/team/invites/{{.ID}}/withdraw"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="btn-danger-ghost">Withdraw</button></form>{{end}}</td></tr>
-    {{end}}
-  </table></div>{{end}}
-</section>{{end}}{{end}}
+{{end}}{{end}}{{end}}

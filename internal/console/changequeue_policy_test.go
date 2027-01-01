@@ -138,7 +138,7 @@ func TestChangePolicyFollowsMembers(t *testing.T) {
 	if _, err := f.e.store.SetChangeApprover(team, f.devID, f.adminID, true, f.e.srv.now()); err != nil {
 		t.Fatal(err)
 	}
-	rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {f.admin.csrf("/team")}, "role": {"admin"}})
+	rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {f.admin.csrf("/team")}, "role": {"admin"}})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("role: %d", rec.Code)
 	}

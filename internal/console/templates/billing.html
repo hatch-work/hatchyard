@@ -1,4 +1,3 @@
-{{define "localdate"}}<time datetime="{{.ISO}}" data-local-date>{{.Text}}</time>{{end}}
 {{define "content"}}{{with .Billing}}<section class="card card-billing" aria-labelledby="h-plan">
 {{if .Enterprise}}  <div class="bill-head"><div><h2 id="h-plan">{{.Plan}} plan</h2><p class="bill-sum">{{.Line}}</p></div></div>
 {{else}}{{with .Alert}}  <div class="callout{{if eq .Tone "warn"}} callout-warn{{end}} bill-alert" role="status"><p>{{.Text}}{{with .Date}} {{template "localdate" .}}.{{end}}</p>{{if $.Billing.Resume}}<form method="post" action="/billing/resume"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="key" value="{{$.Billing.Key}}"><button type="submit" class="secondary">{{$.Billing.UndoLabel}}</button></form>{{end}}</div>

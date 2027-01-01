@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hatch-work/hatchyard/internal/mail"
+	"github.com/hatch-work/hatchyard/internal/obs"
 	"github.com/hatch-work/hatchyard/internal/vault"
 )
 
@@ -120,6 +122,37 @@ type memberRow struct {
 	// MayApprove: their role may take the mark (developers only).
 	MayApprove               bool
 	ApproverLabel, AdminNote string
+	// Access is when their access ends, in words; Contributor says the
+	// row's More menu offers to change it (only contributors have an end).
+	Access      string
+	AccessDate  *localDate
+	Contributor bool
+	// Days is the days of access left, rounded up, for the access form;
+	// "" when there is no end.
+	Days string
+}
+
+// More says the row has a More menu: something an admin can change
+// besides the role.
+func (m memberRow) More() bool { return m.MayApprove || m.Contributor || !m.Self }
+
+// roleConfirm asks a team admin to confirm a change that grants or takes
+// away admin before it is saved.
+type roleConfirm struct {
+	ID          int64
+	Role, Days  string
+	Title, Text string
+}
+
+// teamOpts are what a Team page draws beyond its members: the Changes
+// section as an admin sent it, the Private network asking to confirm
+// turning a server's network off, a role change to confirm, and whether
+// the invite form is open.
+type teamOpts struct {
+	changes    *teamChangesView
+	offConfirm *netOffConfirm
+	role       *roleConfirm
+	inviteOpen bool
 }
 
 func (s *Server) teamPage(w http.ResponseWriter, r *http.Request) {
@@ -139,6 +172,12 @@ func (s *Server) renderTeamWith(w http.ResponseWriter, r *http.Request, status i
 // renderTeamPage is renderTeamWith with the Private network card asking to
 // confirm turning a server's network off, when offConfirm is set.
 func (s *Server) renderTeamPage(w http.ResponseWriter, r *http.Request, status int, errMsg, notice, link string, changes *teamChangesView, offConfirm *netOffConfirm) {
+	s.renderTeamOpts(w, r, status, errMsg, notice, link, teamOpts{changes: changes, offConfirm: offConfirm})
+}
+
+// renderTeamOpts draws the Team page with o.
+func (s *Server) renderTeamOpts(w http.ResponseWriter, r *http.Request, status int, errMsg, notice, link string, o teamOpts) {
+	changes, offConfirm := o.changes, o.offConfirm
 	st := stateOf(r)
 	me := st.member
 	members, err := s.store.TeamMembers(me.TeamID)
@@ -146,18 +185,24 @@ func (s *Server) renderTeamPage(w http.ResponseWriter, r *http.Request, status i
 		panic(err)
 	}
 	p := page{Title: "Team", Account: st.account, CSRF: st.session.CSRF, Error: errMsg, Notice: notice, NewLink: link,
-		TeamAdmin: me.Role == RoleAdmin, MaxDays: maxContributorDays}
+		TeamAdmin: me.Role == RoleAdmin, MaxDays: maxContributorDays, RoleConfirm: o.role, InviteOpen: o.inviteOpen || link != "", MailOn: s.mail != nil}
 	approvers, err := s.store.ChangeApprovers(me.TeamID)
 	if err != nil {
 		panic(err)
 	}
 	for _, m := range members {
 		row := memberRow{ID: m.AccountID, Email: m.Email, Role: string(m.Role), Expires: "no end", Self: m.AccountID == me.AccountID, Avatar: avatarOf(m.AccountID, m.Email, m.AvatarStyle, m.AvatarColour, m.AvatarPhoto),
-			Admin: m.Role == RoleAdmin, Approver: countsAsApprover(m.Role, approvers[m.AccountID]), MayApprove: m.Role == approverRole, ApproverLabel: changeApproverLabel, AdminNote: changeAdminApproves}
+			Admin: m.Role == RoleAdmin, Approver: countsAsApprover(m.Role, approvers[m.AccountID]), MayApprove: m.Role == approverRole, ApproverLabel: changeApproverLabel, AdminNote: changeAdminApproves,
+			Access: "No end date", Contributor: m.Role == RoleContributor}
 		if !m.Expires.IsZero() {
 			row.Expires = day(m.Expires)
+			d := localDateOf(m.Expires)
+			row.Access, row.AccessDate = "Access ends", &d
 			if m.Expired(s.now()) {
 				row.Expires += " (ended)"
+				row.Access = "Access ended"
+			} else if left := m.Expires.Sub(s.now()); left > 0 {
+				row.Days = strconv.Itoa(min(maxContributorDays, int((left+24*time.Hour-1)/(24*time.Hour))))
 			}
 		}
 		p.Members = append(p.Members, row)
@@ -185,7 +230,8 @@ func (s *Server) renderTeamPage(w http.ResponseWriter, r *http.Request, status i
 		}
 		now := s.now()
 		for _, inv := range invs {
-			row := inviteRow{ID: inv.ID, Lock: inv.EmailLock, Created: day(inv.CreatedAt), Expires: day(inv.ExpiresAt), Status: "waiting", Role: string(inv.Role), Open: true}
+			row := inviteRow{ID: inv.ID, Lock: inv.EmailLock, Created: day(inv.CreatedAt), Expires: day(inv.ExpiresAt), Status: "waiting", Role: string(inv.Role), Open: true,
+				CreatedOn: localDateOf(inv.CreatedAt), ExpiresOn: localDateOf(inv.ExpiresAt)}
 			switch {
 			case inv.Used:
 				row.Status, row.Open = "used", false
@@ -195,9 +241,13 @@ func (s *Server) renderTeamPage(w http.ResponseWriter, r *http.Request, status i
 				row.Status, row.Open = "expired", false
 			}
 			if row.Lock == "" {
-				row.Lock = "any email"
+				row.Lock = "Anyone with the link"
 			}
-			p.Invites = append(p.Invites, row)
+			if row.Open {
+				p.Invites = append(p.Invites, row)
+			} else {
+				p.PastInvites = append(p.PastInvites, row)
+			}
 		}
 	}
 	s.render(w, status, "team", p)
@@ -229,12 +279,12 @@ func (s *Server) teamInvite(w http.ResponseWriter, r *http.Request) {
 	st := stateOf(r)
 	lock := normalizeEmail(r.PostForm.Get("email"))
 	if lock != "" && !validEmail(lock) {
-		s.renderTeam(w, r, http.StatusBadRequest, "That is not an email address. Leave it empty to let any email use the invite.", "", "")
+		s.renderTeamOpts(w, r, http.StatusBadRequest, "That is not an email address. Leave it empty to let any email use the invite.", "", "", teamOpts{inviteOpen: true})
 		return
 	}
 	role, days, msg := roleAndDays(r)
 	if msg != "" {
-		s.renderTeam(w, r, http.StatusBadRequest, msg, "", "")
+		s.renderTeamOpts(w, r, http.StatusBadRequest, msg, "", "", teamOpts{inviteOpen: true})
 		return
 	}
 	tok, err := randomToken()
@@ -248,14 +298,64 @@ func (s *Server) teamInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.store.CreateTeamInvite(hashToken(tok), lock, st.account.ID, st.member.TeamID, role, days, now, now.Add(life))
 	if errors.Is(err, ErrTooManyInvites) {
-		s.renderTeam(w, r, http.StatusTooManyRequests, fmt.Sprintf("Your team already has %d open invites. Withdraw some first.", maxOpenTeamInvites), "", "")
+		s.renderTeamOpts(w, r, http.StatusTooManyRequests, fmt.Sprintf("Your team already has %d open invites. Withdraw some first.", maxOpenTeamInvites), "", "", teamOpts{inviteOpen: true})
 		return
 	}
 	if err != nil {
 		panic(err)
 	}
 	s.audit(st.account.ID, "team_invite_created", fmt.Sprintf("team %d role %s", st.member.TeamID, role))
-	s.renderTeam(w, r, http.StatusCreated, "", "The invite link is below. It is shown only now, works once and expires in "+lifeText+". It stops working if you leave the team or stop being its admin.", s.publicURL+"/invite/"+tok)
+	link := s.publicURL + "/invite/" + tok
+	notice := "The invite link is below. It is shown only now, works once and expires in " + lifeText + ". It stops working if you leave the team or stop being its admin."
+	if lock != "" && s.mail != nil {
+		if s.sendInviteMail(r.Context(), st.account.Email, st.member.TeamID, lock, role, link, lifeText) {
+			s.audit(st.account.ID, "team_invite_mailed", fmt.Sprintf("team %d role %s", st.member.TeamID, role))
+			notice = "We emailed the invite to " + lock + ". The link is also below, shown only now: it works once and expires in " + lifeText + "."
+		} else {
+			notice = "The email to " + lock + " could not be sent, so send them the link below yourself. It is shown only now, works once and expires in " + lifeText + "."
+		}
+	}
+	s.renderTeam(w, r, http.StatusCreated, "", notice, link)
+}
+
+// inviteSubject is the subject of an invite email. The team's name stays
+// in the body: it is the customer's own text.
+const inviteSubject = "You are invited to a team on Hatchyard"
+
+// sendInviteMail emails the invite link to the address it is locked to,
+// and says whether it went. It is sent now, not through the outbox, so the
+// link is never stored readable. Neither the link nor the address is
+// logged.
+func (s *Server) sendInviteMail(ctx context.Context, from string, teamID int64, to string, role Role, link, lifeText string) bool {
+	team := "your team"
+	if t, err := s.store.Team(teamID); err == nil && t.Name != "" {
+		team = "the team " + t.Name
+	}
+	text := from + " invited you to join " + team + " on Hatchyard as " + string(role) + ".\n\n" +
+		"Open this link to accept. It works once and expires in " + lifeText + ":\n\n" + link + "\n\n" +
+		"If you did not expect this email, you can ignore it.\n"
+	mctx, cancel := context.WithTimeout(ctx, mail.DefaultTimeout)
+	defer cancel()
+	if err := s.mail.Send(mctx, mail.Message{To: to, Subject: inviteSubject, Text: text}); err != nil {
+		s.log.WarnContext(ctx, "a team invite email could not be sent; the admin was told to send the link themselves", "team_id", teamID, "err", obs.HidePII(err.Error()))
+		return false
+	}
+	return true
+}
+
+// lastTeamAdmin says the team has one admin.
+func (s *Server) lastTeamAdmin(teamID int64) (bool, error) {
+	members, err := s.store.TeamMembers(teamID)
+	if err != nil {
+		return false, err
+	}
+	n := 0
+	for _, m := range members {
+		if m.Role == RoleAdmin {
+			n++
+		}
+	}
+	return n <= 1, nil
 }
 
 // adminInviteLife is how long an invite to join a team as admin works.
@@ -318,6 +418,31 @@ func (s *Server) changeRole(w http.ResponseWriter, r *http.Request, m *Membershi
 	role, days, msg := roleAndDays(r)
 	if msg != "" {
 		s.renderTeam(w, r, http.StatusBadRequest, msg, "", "")
+		return
+	}
+	// Granting or taking away admin is asked again before it is saved,
+	// unless it would be refused anyway (the team's last admin).
+	if (role == RoleAdmin) != (m.Role == RoleAdmin) && r.PostForm.Get("confirm") != "yes" {
+		if m.Role == RoleAdmin {
+			last, err := s.lastTeamAdmin(m.TeamID)
+			if err != nil {
+				panic(err)
+			}
+			if last {
+				s.renderTeam(w, r, http.StatusBadRequest, "That is the team's last admin. Make someone else an admin first.", "", "")
+				return
+			}
+		}
+		c := &roleConfirm{ID: m.AccountID, Role: string(role), Days: strings.TrimSpace(r.PostForm.Get("days"))}
+		switch {
+		case role == RoleAdmin:
+			c.Title, c.Text = "Make "+m.Email+" an admin?", "Admins manage the team, its members, its credentials and its workspaces."
+		case m.AccountID == st.account.ID:
+			c.Title, c.Text = "Stop being an admin?", "You become a "+string(role)+" and can no longer manage the team. Only another admin can make you an admin again."
+		default:
+			c.Title, c.Text = "Stop "+m.Email+" being an admin?", "They become a "+string(role)+" and can no longer manage the team."
+		}
+		s.renderTeamOpts(w, r, http.StatusOK, "", "", "", teamOpts{role: c})
 		return
 	}
 	var expires time.Time

@@ -134,9 +134,9 @@ func TestCredentialRoleMatrix(t *testing.T) {
 		// The team page and member routes.
 		c{"admin", "GET", "/team", nil, 200}, c{"dev", "GET", "/team", nil, 200}, c{"con", "GET", "/team", nil, 403},
 		c{"dev", "POST", "/team/invites", url.Values{"role": {"developer"}}, 403}, c{"con", "POST", "/team/invites", url.Values{"role": {"developer"}}, 403},
-		c{"admin", "POST", "/team/members/" + itoa(f.devID) + "/role", url.Values{"role": {"boss"}}, 400},
-		c{"dev", "POST", "/team/members/" + itoa(f.conID) + "/role", url.Values{"role": {"admin"}}, 403},
-		c{"con", "POST", "/team/members/" + itoa(f.conID) + "/role", url.Values{"role": {"admin"}}, 403},
+		c{"admin", "POST", "/team/members/" + itoa(f.devID) + "/role", url.Values{"confirm": {"yes"}, "role": {"boss"}}, 400},
+		c{"dev", "POST", "/team/members/" + itoa(f.conID) + "/role", url.Values{"confirm": {"yes"}, "role": {"admin"}}, 403},
+		c{"con", "POST", "/team/members/" + itoa(f.conID) + "/role", url.Values{"confirm": {"yes"}, "role": {"admin"}}, 403},
 		c{"admin", "POST", "/team/members/" + itoa(f.adminID) + "/remove", nil, 400},
 		c{"dev", "POST", "/team/members/" + itoa(f.conID) + "/remove", nil, 403},
 		c{"con", "POST", "/team/members/" + itoa(f.devID) + "/remove", nil, 403},
@@ -268,7 +268,7 @@ func TestContributorExpiry(t *testing.T) {
 	// An admin renews: access is back.
 	f.con.mustSignIn("con@example.test", "a long test password")
 	tok = f.admin.csrf("/team")
-	if rec := f.admin.do("POST", "/team/members/"+itoa(f.conID)+"/role", url.Values{"csrf": {tok}, "role": {"contributor"}, "days": {"10"}}); rec.Code != http.StatusOK {
+	if rec := f.admin.do("POST", "/team/members/"+itoa(f.conID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {tok}, "role": {"contributor"}, "days": {"10"}}); rec.Code != http.StatusOK {
 		t.Fatalf("renew: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := f.con.do("GET", "/credentials", nil); rec.Code != http.StatusOK {
@@ -276,7 +276,7 @@ func TestContributorExpiry(t *testing.T) {
 	}
 	// A chosen end is 1 to 90 days; blank means no end (contributor_end_test.go).
 	for _, days := range []string{"0", "91", "x"} {
-		if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {tok}, "role": {"contributor"}, "days": {days}}); rec.Code != http.StatusBadRequest {
+		if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {tok}, "role": {"contributor"}, "days": {days}}); rec.Code != http.StatusBadRequest {
 			t.Errorf("days %q: %d", days, rec.Code)
 		}
 		if rec := f.admin.do("POST", "/team/invites", url.Values{"csrf": {tok}, "role": {"contributor"}, "days": {days}}); rec.Code != http.StatusBadRequest {
@@ -288,7 +288,7 @@ func TestContributorExpiry(t *testing.T) {
 func TestLastTeamAdmin(t *testing.T) {
 	f := newTeam(t)
 	tok := f.admin.csrf("/team")
-	rec := f.admin.do("POST", "/team/members/"+itoa(f.adminID)+"/role", url.Values{"csrf": {tok}, "role": {"developer"}})
+	rec := f.admin.do("POST", "/team/members/"+itoa(f.adminID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {tok}, "role": {"developer"}})
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "last admin") {
 		t.Fatalf("demoting the last admin: %d", rec.Code)
 	}
@@ -296,10 +296,10 @@ func TestLastTeamAdmin(t *testing.T) {
 		t.Fatalf("removing the last admin: %v", err)
 	}
 	// With a second admin, the first may step down.
-	if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {tok}, "role": {"admin"}}); rec.Code != http.StatusOK {
+	if rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {tok}, "role": {"admin"}}); rec.Code != http.StatusOK {
 		t.Fatalf("promote: %d", rec.Code)
 	}
-	if rec := f.admin.do("POST", "/team/members/"+itoa(f.adminID)+"/role", url.Values{"csrf": {tok}, "role": {"developer"}}); rec.Code != http.StatusSeeOther {
+	if rec := f.admin.do("POST", "/team/members/"+itoa(f.adminID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {tok}, "role": {"developer"}}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("step down: %d", rec.Code)
 	}
 	if rec := f.admin.do("GET", "/team/members/"+itoa(f.conID)+"/remove", nil); rec.Code == http.StatusOK {

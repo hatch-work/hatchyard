@@ -1690,6 +1690,14 @@ type page struct {
 	TeamAdmin bool
 	MaxDays   int
 	Members   []memberRow
+	// RoleConfirm asks to confirm granting or taking away admin;
+	// InviteOpen opens the invite form; PastInvites are the used,
+	// withdrawn and expired ones (Invites, the open ones).
+	RoleConfirm *roleConfirm
+	InviteOpen  bool
+	PastInvites []inviteRow
+	// MailOn says the console can send email (invites are mailed).
+	MailOn bool
 	// PlanLine is the team's plan, read-only, for team admins.
 	PlanLine string
 	// TeamSettings are the team's settings, for team admins

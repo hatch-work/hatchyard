@@ -155,7 +155,7 @@ func TestTeamApproverSwitch(t *testing.T) {
 	if m, _ := memberOf(puts[len(puts)-1], "dev@example.test"); len(puts) != 1 || !m.Approver {
 		t.Fatalf("pushed %+v", puts)
 	}
-	if page := f.admin.do("GET", "/team", nil).Body.String(); !strings.Contains(page, "Can approve changes: yes") {
+	if page := f.admin.do("GET", "/team", nil).Body.String(); !strings.Contains(page, `<span class="pill pill-ok pill-plain">Can approve changes</span>`) {
 		t.Fatal("the page doesn't show it")
 	}
 	if res := post(f.devID, "off"); res.code != http.StatusOK || !strings.Contains(res.body, "no longer approves") {
@@ -221,7 +221,7 @@ func TestApproversAreDevelopersOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, role := range []string{"contributor", "developer"} {
-		rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"csrf": {f.admin.csrf("/team")}, "role": {role}})
+		rec := f.admin.do("POST", "/team/members/"+itoa(f.devID)+"/role", url.Values{"confirm": {"yes"}, "csrf": {f.admin.csrf("/team")}, "role": {role}})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("role %s: %d", role, rec.Code)
 		}

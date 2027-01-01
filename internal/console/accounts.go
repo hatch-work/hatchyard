@@ -34,7 +34,9 @@ type inviteRow struct {
 	Status  string
 	Role    string // team invites only
 	ID      int64  // team invites only, for withdrawing
-	Open    bool
+	// CreatedOn and ExpiresOn are the days, for the Team page's rows.
+	CreatedOn, ExpiresOn localDate
+	Open                 bool
 }
 
 func day(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") + " UTC" }
