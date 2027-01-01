@@ -10,11 +10,12 @@ import (
 )
 
 // How the overview reads the team's stacks. Page views never read a stack
-// themselves: they ask for a refresh of their team and then draw what the
-// cache holds.
+// themselves: they start a refresh of their team in the background and
+// draw what the cache holds. The page's freshness poll (GET
+// /workspaces/fresh) starts one too, and swaps in what it brought.
 //
 //   - One refresh per team at a time (singleflight): page views that come
-//     while it runs wait for the same refresh.
+//     while it runs share it.
 //   - At most one refresh per team every overviewRefreshGap; in between,
 //     page views get the cache.
 //   - The refresh runs on a context of its own, never the viewer's request,
@@ -28,6 +29,9 @@ const (
 	overviewGlobal     = 16
 	// overviewQueueWait is how long a stack may wait for its turn.
 	overviewQueueWait = 4 * time.Second
+	// overviewFirstWait is how long a page view waits for a stack that
+	// was never tried before it draws without it.
+	overviewFirstWait = 2 * time.Second
 )
 
 // stackRead is one stack as the overview has it this time.
@@ -38,64 +42,85 @@ type stackRead struct {
 	Problem string    // why the newest try failed, "" when it did not
 }
 
-// refreshTeam brings the team's stale stacks up to date, or waits for the
-// refresh already running, unless the team refreshed less than
-// overviewRefreshGap ago. It returns when the refresh ends or the viewer
-// leaves; the refresh goes on either way.
+// staleStacks is the team's stacks whose newest try is older than
+// overviewFresh (or never happened), and whether any of them was never
+// tried at all.
+func (s *Server) staleStacks(ins []Install) (stale []Install, untried bool) {
+	for _, in := range ins {
+		c, err := s.store.OverviewCache(in.ID)
+		if err == nil {
+			if age := s.now().Sub(c.TriedAt); age < overviewFresh && age >= 0 {
+				continue
+			}
+		}
+		if err != nil || c.TriedAt.IsZero() {
+			untried = true
+		}
+		stale = append(stale, in)
+	}
+	return stale, untried
+}
+
+// refreshTeam starts reading the team's stale stacks in the background,
+// unless a refresh of the team is running (it returns that one) or the
+// team refreshed less than overviewRefreshGap ago (it returns nil). With
+// nothing stale it starts nothing and returns nil. The channel closes when
+// the refresh ends. A page never waits for it, except briefly for a stack
+// never tried (gatherOverview).
 //
 // Whether to start a refresh and the refresh itself are noted under one
 // hold of overviewMu, so a view that comes a moment after another started
-// one always finds it and waits for it, rather than drawing a cache the
-// refresh has not filled yet.
-func (s *Server) refreshTeam(viewer context.Context, teamID int64, ins []Install) {
+// one always finds it.
+func (s *Server) refreshTeam(teamID int64, stale []Install) <-chan struct{} {
 	key := strconv.FormatInt(teamID, 10)
 	s.overviewMu.Lock()
-	ch, running := s.overviewFlights[key]
-	if !running {
-		if last, ok := s.overviewLast[teamID]; ok && s.now().Sub(last) < overviewRefreshGap && s.now().Sub(last) >= 0 {
-			s.overviewMu.Unlock()
-			return
-		}
-		if s.overviewLast == nil {
-			s.overviewLast = map[int64]time.Time{}
-		}
-		if s.overviewFlights == nil {
-			s.overviewFlights = map[string]<-chan struct{}{}
-		}
-		s.overviewLast[teamID] = s.now()
-		done := make(chan struct{})
-		s.overviewFlights[key] = done
-		ch = done
-		go func() {
-			defer func() {
-				s.overviewMu.Lock()
-				delete(s.overviewFlights, key)
-				s.overviewMu.Unlock()
-				close(done)
-			}()
-			s.readTeam(ins)
-			s.bell.forget(teamID)
-		}()
+	if ch, running := s.overviewFlights[key]; running {
+		s.overviewMu.Unlock()
+		return ch
 	}
+	if last, ok := s.overviewLast[teamID]; ok && s.now().Sub(last) < overviewRefreshGap && s.now().Sub(last) >= 0 {
+		s.overviewMu.Unlock()
+		return nil
+	}
+	if s.overviewLast == nil {
+		s.overviewLast = map[int64]time.Time{}
+	}
+	s.overviewLast[teamID] = s.now()
+	if len(stale) == 0 {
+		s.overviewMu.Unlock()
+		// Nothing to read, but the stored reads may have changed since
+		// the bell last looked (the sweep): it looks again.
+		s.bell.forget(teamID)
+		return nil
+	}
+	if s.overviewFlights == nil {
+		s.overviewFlights = map[string]<-chan struct{}{}
+	}
+	done := make(chan struct{})
+	s.overviewFlights[key] = done
 	s.overviewMu.Unlock()
-	select {
-	case <-ch:
-	case <-viewer.Done():
-	}
+	go func() {
+		defer func() {
+			s.overviewMu.Lock()
+			delete(s.overviewFlights, key)
+			s.overviewMu.Unlock()
+			close(done)
+		}()
+		s.readTeam(stale)
+		s.bell.forget(teamID)
+	}()
+	return done
 }
 
-// readTeam reads every stale stack of the team.
+// readTeam reads the given stacks, at most overviewGlobal at once across
+// all teams. A stack still waiting for its turn after overviewQueueWait
+// keeps its cache as it is.
 func (s *Server) readTeam(ins []Install) {
 	ctx, cancel := context.WithTimeout(context.Background(), overviewQueueWait)
 	defer cancel()
 	var wg sync.WaitGroup
 	for i := range ins {
 		in := ins[i]
-		if c, err := s.store.OverviewCache(in.ID); err == nil {
-			if age := s.now().Sub(c.TriedAt); age < overviewFresh && age >= 0 {
-				continue
-			}
-		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -149,16 +174,21 @@ func (s *Server) readStackSafely(in *Install) (snap *stackSnap, problem *overvie
 	return snap, nil
 }
 
-// gatherOverview refreshes the team's stacks as above and returns them as
-// the cache now holds them.
-func (s *Server) gatherOverview(ctx context.Context, teamID int64, ins []Install) []stackRead {
-	s.refreshTeam(ctx, teamID, ins)
-	out := make([]stackRead, len(ins))
-	for i := range ins {
-		out[i] = stackRead{In: ins[i]}
-		if c, err := s.store.OverviewCache(ins[i].ID); err == nil {
-			out[i].Snap, out[i].ReadAt, out[i].Problem = decodeSnap(c.Body), c.ReadAt, c.Problem
+// gatherOverview starts a refresh of the team's stale stacks and returns
+// them as the cache holds them now, with their freshness line. It waits
+// for the refresh only when a stack was never tried, and then at most
+// overviewFirstWait: the page draws what it has, and its freshness poll
+// brings the rest when it comes.
+func (s *Server) gatherOverview(ctx context.Context, teamID int64, ins []Install) ([]stackRead, *freshLine) {
+	stale, untried := s.staleStacks(ins)
+	if ch := s.refreshTeam(teamID, stale); ch != nil && untried {
+		t := time.NewTimer(overviewFirstWait)
+		select {
+		case <-ch:
+		case <-t.C:
+		case <-ctx.Done():
 		}
+		t.Stop()
 	}
-	return out
+	return s.storedReads(ins)
 }

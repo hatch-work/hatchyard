@@ -185,8 +185,11 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 		t.Fatalf("a fresh overview asked the gateways %d times", got-hits)
 	}
 
-	// Bravo turns slow and Charlie goes down; a minute on, the page still
-	// comes back in time, with their last data and a plain note.
+	// Bravo turns slow and Charlie goes down; a minute on, the page does
+	// not wait for them at all: it draws the stored reads and refreshes in
+	// the background. Once that ends, the page has their last data and a
+	// plain note, and its freshness version has moved.
+	v0 := a.do("GET", overviewFreshURL, nil).Body.String()
 	bravo.mu.Lock()
 	bravo.slow = 5 * time.Second
 	bravo.mu.Unlock()
@@ -194,9 +197,17 @@ func TestOverviewAcrossStacksSlowAndDown(t *testing.T) {
 	e.clock.Advance(time.Minute)
 	start := time.Now()
 	rec := a.do("GET", "/workspaces", nil)
-	if took := time.Since(start); took > 3*time.Second {
+	if took := time.Since(start); took > 200*time.Millisecond {
 		t.Fatalf("the overview took %v with a slow stack", took)
 	}
+	if !strings.Contains(rec.Body.String(), "yard/bravo-web") {
+		t.Error("the overview did not draw the stored reads while refreshing")
+	}
+	e.srv.waitOverview()
+	if v1 := a.do("GET", overviewFreshURL, nil).Body.String(); v1 == v0 || !strings.Contains(v1, `"v":"`) {
+		t.Errorf("the freshness version did not move with the refresh: %s then %s", v0, v1)
+	}
+	rec = a.do("GET", "/workspaces", nil)
 	body = rec.Body.String()
 	if rec.Code != http.StatusOK {
 		t.Fatalf("overview: %d", rec.Code)
@@ -570,5 +581,35 @@ func TestBellCacheDropsAnswersFromBeforeAForget(t *testing.T) {
 	c.put(1, RoleAdmin, true, now, gen)
 	if on, ok := c.get(1, RoleAdmin, now); !ok || !on {
 		t.Error("an answer with the current generation was not kept")
+	}
+}
+
+// A workspace never read before holds the page back at most
+// overviewFirstWait, then the page draws without it; the refresh goes on
+// and stores what it got.
+func TestOverviewWaitsBrieflyForANewWorkspace(t *testing.T) {
+	e := newInstallEnv(t)
+	e.srv.overviewTimeout = 4 * time.Second
+	g := stackFixture(t, gwKeyA, "a0000000000000000000000000000001", "alpha", e.clock.Now())
+	e.addAccount("lead@example.test", "the lead's long password", false)
+	a := e.browser("192.0.2.86")
+	a.mustSignIn("lead@example.test", "the lead's long password")
+	id := a.mustAddInstall("Alpha", g.URL(), gwKeyA)
+	g.mu.Lock()
+	g.slow = overviewFirstWait + time.Second
+	g.mu.Unlock()
+	start := time.Now()
+	body := a.do("GET", "/workspaces", nil).Body.String()
+	if took := time.Since(start); took > overviewFirstWait+500*time.Millisecond {
+		t.Fatalf("the overview waited %v for a new workspace", took)
+	}
+	if !strings.Contains(body, "Nothing read from it yet") || !strings.Contains(body, `data-fresh="`+overviewFreshURL+`"`) {
+		t.Error("the overview does not say the new workspace is not read yet, or has no freshness line")
+	}
+	// The refresh went on after the page was drawn, and its answer (here
+	// a read too slow for the time limit) is stored for the next look.
+	e.srv.waitOverview()
+	if c, err := e.store.OverviewCache(id); err != nil || c.TriedAt.IsZero() {
+		t.Errorf("the refresh stored nothing after the page was drawn: %+v %v", c, err)
 	}
 }

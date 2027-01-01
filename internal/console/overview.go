@@ -44,6 +44,9 @@ type overviewView struct {
 	StackChoices []filterChoice
 	RepoChoices  []filterChoice
 	Filtered     bool
+	// Fresh is the freshness line: the page polls it and swaps its
+	// [data-live] regions when the team's stored reads change.
+	Fresh *freshLine
 	// Unreached says, for each stack that did not answer, which data is shown.
 	Unreached []string
 	// Health is the app health ring and Builds the 14-day build chart,
@@ -201,7 +204,8 @@ func (s *Server) overviewOf(r *http.Request, ins []Install) *overviewView {
 	siteAdmin := st.account != nil && st.account.Admin
 	q := r.URL.Query()
 	v := &overviewView{Stack: q.Get("stack"), Repo: q.Get("repo"), ReadOnly: st.member.Role == RoleContributor}
-	reads := s.gatherOverview(r.Context(), st.member.TeamID, ins)
+	reads, fresh := s.gatherOverview(r.Context(), st.member.TeamID, ins)
+	v.Fresh = fresh
 
 	// Filter choices come from everything, before filtering.
 	stackNames, repoNames := map[string]bool{}, map[string]bool{}

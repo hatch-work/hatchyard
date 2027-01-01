@@ -363,7 +363,7 @@ func sweepEveryRoute(t *testing.T, w *sweepWorld) {
 		// Ops API calls carry no account ids; a browser session is not an ops token.
 		"POST /api/ops/device": true, "POST /api/ops/device/token": true, "POST /api/ops/ssh-cert": true, "POST /api/ops/logout": true,
 		"GET /api/ops/testruns": true, "GET /api/ops/testruns/{id}": true,
-		"GET /{$}": true, "GET /workspaces": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
+		"GET /{$}": true, "GET /workspaces": true, "GET /workspaces/fresh": true, "GET /installs": true, "GET /installs/new": true, "POST /installs": true, "/": true,
 		"GET /servers": true, "GET /servers/new": true, "POST /servers": true,
 		"GET /apps": true, "GET /map": true, "GET /marketplace": true, "GET /connect": true, "GET /activity": true, "GET /changes": true, "GET /builds": true, "GET /backups": true, "GET /search": true,
 		"POST /api/register": true, "POST /api/register/progress": true, "POST /api/orders/recovery-key": true, "POST /api/orders/park-report": true, "POST /api/servers/checkin": true,

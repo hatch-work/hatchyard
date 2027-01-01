@@ -16,6 +16,7 @@
   </div>
   <div class="filters-go"><button type="submit" class="secondary">Show</button>{{if .Filtered}}<a class="btn btn-ghost" href="/">Clear</a>{{end}}</div>
 </form>
+{{template "fresh" .Fresh}}<div data-live id="ov-live">
 {{if and $.Account $.Account.Admin}}{{range .Unreached}}<p class="callout callout-warn" role="status">For site admins: {{.}}</p>
 {{end}}{{end}}<div class="ov-charts">
 <section class="card" aria-labelledby="h-health">
@@ -67,4 +68,5 @@
     {{if .Tools}}<p class="hint">Open {{range $i, $t := .Tools}}{{if $i}} · {{end}}<a href="{{$t.URL}}" rel="noreferrer">{{$t.Title}}</a>{{end}}</p>{{end}}</li>
     {{end}}
   </ul>
-</section>{{end}}{{end}}
+</section>
+</div>{{end}}{{end}}

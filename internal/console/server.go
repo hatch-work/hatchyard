@@ -1130,6 +1130,7 @@ func (s *Server) routes(handle func(pattern string, h func(http.ResponseWriter, 
 	}
 	handle("GET /{$}", s.root)
 	handle("GET /workspaces", s.requireSession(s.teamOverview))
+	handle("GET "+overviewFreshURL, s.requireSession(s.overviewFreshVersion))
 	handle("GET /installs", s.requireSession(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/workspaces", http.StatusSeeOther)
 	}))
